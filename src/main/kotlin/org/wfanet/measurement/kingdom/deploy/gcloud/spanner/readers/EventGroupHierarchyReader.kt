@@ -60,6 +60,7 @@ class EventGroupHierarchyReader(
 
   suspend fun withPath(row: EventGroupReader.Result): EventGroup {
     val group = row.eventGroup
+    if (group.state == EventGroup.State.DELETED) return group
     if (group.entityPathCount == 0 && group.entityKey.entityId.isEmpty()) return group
 
     val levels = levels(row.internalDataProviderId)

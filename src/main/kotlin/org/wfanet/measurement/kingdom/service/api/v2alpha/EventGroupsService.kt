@@ -226,6 +226,7 @@ class EventGroupsService(
       throw when (e.status.code) {
         Status.Code.INVALID_ARGUMENT ->
           Status.INVALID_ARGUMENT.withDescription(e.status.description)
+        Status.Code.ALREADY_EXISTS -> Status.ALREADY_EXISTS.withDescription(e.status.description)
         Status.Code.DEADLINE_EXCEEDED -> Status.DEADLINE_EXCEEDED
         Status.Code.FAILED_PRECONDITION -> Status.FAILED_PRECONDITION
         Status.Code.NOT_FOUND -> Status.NOT_FOUND
@@ -295,6 +296,7 @@ class EventGroupsService(
       throw when (e.status.code) {
         Status.Code.INVALID_ARGUMENT ->
           Status.INVALID_ARGUMENT.withDescription(e.status.description)
+        Status.Code.ALREADY_EXISTS -> Status.ALREADY_EXISTS.withDescription(e.status.description)
         Status.Code.DEADLINE_EXCEEDED -> Status.DEADLINE_EXCEEDED
         Status.Code.FAILED_PRECONDITION -> Status.FAILED_PRECONDITION
         Status.Code.NOT_FOUND -> Status.NOT_FOUND
@@ -663,7 +665,6 @@ class EventGroupsService(
             } else {
               listOf(DEFAULT_ENTITY_TYPE)
             }
-          includeDeletedWithoutEntityType = showDeleted
           entityPathStartsWith += filter.entityPathStartsWithList.map { it.toInternal() }
           metadataSearchQuery = filter.metadataSearchQuery
           this.showDeleted = showDeleted

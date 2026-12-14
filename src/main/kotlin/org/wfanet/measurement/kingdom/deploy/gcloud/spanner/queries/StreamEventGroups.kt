@@ -349,13 +349,7 @@ class StreamEventGroups(
       }
 
       if (filter.entityTypeInList.isNotEmpty()) {
-        val matchesEntityType = "EntityType IN UNNEST(@$ENTITY_TYPES)"
-        if (filter.showDeleted && filter.includeDeletedWithoutEntityType) {
-          add("($matchesEntityType OR (State = @$DELETED_STATE AND EntityType IS NULL))")
-          bind(DELETED_STATE).toInt64(EventGroup.State.DELETED)
-        } else {
-          add(matchesEntityType)
-        }
+        add("EntityType IN UNNEST(@$ENTITY_TYPES)")
         bind(ENTITY_TYPES).toStringArray(filter.entityTypeInList)
       }
     }

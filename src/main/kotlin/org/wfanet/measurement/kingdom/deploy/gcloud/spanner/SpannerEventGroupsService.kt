@@ -14,6 +14,8 @@
 
 package org.wfanet.measurement.kingdom.deploy.gcloud.spanner
 
+import com.google.cloud.spanner.ErrorCode
+import com.google.cloud.spanner.SpannerException
 import com.google.cloud.spanner.TimestampBound
 import io.grpc.Status
 import java.time.DateTimeException
@@ -89,6 +91,8 @@ class SpannerEventGroupsService(
           )
           .single()
       }
+    } catch (e: SpannerException) {
+      throw e.asCreateException()
     } catch (e: InvalidFieldValueException) {
       throw e.asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
     } catch (e: EventGroupHierarchyConflictException) {
@@ -165,6 +169,8 @@ class SpannerEventGroupsService(
           eventGroups += eventGroupsWithMetadata
         }
       }
+    } catch (e: SpannerException) {
+      throw e.asCreateException()
     } catch (e: InvalidFieldValueException) {
       throw e.asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
     } catch (e: EventGroupHierarchyConflictException) {
@@ -180,6 +186,13 @@ class SpannerEventGroupsService(
     } catch (e: KingdomInternalException) {
       throw e.asStatusRuntimeException(Status.Code.INTERNAL, "Unexpected internal error.")
     }
+  }
+
+  private fun SpannerException.asCreateException(): RuntimeException {
+    if (errorCode != ErrorCode.ALREADY_EXISTS) return this
+    return Status.ALREADY_EXISTS.withDescription("EventGroup already exists.")
+      .withCause(this)
+      .asRuntimeException()
   }
 
   override suspend fun updateEventGroup(request: UpdateEventGroupRequest): EventGroup {

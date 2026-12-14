@@ -234,6 +234,7 @@ private val DELETED_EVENT_GROUP: EventGroup = eventGroup {
   name = EVENT_GROUP_NAME
   measurementConsumer = MEASUREMENT_CONSUMER_NAME
   eventGroupReferenceId = "aaa"
+  entityKey = EVENT_GROUP.entityKey
   state = EventGroup.State.DELETED
 }
 
@@ -299,6 +300,7 @@ private val INTERNAL_DELETED_EVENT_GROUP: InternalEventGroup = internalEventGrou
   externalMeasurementConsumerId = MEASUREMENT_CONSUMER_EXTERNAL_ID
   providedEventGroupId = EVENT_GROUP.eventGroupReferenceId
   createTime = CREATE_TIME
+  entityKey = INTERNAL_EVENT_GROUP.entityKey
   state = InternalEventGroup.State.DELETED
 }
 
@@ -2281,6 +2283,38 @@ class EventGroupsServiceTest {
       }
     assertThat(exception.status.code).isEqualTo(Status.Code.FAILED_PRECONDITION)
     assertThat(exception.errorInfo?.metadataMap).containsEntry("dataProvider", DATA_PROVIDER_NAME)
+  }
+
+  @Test
+  fun `create and batch create report ALREADY_EXISTS for a reserved entity key`() {
+    val conflict = Status.ALREADY_EXISTS.withDescription("EventGroup already exists.")
+    internalEventGroupsMock.stub {
+      onBlocking { createEventGroup(any()) }.thenThrow(conflict.asRuntimeException())
+      onBlocking { batchCreateEventGroups(any()) }.thenThrow(conflict.asRuntimeException())
+    }
+    val request = createEventGroupRequest {
+      parent = DATA_PROVIDER_NAME
+      eventGroup = EVENT_GROUP
+    }
+    val batchRequest = batchCreateEventGroupsRequest {
+      parent = DATA_PROVIDER_NAME
+      requests += request
+    }
+
+    withDataProviderPrincipal(DATA_PROVIDER_NAME) {
+      val singleError =
+        assertFailsWith<StatusRuntimeException> {
+          runBlocking { service.createEventGroup(request) }
+        }
+      val batchError =
+        assertFailsWith<StatusRuntimeException> {
+          runBlocking { service.batchCreateEventGroups(batchRequest) }
+        }
+      for (error in listOf(singleError, batchError)) {
+        assertThat(error.status.code).isEqualTo(Status.Code.ALREADY_EXISTS)
+        assertThat(error.status.description).isEqualTo(conflict.description)
+      }
+    }
   }
 
   @Test

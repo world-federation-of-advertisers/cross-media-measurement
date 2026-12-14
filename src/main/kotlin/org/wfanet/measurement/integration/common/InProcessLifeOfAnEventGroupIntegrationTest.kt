@@ -220,6 +220,10 @@ abstract class InProcessLifeOfAnEventGroupIntegrationTest {
     val activeCampaign = createEventGroup("2")
     val activeCreative =
       createEventGroupWithEntityKey("creative", entityType = "creative", entityId = "1")
+    val creative =
+      createEventGroupWithEntityKey("deleted-creative", entityType = "creative", entityId = "2")
+    val deletedCreative = deleteEventGroup(creative.name)
+    assertThat(deletedCreative.entityKey).isEqualTo(creative.entityKey)
 
     val request = listEventGroupsRequest {
       parent = edpResourceName
@@ -231,8 +235,7 @@ abstract class InProcessLifeOfAnEventGroupIntegrationTest {
 
     val creativeRequest = request.copy { filter = filter { entityTypeIn += "creative" } }
     val creativesWithDeleted = publicEventGroupsClient.listEventGroups(creativeRequest)
-    assertThat(creativesWithDeleted.eventGroupsList.map { it.name })
-      .containsExactly(activeCreative.name, deletedCampaign.name)
+    assertThat(creativesWithDeleted.eventGroupsList).containsExactly(activeCreative, deletedCreative)
 
     val activeCreatives =
       publicEventGroupsClient.listEventGroups(creativeRequest.copy { showDeleted = false })

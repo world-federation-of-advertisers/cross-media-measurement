@@ -60,7 +60,7 @@ class DeleteEventGroup(private val request: DeleteEventGroupRequest) :
         result.eventGroup.state,
       )
     }
-    requireNoLiveChildren(result)
+    val derivedPath = readPathForDeletion(result)?.takeIf { result.eventGroup.entityPathCount == 0 }
 
     // Deleting a child leaves its ancestors' accumulated media types and availability unchanged.
     transactionContext.bufferUpdateMutation("EventGroups") {
@@ -71,9 +71,18 @@ class DeleteEventGroup(private val request: DeleteEventGroupRequest) :
       set("DataAvailabilityStartTime").to(Value.timestamp(null))
       set("DataAvailabilityEndTime").to(Value.timestamp(null))
       set("EventGroupDetails").to(null, EventGroupDetails.getDescriptor())
-      set("EntityType" to null as String?)
-      set("EntityId" to null as String?)
-      set("EntityPath" to null as String?)
+      if (derivedPath != null) {
+        // Preserve a legacy path before clearing the metadata that supplied its IDs.
+        val encoded = EventGroupHierarchyPath.encode(derivedPath)
+        if (
+          !EventGroupHierarchyPath.fitsIndexKey(result.eventGroup.entityKey.entityType, encoded)
+        ) {
+          throw EventGroupHierarchyConflictException(
+            "The EventGroup's hierarchy path is too large to preserve on deletion."
+          )
+        }
+        set("EntityPath" to encoded)
+      }
       set("EntityMetadata").to(null, Struct.getDescriptor())
       set("IsLeaf" to true)
       set("UpdateTime" to Value.COMMIT_TIMESTAMP)
@@ -92,22 +101,23 @@ class DeleteEventGroup(private val request: DeleteEventGroupRequest) :
       mediaTypes.clear()
       clearDataAvailabilityInterval()
       clearDetails()
-      clearEntityKey()
-      entityPath.clear()
+      if (derivedPath != null) entityPath += derivedPath
       clearEntityMetadata()
     }
   }
 
-  private suspend fun TransactionScope.requireNoLiveChildren(parent: EventGroupReader.Result) {
+  private suspend fun TransactionScope.readPathForDeletion(
+    parent: EventGroupReader.Result
+  ): List<EventGroup.EntityKey>? {
     val configuration = readHierarchyLevels(transactionContext, parent.internalDataProviderId)
     val entityKey = parent.eventGroup.entityKey
     configuration.requireWritable(entityKey.entityType)
-    if (entityKey.entityId.isEmpty()) return
+    if (entityKey.entityId.isEmpty()) return null
 
     val hierarchies = configuration.activeByType
-    val parentPath = effectiveEventGroupPath(parent.eventGroup, hierarchies) ?: return
+    val parentPath = effectiveEventGroupPath(parent.eventGroup, hierarchies) ?: return null
     val childType =
-      hierarchies[entityKey.entityType]?.getOrNull(parentPath.size)?.entityType ?: return
+      hierarchies[entityKey.entityType]?.getOrNull(parentPath.size)?.entityType ?: return parentPath
     val candidates =
       EventGroupReader()
         .readHierarchyChildCandidates(
@@ -126,6 +136,7 @@ class DeleteEventGroup(private val request: DeleteEventGroupRequest) :
         "EventGroup has live children and cannot be deleted."
       )
     }
+    return parentPath
   }
 
   override fun ResultScope<EventGroup>.buildResult(): EventGroup {
