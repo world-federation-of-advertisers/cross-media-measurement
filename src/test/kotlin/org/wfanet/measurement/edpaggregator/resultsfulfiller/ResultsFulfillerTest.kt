@@ -16,6 +16,8 @@
 
 package org.wfanet.measurement.edpaggregator.resultsfulfiller
 
+import com.google.auth.oauth2.IdToken
+import com.google.auth.oauth2.IdTokenProvider
 import com.google.common.truth.Truth.assertThat
 import com.google.common.truth.extensions.proto.ProtoTruth
 import com.google.crypto.tink.*
@@ -40,6 +42,7 @@ import io.opentelemetry.sdk.metrics.data.MetricData
 import io.opentelemetry.sdk.metrics.export.MetricReader
 import io.opentelemetry.sdk.metrics.export.PeriodicMetricReader
 import io.opentelemetry.sdk.testing.exporter.InMemoryMetricExporter
+import io.opentelemetry.sdk.testing.exporter.InMemoryMetricReader
 import io.opentelemetry.sdk.testing.exporter.InMemorySpanExporter
 import io.opentelemetry.sdk.trace.SdkTracerProvider
 import io.opentelemetry.sdk.trace.data.SpanData
@@ -51,6 +54,7 @@ import java.nio.file.Path
 import java.nio.file.Paths
 import java.security.SecureRandom
 import java.time.*
+import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.logging.Handler
 import java.util.logging.Level
@@ -83,6 +87,7 @@ import org.mockito.kotlin.times
 import org.mockito.kotlin.verifyBlocking
 import org.mockito.kotlin.whenever
 import org.wfanet.measurement.api.v2alpha.DataProviderCertificateKey
+import org.wfanet.measurement.api.v2alpha.DataProviderImpressionQueryRequest
 import org.wfanet.measurement.api.v2alpha.DuchyCertificateKey
 import org.wfanet.measurement.api.v2alpha.DuchyKey
 import org.wfanet.measurement.api.v2alpha.EncryptionPublicKey
@@ -205,6 +210,8 @@ import org.wfanet.measurement.edpaggregator.v1alpha.RequisitionMetadataServiceGr
 import org.wfanet.measurement.edpaggregator.v1alpha.RequisitionMetadataServiceGrpcKt.RequisitionMetadataServiceCoroutineStub
 import org.wfanet.measurement.edpaggregator.v1alpha.ResultsFulfillerParams.ImpressionCapMode
 import org.wfanet.measurement.edpaggregator.v1alpha.ResultsFulfillerParams.TrusTeeV2Config.ImpressionCountMode
+import org.wfanet.measurement.edpaggregator.v1alpha.ResultsFulfillerParamsKt.ImpressionValidationParamsKt.toleranceBand
+import org.wfanet.measurement.edpaggregator.v1alpha.ResultsFulfillerParamsKt.impressionValidationParams
 import org.wfanet.measurement.edpaggregator.v1alpha.StartProcessingRequisitionMetadataRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.copy
 import org.wfanet.measurement.edpaggregator.v1alpha.encryptedDek
@@ -214,7 +221,12 @@ import org.wfanet.measurement.edpaggregator.v1alpha.impressionMetadata
 import org.wfanet.measurement.edpaggregator.v1alpha.listImpressionMetadataResponse
 import org.wfanet.measurement.edpaggregator.v1alpha.listRequisitionMetadataResponse
 import org.wfanet.measurement.edpaggregator.v1alpha.requisitionMetadata
+import org.wfanet.measurement.edpaggregator.v1alpha.resultsFulfillerParams
+import org.wfanet.measurement.edpaggregator.validation.EdpValidationMetrics
+import org.wfanet.measurement.edpaggregator.validation.ValidationCloudFunctionClient
+import org.wfanet.measurement.edpaggregator.validation.testing.FakeImpressionQueryFunction
 import org.wfanet.measurement.eventdataprovider.requisition.v2alpha.common.InMemoryVidIndexMap
+import org.wfanet.measurement.gcloud.testing.FunctionsFrameworkInvokerProcess
 import org.wfanet.measurement.integration.common.loadEncryptionPrivateKey
 import org.wfanet.measurement.loadtest.config.VidSampling
 import org.wfanet.measurement.storage.MesosRecordIoStorageClient
@@ -5244,6 +5256,474 @@ class ResultsFulfillerTest {
     )
   }
 
+  @Test
+  fun `impression validation passes and sends the requisition's entity, interval, and filter`() =
+    runBlocking {
+      val run =
+        fulfillWithImpressionValidation(
+          mapOf(
+            FakeImpressionQueryFunction.IMPRESSION_COUNT_ENV to
+              VALIDATION_IMPRESSION_COUNT.toString()
+          )
+        )
+
+      assertThat(run.reportResult()).isEqualTo("PASSED")
+      val sentRequest = checkNotNull(run.sentRequest)
+      assertThat(sentRequest.dataProvider).isEqualTo(EDP_NAME)
+      val sentEntity = sentRequest.query.entitiesList.single()
+      assertThat(sentEntity.entityKey.entityType).isEqualTo(VALIDATION_ENTITY_TYPE)
+      assertThat(sentEntity.entityKey.entityId).isEqualTo(VALIDATION_ENTITY_ID)
+      assertThat(sentEntity.eventGroup).isEqualTo(EVENT_GROUP_NAME)
+      val interval = REQUISITION_SPEC.events.eventGroupsList.single().value.collectionInterval
+      assertThat(sentRequest.query.timeInterval.startTime.seconds)
+        .isEqualTo(interval.startTime.seconds)
+      assertThat(sentRequest.query.timeInterval.endTime.seconds).isEqualTo(interval.endTime.seconds)
+      assertThat(sentRequest.query.filter.expression).isEqualTo("person.gender==1")
+      assertThat(UUID.fromString(sentRequest.requestId).version()).isEqualTo(4)
+      verifyBlocking(requisitionsServiceMock, times(1)) { fulfillDirectRequisition(any()) }
+    }
+
+  @Test
+  fun `impression validation refuses the requisition before fulfillment on a deviation`() =
+    runBlocking {
+      val run =
+        fulfillWithImpressionValidation(
+          mapOf(
+            FakeImpressionQueryFunction.IMPRESSION_COUNT_ENV to
+              (VALIDATION_IMPRESSION_COUNT * 2).toString()
+          )
+        )
+
+      assertThat(run.reportResult()).isEqualTo("FAILED")
+      verifyBlocking(requisitionsServiceMock, never()) { fulfillDirectRequisition(any()) }
+      verifyBlocking(requisitionMetadataServiceMock, never()) { fulfillRequisitionMetadata(any()) }
+      val refusal =
+        argumentCaptor<RefuseRequisitionRequest> {
+            verifyBlocking(requisitionsServiceMock, times(1)) { refuseRequisition(capture()) }
+          }
+          .firstValue
+      assertThat(refusal.refusal.justification)
+        .isEqualTo(Requisition.Refusal.Justification.UNFULFILLABLE)
+      verifyBlocking(requisitionMetadataServiceMock, times(1)) { refuseRequisitionMetadata(any()) }
+    }
+
+  @Test
+  fun `impression validation fulfills a requisition whose deviation is within the warning band`() =
+    runBlocking {
+      val run =
+        fulfillWithImpressionValidation(
+          mapOf(
+            FakeImpressionQueryFunction.IMPRESSION_COUNT_ENV to
+              (VALIDATION_IMPRESSION_COUNT * 105 / 100).toString()
+          )
+        )
+
+      assertThat(run.reportResult()).isEqualTo("PASSED")
+      assertThat(
+          run.counterAttributeValues("edp_validation.queries_total", "edp_validation.verdict")
+        )
+        .containsExactly("WARNING")
+      verifyBlocking(requisitionsServiceMock, times(1)) { fulfillDirectRequisition(any()) }
+      verifyBlocking(requisitionsServiceMock, never()) { refuseRequisition(any()) }
+    }
+
+  @Test
+  fun `impression validation records a publisher skip`() = runBlocking {
+    val run =
+      fulfillWithImpressionValidation(
+        mapOf(FakeImpressionQueryFunction.SKIP_REASON_ENV to "ENTITY_NOT_FOUND")
+      )
+
+    assertThat(run.reportResult()).isEqualTo("SKIPPED")
+    assertThat(run.skipReasons()).containsExactly("ENTITY_NOT_FOUND")
+    verifyBlocking(requisitionsServiceMock, times(1)) { fulfillDirectRequisition(any()) }
+  }
+
+  @Test
+  fun `impression validation records a non-success HTTP response as a function error`() =
+    runBlocking {
+      val run =
+        fulfillWithImpressionValidation(mapOf(FakeImpressionQueryFunction.HTTP_STATUS_ENV to "500"))
+
+      assertThat(run.reportResult()).isEqualTo("SKIPPED")
+      assertThat(
+          run.counterAttributeValues("edp_validation.cf_errors", "edp_validation.error_type")
+        )
+        .containsExactly("http_500")
+      verifyBlocking(requisitionsServiceMock, times(1)) { fulfillDirectRequisition(any()) }
+      verifyBlocking(requisitionsServiceMock, never()) { refuseRequisition(any()) }
+    }
+
+  @Test
+  fun `impression validation skips an EventGroup without an entity key`() = runBlocking {
+    val run =
+      fulfillWithImpressionValidation(
+        functionEnv =
+          mapOf(
+            FakeImpressionQueryFunction.IMPRESSION_COUNT_ENV to
+              VALIDATION_IMPRESSION_COUNT.toString()
+          ),
+        selector = eventGroupDetails { eventGroupReferenceId = "reference-only" },
+      )
+
+    assertThat(run.sentRequest).isNull()
+    assertThat(run.reportResult()).isEqualTo("SKIPPED")
+    assertThat(run.skipReasons())
+      .containsExactly(RequisitionImpressionValidator.SKIP_REASON_MISSING_ENTITY_KEY)
+    verifyBlocking(requisitionsServiceMock, times(1)) { fulfillDirectRequisition(any()) }
+  }
+
+  @Test
+  fun `impression validation does not scale the uncapped count by the VID sampling width`() =
+    runBlocking {
+      val sampledRequisition =
+        DIRECT_IMPRESSION_REQUISITION.copy {
+          measurementSpec =
+            signMeasurementSpec(
+              IMPRESSION_MEASUREMENT_SPEC.copy {
+                vidSamplingInterval = vidSamplingInterval {
+                  start = 0.0f
+                  width = 0.5f
+                }
+              },
+              MC_SIGNING_KEY,
+            )
+        }
+
+      val run =
+        fulfillWithImpressionValidation(
+          mapOf(
+            FakeImpressionQueryFunction.IMPRESSION_COUNT_ENV to
+              VALIDATION_IMPRESSION_COUNT.toString()
+          ),
+          requisition = sampledRequisition,
+        )
+
+      assertThat(run.reportResult()).isEqualTo("PASSED")
+    }
+
+  @Test
+  fun `impression validation omits the EventGroup for an entity key from a reference-ID mapping`() =
+    runBlocking {
+      val run =
+        fulfillWithImpressionValidation(
+          mapOf(
+            FakeImpressionQueryFunction.IMPRESSION_COUNT_ENV to
+              VALIDATION_IMPRESSION_COUNT.toString()
+          ),
+          selector = eventGroupDetails { eventGroupReferenceId = VALIDATION_ENTITY_ID },
+          entityKeyMapping =
+            EventGroupReferenceIdEntityKeyMapping(
+              entityType = VALIDATION_ENTITY_TYPE,
+              eventGroupReferenceIdPrefix = "",
+              entityIdPrefix = "",
+            ),
+        )
+
+      val sentEntity = checkNotNull(run.sentRequest).query.entitiesList.single()
+      assertThat(sentEntity.entityKey.entityType).isEqualTo(VALIDATION_ENTITY_TYPE)
+      assertThat(sentEntity.entityKey.entityId).isEqualTo(VALIDATION_ENTITY_ID)
+      assertThat(sentEntity.eventGroup).isEmpty()
+    }
+
+  @Test
+  fun `impression validation does not query for a non-impression requisition`() = runBlocking {
+    val run =
+      fulfillWithImpressionValidation(
+        mapOf(
+          FakeImpressionQueryFunction.IMPRESSION_COUNT_ENV to VALIDATION_IMPRESSION_COUNT.toString()
+        ),
+        requisition = DIRECT_RNF_REQUISITION,
+      )
+
+    assertThat(run.sentRequest).isNull()
+    assertThat(run.reportResults()).isEmpty()
+  }
+
+  @Test
+  fun `impression validation does not query for a DataProvider without a config`() = runBlocking {
+    val run =
+      fulfillWithImpressionValidation(
+        mapOf(
+          FakeImpressionQueryFunction.IMPRESSION_COUNT_ENV to VALIDATION_IMPRESSION_COUNT.toString()
+        ),
+        configuredDataProvider = "dataProviders/unconfigured",
+      )
+
+    assertThat(run.sentRequest).isNull()
+    assertThat(run.reportResults()).isEmpty()
+    verifyBlocking(requisitionsServiceMock, times(1)) { fulfillDirectRequisition(any()) }
+  }
+
+  @Test
+  fun `impression validation errors are recorded and do not affect fulfillment`() = runBlocking {
+    val run =
+      fulfillWithImpressionValidation(
+        mapOf(
+          FakeImpressionQueryFunction.IMPRESSION_COUNT_ENV to VALIDATION_IMPRESSION_COUNT.toString()
+        ),
+        idTokenProvider = FailingIdTokenProvider(),
+      )
+
+    assertThat(run.sentRequest).isNull()
+    assertThat(run.skipReasons())
+      .containsExactly(RequisitionImpressionValidator.SKIP_REASON_VALIDATION_ERROR)
+    verifyBlocking(requisitionsServiceMock, times(1)) { fulfillDirectRequisition(any()) }
+    verifyBlocking(requisitionMetadataServiceMock, times(1)) { fulfillRequisitionMetadata(any()) }
+  }
+
+  /** Outcome of fulfilling a direct impression requisition with impression validation enabled. */
+  private class ImpressionValidationRun(
+    val metricReader: InMemoryMetricReader,
+    val sentRequest: DataProviderImpressionQueryRequest?,
+  ) {
+    private val metrics = metricReader.collectAllMetrics()
+
+    fun counterAttributeValues(metricName: String, attributeKey: String): List<String> =
+      metrics
+        .filter { it.name == metricName }
+        .flatMap { it.longSumData.points }
+        .mapNotNull { it.attributes.get(AttributeKey.stringKey(attributeKey)) }
+
+    fun reportResults(): List<String> =
+      counterAttributeValues("edp_validation.report_results", "edp_validation.result")
+
+    fun reportResult(): String = reportResults().single()
+
+    fun skipReasons(): List<String> =
+      counterAttributeValues("edp_validation.skipped_queries", "edp_validation.skip_reason")
+  }
+
+  /**
+   * Fulfills [requisition] over [VALIDATION_IMPRESSION_COUNT] impressions of one campaign,
+   * validating its count against a [FakeImpressionQueryFunction] process configured by
+   * [functionEnv].
+   *
+   * @param selector how the requisition's EventGroup selects impressions
+   * @param entityKeyMapping reference-ID mapping for [selector], if any
+   * @param configuredDataProvider the DataProvider the validation config is for
+   * @param idTokenProvider ID tokens for calls to the function
+   */
+  private suspend fun fulfillWithImpressionValidation(
+    functionEnv: Map<String, String>,
+    selector: GroupedRequisitions.EventGroupDetails = eventGroupDetails {
+      entityKey =
+        GroupedRequisitionsKt.EventGroupDetailsKt.entityKey {
+          entityType = VALIDATION_ENTITY_TYPE
+          entityId = VALIDATION_ENTITY_ID
+        }
+    },
+    requisition: Requisition = DIRECT_IMPRESSION_REQUISITION,
+    entityKeyMapping: EventGroupReferenceIdEntityKeyMapping? = null,
+    configuredDataProvider: String = EDP_NAME,
+    idTokenProvider: IdTokenProvider = FakeIdTokenProvider(),
+  ): ImpressionValidationRun {
+    val impressionsTmpPath = Files.createTempDirectory(null).toFile()
+    val metadataTmpPath = Files.createTempDirectory(null).toFile()
+    val requestFile = Files.createTempFile(null, null).also { Files.delete(it) }
+    val sourceId = "validation-campaign"
+
+    whenever(impressionMetadataServiceMock.listImpressionMetadata(any()))
+      .thenReturn(
+        listImpressionMetadataResponse {
+          impressionMetadata += impressionMetadata {
+            state = ImpressionMetadata.State.ACTIVE
+            blobUri =
+              "file:///$IMPRESSIONS_METADATA_BUCKET/ds/$FIRST_EVENT_DATE/model-line/" +
+                "some-model-line/event-group-reference-id/$sourceId/metadata"
+          }
+        }
+      )
+    whenever(requisitionMetadataServiceMock.listRequisitionMetadata(any()))
+      .thenReturn(
+        listRequisitionMetadataResponse {
+          requisitionMetadata += requisitionMetadata {
+            state = RequisitionMetadata.State.STORED
+            cmmsCreateTime = timestamp { seconds = 12345 }
+            cmmsRequisition = REQUISITION_NAME
+            blobUri = "some-prefix"
+            blobTypeUrl = "some-blob-type-url"
+            groupId = "validation-group"
+            report = "report-name"
+          }
+        }
+      )
+    whenever(requisitionsServiceMock.getRequisition(any()))
+      .thenReturn(requisition { state = Requisition.State.UNFULFILLED })
+    whenever(requisitionsServiceMock.refuseRequisition(any()))
+      .thenReturn(requisition { state = Requisition.State.REFUSED })
+    whenever(requisitionMetadataServiceMock.refuseRequisitionMetadata(any()))
+      .thenReturn(requisitionMetadata { state = RequisitionMetadata.State.REFUSED })
+
+    val kmsClient = FakeKmsClient()
+    val kekUri = FakeKmsClient.KEY_URI_PREFIX + "validation-kek"
+    val kmsKeyHandle = KeysetHandle.generateNew(KeyTemplates.get("AES128_GCM"))
+    kmsClient.setAead(kekUri, kmsKeyHandle.getPrimitive(Aead::class.java))
+    val campaign = labeledImpressionEntityKey(VALIDATION_ENTITY_TYPE, VALIDATION_ENTITY_ID)
+    writeMappedImpressionBlob(
+      kmsClient = kmsClient,
+      kekUri = kekUri,
+      impressionsTmpPath = impressionsTmpPath,
+      metadataTmpPath = metadataTmpPath,
+      sourceId = sourceId,
+      impressions =
+        List(VALIDATION_IMPRESSION_COUNT.toInt()) {
+          labeledImpression(vid = it % 10 + 1L, entityKeys = listOf(campaign))
+        },
+      entityKeys =
+        listOf(
+          entityKeyGroup {
+            entityType = VALIDATION_ENTITY_TYPE
+            entityIds += VALIDATION_ENTITY_ID
+          }
+        ),
+      eventGroupReferenceId = "",
+    )
+
+    val groupedReqs = groupedRequisitions {
+      modelLine = "some-model-line"
+      groupId = "validation-group"
+      eventGroupMap += eventGroupMapEntry {
+        eventGroup = EVENT_GROUP_NAME
+        details =
+          selector.copy {
+            collectionIntervals += interval {
+              startTime = TIME_RANGE.start.toProtoTime()
+              endTime = TIME_RANGE.endExclusive.toProtoTime()
+            }
+          }
+      }
+      requisitions += requisitionEntry { this.requisition = Any.pack(requisition) }
+    }
+
+    val fulfillerSelector =
+      DefaultFulfillerSelector(
+        requisitionsStub = requisitionsStub,
+        requisitionsThrottler = FakeThrottler(),
+        kingdomThrottler = FakeThrottler(),
+        requisitionFulfillmentStubMap = emptyMap<String, RequisitionFulfillmentCoroutineStub>(),
+        dataProviderCertificateKey = DATA_PROVIDER_CERTIFICATE_KEY,
+        dataProviderSigningKeyHandle = EDP_RESULT_SIGNING_KEY,
+        noiserSelector = NoNoiserSelector(),
+        resultMinimumThresholds = null,
+        disableMultiPartyFrequencyVectorSuppression = false,
+        overrideImpressionMaxFrequencyPerUser = null,
+        supportedMultiPartyNoiseMechanisms = emptySet(),
+        trusTeeConfig =
+          TrusTeeConfig(
+            kmsClient = kmsClient,
+            workloadIdentityProvider = "test-wip",
+            impersonatedServiceAccount = "test-sa@example.com",
+            awsKmsParams = null,
+          ),
+        kekUriToKeyNameMap = emptyMap(),
+        trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
+        trusTeeV2MaxFrequencyPerUser = null,
+        logMeasurementValues = false,
+      )
+
+    val validationMetricReader = InMemoryMetricReader.create()
+    val validationMetrics =
+      EdpValidationMetrics(
+        SdkMeterProvider.builder().registerMetricReader(validationMetricReader).build().get("test")
+      )
+
+    FunctionsFrameworkInvokerProcess(
+        javaBinaryPath = FAKE_IMPRESSION_QUERY_FUNCTION_PATH,
+        classTarget = FakeImpressionQueryFunction::class.java.name,
+      )
+      .use { functionProcess ->
+        val port =
+          functionProcess.start(
+            functionEnv + (FakeImpressionQueryFunction.REQUEST_FILE_ENV to requestFile.toString())
+          )
+        val params = resultsFulfillerParams {
+          dataProvider = configuredDataProvider
+          impressionValidation = impressionValidationParams {
+            endpointUri = "http://localhost:$port"
+            warning = toleranceBand {
+              thresholdFraction = 0.02
+              minimumAbsoluteDeviation = 1
+            }
+            failure = toleranceBand {
+              thresholdFraction = 0.10
+              minimumAbsoluteDeviation = 1
+            }
+            minimumImpressionCount = 0
+          }
+        }
+        val validator =
+          RequisitionImpressionValidator.fromParams(
+            dataProvider = params.dataProvider,
+            impressionValidation =
+              checkNotNull(
+                ResultsFulfillerParamsValidator.impressionValidationWithDefaults(params)
+              ),
+            client = ValidationCloudFunctionClient(idTokenProvider = idTokenProvider),
+            metrics = validationMetrics,
+            logMeasurementValues = false,
+          )
+
+        ResultsFulfiller(
+            dataProvider = EDP_NAME,
+            privateEncryptionKey = PRIVATE_ENCRYPTION_KEY,
+            requisitionMetadataStub = requisitionMetadataStub,
+            requisitionsStub = requisitionsStub,
+            requisitionsThrottler = FakeThrottler(),
+            kingdomThrottler = FakeThrottler(),
+            groupedRequisitions = groupedReqs,
+            modelLineInfoMap = mapOf("some-model-line" to MODEL_LINE_INFO),
+            pipelineConfiguration = DEFAULT_PIPELINE_CONFIGURATION,
+            impressionDataSourceProvider =
+              ImpressionDataSourceProvider(
+                impressionMetadataStub = impressionMetadataStub,
+                dataProvider = "dataProviders/123",
+                impressionsMetadataStorageConfig = StorageConfig(rootDirectory = metadataTmpPath),
+              ),
+            impressionsStorageConfig = StorageConfig(rootDirectory = impressionsTmpPath),
+            kmsClient = kmsClient,
+            fulfillerSelector = fulfillerSelector,
+            wholeBlobEntityTypes = setOf(VALIDATION_ENTITY_TYPE),
+            eventGroupReferenceIdEntityKeyMapping = entityKeyMapping,
+            metrics = metrics,
+            impressionValidator = validator,
+          )
+          .fulfillRequisitions()
+      }
+
+    val sentRequest =
+      if (Files.exists(requestFile)) {
+        DataProviderImpressionQueryRequest.parseFrom(Files.readAllBytes(requestFile))
+      } else {
+        null
+      }
+    return ImpressionValidationRun(validationMetricReader, sentRequest)
+  }
+
+  /** [IdTokenProvider] that fails, standing in for an unavailable metadata server. */
+  private class FailingIdTokenProvider : IdTokenProvider {
+    override fun idTokenWithAudience(
+      targetAudience: String,
+      options: MutableList<IdTokenProvider.Option>?,
+    ): IdToken = throw IOException("Metadata server unavailable")
+  }
+
+  /** [IdTokenProvider] that returns a fixed sample token without contacting Google. */
+  private class FakeIdTokenProvider : IdTokenProvider {
+    override fun idTokenWithAudience(
+      targetAudience: String,
+      options: MutableList<IdTokenProvider.Option>?,
+    ): IdToken = IdToken.create(SAMPLE_JWT)
+
+    companion object {
+      // Sample expired JWT, used only to satisfy IdToken parsing.
+      private const val SAMPLE_JWT =
+        "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIiwi" +
+          "YWRtaW4iOnRydWUsImlhdCI6MTUxNjIzOTAyMiwiZXhwIjoxNTE2MjQyNjIyfQ.KMUFsIDTnFmyG3nMiGM6H9FN" +
+          "FUROf3wh7SmqJp-QV30"
+    }
+  }
+
   private suspend fun assertMappedBlobResults(
     selectors: List<GroupedRequisitions.EventGroupDetails>,
     expectedImpressions: Long,
@@ -6129,6 +6609,23 @@ class ResultsFulfillerTest {
 
     private const val EDP_ID = "someDataProvider"
     private const val EDP_NAME = "dataProviders/$EDP_ID"
+    private const val VALIDATION_ENTITY_TYPE = "campaign"
+    private const val VALIDATION_ENTITY_ID = "campaign-validation"
+    private const val VALIDATION_IMPRESSION_COUNT = 1200L
+    private val FAKE_IMPRESSION_QUERY_FUNCTION_PATH =
+      Paths.get(
+        "wfa_measurement_system",
+        "src",
+        "main",
+        "kotlin",
+        "org",
+        "wfanet",
+        "measurement",
+        "edpaggregator",
+        "validation",
+        "testing",
+        "InvokeFakeImpressionQueryFunction",
+      )
     private const val EVENT_GROUP_NAME = "$EDP_NAME/eventGroups/name"
     private const val EDP_DISPLAY_NAME = "edp1"
     private val PRIVATE_ENCRYPTION_KEY =
