@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package org.wfanet.measurement.kingdom.deploy.gcloud.spanner
+package org.wfanet.measurement.integration.common
 
 import com.google.common.truth.Truth.assertThat
 import com.google.common.truth.extensions.proto.ProtoTruth.assertThat
@@ -21,12 +21,9 @@ import kotlin.random.Random
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import org.junit.BeforeClass
-import org.junit.ClassRule
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TestRule
-import org.junit.runner.RunWith
-import org.junit.runners.JUnit4
 import org.wfanet.measurement.api.Version
 import org.wfanet.measurement.api.v2alpha.Measurement
 import org.wfanet.measurement.api.v2alpha.MeasurementConsumerKey
@@ -50,9 +47,8 @@ import org.wfanet.measurement.common.identity.DuchyIdentity
 import org.wfanet.measurement.common.identity.RandomIdGenerator
 import org.wfanet.measurement.common.identity.externalIdToApiId
 import org.wfanet.measurement.common.identity.testing.DuchyIdSetter as DuchyInfoSetter
+import org.wfanet.measurement.common.testing.ProviderRule
 import org.wfanet.measurement.common.testing.chainRulesSequentially
-import org.wfanet.measurement.gcloud.spanner.testing.SpannerEmulatorDatabaseRule
-import org.wfanet.measurement.gcloud.spanner.testing.SpannerEmulatorRule
 import org.wfanet.measurement.internal.kingdom.DataProvidersGrpcKt.DataProvidersCoroutineStub
 import org.wfanet.measurement.internal.kingdom.FulfillRequisitionRequestKt.computedRequisitionParams
 import org.wfanet.measurement.internal.kingdom.Measurement as InternalMeasurement
@@ -75,10 +71,10 @@ import org.wfanet.measurement.internal.kingdom.setParticipantRequisitionParamsRe
 import org.wfanet.measurement.internal.kingdom.streamRequisitionsRequest
 import org.wfanet.measurement.internal.kingdom.vectorSet
 import org.wfanet.measurement.kingdom.deploy.common.TrusTeeProtocolConfig
+import org.wfanet.measurement.kingdom.deploy.common.service.DataServices
 import org.wfanet.measurement.kingdom.deploy.common.service.KingdomDataServices
 import org.wfanet.measurement.kingdom.deploy.common.service.toList
 import org.wfanet.measurement.kingdom.deploy.common.testing.DuchyIdSetter
-import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.testing.Schemata
 import org.wfanet.measurement.kingdom.service.api.v2alpha.MeasurementsService
 import org.wfanet.measurement.kingdom.service.internal.testing.Population
 import org.wfanet.measurement.kingdom.service.system.v1alpha.ComputationsService
@@ -87,19 +83,16 @@ import org.wfanet.measurement.system.v1alpha.setComputationResultRequest
 
 /**
  * Sends a TrusTEE v2 Mill result through the system API and reads it back through the public API,
- * with both backed by the same Spanner internal services.
+ * with both backed by the same Kingdom internal services.
  */
-@RunWith(JUnit4::class)
-class TrusTeeV2ResultRoundTripTest {
+abstract class InProcessTrusTeeV2ResultRoundTripTest(
+  private val kingdomDataServicesRule: ProviderRule<DataServices>,
+) {
   private val clock: Clock = Clock.systemUTC()
-  private val idGenerator = RandomIdGenerator(clock, Random(RANDOM_SEED))
-  private val population = Population(clock, idGenerator)
-
-  private val spannerDatabase =
-    SpannerEmulatorDatabaseRule(spannerEmulator, Schemata.KINGDOM_CHANGELOG_PATH)
+  private val population = Population(clock, RandomIdGenerator(clock, Random(RANDOM_SEED)))
 
   private val dataServices: KingdomDataServices by lazy {
-    SpannerDataServices(clock, idGenerator, spannerDatabase.databaseClient).buildDataServices()
+    kingdomDataServicesRule.value.buildDataServices()
   }
 
   private val internalApiServer = GrpcTestServerRule {
@@ -113,7 +106,7 @@ class TrusTeeV2ResultRoundTripTest {
     chainRulesSequentially(
       DuchyIdSetter(Population.DUCHIES),
       DuchyInfoSetter(Population.DUCHIES.map { it.externalDuchyId }),
-      spannerDatabase,
+      kingdomDataServicesRule,
       internalApiServer,
     )
 
@@ -325,8 +318,6 @@ class TrusTeeV2ResultRoundTripTest {
         trusTeeV2 = TrusTeeV2Methodology.getDefaultInstance()
       }
     }
-
-    @get:ClassRule @JvmStatic val spannerEmulator = SpannerEmulatorRule()
 
     @BeforeClass
     @JvmStatic

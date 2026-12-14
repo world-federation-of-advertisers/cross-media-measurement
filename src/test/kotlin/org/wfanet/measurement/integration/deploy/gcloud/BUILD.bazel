@@ -74,6 +74,32 @@ java_test(
 )
 
 kt_jvm_library(
+    name = "gcloud_spanner_trus_tee_v2_result_round_trip_test",
+    srcs = ["GCloudSpannerTrusTeeV2ResultRoundTripTest.kt"],
+    data = ["@cloud_spanner_emulator//:emulator"],
+    runtime_deps = [
+        "@wfa_common_jvm//imports/java/org/yaml:snakeyaml",
+    ],
+    deps = [
+        "//src/main/kotlin/org/wfanet/measurement/integration/common:in_process_trus_tee_v2_result_round_trip_test",
+        "//src/main/kotlin/org/wfanet/measurement/integration/deploy/gcloud:kingdom_data_services_provider_rule",
+        "@wfa_common_jvm//imports/java/org/junit",
+        "@wfa_common_jvm//src/main/kotlin/org/wfanet/measurement/gcloud/spanner/testing",
+    ],
+)
+
+java_test(
+    name = "GCloudSpannerTrusTeeV2ResultRoundTripTest",
+    size = "large",
+    tags = [
+        "cpu:2",
+        "no-remote-exec",
+    ],
+    test_class = "org.wfanet.measurement.integration.deploy.gcloud.GCloudSpannerTrusTeeV2ResultRoundTripTest",
+    runtime_deps = [":gcloud_spanner_trus_tee_v2_result_round_trip_test"],
+)
+
+kt_jvm_library(
     name = "gcloud_postgres_in_process_direct_measurement_integration_test",
     srcs = ["GCloudPostgresInProcessDirectMeasurementIntegrationTest.kt"],
     data = ["@cloud_spanner_emulator//:emulator"],
