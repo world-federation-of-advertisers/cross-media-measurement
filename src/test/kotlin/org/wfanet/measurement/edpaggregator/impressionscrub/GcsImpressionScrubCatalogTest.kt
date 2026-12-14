@@ -232,7 +232,7 @@ class GcsImpressionScrubCatalogTest {
       whenever(versions.hasRetiredRankVersions(expiredUri, null)).thenReturn(false)
       for (uri in listOf(originalUri, retiredUri, expiredUri)) {
         whenever(
-            versions.transformRetired(eq(uri), isNull(), eq(emptySet()), eq(true), isNull(), any()),
+            versions.transformRetired(eq(uri), isNull(), eq(emptySet()), eq(true), isNull(), any())
           )
           .thenReturn(0L)
       }
@@ -255,7 +255,7 @@ class GcsImpressionScrubCatalogTest {
               assertThat(destination).isEqualTo(archiveVersion.uri)
               staged++
               null
-            },
+            }
           )
           .isEqualTo(0L)
       }
@@ -330,7 +330,7 @@ class GcsImpressionScrubCatalogTest {
             "test",
             Storage.BlobListOption.prefix("raw/file"),
             Storage.BlobListOption.versions(true),
-          ),
+          )
         )
         .thenReturn(objectVersions)
       whenever(
@@ -338,7 +338,7 @@ class GcsImpressionScrubCatalogTest {
             "test",
             Storage.BlobListOption.prefix("retained/raw/"),
             Storage.BlobListOption.versions(true),
-          ),
+          )
         )
         .thenReturn(emptyListing)
       whenever(storage.get(liveId, Storage.BlobGetOption.generationMatch(current.generation)))
@@ -393,7 +393,7 @@ class GcsImpressionScrubCatalogTest {
         assertThat(
             scope.clearArchivedRawFilesFrom(flowOf(family)) {
               error("A checked generation must not reopen Parquet: $it")
-            },
+            }
           )
           .isEqualTo(0L)
       }
