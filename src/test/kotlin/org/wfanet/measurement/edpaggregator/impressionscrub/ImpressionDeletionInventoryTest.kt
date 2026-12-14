@@ -44,9 +44,10 @@ class ImpressionDeletionInventoryTest {
               listOf(
                 ListedGeneration(A, 4, 400),
                 ListedGeneration(A, 3, 300),
+                ListedGeneration(A, 1, 100),
                 ListedGeneration(B, 2, 200),
+                ListedGeneration(C, 5, 90),
               ),
-            softDeleted = listOf(ListedGeneration(A, 1, 100), ListedGeneration(C, 5, 90)),
             registered = listOf(Registration(A, 3, DAY.minusDays(1)), Registration(A, 4, DAY)),
           )
           .list()
@@ -58,11 +59,11 @@ class ImpressionDeletionInventoryTest {
             A,
             DAY,
             Generation(4, 400),
-            listOf(Generation(1, 100, true), Generation(3, 300)),
+            listOf(Generation(1, 100), Generation(3, 300)),
             pinnedArchivedGenerations = setOf(3L),
           ),
           ImpressionScrubFileFamily(B, null, null, listOf(Generation(2, 200))),
-          ImpressionScrubFileFamily(C, null, null, listOf(Generation(5, 90, true))),
+          ImpressionScrubFileFamily(C, null, null, listOf(Generation(5, 90))),
         )
         .inOrder()
     }
@@ -82,7 +83,6 @@ class ImpressionDeletionInventoryTest {
         inventory(
             live = listOf(newLiveAtOldPath, unregisteredNewLive),
             versioned = listOf(newLiveAtOldPath, old, newArchive, unregisteredNewLive),
-            softDeleted = listOf(ListedGeneration(A, 3, 300, after)),
             registered = listOf(Registration(A, 400, DAY, registeredAt = before)),
           )
           .list(cutoff)
@@ -153,53 +153,6 @@ class ImpressionDeletionInventoryTest {
     }
 
   @Test
-  fun `a newer soft-deleted generation is outside the cutoff even for a legacy registration`() =
-    runBlocking<Unit> {
-      val cutoff = Instant.parse("2026-12-03T17:00:00Z")
-      val newer = cutoff.plusSeconds(1)
-      val result =
-        inventory(
-            live = emptyList(),
-            versioned = listOf(ListedGeneration(A, 1, 100, cutoff)),
-            softDeleted = listOf(ListedGeneration(A, 2, 200, newer)),
-            registered =
-              listOf(
-                Registration(A, 1, DAY, registeredAt = cutoff),
-                Registration(A, 2, DAY, registeredAt = newer),
-              ),
-          )
-          .list(cutoff)
-          .toList()
-
-      val family = result.single()
-      assertThat(family.archived).containsExactly(Generation(1, 100))
-      assertThat(family.pinnedArchivedGenerations).containsExactly(1L)
-    }
-
-  @Test
-  fun `unregistered generations created after the cutoff do not count as inventory anomalies`() =
-    runBlocking<Unit> {
-      val cutoff = Instant.parse("2026-12-03T17:00:00Z")
-      val reader = InMemoryMetricReader.create()
-      SdkMeterProvider.builder().registerMetricReader(reader).build().use { provider ->
-        val newLive = ListedGeneration(A, 1, 100, cutoff.plusSeconds(1))
-        val newArchive = ListedGeneration(B, 2, 200, cutoff.plusSeconds(1))
-        val result =
-          inventory(
-              live = listOf(newLive),
-              versioned = listOf(newLive, newArchive),
-              registered = emptyList(),
-              meter = provider.get("test"),
-            )
-            .list(cutoff)
-            .toList()
-
-        assertThat(result).isEmpty()
-        assertThat(reader.counterValues()).isEmpty()
-      }
-    }
-
-  @Test
   fun `does not count a registration twice when an earlier family moves to a later page`() =
     runBlocking<Unit> {
       val cutoff = Instant.parse("2026-12-03T17:00:00Z")
@@ -213,17 +166,13 @@ class ImpressionDeletionInventoryTest {
       val source =
         ImpressionDeletionInventory(
           objects =
-            ImpressionDeletionInventory.Objects { view, start, end ->
+            ImpressionDeletionInventory.Objects { view ->
               val entries =
                 when (view) {
                   View.LIVE -> fillers + relocated
                   View.VERSIONED -> fillers + original + relocated
-                  View.SOFT_DELETED -> emptyList()
                 }
-              entries
-                .sortedBy { it.uri }
-                .filter { (start == null || it.uri >= start) && (end == null || it.uri < end) }
-                .iterator()
+              entries.sortedBy { it.uri }.iterator()
             },
           registrations =
             object : ImpressionDeletionInventory.Registrations {
@@ -244,42 +193,6 @@ class ImpressionDeletionInventoryTest {
     }
 
   @Test
-  fun `inventory discovers an unregistered archive that becomes soft deleted during listing`() =
-    runBlocking<Unit> {
-      for (visibleInVersioned in listOf(false, true)) {
-        var moved = false
-        val archive = ListedGeneration(B, 2, 200)
-        val source =
-          ImpressionDeletionInventory(
-            objects =
-              ImpressionDeletionInventory.Objects { view, _, _ ->
-                when (view) {
-                  View.LIVE -> emptyList<ListedGeneration>().iterator()
-                  View.VERSIONED ->
-                    sequence {
-                        yield(ListedGeneration(A, 1, 100))
-                        if (visibleInVersioned) yield(archive)
-                        moved = true
-                      }
-                      .iterator()
-                  View.SOFT_DELETED -> listOfNotNull(archive.takeIf { moved }).iterator()
-                }
-              },
-            registrations =
-              object : ImpressionDeletionInventory.Registrations {
-                override fun list(uris: List<String>): Flow<Registration> =
-                  emptyList<Registration>().asFlow()
-              },
-          )
-
-        val result = source.list().toList()
-
-        assertThat(result.single { it.uri == B }.archived)
-          .containsExactly(Generation(2, 200, isSoftDeleted = true))
-      }
-    }
-
-  @Test
   fun `unregistered archive only files are counted once regardless of number of generations`() =
     runBlocking<Unit> {
       val reader = InMemoryMetricReader.create()
@@ -289,8 +202,7 @@ class ImpressionDeletionInventoryTest {
         val result =
           inventory(
               live = listOf(active),
-              versioned = listOf(active, ListedGeneration(B, 3, 300)),
-              softDeleted = listOf(ListedGeneration(B, 2, 200)),
+              versioned = listOf(active, ListedGeneration(B, 2, 200), ListedGeneration(B, 3, 300)),
               registered = listOf(Registration(A, 4, DAY)),
               meter = provider.get("test"),
             )
@@ -393,7 +305,7 @@ class ImpressionDeletionInventoryTest {
     runBlocking<Unit> {
       val previouslyLive = Generation(4, 400)
       val previouslyArchived = Generation(3, 300)
-      val softDeleted = Generation(6, 600, isSoftDeleted = true)
+      val newArchive = Generation(6, 600)
       val unchanged = ImpressionScrubFileFamily(C, DAY, Generation(2, 200), emptyList())
       val baseline =
         flowOf(
@@ -402,21 +314,16 @@ class ImpressionDeletionInventoryTest {
         )
       val latest =
         flowOf(
-          ImpressionScrubFileFamily(
-            A,
-            DAY,
-            previouslyArchived,
-            listOf(previouslyLive, softDeleted),
-          ),
+          ImpressionScrubFileFamily(A, DAY, previouslyArchived, listOf(previouslyLive, newArchive)),
           ImpressionScrubFileFamily(B, DAY, Generation(7, 700), emptyList()),
           unchanged,
         )
 
       assertThat(baseline.unstagedImpressionGenerations(latest).toList())
         .containsExactly(
-          UnstagedImpressionGeneration(ScrubObjectVersion(A, 3), false, false),
-          UnstagedImpressionGeneration(ScrubObjectVersion(A, 6), true, true),
-          UnstagedImpressionGeneration(ScrubObjectVersion(B, 7), false, false),
+          UnstagedImpressionGeneration(ScrubObjectVersion(A, 3), archived = false),
+          UnstagedImpressionGeneration(ScrubObjectVersion(A, 6), archived = true),
+          UnstagedImpressionGeneration(ScrubObjectVersion(B, 7), archived = false),
         )
         .inOrder()
     }
@@ -433,7 +340,6 @@ class ImpressionDeletionInventoryTest {
   private fun inventory(
     live: List<ListedGeneration>,
     versioned: List<ListedGeneration>,
-    softDeleted: List<ListedGeneration> = emptyList(),
     registered: List<Registration>,
     lookups: MutableList<List<String>> = mutableListOf(),
     meter: Meter = MeterProvider.noop().get("test"),
@@ -441,17 +347,11 @@ class ImpressionDeletionInventoryTest {
     ImpressionDeletionInventory(
       meter = meter,
       objects =
-        ImpressionDeletionInventory.Objects { view, startUri, endUri ->
+        ImpressionDeletionInventory.Objects { view ->
           when (view) {
-              View.LIVE -> live
-              View.VERSIONED -> versioned
-              View.SOFT_DELETED -> softDeleted
-            }
-            .asSequence()
-            .filter {
-              (startUri == null || it.uri >= startUri) && (endUri == null || it.uri < endUri)
-            }
-            .iterator()
+            View.LIVE -> live
+            View.VERSIONED -> versioned
+          }.iterator()
         },
       registrations =
         object : ImpressionDeletionInventory.Registrations {
