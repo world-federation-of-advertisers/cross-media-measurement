@@ -229,6 +229,30 @@ class ImpressionDeletionInProcessTest {
     }
 
   @Test
+  fun verifiedRankCleanupSurvivesFailedCheckpointUpdate() =
+    runBlocking<Unit> {
+      val fixture = Fixture(PURGE_ARCHIVED_FILES, purgeRanks = true)
+      fixture.archivesRecoverable = false
+      fixture.coordinator.run(ImpressionDeletionTasks.plan(NAME), 1)
+      fixture.coordinator.run(ImpressionDeletionTasks.batch(NAME, 0), 1)
+      fixture.coordinator.run(ImpressionDeletionTasks.batch(NAME, 1), 1)
+
+      val apply = ImpressionDeletionTasks.apply(NAME)
+      fixture.failRankCheckpoint = true
+      val error = assertFailsWith<IllegalStateException> { fixture.coordinator.run(apply, 1) }
+      assertThat(error).hasMessageThat().contains("Rank checkpoint is unavailable")
+      assertThat(fixture.current.state).isEqualTo(State.APPLYING)
+      val completedLookups = fixture.rankLookups.toList()
+      assertThat(completedLookups).isNotEmpty()
+
+      fixture.failRankCheckpoint = false
+      fixture.coordinator.run(apply, 2)
+
+      assertThat(fixture.rankLookups).containsExactlyElementsIn(completedLookups).inOrder()
+      assertThat(fixture.current.state).isEqualTo(State.SUCCEEDED)
+    }
+
+  @Test
   fun rankCleanupReusesMissesAndChecksMatchedAndNewGenerations() =
     runBlocking<Unit> {
       val fixture = Fixture(PURGE_ARCHIVED_FILES, purgeRanks = true)
@@ -397,6 +421,7 @@ class ImpressionDeletionInProcessTest {
     }
     val pendingStagingObjects = mutableSetOf<String>()
     var stagingCleaned = false
+    var failRankCheckpoint = false
     var archivesRecoverable = true
     private var fenced = false
 
@@ -505,7 +530,10 @@ class ImpressionDeletionInProcessTest {
     ): ImpressionDeletion {
       check((workItemAttemptNumber != null) == (state != State.REJECTED))
       check(current == this.current)
-      check(state != State.APPLYING || fenced)
+      check(state !in setOf(State.APPLYING, State.RANKS_CLEANED) || fenced)
+      check(!failRankCheckpoint || state != State.RANKS_CLEANED) {
+        "Rank checkpoint is unavailable"
+      }
       check(state != State.SUCCEEDED || stagingCleaned)
       this.current = current.toBuilder().setState(state).build()
       return this.current
@@ -540,7 +568,7 @@ class ImpressionDeletionInProcessTest {
       original: ScrubObjectVersion,
       replacement: ScrubObjectVersion,
     ): Boolean {
-      check(fenced && current.state == State.APPLYING)
+      check(fenced && current.state == if (purgeRanks) State.RANKS_CLEANED else State.APPLYING)
       if (live[original.uri] != original.generation) return false
       publications += original.uri to original.generation
       live[original.uri] = replacement.generation
