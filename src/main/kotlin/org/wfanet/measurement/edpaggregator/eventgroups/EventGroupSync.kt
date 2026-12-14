@@ -536,7 +536,7 @@ class EventGroupSync(
                 cmmsEventGroupsByEntityKey[entityKeyId]
               }
             if (cmmsEventGroup != null) {
-              counts.deletes.recordWrite { deleteCmmsEventGroup(cmmsEventGroup) }
+              deleteCmmsEventGroup(cmmsEventGroup, counts.deletes)
               onEventGroupDeleted(cmmsEventGroup)
               metrics.syncDeleted.add(1, metricAttributes())
             }
@@ -759,6 +759,8 @@ class EventGroupSync(
     if (pendingCreates.isEmpty()) {
       return
     }
+    // A guarded throttler can reject the write before any Kingdom RPC is attempted.
+    var submitted = false
     val response =
       try {
         throttler.onReady {
@@ -773,12 +775,12 @@ class EventGroupSync(
             ),
             errorMessage = "BatchCreateEventGroups failed",
           ) { _ ->
-            eventGroupsStub.batchCreateEventGroups(
-              batchCreateEventGroupsRequest {
-                parent = edpName
-                requests += pendingCreates.map { it.request }
-              }
-            )
+            val request = batchCreateEventGroupsRequest {
+              parent = edpName
+              requests += pendingCreates.map { it.request }
+            }
+            submitted = true
+            eventGroupsStub.batchCreateEventGroups(request)
           }
         }
       } catch (e: Exception) {
@@ -790,8 +792,10 @@ class EventGroupSync(
         } else {
           // This failure cannot be attributed to one sub-request. Fail the run without publishing
           // a partial mapping; the caller decides whether the status is retryable.
-          counts.attempts += pendingCreates.size
-          counts.failures += pendingCreates.size
+          if (submitted) {
+            counts.attempts += pendingCreates.size
+            counts.failures += pendingCreates.size
+          }
           recordBatchFailure(e, pendingCreates)
           pendingCreates.clear()
           throw BatchSyncException(e)
@@ -848,8 +852,8 @@ class EventGroupSync(
     for (item in pending) {
       try {
         val syncedEventGroup =
-          counts.recordWrite {
-            throttler.onReady { eventGroupsStub.createEventGroup(item.request) }
+          throttler.onReady {
+            counts.recordWrite { eventGroupsStub.createEventGroup(item.request) }
           }
         metrics.syncSuccess.add(1, metricAttributes())
         metrics.syncLatency.record(
@@ -874,6 +878,8 @@ class EventGroupSync(
     if (pendingUpdates.isEmpty()) {
       return
     }
+    // A guarded throttler can reject the write before any Kingdom RPC is attempted.
+    var submitted = false
     val response =
       try {
         throttler.onReady {
@@ -888,12 +894,12 @@ class EventGroupSync(
             ),
             errorMessage = "BatchUpdateEventGroups failed",
           ) { _ ->
-            eventGroupsStub.batchUpdateEventGroups(
-              batchUpdateEventGroupsRequest {
-                parent = edpName
-                requests += pendingUpdates.map { it.request }
-              }
-            )
+            val request = batchUpdateEventGroupsRequest {
+              parent = edpName
+              requests += pendingUpdates.map { it.request }
+            }
+            submitted = true
+            eventGroupsStub.batchUpdateEventGroups(request)
           }
         }
       } catch (e: Exception) {
@@ -905,8 +911,10 @@ class EventGroupSync(
         } else {
           // This failure cannot be attributed to one sub-request. Fail the run without publishing
           // a partial mapping; the caller decides whether the status is retryable.
-          counts.attempts += pendingUpdates.size
-          counts.failures += pendingUpdates.size
+          if (submitted) {
+            counts.attempts += pendingUpdates.size
+            counts.failures += pendingUpdates.size
+          }
           recordBatchFailure(e, pendingUpdates)
           pendingUpdates.clear()
           throw BatchSyncException(e)
@@ -954,8 +962,8 @@ class EventGroupSync(
     for (item in pending) {
       try {
         val syncedEventGroup =
-          counts.recordWrite {
-            throttler.onReady { eventGroupsStub.updateEventGroup(item.request) }
+          throttler.onReady {
+            counts.recordWrite { eventGroupsStub.updateEventGroup(item.request) }
           }
         metrics.syncSuccess.add(1, metricAttributes())
         metrics.syncLatency.record(
@@ -1408,9 +1416,9 @@ class EventGroupSync(
   /*
    * Deletes an EventGroup from CMMS.
    */
-  private suspend fun deleteCmmsEventGroup(eventGroup: CmmsEventGroup) {
+  private suspend fun deleteCmmsEventGroup(eventGroup: CmmsEventGroup, counts: OperationCounts) {
     val request = deleteEventGroupRequest { name = eventGroup.name }
-    throttler.onReady { eventGroupsStub.deleteEventGroup(request) }
+    throttler.onReady { counts.recordWrite { eventGroupsStub.deleteEventGroup(request) } }
   }
 
   /*
