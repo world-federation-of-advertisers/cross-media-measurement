@@ -64,9 +64,6 @@ service ImpressionDeletionService {
 
 // An admitted deletion, including all of its batches and cleanup.
 message ImpressionDeletion {
-  reserved 4;
-  reserved "archived_files_action";
-
   option (google.api.resource) = {
     type: "edpaggregator.halo-cmm.org/ImpressionDeletion"
     pattern: "dataProviders/{data_provider}/impressionDeletions/{impression_deletion}"
@@ -103,7 +100,7 @@ message ImpressionDeletion {
   ];
 
   // Whether the request also removes associated rank map entries.
-  bool purge_rank_maps = 5 [
+  bool purge_rank_maps = 4 [
     (google.api.field_behavior) = OPTIONAL,
     (google.api.field_behavior) = IMMUTABLE
   ];
@@ -133,18 +130,18 @@ message ImpressionDeletion {
   }
 
   // Current phase.
-  State state = 6 [(google.api.field_behavior) = OUTPUT_ONLY];
+  State state = 5 [(google.api.field_behavior) = OUTPUT_ONLY];
 
   // Time at which the request was admitted.
-  google.protobuf.Timestamp create_time = 7
+  google.protobuf.Timestamp create_time = 6
       [(google.api.field_behavior) = OUTPUT_ONLY];
 
   // Time of the latest phase change.
-  google.protobuf.Timestamp update_time = 8
+  google.protobuf.Timestamp update_time = 7
       [(google.api.field_behavior) = OUTPUT_ONLY];
 
   // Concurrency token to use when advancing the state.
-  string etag = 9 [(google.api.field_behavior) = OUTPUT_ONLY];
+  string etag = 8 [(google.api.field_behavior) = OUTPUT_ONLY];
 }
 
 // Admits a deletion for one DataProvider.

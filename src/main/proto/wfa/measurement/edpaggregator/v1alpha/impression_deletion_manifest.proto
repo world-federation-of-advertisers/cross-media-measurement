@@ -30,10 +30,13 @@ message ImpressionDeletionPlanManifest {
 
   // Maximum number of batch lanes this plan can run concurrently.
   int32 max_concurrent_batches = 3;
-  reserved 4, 5;
 
   // Identifies plans whose inventory covers all exact registrations.
-  bool uses_registered_inventory = 6;
+  // The preview inventory count used this tag with a different wire type.
+  message RegisteredInventory {}
+
+  // Present only on plans written from exact file registrations.
+  RegisteredInventory registered_inventory = 4;
 }
 
 // Private immutable inventory for one batch, containing no impression values.
@@ -50,10 +53,8 @@ message ImpressionDeletionBatchManifest {
   // Zero-based batch index in the sealed plan.
   int32 index = 1;
 
-  reserved 2, 3;
-
   // Registered file versions assigned to this batch.
-  repeated RegisteredFile files = 4;
+  repeated RegisteredFile files = 2;
 }
 
 // Private record of a batch attempt, or a completion receipt with no failures.
@@ -79,14 +80,12 @@ message ImpressionDeletionBatchReceipt {
   // Includes only generations for which a verified replacement was staged.
   repeated StagedReplacement replacements = 2;
 
-  reserved 3;
-
   // Whether staged replacements cleared every configured identity on matching
   // rows.
-  bool clears_all_identities = 4;
+  bool clears_all_identities = 3;
 
   // Exact files that still need to be processed. Only partial progress records
   // contain failures. Every other file in the batch has a verified replacement
   // or was checked and found to have no match.
-  repeated ImpressionDeletionBatchManifest.RegisteredFile failed_files = 5;
+  repeated ImpressionDeletionBatchManifest.RegisteredFile failed_files = 4;
 }

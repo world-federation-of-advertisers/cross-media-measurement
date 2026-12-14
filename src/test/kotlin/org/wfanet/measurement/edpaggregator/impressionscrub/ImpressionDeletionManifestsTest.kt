@@ -42,21 +42,14 @@ import org.wfanet.measurement.edpaggregator.impressionscrub.GcsImpressionScrubFi
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionDeletionManifests.StagedReplacement
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionDeletionManifests.StagingState
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionDeletionBatchReceipt
-import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionDeletionPlanManifest
 
 class ImpressionDeletionManifestsTest {
   @Test
   fun `refuses a sealed plan from before registered-file planning`() =
     runBlocking<Unit> {
       val objects = MemoryImpressionDeletionManifestObjects()
-      objects.create(
-        "plan.pb",
-        ImpressionDeletionPlanManifest.newBuilder()
-          .setPlannerAttempt(1)
-          .setMaxConcurrentBatches(1)
-          .build()
-          .toByteArray(),
-      )
+      // A preview plan with planner attempt, batch count, lane count, and inventory count all 1.
+      objects.create("plan.pb", byteArrayOf(0x08, 1, 0x10, 1, 0x18, 1, 0x20, 1))
       val failure =
         assertFailsWith<IllegalStateException> { ImpressionDeletionManifests(objects).getPlan() }
       assertThat(failure).hasMessageThat().contains("before registered-file planning")
