@@ -401,7 +401,7 @@ class BasicReportReportingSetBackfillerTest {
     }
 
   @Test
-  fun `run blocks inconsistent legacy EventGroup multiplicity before migration`() =
+  fun `run migrates legacy EventGroup repetition with matching membership`() =
     runBlocking<Unit> {
       createNonCampaignGroup()
       createCampaignGroup()
@@ -415,19 +415,19 @@ class BasicReportReportingSetBackfillerTest {
       val seeded = readInternalBasicReport().toBuilder()
       seeded.detailsBuilder.clearResultGroupSpecs()
       val group = seeded.resultDetailsBuilder.getResultGroupsBuilder(0)
-      val conflictingResult = group.getResults(0).toBuilder()
+      val repeatedResult = group.getResults(0).toBuilder()
       val summary =
-        conflictingResult.metadataBuilder.reportingUnitSummaryBuilder
+        repeatedResult.metadataBuilder.reportingUnitSummaryBuilder
           .getReportingUnitComponentSummaryBuilder(0)
       summary.addEventGroupSummaries(summary.getEventGroupSummaries(0))
-      group.addResults(conflictingResult)
+      group.addResults(repeatedResult)
       writeTestReport(seeded.build())
 
-      assertLegacyMultiplicityConflict()
+      assertLegacyEventGroupSetRestoration(allowPartialLegacyResults = false)
     }
 
   @Test
-  fun `run blocks inconsistent legacy EventGroup multiplicity before declaring complete IDs valid`() =
+  fun `run accepts complete IDs despite legacy EventGroup repetition`() =
     runBlocking<Unit> {
       createCampaignGroup()
       val childId = createChildReportingSet(listOf(EVENT_GROUP_ID_1, EVENT_GROUP_ID_2))
@@ -441,19 +441,32 @@ class BasicReportReportingSetBackfillerTest {
       val seeded = readInternalBasicReport().toBuilder()
       seeded.detailsBuilder.clearResultGroupSpecs()
       val group = seeded.resultDetailsBuilder.getResultGroupsBuilder(0)
-      val conflictingResult = group.getResults(0).toBuilder()
+      val repeatedResult = group.getResults(0).toBuilder()
       val summary =
-        conflictingResult.metadataBuilder.reportingUnitSummaryBuilder
+        repeatedResult.metadataBuilder.reportingUnitSummaryBuilder
           .getReportingUnitComponentSummaryBuilder(0)
       summary.addEventGroupSummaries(summary.getEventGroupSummaries(0))
-      group.addResults(conflictingResult)
+      group.addResults(repeatedResult)
       writeTestReport(seeded.build())
 
-      assertLegacyMultiplicityConflict()
+      val before = readInternalBasicReport()
+      val reportingSetsBefore = readAllReportingSets()
+      for (allowPartialLegacyResults in listOf(false, true)) {
+        for (dryRun in listOf(true, false)) {
+          val result = newBackfiller(dryRun, allowPartialLegacyResults).run()
+          assertThat(result.updated).isEqualTo(0)
+          assertThat(result.alreadyValid).isEqualTo(1)
+          assertThat(result.skipped).isEqualTo(0)
+          assertThat(result.partialLegacyReports).isEqualTo(0)
+          assertThat(result.readyToRemoveReadPathFallback).isTrue()
+          assertThat(readInternalBasicReport()).isEqualTo(before)
+          assertThat(readAllReportingSets()).containsExactlyElementsIn(reportingSetsBefore)
+        }
+      }
     }
 
   @Test
-  fun `partial restoration blocks inconsistent EventGroup multiplicity with opt in`() =
+  fun `partial restoration accepts legacy EventGroup repetition with opt in`() =
     runBlocking<Unit> {
       createNonCampaignGroup()
       createCampaignGroup()
@@ -469,11 +482,24 @@ class BasicReportReportingSetBackfillerTest {
       summary.addEventGroupSummaries(summary.getEventGroupSummaries(0))
       writeTestReport(seeded.build())
 
-      assertLegacyMultiplicityConflict()
+      val before = readInternalBasicReport()
+      val reportingSetsBefore = readAllReportingSets()
+      for (dryRun in listOf(true, false)) {
+        val result = newBackfiller(dryRun).run()
+        assertThat(result.updated).isEqualTo(0)
+        assertThat(result.partialLegacyReports).isEqualTo(1)
+        assertThat(result.partialLegacyReportsSkipped).isEqualTo(1)
+        assertThat(result.otherReportsSkipped).isEqualTo(0)
+        assertThat(result.skipped).isEqualTo(1)
+        assertThat(readInternalBasicReport()).isEqualTo(before)
+        assertThat(readAllReportingSets()).containsExactlyElementsIn(reportingSetsBefore)
+      }
+
+      assertLegacyEventGroupSetRestoration(allowPartialLegacyResults = true)
     }
 
   @Test
-  fun `run preserves consistent legacy EventGroup multiplicity with reordered EventGroups`() =
+  fun `run preserves consistent legacy EventGroup repetition with reordered EventGroups`() =
     runBlocking<Unit> {
       createNonCampaignGroup()
       createCampaignGroup()
@@ -503,11 +529,11 @@ class BasicReportReportingSetBackfillerTest {
       group.addResults(reorderedResult)
       writeTestReport(seeded.build())
 
-      assertConsistentLegacyMultiplicityRestoration(allowPartialLegacyResults = false)
+      assertLegacyEventGroupSetRestoration(allowPartialLegacyResults = false)
     }
 
   @Test
-  fun `partial restoration preserves consistent EventGroup multiplicity with opt in`() =
+  fun `partial restoration preserves consistent EventGroup repetition with opt in`() =
     runBlocking<Unit> {
       createNonCampaignGroup()
       createCampaignGroup()
@@ -530,7 +556,44 @@ class BasicReportReportingSetBackfillerTest {
       reorderedSummary.clearEventGroupSummaries().addAllEventGroupSummaries(eventGroups)
       writeTestReport(seeded.build())
 
-      assertConsistentLegacyMultiplicityRestoration(allowPartialLegacyResults = true)
+      assertLegacyEventGroupSetRestoration(allowPartialLegacyResults = true)
+    }
+
+  @Test
+  fun `legacy EventGroup repetition does not hide different memberships`() =
+    runBlocking<Unit> {
+      createNonCampaignGroup()
+      createCampaignGroup()
+      insertIdentityBasicReport(
+        dataProviderReportingUnit(listOf(CMMS_DATA_PROVIDER_ID)),
+        listOf(ComponentSpec()),
+        emptyList(),
+        listOf(CMMS_DATA_PROVIDER_ID),
+        INVALID_CAMPAIGN_GROUP_ID,
+      )
+      val seeded = readInternalBasicReport().toBuilder()
+      seeded.detailsBuilder.clearResultGroupSpecs()
+      val group = seeded.resultDetailsBuilder.getResultGroupsBuilder(0)
+      val summary =
+        group
+          .getResultsBuilder(0)
+          .metadataBuilder
+          .reportingUnitSummaryBuilder
+          .getReportingUnitComponentSummaryBuilder(0)
+      summary.addEventGroupSummaries(summary.getEventGroupSummaries(0))
+      val conflictingResult = group.getResults(0).toBuilder()
+      val conflictingSummary =
+        conflictingResult.metadataBuilder.reportingUnitSummaryBuilder
+          .getReportingUnitComponentSummaryBuilder(0)
+      val eventGroups =
+        conflictingSummary.eventGroupSummariesList.filter {
+          it.cmmsEventGroupId == EVENT_GROUP_ID_1
+        }
+      conflictingSummary.clearEventGroupSummaries().addAllEventGroupSummaries(eventGroups)
+      group.addResults(conflictingResult)
+      writeTestReport(seeded.build())
+
+      assertLegacyMembershipConflict()
     }
 
   @Test
@@ -6117,7 +6180,7 @@ class BasicReportReportingSetBackfillerTest {
     }
   }
 
-  private suspend fun assertLegacyMultiplicityConflict() {
+  private suspend fun assertLegacyMembershipConflict() {
     assertBlockingIdentityRuns(allowPartialLegacyResults = true)
     assertBlockingIdentityRuns()
     for (allowPartialLegacyResults in listOf(false, true)) {
@@ -6129,9 +6192,7 @@ class BasicReportReportingSetBackfillerTest {
     }
   }
 
-  private suspend fun assertConsistentLegacyMultiplicityRestoration(
-    allowPartialLegacyResults: Boolean
-  ) {
+  private suspend fun assertLegacyEventGroupSetRestoration(allowPartialLegacyResults: Boolean) {
     val before = readInternalBasicReport()
     val reportingSetsBefore = readAllReportingSets()
     val dryRun = newBackfiller(dryRun = true, allowPartialLegacyResults).run()

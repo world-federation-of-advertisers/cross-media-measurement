@@ -847,9 +847,9 @@ class BasicReportReportingSetBackfiller(
           result.metadata.reportingUnitSummary.reportingUnitComponentSummaryList.map { summary ->
             ComponentEventGroups(
               summary.cmmsDataProviderId,
-              // Ignore EventGroup order, but retain repeated IDs as evidence.
+              // EventGroup membership is a set: order and repeated IDs do not change it.
               // Component order defines stacked reach.
-              summary.eventGroupSummariesList.map { it.cmmsEventGroupId }.sorted(),
+              summary.eventGroupSummariesList.map { it.cmmsEventGroupId }.distinct().sorted(),
             )
           }
         }
