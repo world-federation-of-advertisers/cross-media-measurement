@@ -166,10 +166,10 @@ locals {
       action   = "Check the EDPA Overview or Event Groups dashboard and look up the affected provider in the function execution logs."
     }
     event_group_run_failures = {
-      name     = "Event Group Sync runs over 5 percent item failures"
-      query    = "sum by (data_provider_name) (increase({\"workload.googleapis.com/edpa.event_group.sync_run_failure_ratio_bucket\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"generic_task\",le=\"+Inf\"}[5m])) - sum by (data_provider_name) (increase({\"workload.googleapis.com/edpa.event_group.sync_run_failure_ratio_bucket\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"generic_task\",le=\"0.05\"}[5m])) > 0"
+      name     = "Event Group Sync runs over 5 percent failures by operation"
+      query    = "sum by (data_provider_name, operation) (increase({\"workload.googleapis.com/edpa.event_group.sync_run_operation_failure_ratio_bucket\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"generic_task\",le=\"+Inf\"}[5m])) - sum by (data_provider_name, operation) (increase({\"workload.googleapis.com/edpa.event_group.sync_run_operation_failure_ratio_bucket\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"generic_task\",le=\"0.05\"}[5m])) > 0"
       duration = "0s"
-      action   = "Inspect the failed run for this provider; invalid input and function aborts have separate policies."
+      action   = "Inspect this provider and operation in the Event Groups dashboard; invalid input and function aborts have separate policies."
     }
     fetcher_latency = {
       name     = "Requisition Fetcher p95 above four minutes"
