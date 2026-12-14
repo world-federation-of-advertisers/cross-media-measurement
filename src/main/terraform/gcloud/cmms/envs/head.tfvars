@@ -61,6 +61,32 @@ meta_impression_query_ad_account_id_metadata_key = "ad_account_id"
 
 # The shared GKE deployment runs this EDP7 sync daily at 06:00 UTC in preview.
 edpa_scheduled_job_inventory = {
+  # Requisition Fetcher providers configured in requisition-fetcher-config.textproto.
+  # These providers were enabled before the inventory was added; use the config revision as the lower bound.
+  requisition-fetcher-Z1YwJJmvvN8 = {
+    job                   = "fetcher_provider"
+    labels                = { edpa_data_provider_name = "dataProviders/Z1YwJJmvvN8" }
+    enabled_since_seconds = 1794347748
+    max_age_seconds       = 1200
+  }
+  requisition-fetcher-YpCPT-x89j4 = {
+    job                   = "fetcher_provider"
+    labels                = { edpa_data_provider_name = "dataProviders/YpCPT-x89j4" }
+    enabled_since_seconds = 1794347748
+    max_age_seconds       = 1200
+  }
+  requisition-fetcher-DikW9D-jyWk = {
+    job                   = "fetcher_provider"
+    labels                = { edpa_data_provider_name = "dataProviders/DikW9D-jyWk" }
+    enabled_since_seconds = 1794347748
+    max_age_seconds       = 1200
+  }
+  requisition-fetcher-TiyslcBcEfA = {
+    job                   = "fetcher_provider"
+    labels                = { edpa_data_provider_name = "dataProviders/TiyslcBcEfA" }
+    enabled_since_seconds = 1794347748
+    max_age_seconds       = 1200
+  }
   sync-event-group-activities-edp7-cronjob = {
     job = "event_group_activities"
     labels = {
