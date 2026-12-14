@@ -176,7 +176,9 @@ already valid.
 By default, a legacy report needing repair must have the same ordered
 DataProvider components and the same component EventGroup membership across
 results within each group. Different groups may use different reporting units,
-and EventGroup order does not change membership.
+and EventGroup order does not change membership. Repeated EventGroup IDs must
+have the same occurrence counts in corresponding components across results;
+inconsistent counts block repair even with `--allow-partial-legacy-results`.
 
 `--allow-partial-legacy-results` permits restoration when some nonempty results
 omit components recorded in another result of the same group. One result must
