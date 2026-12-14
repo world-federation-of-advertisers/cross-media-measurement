@@ -148,7 +148,7 @@ class ParquetReferenceBucketScrubberTest {
     }
 
   @Test
-  fun `rejects signed 32-bit reference bucket columns even for small IDs`() =
+  fun `rejects signed 32-bit deletion keys even for small IDs`() =
     runBlocking<Unit> {
       for (annotation in listOf("", " (INT_32)")) {
         val input = path(if (annotation.isEmpty()) "plain-int32.pq" else "signed-int32.pq")
@@ -159,12 +159,20 @@ class ParquetReferenceBucketScrubberTest {
         }
 
         val output = path("signed-output.pq")
-        val error =
-          assertFailsWith<IllegalArgumentException> {
-            scrubber.stage(input, output, "bucket", setOf("123"))
-          }
-        assertThat(error).hasMessageThat().contains("unsigned 32-bit integer")
-        assertThat(Files.exists(temp.root.toPath().resolve("signed-output.pq"))).isFalse()
+        for (exactRankKeys in listOf(false, true)) {
+          val ids =
+            ImpressionScrubIdList.read(
+              "reference_bucket\n123\n".encodeToByteArray(),
+              "reference_bucket",
+              exactRankKeys = exactRankKeys,
+            )
+          val error =
+            assertFailsWith<IllegalArgumentException> {
+              scrubber.stage(input, output, "bucket", ids)
+            }
+          assertThat(error).hasMessageThat().contains("unsigned 32-bit integer")
+          assertThat(Files.exists(temp.root.toPath().resolve("signed-output.pq"))).isFalse()
+        }
       }
     }
 
