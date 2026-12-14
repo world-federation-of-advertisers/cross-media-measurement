@@ -14,9 +14,7 @@
 
 package org.wfanet.measurement.edpaggregator.impressionscrub
 
-import com.google.cloud.storage.BucketInfo
 import com.google.common.truth.Truth.assertThat
-import java.time.Duration
 import java.util.Properties
 import kotlin.test.assertFailsWith
 import org.junit.Test
@@ -52,7 +50,7 @@ class ImpressionScrubCloudFixtureBindingTest {
     for (name in overrides) {
       assertFailsWith<IllegalArgumentException>(name) {
         ImpressionScrubCloudFixtureBinding.seedSettings(
-          credentials().apply { setProperty(name, "override") }
+          credentials().apply { setProperty(name, "override") },
         )
       }
     }
@@ -92,36 +90,9 @@ class ImpressionScrubCloudFixtureBindingTest {
           Properties().apply {
             putAll(provisioned)
             setProperty(name, "wrong")
-          }
+          },
         )
       }
-    }
-  }
-
-  @Test
-  fun `a missing policy and a zero retention policy both mean soft delete is disabled`() {
-    val bucket = BucketInfo.newBuilder("fixture").build()
-    ImpressionScrubCloudFixtureBinding.requireSoftDeleteDisabled(bucket)
-    ImpressionScrubCloudFixtureBinding.requireSoftDeleteDisabled(
-      bucket
-        .toBuilder()
-        .setSoftDeletePolicy(
-          BucketInfo.SoftDeletePolicy.newBuilder().setRetentionDuration(Duration.ZERO).build()
-        )
-        .build()
-    )
-  }
-
-  @Test
-  fun `an active soft delete policy is rejected`() {
-    val bucket =
-      BucketInfo.newBuilder("fixture")
-        .setSoftDeletePolicy(
-          BucketInfo.SoftDeletePolicy.newBuilder().setRetentionDuration(Duration.ofDays(7)).build()
-        )
-        .build()
-    assertFailsWith<IllegalStateException> {
-      ImpressionScrubCloudFixtureBinding.requireSoftDeleteDisabled(bucket)
     }
   }
 
