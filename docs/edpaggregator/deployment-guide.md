@@ -1361,13 +1361,14 @@ An opt-out cannot satisfy this prerequisite.
 
 ### Impression validation alerts
 
-Results Fulfiller impression validation has three alert policies on the operator route:
+Results Fulfiller impression validation has four alert policies on the operator route:
 
 | Policy | Severity | Fires when |
 |---|---|---|
 | `impression_validation_failure` | `ERROR` | A deviation exceeds an EDP's failure band, so a requisition was refused. |
 | `impression_validation_warning` | `WARNING` | A deviation exceeds an EDP's warning band. The requisition was fulfilled. |
 | `impression_validation_request_errors` | `WARNING` | A call to an EDP's impression query endpoint did not complete, so requisitions were fulfilled without validation. |
+| `impression_validation_errors` | `ERROR` | Validation failed unexpectedly, usually from a bug, so requisitions were fulfilled without validation. |
 
 Incidents are grouped by DataProvider. The policies are created disabled and are enabled only
 when `edpa_operator_alert_route` sets channels and

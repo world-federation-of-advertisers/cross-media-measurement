@@ -45,6 +45,12 @@ locals {
       query    = "sum by (edp_validation_data_provider, edp_validation_error_type) (increase({\"workload.googleapis.com/edp_validation.cf_errors\",${local.edp_validation_metric_scope}}[1h])) > 0"
       action   = "Results Fulfiller could not complete a call to the EDP's impression query endpoint, so requisitions were fulfilled without validation. Check the error type, then the endpoint's availability, its invoker permission for the Results Fulfiller service account, and its credentials."
     }
+    impression_validation_errors = {
+      name     = "Impression validation failed unexpectedly"
+      severity = "ERROR"
+      query    = "sum by (edp_validation_data_provider, edp_validation_skip_reason) (increase({\"workload.googleapis.com/edp_validation.skipped_queries\",${local.edp_validation_metric_scope},edp_validation_skip_reason=\"validation_error\"}[1h])) > 0"
+      action   = "Results Fulfiller hit an unexpected error while validating, so requisitions were fulfilled without validation. Find the exception in the Results Fulfiller logs for this DataProvider; it usually indicates a bug in validation."
+    }
   }
 }
 

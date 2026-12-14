@@ -91,6 +91,7 @@ IMPRESSION_VALIDATION_SEVERITIES = {
     "impression_validation_failure": "ERROR",
     "impression_validation_warning": "WARNING",
     "impression_validation_request_errors": "WARNING",
+    "impression_validation_errors": "ERROR",
 }
 IMPRESSION_VALIDATION_TERMS = {
     "impression_validation_failure": (
@@ -102,6 +103,9 @@ IMPRESSION_VALIDATION_TERMS = {
     "impression_validation_request_errors": (
         'workload.googleapis.com/edp_validation.cf_errors"', "edp_validation_error_type",
         "edp_validation_data_provider"),
+    "impression_validation_errors": (
+        'workload.googleapis.com/edp_validation.skipped_queries"',
+        'edp_validation_skip_reason="validation_error"', "edp_validation_data_provider"),
 }
 
 
