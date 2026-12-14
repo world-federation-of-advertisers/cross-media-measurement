@@ -17,11 +17,31 @@ set -euo pipefail
 umask 077
 cd "$(dirname "$0")/.."
 
-environment=${2:-dev}
-case "$environment" in
-  dev|head) project="halo-cmm-$environment" ;;
-  *) echo "Unsupported deletion fixture environment: $environment" >&2; exit 2 ;;
+case "${1:-}" in
+  test)
+    environment=${2:-dev}
+    case "$environment" in
+      dev|head) ;;
+      *) echo "Unsupported deletion fixture environment: $environment" >&2; exit 2 ;;
+    esac
+    target=ImpressionScrubCloudTest
+    ;;
+  scale)
+    environment=dev
+    target=ImpressionDeletionScaleCloudTest
+    scale_files=${2:-}
+    if [[ ! "$scale_files" =~ ^[0-9]+$ ]] || (( 10#$scale_files < 500 || 10#$scale_files > 20000 )); then
+      echo "Choose 500–20,000 benchmark files." >&2
+      exit 2
+    fi
+    export IMPRESSION_DELETION_SCALE_FILES="$scale_files"
+    ;;
+  *)
+    echo "Usage: $0 test [dev|head] | scale FILE_COUNT" >&2
+    exit 2
+    ;;
 esac
+project="halo-cmm-$environment"
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
 
@@ -29,15 +49,13 @@ secret() {
   gcloud secrets versions access latest --project="$project" --secret="$1" --out-file="$2"
 }
 
-case "${1:-}" in
-  test)
-    secret edpa-tee-app-tls-pem "$scratch/client.pem"
-    secret edpa-tee-app-tls-key "$scratch/client.key"
-    secret edpa-deletion-submitter-tls-pem "$scratch/deletion-submitter.pem"
-    secret edpa-deletion-submitter-tls-key "$scratch/deletion-submitter.key"
-    secret securecomputation-root-ca "$scratch/secure-computation.pem"
-    secret edpaggregator-root-ca "$scratch/edpa.pem"
-    cat > "$scratch/fixture.properties" <<EOF
+secret edpa-tee-app-tls-pem "$scratch/client.pem"
+secret edpa-tee-app-tls-key "$scratch/client.key"
+secret edpa-deletion-submitter-tls-pem "$scratch/deletion-submitter.pem"
+secret edpa-deletion-submitter-tls-key "$scratch/deletion-submitter.key"
+secret securecomputation-root-ca "$scratch/secure-computation.pem"
+secret edpaggregator-root-ca "$scratch/edpa.pem"
+cat > "$scratch/fixture.properties" <<EOF
 cert-file=$scratch/client.pem
 key-file=$scratch/client.key
 deletion-submitter-cert-file=$scratch/deletion-submitter.pem
@@ -45,17 +63,11 @@ deletion-submitter-key-file=$scratch/deletion-submitter.key
 cert-collection-file=$scratch/secure-computation.pem
 metadata-cert-collection-file=$scratch/edpa.pem
 EOF
-    export IMPRESSION_SCRUB_CLOUD_FIXTURE="$scratch/fixture.properties"
-    export IMPRESSION_SCRUB_CLOUD_ENVIRONMENT="$environment"
-    # The fixture and Application Default Credentials are files on this runner.
-    bazel test //src/test/kotlin/org/wfanet/measurement/edpaggregator/impressionscrub:ImpressionScrubCloudTest \
-      --test_env="LD_LIBRARY_PATH=$(bazel info output_base)/external/cloud-spanner-emulator-bin+" \
-      --test_env=IMPRESSION_SCRUB_CLOUD_FIXTURE --test_env=IMPRESSION_SCRUB_CLOUD_ENVIRONMENT \
-      --test_env=GOOGLE_APPLICATION_CREDENTIALS \
-      --test_env=GOOGLE_CLOUD_PROJECT --strategy=TestRunner=local --nocache_test_results --test_output=streamed
-    ;;
-  *)
-    echo "Usage: $0 test [dev|head]" >&2
-    exit 2
-    ;;
-esac
+export IMPRESSION_SCRUB_CLOUD_FIXTURE="$scratch/fixture.properties"
+export IMPRESSION_SCRUB_CLOUD_ENVIRONMENT="$environment"
+# The fixture and Application Default Credentials are files on this runner.
+bazel test //src/test/kotlin/org/wfanet/measurement/edpaggregator/impressionscrub:"$target" \
+  --test_env="LD_LIBRARY_PATH=$(bazel info output_base)/external/cloud-spanner-emulator-bin+" \
+  --test_env=IMPRESSION_SCRUB_CLOUD_FIXTURE --test_env=IMPRESSION_SCRUB_CLOUD_ENVIRONMENT \
+  --test_env=IMPRESSION_DELETION_SCALE_FILES --test_env=GOOGLE_APPLICATION_CREDENTIALS \
+  --test_env=GOOGLE_CLOUD_PROJECT --strategy=TestRunner=local --nocache_test_results --test_output=streamed

@@ -48,6 +48,10 @@ on:
         description: "Run the synthetic EDPA scrub acceptance test in dev"
         type: boolean
         default: false
+      impression-deletion-scale-files:
+        description: "Opt-in dev deletion benchmark file count (0 disables it; 500 is a pilot)"
+        type: number
+        default: 0
   workflow_dispatch:
     inputs:
       environment:
@@ -78,6 +82,10 @@ on:
         description: "Run the synthetic EDPA scrub acceptance test in dev"
         type: boolean
         default: false
+      impression-deletion-scale-files:
+        description: "Opt-in dev deletion benchmark file count (0 disables it; 500 is a pilot)"
+        type: number
+        default: 0
       existing-image-tag:
         description: "Tag of existing published images (skips push)"
         type: string
@@ -106,18 +114,30 @@ jobs:
     - name: Check deployment revision
       run: bash .github/workflows/scripts/check-cmms-deployment-revision.sh
 
-    - name: Check impression scrub acceptance prerequisites
-      if: inputs.run-impression-scrub-test
+    - name: Check impression deletion test prerequisites
+      if: inputs.run-impression-scrub-test || inputs.impression-deletion-scale-files != 0
       env:
         TARGET_ENVIRONMENT: ${{ inputs.environment }}
         APPLY: ${{ inputs.apply }}
+        SMALL_TEST: ${{ inputs.run-impression-scrub-test }}
+        SCALE_FILES: ${{ inputs.impression-deletion-scale-files }}
       run: |
         if [[ "$TARGET_ENVIRONMENT" != dev || "$APPLY" != true ]]; then
-          echo "::error::The impression scrub acceptance test requires environment=dev and apply=true."
+          echo "::error::Manual deletion tests require environment=dev and apply=true."
           exit 1
         fi
+        if [[ "$SCALE_FILES" != 0 ]]; then
+          if [[ ! "$SCALE_FILES" =~ ^[0-9]+$ ]] || (( SCALE_FILES < 500 || SCALE_FILES > 20000 )); then
+            echo "::error::Choose 500–20,000 benchmark files or 0 to disable the benchmark."
+            exit 1
+          fi
+          if [[ "$SMALL_TEST" == true ]]; then
+            echo "::error::Run the small test before the benchmark in a separate dev deployment."
+            exit 1
+          fi
+        fi
         if ! jq -e '.IMPRESSION_SCRUB_DEV_FIXTURE_ENABLED == "true"' .github/env-configs/dev/cmms.json > /dev/null; then
-          echo "::error::The impression scrub fixture is disabled in this revision."
+          echo "::error::The dev impression deletion fixture is disabled in this revision."
           exit 1
         fi
 
@@ -486,7 +506,7 @@ jobs:
       image-tag: ${{ needs.publish-images.outputs.image-tag }}
       environment: ${{ inputs.environment }}
       apply: ${{ inputs.apply }}
-      run-dev-deletion-test: ${{ inputs.run-impression-scrub-test }}
+      run-dev-deletion-test: ${{ inputs.run-impression-scrub-test || inputs.impression-deletion-scale-files > 0 }}
 
   terraform:
     if: >-
@@ -507,6 +527,7 @@ jobs:
       image-tag: ${{ needs.publish-images.outputs.image-tag }}
       tee-consumers-enabled: true
       requisition-fetcher-enabled: true
+      impression-deletion-scale-test: ${{ inputs.impression-deletion-scale-files > 0 }}
 
   run-impression-scrub-test:
     name: Test synthetic impression deletion
@@ -515,12 +536,12 @@ jobs:
       && needs.terraform.result == 'success'
       && needs.update-edp-aggregator-service.result == 'success'
       && needs.update-secure-computation.result == 'success'
-      && ((inputs.environment == 'dev' && inputs.run-impression-scrub-test)
+      && ((inputs.environment == 'dev' && (inputs.run-impression-scrub-test || inputs.impression-deletion-scale-files > 0))
           || (inputs.environment == 'head' && inputs.run-tests)) }}
     needs: [terraform, update-edp-aggregator-service, update-secure-computation]
     runs-on: ubuntu-24.04
     environment: ${{ inputs.environment }}
-    timeout-minutes: 45
+    timeout-minutes: ${{ inputs.impression-deletion-scale-files > 0 && 300 || 45 }}
     permissions:
       contents: read
       id-token: write
@@ -552,7 +573,13 @@ jobs:
     - name: Seed and verify the synthetic deletion fixture
       env:
         FIXTURE_ENVIRONMENT: ${{ inputs.environment }}
-      run: tools/edpa-impression-scrub-dev test "$FIXTURE_ENVIRONMENT"
+        SCALE_FILES: ${{ inputs.impression-deletion-scale-files }}
+      run: |
+        if (( SCALE_FILES > 0 )); then
+          tools/edpa-impression-scrub-dev scale "$SCALE_FILES"
+        else
+          tools/edpa-impression-scrub-dev test "$FIXTURE_ENVIRONMENT"
+        fi
 
   update-aggregator-duchy:
     if: >-

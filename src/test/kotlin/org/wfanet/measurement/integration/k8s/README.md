@@ -67,3 +67,30 @@ certificate and private key as `edpa-deletion-submitter-tls-pem` and
 the deployment configuration service account access to the certificate only.
 Give the test runner access to both. The server pins the certificate and
 restricts deletion to the synthetic provider.
+
+### Run the dev benchmark
+
+After the small test succeeds and dev is idle, run **Update CMMS** again with
+**dev** and **Apply** selected. Set **Impression deletion scale files** to
+`500` for the pilot. Leave the small-test checkbox off. A value of `0` skips
+the benchmark. Nightly Head uses the small test profile.
+
+The scale profile allows up to 10 Confidential Space VMs, each with 64 GiB of
+RAM and up to 20 files in flight. Each WorkItem receives at most 50 files.
+The test writes 100,000 synthetic impressions per file. Sixty percent of files
+have no match, 30% have one matching row, and 10% have 25 matching rows. It
+writes and registers a small rank-map fixture directly. It prints seed, rank,
+raw batch, publication, and verification times, then checks every catalog
+generation and reads sample encrypted files for each match pattern.
+
+Use the pilot to observe worker startup and files completed per minute. For a
+run targeting an hour of active processing, choose a file count based on the
+measured rate, capped at 20,000 files and 500 GiB of generated inputs. Record
+the active VM count and backlog during the run. A run that drains before the
+group reaches 10 active VMs is a pilot, even if the deletion succeeds.
+
+The deployment holds the dev slot until the test completes. It uses the same
+dedicated synthetic provider as the small test. It scales to zero when idle,
+and the next ordinary deployment restores the small worker profile. The
+test logs the deletion resource name and fixture run ID so operators can
+investigate a failure before starting another run.
