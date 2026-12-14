@@ -26,6 +26,8 @@ option java_outer_classname = "ImpressionScrubParamsProto";
 // Parameters for an EDPA impression scrub. DataPathParams identifies the exact
 // ID file.
 message ImpressionScrubParams {
+  reserved 4;
+
   // DataProvider whose retained impression data the worker may scrub.
   string data_provider = 1 [
     (google.api.field_behavior) = REQUIRED,
