@@ -54,6 +54,7 @@ class ImpressionDeletionBatchStager(
       inventory
     },
     val firstUnmappedRankModelLine: suspend () -> String? = { null },
+    val rankKeyColumns: Set<String> = emptySet(),
   )
 
   fun interface Publisher {
@@ -112,6 +113,12 @@ class ImpressionDeletionBatchStager(
       throw InvalidInput(e.message ?: "The input file is invalid")
     }
     if (scope.purgeRankMaps) {
+      if (scope.column !in context.rankKeyColumns) {
+        val configured = context.rankKeyColumns.sorted().joinToString().ifEmpty { "none" }
+        throw InvalidInput(
+          "Column '${scope.column}' is not a configured rank key. Rank key columns: $configured"
+        )
+      }
       context.firstUnmappedRankModelLine()?.let { modelLine ->
         throw InvalidInput("No scalar rank user ID column configured for model line $modelLine")
       }
