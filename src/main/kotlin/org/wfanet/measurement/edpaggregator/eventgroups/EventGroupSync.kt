@@ -1418,7 +1418,12 @@ class EventGroupSync(
    */
   private suspend fun deleteCmmsEventGroup(eventGroup: CmmsEventGroup, counts: OperationCounts) {
     val request = deleteEventGroupRequest { name = eventGroup.name }
-    throttler.onReady { counts.recordWrite { eventGroupsStub.deleteEventGroup(request) } }
+    throttler.onReady {
+      counts.recordWrite {
+        eventGroupsStub.deleteEventGroup(request)
+        Unit
+      }
+    }
   }
 
   /*
