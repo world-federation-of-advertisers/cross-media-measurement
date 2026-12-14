@@ -23,7 +23,6 @@ import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.filter
-import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.toList
@@ -32,6 +31,7 @@ import org.wfanet.measurement.common.throttler.MaximumRateThrottler
 import org.wfanet.measurement.common.throttler.Throttler
 import org.wfanet.measurement.edpaggregator.impressionscrub.GcsImpressionScrubFiles.ObjectPrefix
 import org.wfanet.measurement.edpaggregator.impressionscrub.GrpcImpressionScrubPublicationStore.RankRegistration
+import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionDeletionCoordinator.InvalidInput
 import org.wfanet.measurement.edpaggregator.service.RankIndexBlobKey
 import org.wfanet.measurement.edpaggregator.v1alpha.ListRawImpressionUploadFilesRequestKt
 import org.wfanet.measurement.edpaggregator.v1alpha.RankIndexBlob
@@ -59,6 +59,7 @@ class GcsImpressionScrubInventory(
   override val eventIdColumns: Set<String>,
   private val managedRaw: ObjectPrefix? = null,
   private val metadataReadThrottler: Throttler = defaultMetadataReadThrottler,
+  private val configuredRankModelLines: Set<String> = emptySet(),
 ) : GrpcImpressionScrubPublicationStore.Inventory {
   private val provider = scope.dataProvider
   private val rawPrefixes = listOfNotNull(source, managedRaw).sortedBy { it.toUri() + "/" }
@@ -95,14 +96,12 @@ class GcsImpressionScrubInventory(
           if (file.hasSourceBlobCreateTime()) {
             file.sourceBlobCreateTime.let { Instant.ofEpochSecond(it.seconds, it.nanos.toLong()) }
           } else {
-            // A late registration with no verified time is still in scope if its exact
-            // generation was uploaded before admission. A missing generation must fail closed.
+            // Treat an unverifiable generation as in scope. The worker will record a
+            // per-file failure if the exact generation is missing when it opens the file.
             withContext(Dispatchers.IO) {
               val blob = storage.get(id(file.blobUri, file.blobGeneration))
-              check(blob?.generation == file.blobGeneration) {
-                "A registered impression generation is missing"
-              }
-              checkNotNull(blob).createTimeOffsetDateTime?.toInstant()
+              check(blob == null || blob.generation == file.blobGeneration)
+              blob?.createTimeOffsetDateTime?.toInstant()
             }
           }
         time == null || !time.isAfter(cutoff)
@@ -167,18 +166,20 @@ class GcsImpressionScrubInventory(
     const val PAGE_SIZE = 250
   }
 
-  /** Checks current model line mappings without opening rank maps. */
-  suspend fun firstUnmappedRankModelLine(configuredModelLines: Set<String>): String? =
-    streamRankRegistrations()
-      .firstOrNull { !it.hasDeleteTime() && it.cmmsModelLine !in configuredModelLines }
-      ?.cmmsModelLine
-
   override suspend fun rankMaps(modelLines: Set<String>): List<RankRegistration> {
     val prefix = checkNotNull(rankPrefix)
     val active =
       streamRankRegistrations()
         .toList()
-        .filter { !it.hasDeleteTime() && it.cmmsModelLine in modelLines }
+        .filter { !it.hasDeleteTime() }
+        .onEach {
+          if (it.cmmsModelLine !in configuredRankModelLines) {
+            throw InvalidInput(
+              "No scalar rank user ID column configured for model line ${it.cmmsModelLine}"
+            )
+          }
+        }
+        .filter { it.cmmsModelLine in modelLines }
         .groupBy { rankUri(prefix, it) }
     return active.map { (uri, entries) ->
       val entry = entries.single()

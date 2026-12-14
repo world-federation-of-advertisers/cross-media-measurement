@@ -114,6 +114,7 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
             columns,
             managedRaw,
             metadataReadThrottler,
+            configuredRankModelLines = config.rankUserIdColumns[name].orEmpty().keys,
           )
         }
         val raw =
@@ -212,11 +213,6 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
             rankKeyColumns = config.rankUserIdColumns[provider].orEmpty().values.toSet(),
             cleanupStaging = {
               versions.purgeBatchedStaging(staging.child("batched").child(planId).toUri())
-            },
-            firstUnmappedRankModelLine = {
-              inventory.firstUnmappedRankModelLine(
-                config.rankUserIdColumns[provider].orEmpty().keys
-              )
             },
           )
         },

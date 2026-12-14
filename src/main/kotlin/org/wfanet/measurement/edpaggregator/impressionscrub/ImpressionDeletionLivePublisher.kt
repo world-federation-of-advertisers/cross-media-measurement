@@ -65,23 +65,37 @@ class ImpressionDeletionLivePublisher(
     }
 
     val buckets by lazy { BucketList() }
+    var failedFiles = 0
     val lateMatches = ArrayList<StagedReplacement>(maxFilesInParallel)
     lateRegistrations
       .flatMapMerge(concurrency = maxFilesInParallel) { original ->
         flow {
-          val staged = files.stageParquet(original, request.scope, buckets.get(request), attempt)
-          if (staged != null) emit(StagedReplacement(original, staged))
+          if (manifests.checkedLateFile(original)) return@flow
+          val result = files.tryStageParquet(original, request.scope, buckets.get(request), attempt)
+          emit(original to result)
         }
       }
       .buffer(0)
-      .collect { replacement ->
-        lateMatches += replacement
+      .collect { (original, result) ->
+        if (result.isFailure) {
+          failedFiles++
+          return@collect
+        }
+        val staged = result.getOrThrow()
+        if (staged == null) {
+          manifests.recordLateNoMatch(original)
+          return@collect
+        }
+        lateMatches += StagedReplacement(original, staged)
         if (lateMatches.size == maxFilesInParallel) {
           publishRegistered(lateMatches)
           lateMatches.clear()
         }
       }
     publishRegistered(lateMatches)
+    check(failedFiles == 0) {
+      "Deletion still has $failedFiles late-registered file versions to process"
+    }
   }
 
   private inner class BucketList {

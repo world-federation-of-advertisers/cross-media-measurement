@@ -28,6 +28,7 @@ class ImpressionDeletionFinalizer(
   override suspend fun cleanRanks(
     request: ImpressionScrubRequest,
     context: Context,
+    buckets: Set<String>,
     attempt: ImpressionScrubAttempt,
     progress: ImpressionDeletionCoordinator.RankCleanupProgress,
   ) {
@@ -35,23 +36,14 @@ class ImpressionDeletionFinalizer(
     catalog.withScope(request, attempt, onVerified = progress::markRanksCleaned) { session ->
       validate(request, context, session)
       if (!context.manifests.rankCleanupComplete()) {
-        check(context.firstUnmappedRankModelLine() == null) {
-          "A retained rank map no longer has a scalar user ID mapping"
-        }
-        // Validate late registrations while new rank snapshots are held.
-        validateRegisteredSchemas(files, scope, context.lateRegistrations, maxFilesInParallel)
-        progress.beginApplying()
         session.clearRankAssignments(
           scope,
-          ImpressionScrubIdList.read(
-            files.readIdFile(request),
-            "reference_bucket",
-            exactRankKeys = request.scope.purgeRankMaps,
-          ),
+          buckets,
           attempt,
           files,
           rankUserIdColumnsByProvider[scope.dataProvider].orEmpty(),
           maxFilesInParallel,
+          beforeWriting = progress::beginApplying,
         )
         check(attempt.stagingUploads?.isSettled != false) {
           "Deletion pending: rank staging writes are not settled"

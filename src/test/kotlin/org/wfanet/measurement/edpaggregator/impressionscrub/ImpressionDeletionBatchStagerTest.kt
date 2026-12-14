@@ -74,8 +74,8 @@ class ImpressionDeletionBatchStagerTest {
     runBlocking<Unit> {
       val fixture = Fixture()
       val plan = fixture.stager.plan(fixture.deletion, 1)
-      assertThat(fixture.stager.stage(fixture.deletion, plan, 0, 1)).isTrue()
-      assertThat(fixture.stager.stage(fixture.deletion, plan, 0, 2)).isTrue()
+      assertThat(fixture.stager.stage(fixture.deletion, plan, 0, 1).readyToApply).isTrue()
+      assertThat(fixture.stager.stage(fixture.deletion, plan, 0, 2).readyToApply).isTrue()
 
       assertThat(fixture.checked).containsExactly(2L, 3L)
     }
@@ -146,7 +146,7 @@ class ImpressionDeletionBatchStagerTest {
     runBlocking<Unit> {
       val fixture = Fixture(useInventoryWithoutRankStorage = true)
       val request = fixture.deletion.toBuilder().setPurgeRankMaps(true).build()
-      val error = assertFailsWith<InvalidInput> { fixture.stager.plan(request, 1) }
+      val error = assertFailsWith<InvalidInput> { fixture.stager.cleanRanks(request, 1, mock()) }
 
       assertThat(error).hasMessageThat().contains("no rank map storage configured")
       assertThat(fixture.manifests.getPlan()).isNull()
@@ -297,7 +297,6 @@ class ImpressionDeletionBatchStagerTest {
             protectedIdentityColumns = protectedIdentityColumns,
             canPurgeRankMaps = false,
             cleanupStaging = { error("Staging should not clean up") },
-            firstUnmappedRankModelLine = { error("This fixture does not use rank storage") },
           )
         },
         publisher = { _, _, _, _, _ -> error("Staging should not publish or clean up") },
