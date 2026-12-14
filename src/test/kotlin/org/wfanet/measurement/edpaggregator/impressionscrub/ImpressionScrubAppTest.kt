@@ -661,10 +661,12 @@ class ImpressionScrubAppTest {
     override suspend fun withScope(
       request: ImpressionScrubRequest,
       attempt: ImpressionScrubAttempt,
+      onVerified: (suspend () -> Unit)?,
       block: suspend (ImpressionScrubCatalog.Session) -> Unit,
     ) {
       catalogOperations += "open"
       block(this)
+      onVerified?.invoke()
     }
 
     override fun activeFiles(): Flow<ScrubObjectVersion> {

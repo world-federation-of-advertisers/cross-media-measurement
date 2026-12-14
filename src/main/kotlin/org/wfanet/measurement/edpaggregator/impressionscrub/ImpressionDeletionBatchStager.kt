@@ -70,7 +70,7 @@ class ImpressionDeletionBatchStager(
       request: ImpressionScrubRequest,
       context: Context,
       attempt: ImpressionScrubAttempt,
-      progress: ImpressionDeletionCoordinator.PublicationProgress,
+      progress: ImpressionDeletionCoordinator.RankCleanupProgress,
     ) {
       error("Rank cleanup is not configured")
     }
@@ -128,7 +128,7 @@ class ImpressionDeletionBatchStager(
     deletion: ImpressionDeletion,
     plan: Plan,
     attemptNumber: Int,
-    progress: ImpressionDeletionCoordinator.PublicationProgress,
+    progress: ImpressionDeletionCoordinator.RankCleanupProgress,
   ) {
     val request = deletion.toRequest(rankCleanup = true)
     val context = contextFor(deletion, request)

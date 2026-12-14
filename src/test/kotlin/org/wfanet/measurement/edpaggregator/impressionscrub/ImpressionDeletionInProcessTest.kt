@@ -235,15 +235,23 @@ class ImpressionDeletionInProcessTest {
       fixture.planDeletion()
 
       val cleanRanks = ImpressionDeletionTasks.cleanRanks(NAME)
+      fixture.failRankStagingCleanup = true
+      val cleanupError =
+        assertFailsWith<IllegalStateException> { fixture.coordinator.run(cleanRanks, 1) }
+      assertThat(cleanupError).hasMessageThat().contains("Rank staging cleanup failed")
+      assertThat(fixture.current.state).isEqualTo(State.APPLYING)
+      assertThat(fixture.tasks).doesNotContain(ImpressionDeletionTasks.batch(NAME, 0))
+
+      fixture.failRankStagingCleanup = false
       fixture.failRankCheckpoint = true
-      val error = assertFailsWith<IllegalStateException> { fixture.coordinator.run(cleanRanks, 1) }
+      val error = assertFailsWith<IllegalStateException> { fixture.coordinator.run(cleanRanks, 2) }
       assertThat(error).hasMessageThat().contains("Rank checkpoint is unavailable")
       assertThat(fixture.current.state).isEqualTo(State.APPLYING)
       val completedLookups = fixture.rankRemovals.toList()
       assertThat(completedLookups).isNotEmpty()
 
       fixture.failRankCheckpoint = false
-      fixture.coordinator.run(cleanRanks, 2)
+      fixture.coordinator.run(cleanRanks, 3)
       fixture.stageRaw()
       fixture.coordinator.run(ImpressionDeletionTasks.apply(NAME), 1)
 
@@ -425,6 +433,7 @@ class ImpressionDeletionInProcessTest {
     val pendingStagingObjects = mutableSetOf<String>()
     var stagingCleaned = false
     var failRankCheckpoint = false
+    var failRankStagingCleanup = false
     var archivesRecoverable = true
     private var fenced = false
 
@@ -518,7 +527,7 @@ class ImpressionDeletionInProcessTest {
       check((workItemAttemptNumber != null) == (state != State.REJECTED))
       check(current == this.current)
       check(state != State.APPLYING || fenced)
-      check(state != State.RANKS_CLEANED || !fenced)
+      check(state != State.RANKS_CLEANED || fenced)
       check(!failRankCheckpoint || state != State.RANKS_CLEANED) {
         "Rank checkpoint is unavailable"
       }
@@ -540,12 +549,15 @@ class ImpressionDeletionInProcessTest {
     override suspend fun withScope(
       request: ImpressionScrubRequest,
       attempt: ImpressionScrubAttempt,
+      onVerified: (suspend () -> Unit)?,
       block: suspend (ImpressionScrubCatalog.Session) -> Unit,
     ) {
       check(!fenced)
       fenced = true
       try {
         block(this)
+        check(onVerified == null || !failRankStagingCleanup) { "Rank staging cleanup failed" }
+        onVerified?.invoke()
       } finally {
         fenced = false
       }
