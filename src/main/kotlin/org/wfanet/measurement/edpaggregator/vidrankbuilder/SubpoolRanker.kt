@@ -18,6 +18,8 @@ package org.wfanet.measurement.edpaggregator.vidrankbuilder
 
 import com.google.type.Date
 import com.google.type.date
+import io.grpc.Status
+import io.grpc.StatusException
 import java.nio.ByteBuffer
 import java.security.MessageDigest
 import java.time.LocalDate
@@ -66,8 +68,8 @@ import org.wfanet.measurement.edpaggregator.vidlabeler.utils.Bytes12IntMap
  * 3. decides whether this dispatch is a **backfill** (see below),
  * 4. materializes this dispatch's fingerprint set from the Phase-0 merged `SubpoolFingerprints`
  *    blob,
- * 5. garbage-collects aged-out `DAY_ONLY` blobs ([SubpoolRetention]) and frees aged-out ranks in
- *    heap via the `last_seen` index, excluding fingerprints seen this dispatch,
+ * 5. frees aged-out ranks in heap via the `last_seen` index, excluding fingerprints seen this
+ *    dispatch,
  * 6. allocates ranks to today's fingerprints (renewing already-ranked ones, capping at
  *    `ranked_size`); on a backfill it instead replays each fingerprint's historical rank (below),
  * 7. writes the new `DAY_ONLY` + `SNAPSHOT` blobs (DEK-encrypted) under **per-attempt-unique keys**
@@ -139,7 +141,6 @@ import org.wfanet.measurement.edpaggregator.vidlabeler.utils.Bytes12IntMap
  * @param rankIndexStore reads the prior/old snapshots and writes the new rank-index blobs.
  * @param rankIndexBlobsStub metadata-storage service for the idempotency gate, locating the prior
  *   and old snapshots, and inserting the new blob rows.
- * @param retention garbage-collects aged-out `DAY_ONLY` blobs.
  * @param dataProvider EDP resource name (`dataProviders/{dp}`), parent of the upload wildcard for
  *   the prior-snapshot lookup.
  * @param rawImpressionUpload the upload resource name (parent of the new blob rows + key scoping).
@@ -169,7 +170,6 @@ class SubpoolRanker(
   private val rankIndexStore: RankIndexStore,
   private val rankIndexBlobsStub: RankIndexBlobServiceCoroutineStub,
   private val rawImpressionUploadModelLinesStub: RawImpressionUploadModelLineServiceCoroutineStub,
-  private val retention: SubpoolRetention,
   private val dataProvider: String,
   private val rawImpressionUpload: String,
   private val modelLine: String,
@@ -234,7 +234,11 @@ class SubpoolRanker(
     // re-rank.
     val currentSnapshot = findUploadBlob(poolOffset, RankIndexBlob.BlobType.SNAPSHOT)
     if (currentSnapshot != null) {
-      val currentDayOnly = findUploadBlob(poolOffset, RankIndexBlob.BlobType.DAY_ONLY)
+      val currentDayOnly =
+        checkNotNull(findUploadBlob(poolOffset, RankIndexBlob.BlobType.DAY_ONLY)) {
+          "Committed snapshot has no DAY_ONLY pair for $rawImpressionUpload subpool $poolOffset"
+        }
+      validateCommittedPair(poolOffset, currentSnapshot, currentDayOnly)
       logger.info(
         "Subpool $poolOffset for $modelLine already ranked for $rawImpressionUpload; skipping"
       )
@@ -247,7 +251,7 @@ class SubpoolRanker(
         0,
         skipped = true,
         snapshotRankIndexBlobName = currentSnapshot.name,
-        dayOnlyRankIndexBlobName = currentDayOnly?.name,
+        dayOnlyRankIndexBlobName = currentDayOnly.name,
       )
     }
 
@@ -393,8 +397,6 @@ class SubpoolRanker(
       )
     }
 
-    // 3a. Storage GC of aged-out DAY_ONLY blobs (independent of rank freeing).
-    retention.deleteAgedBlobs(poolOffset)
     // 3b. Free aged-out ranks (parallel per stripe) before allocating so freed slots are reusable
     // today; fingerprints seen this dispatch are excluded so their VIDs survive.
     allocator.freeAgedRanks(cutoffEpochDay, cpuDispatcher)
@@ -497,8 +499,7 @@ class SubpoolRanker(
       )
     }
 
-    // Storage GC of aged-out DAY_ONLY blobs, then free aged-out ranks before allocating.
-    retention.deleteAgedBlobs(poolOffset)
+    // Free aged-out ranks before allocating.
     allocator.freeAgedRanks(cutoffEpochDay, todayFps)
 
     // Replay each fingerprint's historical rank into the day-only delta while extending the
@@ -595,15 +596,71 @@ class SubpoolRanker(
       )
     val snapshotChecksum = rankIndexStore.writeBlob(snapshotKey, dek, cumulativeChunks)
     val dayOnlyChecksum = rankIndexStore.writeBlob(dayOnlyKey, dek, dayOnlyChunks)
-    return insertBlobRows(
-      poolOffset,
-      snapshotKey,
-      snapshotChecksum,
-      dayOnlyKey,
-      dayOnlyChecksum,
-      dek,
-      snapshotMaxEventDate,
-    )
+    return try {
+      insertBlobRows(
+        poolOffset,
+        snapshotKey,
+        snapshotChecksum,
+        dayOnlyKey,
+        dayOnlyChecksum,
+        dek,
+        snapshotMaxEventDate,
+      )
+    } catch (e: StatusException) {
+      if (e.status.code != Status.Code.ALREADY_EXISTS) throw e
+      val snapshot = findUploadBlob(poolOffset, RankIndexBlob.BlobType.SNAPSHOT) ?: throw e
+      val dayOnly = findUploadBlob(poolOffset, RankIndexBlob.BlobType.DAY_ONLY) ?: throw e
+      validateCommittedPair(poolOffset, snapshot, dayOnly)
+      val winnerUris = setOf(snapshot.blobUri, dayOnly.blobUri)
+      for (attemptKey in listOf(snapshotKey, dayOnlyKey)) {
+        if (attemptKey !in winnerUris) rankIndexStore.deleteBlob(attemptKey)
+      }
+      OutputRankIndexBlobs(snapshot, dayOnly)
+    }
+  }
+
+  /** Verifies that both durable records belong to one complete committed output attempt. */
+  private suspend fun validateCommittedPair(
+    poolOffset: Long,
+    snapshot: RankIndexBlob,
+    dayOnly: RankIndexBlob,
+  ) {
+    for ((blob, type) in
+      listOf(
+        snapshot to RankIndexBlob.BlobType.SNAPSHOT,
+        dayOnly to RankIndexBlob.BlobType.DAY_ONLY,
+      )) {
+      check(
+        blob.name.startsWith("$rawImpressionUpload/rankIndexBlobs/") &&
+          blob.cmmsModelLine == modelLine &&
+          blob.blobType == type &&
+          blob.hasPoolOffset() &&
+          blob.poolOffset == poolOffset &&
+          blob.blobUri.isNotBlank() &&
+          blob.blobChecksum.size() == 32 &&
+          blob.hasEncryptedDek() &&
+          blob.hasMaxEventDate() &&
+          blob.hasCreateTime()
+      ) {
+        "Invalid committed $type for $rawImpressionUpload subpool $poolOffset"
+      }
+      // Constructing the encrypted client validates/unwraps the stored key; getBlob does not scan
+      // the payload. Registered metadata is published only after both attempt writes succeed.
+      check(rankIndexStore.blobSize(blob.blobUri, blob.encryptedDek) > 0L) {
+        "Committed $type data is missing for $rawImpressionUpload subpool $poolOffset"
+      }
+    }
+    check(
+      snapshot.encryptedDek == dayOnly.encryptedDek && snapshot.createTime == dayOnly.createTime
+    ) {
+      "Committed snapshot and DAY_ONLY do not belong to the same output attempt"
+    }
+    check(
+      dayOnly.maxEventDate == maxEventDate &&
+        epochDayOf(snapshot.maxEventDate) >= epochDayOf(maxEventDate)
+    ) {
+      "Committed rank pair does not match the dispatch date"
+    }
   }
 
   private data class OutputRankIndexBlobs(val snapshot: RankIndexBlob, val dayOnly: RankIndexBlob)
@@ -644,9 +701,9 @@ class SubpoolRanker(
 
   /**
    * The newest non-deleted `SNAPSHOT` blob for [poolOffset] of this (data provider, model line)
-   * across all uploads, or `null` on a cold (Day-1) subpool. The most recent `create_time` is the
+   * across all uploads, or `null` on a cold (Day-1) subpool. The most recent ranking time is the
    * current cumulative state (the design's N−1 recovery baseline). A backfill writes a `SNAPSHOT`
-   * too (the latest cumulative plus the backfill's fingerprints), so the most recent `create_time`
+   * too (the latest cumulative plus the backfill's fingerprints), so the most recent ranking time
    * always reflects the most complete cumulative.
    *
    * TODO(world-federation-of-advertisers/cross-media-measurement#4008): this lists every
@@ -680,7 +737,9 @@ class SubpoolRanker(
           if (!isEligiblePriorSnapshot(blob)) continue
           val current = latest
           if (
-            current == null || blob.createTime.toComparable() > current.createTime.toComparable()
+            current == null ||
+              blob.rankingTime() > current.rankingTime() ||
+              (blob.rankingTime() == current.rankingTime() && blob.orderKey() < current.orderKey())
           ) {
             latest = blob
           }
@@ -763,13 +822,27 @@ class SubpoolRanker(
           if (!isEligiblePriorSnapshot(blob)) continue
           if (!blob.hasMaxEventDate()) continue
           val current = best
-          if (current == null || blob.maxEventDate.epochDay() > current.maxEventDate.epochDay()) {
+          if (
+            current == null ||
+              blob.maxEventDate.epochDay() > current.maxEventDate.epochDay() ||
+              (blob.maxEventDate == current.maxEventDate &&
+                (blob.rankingTime() < current.rankingTime() ||
+                  (blob.rankingTime() == current.rankingTime() &&
+                    blob.orderKey() < current.orderKey())))
+          ) {
             best = blob
           }
         }
       }
     return best
   }
+
+  private fun RankIndexBlob.rankingTime() =
+    (if (hasSnapshotTime()) snapshotTime else createTime).toComparable()
+
+  // Match the list order used to break ties before snapshots could be replaced.
+  private fun RankIndexBlob.orderKey() =
+    snapshotOrderKey.ifEmpty { name.substringAfterLast(RANK_INDEX_BLOB_COLLECTION) }
 
   private suspend fun isEligiblePriorSnapshot(blob: RankIndexBlob): Boolean {
     val uploadName =

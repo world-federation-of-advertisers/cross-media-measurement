@@ -32,6 +32,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import org.apache.parquet.schema.LogicalTypeAnnotation
+import org.apache.parquet.schema.PrimitiveType.PrimitiveTypeName
+import org.apache.parquet.schema.Type
 import org.wfanet.measurement.common.api.grpc.ResourceList
 import org.wfanet.measurement.common.api.grpc.listResources
 import org.wfanet.measurement.common.throttler.Throttler
@@ -149,9 +152,12 @@ typealias ParquetUndigestedEvent = UndigestedEvent<Map<String, ParquetValue>>
  *   `dataProviders/{data_provider}/rawImpressionUploads/{raw_impression_upload}`.
  * @property userIdColumn parquet column hashed into each row's [UserIdDigest]: the shard key and,
  *   on the memoized path, the rank key. Required only for sharding or rank lookup. A `STRING`
- *   (BINARY+STRING) or raw `BINARY` column; both are accepted. A NULL or empty value yields a null
- *   digest, and such rows are kept only by shard 0. Downstream reads any other columns it needs
- *   (e.g. event time for per-model-line windowing) from [DigestedEvent.row].
+ *   (BINARY+STRING) or integer column is accepted. Integers are hashed as their decimal strings. A
+ *   NULL or empty value yields a null digest, and such rows are kept only by shard 0. Downstream
+ *   reads any other columns it needs (e.g. event time for per-model-line windowing) from
+ *   [DigestedEvent.row].
+ * @param labelerUserIdColumns additional columns mapped to a labeler's user IDs. Their declared
+ *   Parquet types must also be string or integer, even when no digest is needed.
  */
 class RawImpressionSource<E : ParquetRawEvent>(
   private val parquetStorageClient: ParquetStorageClient,
@@ -193,6 +199,8 @@ class RawImpressionSource<E : ParquetRawEvent>(
   // (Phase-0 subpool assignment and memoized Phase-2, which key on the digest). When [totalShards]
   // > 1 the digest is always computed regardless, since the shard filter needs it.
   needsDigest: Boolean = true,
+  labelerUserIdColumns: Set<String> = emptySet(),
+  private val referenceBucketColumns: Set<String> = emptySet(),
   // Builds the reader's event type from a decoded row and the (nullable) computed digest. The
   // digest is null when it was not computed or when the row's [userIdColumn] is NULL or empty.
   // Digested readers pass `{ row, digest -> DigestedEvent(row, digest) }`; the non-memoized
@@ -200,6 +208,7 @@ class RawImpressionSource<E : ParquetRawEvent>(
   private val toEvent: (Map<String, ParquetValue>, UserIdDigest?) -> E,
 ) {
   private val userIdColumn: String?
+  private val userIdColumns: Set<String>
 
   init {
     require(totalShards > 0) { "totalShards must be positive, got $totalShards" }
@@ -221,6 +230,7 @@ class RawImpressionSource<E : ParquetRawEvent>(
       } else {
         null
       }
+    userIdColumns = labelerUserIdColumns + listOfNotNull(this.userIdColumn)
     if (inputFiles != null) {
       // File-list mode reads exactly the given files (an empty list reads nothing, matching the
       // prior whole-upload behavior for an upload with no files); it never applies the shard
@@ -317,6 +327,10 @@ class RawImpressionSource<E : ParquetRawEvent>(
   suspend fun streamBlobs(
     openSink: suspend (blobUri: String, footer: ParquetFooter) -> BlobSink<E>
   ) {
+    val openValidatedSink: suspend (String, ParquetFooter) -> BlobSink<E> = { blobUri, footer ->
+      validateUserIdColumns(blobUri, footer)
+      openSink(blobUri, footer)
+    }
     val blobs = discoverBlobs()
     logger.info(
       "Starting raw-impression read of ${blobs.size} file(s) for shard " +
@@ -333,7 +347,9 @@ class RawImpressionSource<E : ParquetRawEvent>(
     coroutineScope {
       for (blob in blobs) {
         launch(readDispatcher) {
-          openFiles.withPermit { processBlob(blob, openSink, cpuDispatcher, inFlight, progress) }
+          openFiles.withPermit {
+            processBlob(blob, openValidatedSink, cpuDispatcher, inFlight, progress)
+          }
         }
       }
     }
@@ -521,10 +537,46 @@ class RawImpressionSource<E : ParquetRawEvent>(
   private fun org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadFile
     .toRawImpressionBlob(): RawImpressionBlob = RawImpressionBlob(blobUri, blobGeneration)
 
+  private fun validateUserIdColumns(blobUri: String, footer: ParquetFooter) {
+    for (field in footer.schema.fields) {
+      if (field.name in referenceBucketColumns) {
+        require(field.isStringOrIntegerId(referenceBucket = true)) {
+          "Reference bucket column '${field.name}' of '$blobUri' must be a scalar Parquet " +
+            "UTF-8 string, unsigned 32-bit integer, or 64-bit integer (found $field)"
+        }
+      } else if (field.name in userIdColumns) {
+        require(field.isStringOrIntegerId()) {
+          "User ID column '${field.name}' of '$blobUri' must be a scalar Parquet string or integer " +
+            "(found $field)"
+        }
+      }
+    }
+  }
+
+  /** Tests the declared type before the row decoder can collapse distinct logical types. */
+  private fun Type.isStringOrIntegerId(referenceBucket: Boolean = false): Boolean {
+    if (!isPrimitive || isRepetition(Type.Repetition.REPEATED)) return false
+    val primitive = asPrimitiveType()
+    val annotation = primitive.logicalTypeAnnotation
+    return when (primitive.primitiveTypeName) {
+      PrimitiveTypeName.BINARY -> annotation is LogicalTypeAnnotation.StringLogicalTypeAnnotation
+      PrimitiveTypeName.INT32 ->
+        if (referenceBucket) {
+          annotation is LogicalTypeAnnotation.IntLogicalTypeAnnotation &&
+            !annotation.isSigned &&
+            annotation.bitWidth == 32
+        } else {
+          annotation == null || annotation is LogicalTypeAnnotation.IntLogicalTypeAnnotation
+        }
+      PrimitiveTypeName.INT64 ->
+        annotation == null || annotation is LogicalTypeAnnotation.IntLogicalTypeAnnotation
+      else -> false
+    }
+  }
+
   /**
-   * Reads the [userIdColumn] from [row] as bytes, or returns null when it is NULL or empty. Parquet
-   * may surface it either as a `STRING_VALUE` (BINARY+STRING) or a `BYTES_VALUE` (raw BINARY); both
-   * are accepted.
+   * Reads the [userIdColumn] from [row] as bytes, or returns null when it is NULL or empty.
+   * Integers use the same decimal string as LabelerInput.
    */
   private fun readUserIdBytes(
     row: Map<String, ParquetValue>,
@@ -536,12 +588,12 @@ class RawImpressionSource<E : ParquetRawEvent>(
       when (v.kindCase) {
         ParquetValue.KindCase.KIND_NOT_SET -> return null
         ParquetValue.KindCase.STRING_VALUE -> ByteString.copyFromUtf8(v.stringValue)
-        ParquetValue.KindCase.BYTES_VALUE -> v.bytesValue
         else ->
-          error(
-            "user ID column '$column' of '$blobUri' has unexpected kind " +
-              "${v.kindCase} (expected STRING_VALUE or BYTES_VALUE)"
-          )
+          ProtoRowProjector.decimalIntegerOrNull(v)?.let(ByteString::copyFromUtf8)
+            ?: error(
+              "user ID column '$column' of '$blobUri' has unexpected kind " +
+                "${v.kindCase} (expected a string or integer)"
+            )
       }
     return if (bytes.isEmpty) null else bytes
   }

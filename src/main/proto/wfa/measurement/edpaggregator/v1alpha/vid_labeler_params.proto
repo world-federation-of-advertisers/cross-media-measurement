@@ -190,4 +190,8 @@ message VidLabelerParams {
     StorageParams vid_rank_map_storage_params = 1
         [(google.api.field_behavior) = REQUIRED];
   }
+
+  // Reference bucket columns to validate in each input file's Parquet schema.
+  repeated string reference_bucket_columns = 13
+      [(google.api.field_behavior) = OPTIONAL];
 }

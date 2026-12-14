@@ -43,6 +43,7 @@ import java.time.Duration
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneOffset
+import java.util.UUID
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.logging.Handler
@@ -1185,6 +1186,45 @@ class DataAvailabilitySyncTest {
   }
 
   @Test
+  fun `VID Labeler discovery follows an immutable attempt from the canonical sidecar`() =
+    runBlocking<Unit> {
+      val storageClient =
+        FakeBlobMetadataStorageClient(FileSystemStorageClient(File(tempFolder.root.toString())))
+      val eventDate = LocalDate.of(2026, 3, 15)
+      val rawUri = "gs://raw-bucket/upload/input.parquet"
+      val canonicalKey = vidLabelerOutputKey(rawUri, eventDate)
+      val canonicalUri = "$bucket/$canonicalKey"
+      val attempt = UUID.fromString("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa")
+      val dataUri = LabeledImpressionsBlobKeys.forAttemptUri(canonicalUri, attempt)
+      storageClient.writeBlob("$canonicalKey.attempt-$attempt", ByteString.copyFromUtf8("labeled"))
+      writeVidLabelerMetadata(storageClient, "$canonicalKey.metadata.binpb", dataUri, eventDate)
+      writeVidLabelerDone(storageClient, eventDate)
+      val outcome =
+        newDataAvailabilitySync(storageClient)
+          .sync(
+            vidLabelerDoneUri(eventDate),
+            TestDataAvailabilitySyncLease.NAME,
+            doneBlobGeneration = 77L,
+            discoveryMode =
+              DataAvailabilitySync.DiscoveryMode.VidLabelerOutputs(
+                rawImpressionUpload = RAW_IMPRESSION_UPLOAD,
+                rawImpressionBlobUris = listOf(rawUri),
+                modelLine = MODEL_LINE,
+                eventDate = eventDate,
+              ),
+            ensureLeaseActive = {},
+          )
+      assertThat(outcome).isEqualTo(DataAvailabilitySync.Outcome.PUBLISHED)
+      val batch = argumentCaptor<BatchCreateImpressionMetadataRequest>()
+      verifyBlocking(impressionMetadataServiceMock) {
+        batchCreateImpressionMetadata(batch.capture())
+      }
+      assertThat(batch.firstValue.requestsList.single().impressionMetadata.blobUri)
+        .isEqualTo("$canonicalUri.metadata.binpb")
+      assertThat(storageClient.getBlob(canonicalKey)).isNull()
+    }
+
+  @Test
   fun `VID Labeler discovery processes only deterministic outputs for the upload`() = runBlocking {
     val storageClient =
       FakeBlobMetadataStorageClient(FileSystemStorageClient(File(tempFolder.root.toString())))
@@ -1312,6 +1352,15 @@ class DataAvailabilitySyncTest {
       val eventDate = LocalDate.of(2026, 3, 15)
       writeVidLabelerDone(storageClient, eventDate)
       val doneBlobUri = vidLabelerDoneUri(eventDate)
+      val inputs = (1..10).map { "gs://raw-bucket/upload/filtered-$it.parquet" }
+      val unrelated = vidLabelerOutputKey("gs://raw-bucket/other.parquet", eventDate)
+      storageClient.writeBlob(
+        LabeledImpressionsBlobKeys.forAttemptUri(
+          unrelated,
+          java.util.UUID.fromString("12345678-1234-4234-8234-123456789012"),
+        ),
+        ByteString.copyFromUtf8("unrelated attempt"),
+      )
 
       val outcome =
         newDataAvailabilitySync(storageClient)
@@ -1322,7 +1371,7 @@ class DataAvailabilitySyncTest {
             discoveryMode =
               DataAvailabilitySync.DiscoveryMode.VidLabelerOutputs(
                 rawImpressionUpload = RAW_IMPRESSION_UPLOAD,
-                rawImpressionBlobUris = listOf("gs://raw-bucket/upload/filtered.parquet"),
+                rawImpressionBlobUris = inputs,
                 modelLine = MODEL_LINE,
                 eventDate = eventDate,
               ),
@@ -1330,6 +1379,10 @@ class DataAvailabilitySyncTest {
           )
 
       assertThat(outcome).isEqualTo(DataAvailabilitySync.Outcome.NO_WORK)
+      val outputDirectory =
+        vidLabelerOutputKey(inputs.first(), eventDate).substringBeforeLast('/') + "/"
+      assertThat(storageClient.listedPrefixes.filter { it?.startsWith(outputDirectory) == true })
+        .containsExactly(outputDirectory)
       verifyBlocking(impressionMetadataServiceMock, times(0)) {
         batchCreateImpressionMetadata(any())
       }
@@ -1376,6 +1429,76 @@ class DataAvailabilitySyncTest {
   }
 
   @Test
+  fun `VID Labeler discovery finds orphaned attempts in a batch of missing sidecars`() =
+    runBlocking {
+      for (busyDirectory in listOf(false, true)) {
+        val storage = FakeBlobMetadataStorageClient(FileSystemStorageClient(tempFolder.newFolder()))
+        val eventDate = LocalDate.of(2026, 3, 15)
+        val rawBlobUri = "gs://raw-bucket/upload/orphaned.parquet"
+        val output = vidLabelerOutputKey(rawBlobUri, eventDate)
+        val directory = output.substringBeforeLast('/') + "/"
+        val attemptId = java.util.UUID.fromString("12345678-1234-4234-8234-123456789012")
+        val orphan = LabeledImpressionsBlobKeys.forAttemptUri(output, attemptId)
+        storage.writeBlob(orphan, ByteString.copyFromUtf8("unpublished"))
+        writeVidLabelerDone(storage, eventDate)
+
+        val unrelatedKey =
+          LabeledImpressionsBlobKeys.forAttemptUri(
+            vidLabelerOutputKey("gs://raw-bucket/other.parquet", eventDate),
+            attemptId,
+          )
+        var scanned = 0
+        val listing =
+          object : BlobMetadataStorageClient by storage {
+            override suspend fun listBlobs(prefix: String?): Flow<StorageClient.Blob> {
+              if (!busyDirectory || prefix != directory) return storage.listBlobs(prefix)
+              val storedBlob = checkNotNull(storage.getBlob(orphan))
+              val unrelated =
+                object : StorageClient.Blob by storedBlob {
+                  override val blobKey = unrelatedKey
+                }
+              return flow {
+                repeat(1500) {
+                  scanned++
+                  emit(unrelated)
+                }
+              }
+            }
+          }
+
+        val error =
+          assertFailsWith<IllegalStateException> {
+            newDataAvailabilitySync(listing)
+              .sync(
+                vidLabelerDoneUri(eventDate),
+                TestDataAvailabilitySyncLease.NAME,
+                doneBlobGeneration = 77L,
+                discoveryMode =
+                  DataAvailabilitySync.DiscoveryMode.VidLabelerOutputs(
+                    rawImpressionUpload = RAW_IMPRESSION_UPLOAD,
+                    rawImpressionBlobUris =
+                      listOf(rawBlobUri, "gs://raw-bucket/upload/empty.parquet"),
+                    modelLine = MODEL_LINE,
+                    eventDate = eventDate,
+                  ),
+                ensureLeaseActive = {},
+              )
+          }
+
+        assertThat(error).hasMessageThat().contains(orphan)
+        if (busyDirectory) {
+          assertThat(scanned).isGreaterThan(0)
+          assertThat(scanned).isLessThan(1500)
+          assertThat(storage.listedPrefixes)
+            .contains(LabeledImpressionsBlobKeys.attemptPrefix(output))
+        }
+      }
+      verifyBlocking(impressionMetadataServiceMock, times(0)) {
+        batchCreateImpressionMetadata(any())
+      }
+    }
+
+  @Test
   fun `VID Labeler discovery fails when sidecar exists without output`() = runBlocking {
     val storageClient =
       FakeBlobMetadataStorageClient(FileSystemStorageClient(File(tempFolder.root.toString())))
@@ -1409,7 +1532,7 @@ class DataAvailabilitySyncTest {
           )
       }
 
-    assertThat(error).hasMessageThat().contains("without its output")
+    assertThat(error).hasMessageThat().contains("is missing")
   }
 
   @Test
@@ -7745,6 +7868,7 @@ class DataAvailabilitySyncTest {
 
     val updateBlobMetadataCalls = mutableListOf<UpdateBlobMetadataCall>()
     val blobMetadata = mutableMapOf<String, MutableMap<String, String>>()
+    val listedPrefixes = java.util.Collections.synchronizedList(mutableListOf<String?>())
 
     private fun withDoneMetadata(blob: StorageClient.Blob): StorageClient.Blob =
       if (DataAvailabilityBlobs.isDoneBlob(blob.blobKey)) {
@@ -7757,8 +7881,10 @@ class DataAvailabilitySyncTest {
     override suspend fun getBlob(blobKey: String): StorageClient.Blob? =
       delegate.getBlob(blobKey)?.let(::withDoneMetadata)
 
-    override suspend fun listBlobs(prefix: String?): Flow<StorageClient.Blob> =
-      delegate.listBlobs(prefix).map(::withDoneMetadata)
+    override suspend fun listBlobs(prefix: String?): Flow<StorageClient.Blob> {
+      listedPrefixes.add(prefix)
+      return delegate.listBlobs(prefix).map(::withDoneMetadata)
+    }
 
     suspend fun markExistingDoneBlobsSynced() {
       delegate
