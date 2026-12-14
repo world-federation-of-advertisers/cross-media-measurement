@@ -86,6 +86,97 @@ def check_route(plan, require_dispatch=False, require_compliance=False, expected
 
 
 
+IMPRESSION_VALIDATION = EDPA + "google_monitoring_alert_policy.impression_validation["
+IMPRESSION_VALIDATION_SEVERITIES = {
+    "impression_validation_failure": "ERROR",
+    "impression_validation_warning": "WARNING",
+    "impression_validation_request_errors": "WARNING",
+}
+IMPRESSION_VALIDATION_TERMS = {
+    "impression_validation_failure": (
+        'workload.googleapis.com/edp_validation.queries_total"', 'edp_validation_verdict="FAIL"',
+        "edp_validation_data_provider"),
+    "impression_validation_warning": (
+        'workload.googleapis.com/edp_validation.queries_total"', 'edp_validation_verdict="WARNING"',
+        "edp_validation_data_provider"),
+    "impression_validation_request_errors": (
+        'workload.googleapis.com/edp_validation.cf_errors"', "edp_validation_error_type",
+        "edp_validation_data_provider"),
+}
+
+
+def check_impression_validation_alerts(alerts, route, telemetry_enabled, project=None):
+    """Check the impression validation policies: one per rule, routed, gated, and correctly scoped.
+
+    `alerts` maps addresses to planned values. Queries are checked only when `project` is set,
+    because the project ID is unknown in the provider-mocked fixture plans.
+    """
+    found = {
+        address[len(IMPRESSION_VALIDATION):-1].strip('"'): values
+        for address, values in alerts.items()
+        if address.startswith(IMPRESSION_VALIDATION)
+    }
+    if found.keys() != IMPRESSION_VALIDATION_SEVERITIES.keys():
+        raise AssertionError(f"Impression validation policies differ: {sorted(found)}")
+    channels = set((route or {}).get("channels", []))
+    for name, values in found.items():
+        if values.get("severity") != IMPRESSION_VALIDATION_SEVERITIES[name]:
+            raise AssertionError(f"{name}: wrong severity")
+        if set(values.get("notification_channels") or []) != channels:
+            raise AssertionError(f"{name}: channels differ from the operator route")
+        if values.get("enabled") is not (route is not None and telemetry_enabled):
+            raise AssertionError(f"{name}: enabled differs from the route and telemetry gate")
+        if project is None:
+            continue
+        condition, = values["conditions"]
+        rule, = condition["condition_prometheus_query_language"]
+        query = rule["query"]
+        if "project_id=" + json.dumps(project) not in query:
+            raise AssertionError(f"{name}: query is not scoped to {project}")
+        if not all(term in query for term in IMPRESSION_VALIDATION_TERMS[name]):
+            raise AssertionError(f"{name}: query does not select the expected metric and labels")
+        if not rule.get("disable_metric_validation"):
+            raise AssertionError(f"{name}: the metric may not exist before validation runs")
+
+
+def check_impression_validation_plan(plan, project):
+    """Check the impression validation policies in a saved plan."""
+    inputs = {name: entry["value"] for name, entry in plan["variables"].items()}
+    alerts = {
+        resource["address"]: resource["values"]
+        for resource in resources(plan["planned_values"]["root_module"])
+        if resource["type"] == "google_monitoring_alert_policy"
+    }
+    check_impression_validation_alerts(
+        alerts, inputs.get("edpa_operator_alert_route"),
+        inputs.get("edpa_impression_validation_metric_policies_enabled", False), project)
+
+
+def check_impression_validation_fixture(path):
+    """Check the impression validation policies in the three fixture runs."""
+    route = {"channels": ["projects/halo-cmm-dev/notificationChannels/1234"]}
+    runs = {
+        "impression_validation_alerts": (route, True),
+        "impression_validation_alerts_off_by_default": (route, False),
+        "impression_validation_alerts_off_without_route": (None, True),
+    }
+    seen = set()
+    with path.open() as stream:
+        for record in map(json.loads, stream):
+            name = record.get("@testrun")
+            if record["type"] != "test_plan" or name not in runs:
+                continue
+            alerts = {
+                row["address"]: row["change"]["after"]
+                for row in record["test_plan"]["resource_changes"]
+                if row["type"] == "google_monitoring_alert_policy" and row["change"]["after"] is not None
+            }
+            check_impression_validation_alerts(alerts, *runs[name])
+            seen.add(name)
+    if seen != runs.keys():
+        raise AssertionError(f"Missing impression validation fixture plans: {runs.keys() - seen}")
+
+
 def check_routing_fixture(path):
     """Verify every routed policy in the three valid runs of the CMMS Terraform test."""
     fixture_channels = {
@@ -128,11 +219,16 @@ if __name__ == "__main__":
     parser.add_argument("--require-dispatch", action="store_true")
     parser.add_argument("--require-compliance", action="store_true")
     parser.add_argument("--expect-channel", action="append")
+    parser.add_argument("--require-impression-validation-policies", metavar="PROJECT",
+                        help="Check the impression validation policies in a saved plan")
     args = parser.parse_args()
     plan = None
     if not args.routing_fixture:
         plan = json.loads(args.plan_json.read_text())
         check_route(plan, args.require_dispatch, args.require_compliance, args.expect_channel)
+        if args.require_impression_validation_policies:
+            check_impression_validation_plan(plan, args.require_impression_validation_policies)
 
     if args.routing_fixture:
         check_routing_fixture(args.plan_json)
+        check_impression_validation_fixture(args.plan_json)
