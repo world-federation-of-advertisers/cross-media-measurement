@@ -31,7 +31,8 @@ internal enum class ImpressionScrubCloudFixtureBinding(
   val catalog = "system.edp-aggregator.$environment.halo-cmm.org:8443"
   val controlPlane = "v1alpha.secure-computation.$environment.halo-cmm.org:8443"
   val configBucket = "edpa-configs-storage-$environment-bucket"
-  val configUri = "gs://$configBucket/$CONFIG_OBJECT"
+  val configUri
+    get() = "gs://$configBucket/$CONFIG_OBJECT"
 
   private val credentials =
     setOf(
