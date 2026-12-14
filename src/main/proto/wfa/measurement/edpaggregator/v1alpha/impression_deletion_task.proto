@@ -42,9 +42,6 @@ message ImpressionDeletionTask {
   // Assignment to clean and verify rank maps before raw replacement staging.
   message CleanRanks {}
 
-  reserved 5;
-  reserved "rank_scan_batch_index";
-
   oneof assignment {
     // Validate the request and seal the inventory before dispatching any
     // batches.
@@ -57,6 +54,6 @@ message ImpressionDeletionTask {
     Apply apply = 4;
 
     // Verify rank cleanup before raw replacements are staged.
-    CleanRanks clean_ranks = 6;
+    CleanRanks clean_ranks = 5;
   }
 }
