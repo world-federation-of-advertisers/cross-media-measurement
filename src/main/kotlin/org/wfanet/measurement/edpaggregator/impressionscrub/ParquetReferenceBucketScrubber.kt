@@ -320,6 +320,8 @@ class ParquetReferenceBucketScrubber(
     val exactRankKeys = (values as? ReferenceBucketIds)?.exactRankKeys == true
     return when (type.primitiveTypeName) {
       PrimitiveTypeName.INT32 -> {
+        // Apply the same type limit to raw-only and rank-map deletion keys.
+        // Signed INT32 cannot represent reference buckets up to four billion.
         require(
           annotation is IntLogicalTypeAnnotation &&
             !annotation.isSigned &&

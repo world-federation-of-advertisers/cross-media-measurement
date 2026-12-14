@@ -255,7 +255,7 @@ class ImpressionDeletionCoordinatorTest {
       deletion: ImpressionDeletion,
       plan: Plan,
       attemptNumber: Int,
-      progress: ImpressionDeletionCoordinator.PublicationProgress,
+      progress: ImpressionDeletionCoordinator.RankCleanupProgress,
     ) {
       error("Fixture submits a raw-only deletion")
     }

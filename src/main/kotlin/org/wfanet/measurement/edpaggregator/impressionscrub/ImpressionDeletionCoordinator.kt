@@ -77,12 +77,12 @@ class ImpressionDeletionCoordinator(
 
     suspend fun allStaged(deletion: ImpressionDeletion, plan: Plan): Boolean
 
-    /** Returns only after cleanup is verified and the rank publication fence is released. */
+    /** Verifies cleanup and records completion while holding the drained rank fence. */
     suspend fun cleanRanks(
       deletion: ImpressionDeletion,
       plan: Plan,
       attemptNumber: Int,
-      progress: PublicationProgress,
+      progress: RankCleanupProgress,
     )
 
     /**
@@ -100,6 +100,11 @@ class ImpressionDeletionCoordinator(
   fun interface PublicationProgress {
     /** Call with the drained fence held and before changing any registered files. */
     suspend fun beginApplying()
+  }
+
+  interface RankCleanupProgress : PublicationProgress {
+    /** Call after verifying rank cleanup and with the drained fence still held. */
+    suspend fun markRanksCleaned()
   }
 
   /**
@@ -165,15 +170,24 @@ class ImpressionDeletionCoordinator(
     val plan = batches.getPlan(deletion)
     var current = deletion
     if (current.state != State.RANKS_CLEANED) {
-      var confirmedUnderFence = false
-      batches.cleanRanks(deletion, plan, attemptNumber) {
-        if (current.state == State.PREPARING) {
-          current = requests.advance(current, State.APPLYING, attemptNumber)
-        }
-        confirmedUnderFence = true
-      }
-      check(confirmedUnderFence && current.state == State.APPLYING)
-      current = requests.advance(current, State.RANKS_CLEANED, attemptNumber)
+      batches.cleanRanks(
+        deletion,
+        plan,
+        attemptNumber,
+        object : RankCleanupProgress {
+          override suspend fun beginApplying() {
+            if (current.state == State.PREPARING) {
+              current = requests.advance(current, State.APPLYING, attemptNumber)
+            }
+          }
+
+          override suspend fun markRanksCleaned() {
+            check(current.state == State.APPLYING)
+            current = requests.advance(current, State.RANKS_CLEANED, attemptNumber)
+          }
+        },
+      )
+      check(current.state == State.RANKS_CLEANED)
     }
     // Retry dispatch idempotently if recording RANKS_CLEANED succeeded before dispatch finished.
     dispatchBatches(current, plan)

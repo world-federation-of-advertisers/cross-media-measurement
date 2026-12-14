@@ -23,6 +23,10 @@ identifies matching impressions. On a matching row, the worker makes the affecte
 Parquet fields nullable as needed and clears every configured labeler user ID and
 fingerprint. The impression row, its event data, and existing labeled files are preserved.
 
+Use a UTF-8 string, unsigned 32-bit integer, or 64-bit integer for the selected
+Parquet column. Deletion rejects signed 32-bit columns, including when removing
+ranks, because that type cannot represent reference buckets up to four billion.
+
 Use `--purge-rank-maps` to also remove saved assignments from model lines that use the
 selected Parquet column as their rank key. The worker uses the CSV values directly, including
 when a previous request already cleared the raw rows. Submit a separate request for each

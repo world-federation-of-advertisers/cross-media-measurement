@@ -36,6 +36,7 @@ import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.hasExecutin
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.hasPendingImpressionScrubPublication
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.hasPendingVidLabelingCorrection
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.hasVidLabelingHealingDispatchGate
+import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.releaseVidLabelingEvictionFence
 import org.wfanet.measurement.edpaggregator.service.internal.Errors
 import org.wfanet.measurement.edpaggregator.service.internal.InvalidFieldValueException
 import org.wfanet.measurement.edpaggregator.service.internal.RequiredFieldNotSetException
@@ -192,6 +193,7 @@ class SpannerImpressionDeletionService(
         }
         if (
           request.targetState in FENCED_TRANSITIONS &&
+            !(replay && request.targetState == State.RANKS_CLEANED) &&
             (fence == null ||
               fence.evictionOperationId != finalizerOperation ||
               fence.state != VID_LABELING_EVICTION_FENCE_STATE_EVICTING)
@@ -238,6 +240,9 @@ class SpannerImpressionDeletionService(
               "The finalizer has not released the deletion fence"
             )
             .asRuntimeException()
+        }
+        if (request.targetState == State.RANKS_CLEANED) {
+          txn.releaseVidLabelingEvictionFence(key.dataProviderResourceId)
         }
         txn.bufferUpdateMutation(DELETIONS_TABLE) {
           set("DataProviderResourceId").to(key.dataProviderResourceId)
@@ -330,8 +335,8 @@ class SpannerImpressionDeletionService(
     val DELETION_ID = Regex("[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?")
     val GCS_OBJECT = Regex("gs://[^/]+/.+")
     val COLUMNS = listOf("Details", "State", "CreateTime", "UpdateTime", "PreviousEtag")
-    val FENCED_TRANSITIONS = setOf(State.APPLYING)
-    val RELEASED_FENCE_TRANSITIONS = setOf(State.RANKS_CLEANED, State.SUCCEEDED)
+    val FENCED_TRANSITIONS = setOf(State.APPLYING, State.RANKS_CLEANED)
+    val RELEASED_FENCE_TRANSITIONS = setOf(State.SUCCEEDED)
     val TRANSITION_TARGETS = FENCED_TRANSITIONS + RELEASED_FENCE_TRANSITIONS + State.REJECTED
     val INPUT_FORMATS =
       setOf(
