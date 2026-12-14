@@ -99,8 +99,6 @@ message ImpressionDeletion {
     (google.api.field_behavior) = IMMUTABLE
   ];
 
-  reserved 4;
-
   // Whether the request also removes associated rank map entries.
   bool purge_rank_maps = 5 [
     (google.api.field_behavior) = OPTIONAL,

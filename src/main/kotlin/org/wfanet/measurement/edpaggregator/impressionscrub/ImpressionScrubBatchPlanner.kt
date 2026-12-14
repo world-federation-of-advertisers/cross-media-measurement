@@ -54,9 +54,6 @@ data class RegisteredImpressionFile(val version: ScrubObjectVersion, val sizeByt
   init {
     require(sizeBytes >= 0) { "The object size cannot be negative" }
   }
-
-  private fun Generation.planningSizeBytes(): Long =
-    checkNotNull(sizeBytes) { "A file size is required to plan a deletion batch" }
 }
 
 data class ImpressionScrubBatch(val index: Long, val files: List<ScrubObjectVersion>)
