@@ -77,8 +77,8 @@ class ImpressionDeletionInProcessTest {
       fixture.coordinator.run(plan, 2)
       assertThat(fixture.tasks)
         .containsExactly(
-          ImpressionDeletionTasks.batch(NAME, 0),
-          ImpressionDeletionTasks.batch(NAME, 1),
+          ImpressionDeletionTasks.rankScan(NAME, 0),
+          ImpressionDeletionTasks.rankScan(NAME, 1),
         )
     }
 
