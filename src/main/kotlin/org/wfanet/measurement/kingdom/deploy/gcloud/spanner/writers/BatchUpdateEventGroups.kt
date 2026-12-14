@@ -20,7 +20,6 @@ import org.wfanet.measurement.internal.kingdom.BatchUpdateEventGroupsResponse
 import org.wfanet.measurement.internal.kingdom.batchUpdateEventGroupsResponse
 import org.wfanet.measurement.internal.kingdom.copy
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.EventGroupNotFoundException
-import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.readers.EventGroupHierarchyReader
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.readers.EventGroupReader
 
 class BatchUpdateEventGroups(private val request: BatchUpdateEventGroupsRequest) :
@@ -35,17 +34,18 @@ class BatchUpdateEventGroups(private val request: BatchUpdateEventGroupsRequest)
           request.requestsList.map { ExternalId(it.eventGroup.externalEventGroupId) },
         )
 
-    val hierarchy = EventGroupHierarchyReader(transactionContext)
-    val updatedEventGroups =
+    val updates =
       request.requestsList.mapIndexed { index, subRequest ->
         val externalEventGroupId = ExternalId(subRequest.eventGroup.externalEventGroupId)
         val result =
           eventGroups[externalEventGroupId]
             ?: throw EventGroupNotFoundException(externalDataProviderId, externalEventGroupId)
 
-        updateEventGroup(subRequest.eventGroup, result, hierarchy, batchIndex = index)
+        EventGroupUpdate(subRequest.eventGroup, result, batchIndex = index)
       }
-
+    val first = updates.firstOrNull() ?: return BatchUpdateEventGroupsResponse.getDefaultInstance()
+    val updatedEventGroups =
+      EventGroupHierarchyWriter(this, first.stored.internalDataProviderId).update(updates)
     return batchUpdateEventGroupsResponse { this.eventGroups += updatedEventGroups }
   }
 

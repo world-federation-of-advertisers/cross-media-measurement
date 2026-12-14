@@ -18,11 +18,7 @@ import com.google.cloud.spanner.Value as SpannerValue
 import com.google.protobuf.Value
 import com.google.protobuf.util.Timestamps
 import com.google.type.Interval
-import com.google.type.endTimeOrNull
-import com.google.type.interval
-import com.google.type.startTimeOrNull
 import org.wfanet.measurement.common.identity.InternalId
-import org.wfanet.measurement.gcloud.common.toGcloudTimestamp
 import org.wfanet.measurement.gcloud.spanner.bufferUpdateMutation
 import org.wfanet.measurement.gcloud.spanner.set
 import org.wfanet.measurement.gcloud.spanner.to
@@ -30,20 +26,21 @@ import org.wfanet.measurement.internal.kingdom.CreateEventGroupRequest
 import org.wfanet.measurement.internal.kingdom.EventGroup
 import org.wfanet.measurement.internal.kingdom.EventGroupHierarchyDetails.Level
 import org.wfanet.measurement.internal.kingdom.MediaType
-import org.wfanet.measurement.internal.kingdom.copy
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.EventGroupHierarchyConflictException
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.EventGroupHierarchyPath
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.InvalidFieldValueException
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.effectiveEventGroupPath
-import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.readHierarchyLevels
+import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.readers.EventGroupHierarchyReader
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.readers.EventGroupReader
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.readers.EventGroupReader.HierarchyKey
 
-/** Plans and buffers EventGroup creations and ancestor rollups in a single transaction. */
+/** Validates hierarchy writes and buffers their mutations in a single transaction. */
 internal class EventGroupHierarchyWriter(
   private val transaction: SpannerWriter.TransactionScope,
   private val dataProviderId: InternalId,
 ) {
+  private val hierarchy = EventGroupHierarchyReader(transaction.transactionContext)
+
   data class Creation(
     val request: CreateEventGroupRequest,
     val measurementConsumerId: InternalId,
@@ -64,15 +61,51 @@ internal class EventGroupHierarchyWriter(
 
     val parent: Member?
       get() = if (path.size > 1) copy(path = path.dropLast(1)) else null
+
+    fun ancestors(): List<Member> =
+      (1 until path.size).map { depth -> copy(path = path.take(depth)) }
   }
 
-  private data class Child(val member: Member, val eventGroup: EventGroup)
+  private data class Descendant(val depth: Int, val row: EventGroupReader.Result)
 
-  private data class Rollup(val mediaTypes: Set<MediaType>, val availability: Interval)
+  private data class Coverage(val mediaTypes: Set<MediaType>, val availability: Interval?) {
+    constructor(
+      eventGroup: EventGroup
+    ) : this(
+      eventGroup.mediaTypesList.toSet(),
+      eventGroup.dataAvailabilityInterval.takeIf { it.hasStartTime() },
+    )
+
+    val isSpecified: Boolean
+      get() = mediaTypes.isNotEmpty() || availability != null
+
+    // Unspecified dimensions impose no constraint. An interval with no end is unbounded.
+    fun covers(descendant: Coverage): Boolean =
+      (mediaTypes.isEmpty() || mediaTypes.containsAll(descendant.mediaTypes)) &&
+        (availability == null ||
+          descendant.availability == null ||
+          availability.encloses(descendant.availability))
+
+    fun narrows(previous: Coverage): Boolean =
+      (mediaTypes.isNotEmpty() &&
+        (previous.mediaTypes.isEmpty() || !mediaTypes.containsAll(previous.mediaTypes))) ||
+        (availability != null &&
+          (previous.availability == null || !availability.encloses(previous.availability)))
+
+    private fun Interval.encloses(other: Interval): Boolean =
+      Timestamps.compare(startTime, other.startTime) <= 0 &&
+        (!hasEndTime() || (other.hasEndTime() && Timestamps.compare(other.endTime, endTime) <= 0))
+  }
+
+  private data class CoverageUpdate(
+    val member: Member,
+    val previous: Coverage,
+    val proposed: Coverage,
+  )
 
   suspend fun create(creations: List<Creation>): List<EventGroup> {
     if (creations.isEmpty()) return emptyList()
-    val levels = readHierarchyLevels(transaction.transactionContext, dataProviderId)
+    val levels = hierarchy.levels(dataProviderId)
     val activeHierarchies = levels.activeByType
     val members =
       creations.map { creation ->
@@ -80,136 +113,204 @@ internal class EventGroupHierarchyWriter(
         levels.requireWritable(entityType)
         validateCreatePath(creation, activeHierarchies[entityType])
       }
-    val ancestorPaths =
-      members.filterNotNull().flatMap { member ->
-        (1 until member.path.size).map { depth -> member.copy(path = member.path.take(depth)) }
-      }
-    val storedMembers =
-      EventGroupReader()
-        .readHierarchyMembers(
-          transaction.transactionContext,
-          dataProviderId,
-          ancestorPaths.map { it.key }.toSet(),
-        )
     val ancestors =
-      ancestorPaths
-        .distinct()
-        .mapNotNull { ancestor ->
-          val stored = storedMembers[ancestor.key] ?: return@mapNotNull null
-          if (
-            stored.eventGroup.state == EventGroup.State.ACTIVE &&
-              effectiveEventGroupPath(stored.eventGroup, activeHierarchies) == ancestor.path
-          ) {
-            ancestor to stored
-          } else {
-            null
-          }
+      readAncestors(members.filterNotNull().flatMap { it.ancestors() }.toSet(), activeHierarchies)
+    val newCoverage = buildMap {
+      for ((member, creation) in members.zip(creations)) {
+        if (member == null) continue
+        val parent = member.parent
+        if (parent != null && parent !in ancestors) {
+          throw EventGroupHierarchyConflictException(
+            "No live EventGroup exists at the supplied parent path for this DataProvider and MeasurementConsumer."
+          )
         }
-        .toMap()
-    for (member in members.filterNotNull()) {
-      val parent = member.parent ?: continue
-      if (parent !in ancestors) {
-        throw EventGroupHierarchyConflictException(
-          "No live EventGroup exists at the supplied parent path for this DataProvider and MeasurementConsumer."
-        )
+        val coverage = Coverage(creation.request.eventGroup)
+        if (coverage.isSpecified) put(member, coverage)
       }
     }
 
-    val affected = members.filterNotNull().toSet() + ancestors.keys
-    val children = readChildren(affected, activeHierarchies)
-    val newChildren =
-      members
-        .zip(creations)
-        .mapNotNull { (member, creation) -> member?.let { Child(it, creation.request.eventGroup) } }
-        .groupBy { it.member.parent }
-
-    // Buffered mutations are not visible to reads in this transaction. Include new children and
-    // use their planned rollups while aggregating existing ancestors from the bottom up.
-    val rollups = mutableMapOf<Member, Rollup>()
-    for (member in affected.sortedByDescending { it.path.size }) {
-      val directChildren = children[member].orEmpty() + newChildren[member].orEmpty()
-      if (directChildren.isEmpty()) continue
-
-      val mediaTypes = mutableSetOf<MediaType>()
-      var availability = Interval.getDefaultInstance()
-      for (child in directChildren) {
-        val rollup = rollups[child.member]
-        mediaTypes.addAll(rollup?.mediaTypes ?: child.eventGroup.mediaTypesList)
-        availability =
-          availability.span(rollup?.availability ?: child.eventGroup.dataAvailabilityInterval)
+    // A batch can register an ancestor and a grandchild of that ancestor through a legacy parent.
+    val ancestorCoverage = ancestors.mapValues { Coverage(it.value.eventGroup) } + newCoverage
+    for ((member, coverage) in newCoverage) {
+      for (ancestor in member.ancestors().mapNotNull(ancestorCoverage::get)) {
+        requireAncestorCoverage(ancestor, coverage)
       }
-      rollups[member] = Rollup(mediaTypes, availability)
     }
 
-    for ((ancestor, stored) in ancestors) {
-      val rollup = rollups[ancestor] ?: continue
-      updateAncestorRollup(stored, rollup)
+    // A newly registered ancestor can already have legacy descendants.
+    val touchedMembers = members.filterNotNull().toSet() + ancestors.keys
+    val descendants = readDescendants(touchedMembers, newCoverage.keys, activeHierarchies)
+    for ((member, coverage) in newCoverage) {
+      for (descendant in descendants[member].orEmpty()) {
+        requireDescendantCoverage(coverage, Coverage(descendant.row.eventGroup))
+      }
+    }
+
+    val parentsWithChildren =
+      members.mapNotNull { it?.parent }.toSet() +
+        descendants.filter { (member, rows) -> rows.any { it.depth == member.path.size + 1 } }.keys
+    for ((member, row) in ancestors) {
+      if (row.isLeaf && member in parentsWithChildren) {
+        transaction.transactionContext.bufferUpdateMutation(Table.EVENT_GROUPS) {
+          set("DataProviderId").to(dataProviderId)
+          set("EventGroupId").to(row.internalEventGroupId)
+          set("IsLeaf").to(false)
+          set("UpdateTime").to(SpannerValue.COMMIT_TIMESTAMP)
+        }
+      }
     }
 
     return creations.mapIndexed { index, creation ->
       val member = members[index]
-      val rollup = member?.let(rollups::get)
-      val request =
-        if (rollup == null) creation.request
-        else
-          creation.request.copy {
-            eventGroup =
-              eventGroup.copy {
-                mediaTypes.clear()
-                mediaTypes += rollup.mediaTypes
-                if (rollup.availability.hasStartTime()) {
-                  dataAvailabilityInterval = rollup.availability
-                } else {
-                  clearDataAvailabilityInterval()
-                }
-              }
-          }
       transaction.createEventGroup(
         dataProviderId,
         creation.measurementConsumerId,
-        request,
+        creation.request,
         entityPath = member?.path?.let(EventGroupHierarchyPath::encode),
-        isLeaf = rollup == null,
+        isLeaf = member == null || member !in parentsWithChildren,
       )
     }
   }
 
-  private suspend fun readChildren(
-    members: Set<Member>,
+  suspend fun update(updates: List<EventGroupUpdate>): List<EventGroup> {
+    val validated = updates.map { it to it.validate(hierarchy) }
+    // Buffered writes are invisible to reads. Compare the final proposals for this transaction
+    // on both sides of every coverage check, regardless of the order of batch requests.
+    val finalUpdates = validated.associateBy { (update, _) -> update.stored.internalEventGroupId }
+    val finalCoverage = finalUpdates.mapValues { (_, update) -> Coverage(update.first.request) }
+    val changes =
+      finalUpdates.mapNotNull { (id, entry) ->
+        val (update, path) = entry
+        if (path.isEmpty()) return@mapNotNull null
+        val previous = Coverage(update.stored.eventGroup)
+        val proposed = finalCoverage.getValue(id)
+        if (proposed == previous) return@mapNotNull null
+        CoverageUpdate(
+          Member(update.stored.internalMeasurementConsumerId, path),
+          previous,
+          proposed,
+        )
+      }
+
+    if (changes.isNotEmpty()) {
+      val activeHierarchies = hierarchy.levels(dataProviderId).activeByType
+      val changesWithCoverage = changes.filter { it.proposed.isSpecified }
+      val ancestors =
+        readAncestors(
+          changesWithCoverage.flatMap { it.member.ancestors() }.toSet(),
+          activeHierarchies,
+        )
+      for ((member, _, proposed) in changesWithCoverage) {
+        for (ancestor in member.ancestors().mapNotNull(ancestors::get)) {
+          val coverage =
+            finalCoverage[ancestor.internalEventGroupId] ?: Coverage(ancestor.eventGroup)
+          requireAncestorCoverage(coverage, proposed)
+        }
+      }
+
+      val narrowing = changes.filter { it.proposed.narrows(it.previous) }
+      val narrowedMembers = narrowing.map { it.member }.toSet()
+      // Check all live descendants. An intermediate group can leave a coverage field unspecified.
+      val descendants = readDescendants(narrowedMembers, narrowedMembers, activeHierarchies)
+      for ((member, _, proposed) in narrowing) {
+        for ((_, row) in descendants[member].orEmpty()) {
+          val coverage = finalCoverage[row.internalEventGroupId] ?: Coverage(row.eventGroup)
+          requireDescendantCoverage(proposed, coverage)
+        }
+      }
+    }
+
+    // Synchronize the media types once per row, even if a batch targets a row more than once.
+    for ((update, _) in finalUpdates.values) {
+      transaction.transactionContext.syncMediaTypes(
+        dataProviderId,
+        update.stored.internalEventGroupId,
+        update.stored.eventGroup.mediaTypesList.toSet(),
+        update.request.mediaTypesList.toSet(),
+      )
+    }
+    return validated.map { (update, path) ->
+      transaction.bufferEventGroupUpdate(update.request, update.stored, path)
+    }
+  }
+
+  private suspend fun readAncestors(
+    paths: Set<Member>,
     hierarchies: Map<String, List<Level>>,
-  ): Map<Member, List<Child>> {
+  ): Map<Member, EventGroupReader.Result> {
+    val rows =
+      EventGroupReader()
+        .readHierarchyMembers(
+          transaction.transactionContext,
+          dataProviderId,
+          paths.map { it.key }.toSet(),
+        )
+    return buildMap {
+      for (member in paths) {
+        val row = rows[member.key] ?: continue
+        if (
+          row.eventGroup.state == EventGroup.State.ACTIVE &&
+            effectiveEventGroupPath(row.eventGroup, hierarchies) == member.path
+        ) {
+          put(member, row)
+        }
+      }
+    }
+  }
+
+  private suspend fun readDescendants(
+    members: Set<Member>,
+    allDescendantsOf: Set<Member>,
+    hierarchies: Map<String, List<Level>>,
+  ): Map<Member, List<Descendant>> {
     val parentsByScope =
       members
-        .mapNotNull { member ->
-          val childType =
-            hierarchies.getValue(member.key.entityKey.entityType).getOrNull(member.path.size)
-              ?: return@mapNotNull null
-          (member.measurementConsumerId to childType.entityType) to member
+        .flatMap { member ->
+          val levels = hierarchies[member.key.entityKey.entityType].orEmpty().drop(member.path.size)
+          val descendantLevels = if (member in allDescendantsOf) levels else levels.take(1)
+          descendantLevels.map { (member.measurementConsumerId to it.entityType) to member }
         }
         .groupBy({ it.first }, { it.second })
 
-    val children = mutableMapOf<Member, MutableList<Child>>()
+    val descendants = mutableMapOf<Member, MutableList<Descendant>>()
     for ((scope, parents) in parentsByScope) {
-      val (measurementConsumerId, childType) = scope
+      val (measurementConsumerId, entityType) = scope
+      val parentSet = parents.toSet()
       val candidates =
         EventGroupReader()
           .readHierarchyChildCandidates(
             transaction.transactionContext,
             dataProviderId,
             measurementConsumerId,
-            childType,
+            entityType,
             parents.map { EventGroupHierarchyPath.encode(it.path) },
           )
-      for (candidate in candidates) {
-        val path = effectiveEventGroupPath(candidate.eventGroup, hierarchies) ?: continue
-        val child = Member(measurementConsumerId, path)
-        val parent = child.parent ?: continue
-        if (parent in members) {
-          children.getOrPut(parent) { mutableListOf() }.add(Child(child, candidate.eventGroup))
+      for (row in candidates) {
+        val path = effectiveEventGroupPath(row.eventGroup, hierarchies) ?: continue
+        for (ancestor in Member(measurementConsumerId, path).ancestors()) {
+          if (ancestor in parentSet) {
+            descendants.getOrPut(ancestor) { mutableListOf() }.add(Descendant(path.size, row))
+          }
         }
       }
     }
-    return children
+    return descendants
+  }
+
+  private fun requireAncestorCoverage(ancestor: Coverage, child: Coverage) {
+    if (!ancestor.covers(child)) {
+      throw EventGroupHierarchyConflictException(
+        "An ancestor EventGroup's declared media types and availability must cover the EventGroup."
+      )
+    }
+  }
+
+  private fun requireDescendantCoverage(parent: Coverage, descendant: Coverage) {
+    if (!parent.covers(descendant)) {
+      throw EventGroupHierarchyConflictException(
+        "An EventGroup's declared media types and availability must cover its live descendants."
+      )
+    }
   }
 
   private fun validateCreatePath(creation: Creation, levels: List<Level>?): Member? {
@@ -253,42 +354,5 @@ internal class EventGroupHierarchyWriter(
       }
     }
     return Member(creation.measurementConsumerId, suppliedPath)
-  }
-
-  private fun updateAncestorRollup(stored: EventGroupReader.Result, rollup: Rollup) {
-    val oldMediaTypes = stored.eventGroup.mediaTypesList.toSet()
-    if (
-      !stored.isLeaf &&
-        oldMediaTypes == rollup.mediaTypes &&
-        stored.eventGroup.dataAvailabilityInterval == rollup.availability
-    ) {
-      return
-    }
-
-    transaction.transactionContext.bufferUpdateMutation(Table.EVENT_GROUPS) {
-      set("DataProviderId").to(dataProviderId)
-      set("EventGroupId").to(stored.internalEventGroupId)
-      set("IsLeaf").to(false)
-      set("UpdateTime").to(SpannerValue.COMMIT_TIMESTAMP)
-      set("DataAvailabilityStartTime").to(rollup.availability.startTimeOrNull?.toGcloudTimestamp())
-      set("DataAvailabilityEndTime").to(rollup.availability.endTimeOrNull?.toGcloudTimestamp())
-    }
-    transaction.transactionContext.syncMediaTypes(
-      dataProviderId,
-      stored.internalEventGroupId,
-      oldMediaTypes,
-      rollup.mediaTypes,
-    )
-  }
-
-  private fun Interval.span(other: Interval): Interval {
-    if (!other.hasStartTime()) return this
-    if (!hasStartTime()) return other
-    return interval {
-      startTime = minOf(this@span.startTime, other.startTime, Timestamps.comparator())
-      if (this@span.hasEndTime() && other.hasEndTime()) {
-        endTime = maxOf(this@span.endTime, other.endTime, Timestamps.comparator())
-      }
-    }
   }
 }

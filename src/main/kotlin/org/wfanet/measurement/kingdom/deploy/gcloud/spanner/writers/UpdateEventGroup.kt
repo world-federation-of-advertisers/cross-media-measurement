@@ -33,6 +33,7 @@ import org.wfanet.measurement.internal.kingdom.EventGroupDetails
 import org.wfanet.measurement.internal.kingdom.EventGroupKt
 import org.wfanet.measurement.internal.kingdom.MediaType
 import org.wfanet.measurement.internal.kingdom.copy
+import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.EventGroupHierarchyConflictException
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.EventGroupInvalidArgsException
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.EventGroupNotFoundException
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.EventGroupStateIllegalException
@@ -50,6 +51,7 @@ import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.readers.EventGroupRe
  * * [EventGroupStateIllegalException] EventGroup state is DELETED
  * * [EventGroupInvalidArgsException] MeasurementConsumer ids mismatch
  * * [InvalidFieldValueException] EventGroup hierarchy identity changes
+ * * [EventGroupHierarchyConflictException] EventGroup hierarchy coverage conflicts
  */
 class UpdateEventGroup(private val request: EventGroup) : SpannerWriter<EventGroup, EventGroup>() {
   override suspend fun TransactionScope.runTransaction(): EventGroup {
@@ -61,7 +63,9 @@ class UpdateEventGroup(private val request: EventGroup) : SpannerWriter<EventGro
         .readByDataProvider(transactionContext, externalDataProviderId, externalEventGroupId)
         ?: throw EventGroupNotFoundException(externalDataProviderId, externalEventGroupId)
 
-    return updateEventGroup(request, result, EventGroupHierarchyReader(transactionContext))
+    return EventGroupHierarchyWriter(this, result.internalDataProviderId)
+      .update(listOf(EventGroupUpdate(request, result)))
+      .single()
   }
 
   override fun ResultScope<EventGroup>.buildResult(): EventGroup {
@@ -69,33 +73,41 @@ class UpdateEventGroup(private val request: EventGroup) : SpannerWriter<EventGro
   }
 }
 
-/** Buffers an update mutation and returns the updated EventGroup before commit. */
-internal suspend fun SpannerWriter.TransactionScope.updateEventGroup(
+internal data class EventGroupUpdate(
+  val request: EventGroup,
+  val stored: EventGroupReader.Result,
+  val batchIndex: Int? = null,
+) {
+  suspend fun validate(hierarchy: EventGroupHierarchyReader): List<EventGroup.EntityKey> {
+    val externalEventGroupId = ExternalId(request.externalEventGroupId)
+    val externalMeasurementConsumerId = ExternalId(request.externalMeasurementConsumerId)
+
+    if (stored.eventGroup.state == EventGroup.State.DELETED) {
+      throw EventGroupStateIllegalException(
+        externalEventGroupId,
+        externalEventGroupId,
+        stored.eventGroup.state,
+      )
+    }
+
+    if (stored.eventGroup.externalMeasurementConsumerId != externalMeasurementConsumerId.value) {
+      throw EventGroupInvalidArgsException(
+        ExternalId(stored.eventGroup.externalMeasurementConsumerId),
+        externalMeasurementConsumerId,
+      )
+    }
+    val eventGroupField =
+      if (batchIndex == null) "event_group" else "requests.$batchIndex.event_group"
+    return validateHierarchyIdentity(request, stored, hierarchy, eventGroupField)
+  }
+}
+
+/** Buffers the row mutation and returns the updated EventGroup before commit. */
+internal fun SpannerWriter.TransactionScope.bufferEventGroupUpdate(
   request: EventGroup,
   result: EventGroupReader.Result,
-  hierarchy: EventGroupHierarchyReader,
-  batchIndex: Int? = null,
+  effectivePath: List<EventGroup.EntityKey>,
 ): EventGroup {
-  val externalEventGroupId = ExternalId(request.externalEventGroupId)
-  val externalMeasurementConsumerId = ExternalId(request.externalMeasurementConsumerId)
-
-  if (result.eventGroup.state == EventGroup.State.DELETED) {
-    throw EventGroupStateIllegalException(
-      externalEventGroupId,
-      externalEventGroupId,
-      result.eventGroup.state,
-    )
-  }
-
-  if (result.eventGroup.externalMeasurementConsumerId != externalMeasurementConsumerId.value) {
-    throw EventGroupInvalidArgsException(
-      ExternalId(result.eventGroup.externalMeasurementConsumerId),
-      externalMeasurementConsumerId,
-    )
-  }
-  val eventGroupField =
-    if (batchIndex == null) "event_group" else "requests.$batchIndex.event_group"
-  val effectivePath = validateHierarchyIdentity(request, result, hierarchy, eventGroupField)
   val providedEventGroupId: String? = request.providedEventGroupId.ifBlank { null }
 
   transactionContext.bufferUpdateMutation(Table.EVENT_GROUPS) {
@@ -132,13 +144,6 @@ internal suspend fun SpannerWriter.TransactionScope.updateEventGroup(
       }
     set("EntityMetadata").to(entityMetadataValue)
   }
-
-  transactionContext.syncMediaTypes(
-    result.internalDataProviderId,
-    result.internalEventGroupId,
-    result.eventGroup.mediaTypesList.toSet(),
-    request.mediaTypesList.toSet(),
-  )
 
   return request.copy {
     // An update can omit its immutable path. Return the effective path without backfilling it.

@@ -62,7 +62,7 @@ class DeleteEventGroup(private val request: DeleteEventGroupRequest) :
     }
     val derivedPath = readPathForDeletion(result)?.takeIf { result.eventGroup.entityPathCount == 0 }
 
-    // Deleting a child leaves its ancestors' accumulated media types and availability unchanged.
+    // Ancestor coverage is declared by the EDP and is independent of child deletion.
     transactionContext.bufferUpdateMutation("EventGroups") {
       set("DataProviderId" to result.internalDataProviderId.value)
       set("EventGroupId" to result.internalEventGroupId.value)
