@@ -22,6 +22,12 @@ jobs:
       with:
         fetch-depth: 0
 
+    - name: Check for SPDX-only license headers
+      env:
+        BASE_REV: ${{ github.event.pull_request.base.sha }}
+      run: |
+        python3 .github/workflows/scripts/check_license_headers.py "$BASE_REV"
+
     - uses: world-federation-of-advertisers/actions/lint@96594fd0c685bd49875bc25dc256fc1947d4d200 # ktfmt download mirror (actions#53)
       with:
         license-type: apache
