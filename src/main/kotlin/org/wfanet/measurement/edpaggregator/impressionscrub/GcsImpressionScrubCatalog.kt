@@ -37,9 +37,14 @@ import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubRequestParams
  * generations returned by the session must be verified against the authorized scope.
  */
 interface ImpressionScrubPublicationStore {
+  /**
+   * If provided, [releaseOnSuccess] takes responsibility for releasing the drained fence after
+   * [block] completes. If either fails, still attempt normal release.
+   */
   suspend fun withFencedScope(
     request: ImpressionScrubRequest,
     attempt: ImpressionScrubAttempt,
+    releaseOnSuccess: (suspend () -> Unit)? = null,
     block: suspend (Scope) -> Unit,
   )
 
@@ -133,7 +138,7 @@ class GcsImpressionScrubCatalog(
     if (request.scope.archiveAction == PURGE_ARCHIVED_FILES) {
       requireNotNull(archivePrefix) { "This DataProvider has no archive storage configured" }
     }
-    metadata.withFencedScope(request, attempt) { scope ->
+    metadata.withFencedScope(request, attempt, releaseOnSuccess = onVerified) { scope ->
       val cutoff = request.rawVersionCutoff
       val managedPrefix = managedRawPrefixFor(request.scope.dataProvider)
 
@@ -443,7 +448,6 @@ class GcsImpressionScrubCatalog(
         "Deletion pending: a staged publication needs reconciliation"
       }
       versions.purgeStagedReplacements(stagingPrefix, attempt.number)
-      onVerified?.invoke()
     }
   }
 
