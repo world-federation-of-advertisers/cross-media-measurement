@@ -4128,6 +4128,92 @@ class EventGroupSyncTest {
   }
 
   @Test
+  fun `sync retains failed batch outcomes when the guard blocks individual retries`() =
+    runBlocking {
+      val provider = "dataProviders/test-edp-guarded-fallback"
+      val consumer = "measurementConsumers/measurement-consumer-1"
+      val oldIds = listOf("update-one", "update-two")
+      wheneverBlocking { eventGroupsServiceMock.listEventGroups(any<ListEventGroupsRequest>()) }
+        .thenReturn(
+          listEventGroupsResponse {
+            eventGroups +=
+              oldIds.map { id ->
+                cmmsEventGroup {
+                  name = "$provider/eventGroups/$id"
+                  measurementConsumer = consumer
+                  eventGroupReferenceId = id
+                }
+              }
+          }
+        )
+
+      var sourceGenerationChanged = false
+      val guardedThrottler =
+        object : Throttler {
+          override suspend fun <T> onReady(block: suspend () -> T): T {
+            require(!sourceGenerationChanged) { "Source generation changed before publishing" }
+            return block()
+          }
+        }
+      wheneverBlocking { eventGroupsServiceMock.batchCreateEventGroups(any()) }
+        .thenThrow(Status.INVALID_ARGUMENT.asRuntimeException())
+      wheneverBlocking { eventGroupsServiceMock.createEventGroup(any<CreateEventGroupRequest>()) }
+        .thenAnswer { invocation ->
+          sourceGenerationChanged = true
+          invocation.getArgument<CreateEventGroupRequest>(0).eventGroup
+        }
+      wheneverBlocking { eventGroupsServiceMock.batchUpdateEventGroups(any()) }
+        .thenAnswer {
+          sourceGenerationChanged = true
+          throw Status.INVALID_ARGUMENT.asRuntimeException()
+        }
+
+      suspend fun sync(ids: List<String>) {
+        sourceGenerationChanged = false
+        val items =
+          ids.map { id ->
+            eventGroup {
+              eventGroupReferenceId = id
+              measurementConsumer = consumer
+              eventGroupMetadata = validEventGroupMetadata()
+              dataAvailabilityInterval = interval {
+                startTime = timestamp { seconds = 200 }
+                endTime = timestamp { seconds = 300 }
+              }
+              mediaTypes += MediaType.VIDEO
+            }
+          }
+        EventGroupSync(
+            provider,
+            eventGroupsStub,
+            clientAccountsStub,
+            unlinkedClientAccountsStub,
+            items.asFlow(),
+            guardedThrottler,
+            100,
+            entityKeyTypes = emptyList(),
+            eventGroupReferenceIdEntityKeyMapping = null,
+          )
+          .sync()
+          .collect()
+      }
+
+      sync(listOf("create-one", "create-two"))
+      sync(oldIds)
+
+      verifyBlocking(eventGroupsServiceMock, times(1)) { batchCreateEventGroups(any()) }
+      verifyBlocking(eventGroupsServiceMock, times(1)) { createEventGroup(any()) }
+      verifyBlocking(eventGroupsServiceMock, times(1)) { batchUpdateEventGroups(any()) }
+      verifyBlocking(eventGroupsServiceMock, times(0)) { updateEventGroup(any()) }
+      val ratios = operationRatios()
+      assertThat(ratios.keys).containsExactly("create", "update")
+      assertThat(ratios.getValue("create").count).isEqualTo(1L)
+      assertThat(ratios.getValue("create").sum).isEqualTo(0.5)
+      assertThat(ratios.getValue("update").count).isEqualTo(1L)
+      assertThat(ratios.getValue("update").sum).isEqualTo(1.0)
+    }
+
+  @Test
   fun `sync preserves the strict failure boundary for each run independently`() = runBlocking {
     wheneverBlocking {
         eventGroupsServiceMock.batchCreateEventGroups(any<BatchCreateEventGroupsRequest>())

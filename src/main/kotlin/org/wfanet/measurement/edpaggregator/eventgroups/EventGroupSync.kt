@@ -360,18 +360,22 @@ class EventGroupSync(
     )
 
   private class OperationCounts(var attempts: Long = 0, var failures: Long = 0) {
-    inline fun <T> recordWrite(write: () -> T): T {
+    inline fun <T> recordWrite(replacesFailedAttempt: Boolean = false, write: () -> T): T {
       val result =
         try {
           write()
         } catch (e: Exception) {
-          if (e !is CancellationException) {
+          if (!replacesFailedAttempt && e !is CancellationException) {
             attempts++
             failures++
           }
           throw e
         }
-      attempts++
+      if (replacesFailedAttempt) {
+        failures--
+      } else {
+        attempts++
+      }
       return result
     }
   }
@@ -785,17 +789,19 @@ class EventGroupSync(
         }
       } catch (e: Exception) {
         if (e is CancellationException) throw e
+        if (submitted) {
+          // The failed atomic write attempted every item. A successful fallback can recover an
+          // item; one blocked before its RPC must retain the failed batch outcome.
+          counts.attempts += pendingCreates.size
+          counts.failures += pendingCreates.size
+        }
         if (isPerRequestFailure(e)) {
           // A single bad sub-request poisoned the atomic batch. Fall back to per-item creates so
           // one bad EventGroup doesn't block the rest, matching the pre-batching resilience.
-          flushCreatesIndividually(pendingCreates, e, counts)
+          flushCreatesIndividually(pendingCreates, e, counts, replacesFailedAttempt = submitted)
         } else {
           // This failure cannot be attributed to one sub-request. Fail the run without publishing
           // a partial mapping; the caller decides whether the status is retryable.
-          if (submitted) {
-            counts.attempts += pendingCreates.size
-            counts.failures += pendingCreates.size
-          }
           recordBatchFailure(e, pendingCreates)
           pendingCreates.clear()
           throw BatchSyncException(e)
@@ -845,6 +851,7 @@ class EventGroupSync(
     pending: List<PendingWrite<CreateEventGroupRequest>>,
     batchError: Exception,
     counts: OperationCounts,
+    replacesFailedAttempt: Boolean,
   ) {
     logger.log(Level.WARNING, batchError) {
       "Batch create of ${pending.size} Event Groups failed; retrying individually"
@@ -853,7 +860,9 @@ class EventGroupSync(
       try {
         val syncedEventGroup =
           throttler.onReady {
-            counts.recordWrite { eventGroupsStub.createEventGroup(item.request) }
+            counts.recordWrite(replacesFailedAttempt) {
+              eventGroupsStub.createEventGroup(item.request)
+            }
           }
         metrics.syncSuccess.add(1, metricAttributes())
         metrics.syncLatency.record(
@@ -904,17 +913,19 @@ class EventGroupSync(
         }
       } catch (e: Exception) {
         if (e is CancellationException) throw e
+        if (submitted) {
+          // The failed atomic write attempted every item. A successful fallback can recover an
+          // item; one blocked before its RPC must retain the failed batch outcome.
+          counts.attempts += pendingUpdates.size
+          counts.failures += pendingUpdates.size
+        }
         if (isPerRequestFailure(e)) {
           // A single bad sub-request poisoned the atomic batch. Fall back to per-item updates so
           // one bad EventGroup doesn't block the rest, matching the pre-batching resilience.
-          flushUpdatesIndividually(pendingUpdates, e, counts)
+          flushUpdatesIndividually(pendingUpdates, e, counts, replacesFailedAttempt = submitted)
         } else {
           // This failure cannot be attributed to one sub-request. Fail the run without publishing
           // a partial mapping; the caller decides whether the status is retryable.
-          if (submitted) {
-            counts.attempts += pendingUpdates.size
-            counts.failures += pendingUpdates.size
-          }
           recordBatchFailure(e, pendingUpdates)
           pendingUpdates.clear()
           throw BatchSyncException(e)
@@ -955,6 +966,7 @@ class EventGroupSync(
     pending: List<PendingWrite<UpdateEventGroupRequest>>,
     batchError: Exception,
     counts: OperationCounts,
+    replacesFailedAttempt: Boolean,
   ) {
     logger.log(Level.WARNING, batchError) {
       "Batch update of ${pending.size} Event Groups failed; retrying individually"
@@ -963,7 +975,9 @@ class EventGroupSync(
       try {
         val syncedEventGroup =
           throttler.onReady {
-            counts.recordWrite { eventGroupsStub.updateEventGroup(item.request) }
+            counts.recordWrite(replacesFailedAttempt) {
+              eventGroupsStub.updateEventGroup(item.request)
+            }
           }
         metrics.syncSuccess.add(1, metricAttributes())
         metrics.syncLatency.record(
