@@ -162,6 +162,13 @@ project IDs in `report_trace_observability_projects`. Terraform grants the
 service account read access to Reporting Spanner and Postgres, Cloud Logging,
 and Cloud Trace; it does not grant mutation access to Reporting storage.
 
+For the Halo dev, head, and QA deployments, set the
+`REPORT_TRACE_OPERATOR_MEMBERS_JSON` environment secret to a JSON object
+mapping stable, opaque aliases such as `operator-1` to IAM principals. Terraform
+shows the aliases in plan output. Declare each principal once across the
+secret and `report_trace_operators`. Use `{}` for an environment with no private
+grants.
+
 After applying Terraform, create impersonated Application Default Credentials
 and read the exact Cloud SQL IAM username from the outputs:
 
