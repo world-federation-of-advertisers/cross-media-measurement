@@ -24,6 +24,7 @@ import com.google.cloud.spanner.Value
 import com.google.protobuf.ByteString
 import com.google.protobuf.kotlin.toByteString
 import java.util.UUID
+import kotlinx.coroutines.flow.collect
 import org.wfanet.measurement.common.singleOrNullIfEmpty
 import org.wfanet.measurement.gcloud.common.toGcloudByteArray
 import org.wfanet.measurement.gcloud.spanner.AsyncDatabaseClient
@@ -329,6 +330,16 @@ fun AsyncDatabaseClient.TransactionContext.transferVidLabelingEvictionFence(
     set("State").to(state)
     set("Etag").to(etag)
   }
+}
+
+/** Releases the fence and makes deferred uploads eligible for processing. */
+suspend fun AsyncDatabaseClient.TransactionContext.releaseVidLabelingEvictionFence(
+  dataProviderResourceId: String
+) {
+  readProcessingDeferredRawImpressionUploadIds(dataProviderResourceId).collect { uploadId ->
+    updateRawImpressionUploadProcessingDeferred(dataProviderResourceId, uploadId, false)
+  }
+  deleteVidLabelingEvictionFence(dataProviderResourceId)
 }
 
 /** Buffers deletion of the VID-labeling eviction fence. */
