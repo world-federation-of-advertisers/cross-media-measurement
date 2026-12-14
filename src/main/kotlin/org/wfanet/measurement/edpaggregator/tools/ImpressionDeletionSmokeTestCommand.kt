@@ -96,10 +96,13 @@ internal class ImpressionDeletionSmokeTestCommand(
 
   @Option(
     names = ["--operation-timeout"],
+    defaultValue = "PT30M",
     description =
-      ["Maximum wait for both uploads, and separately for deletion (ISO-8601, default: PT30M)."],
+      [
+        "Maximum wait for both uploads, and separately for deletion (ISO-8601, default: \${DEFAULT-VALUE})."
+      ],
   )
-  private var operationTimeout: Duration = Duration.ofMinutes(30)
+  private lateinit var operationTimeout: Duration
   @ArgGroup(exclusive = true, multiplicity = "1")
   private lateinit var archive: ImpressionScrubCommand.ArchiveOptions
 
