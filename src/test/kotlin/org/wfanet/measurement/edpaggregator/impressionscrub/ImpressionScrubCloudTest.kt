@@ -24,6 +24,7 @@ import com.google.crypto.tink.integration.gcpkms.GcpKmsClient
 import com.google.protobuf.ByteString
 import java.io.File
 import java.nio.file.Files
+import java.security.MessageDigest
 import java.time.Duration
 import java.util.Base64
 import java.util.Properties
@@ -332,9 +333,25 @@ class ImpressionScrubCloudTest {
             assertThat(rankLocation(row, id)).isEqualTo(id)
             readRankMap(row, id)
           }
-        val rawCsv = temp.newFile().apply { writeText(csv(rawOnlyBucket)) }
+        val rawOnlyUser =
+          priorRaw.values
+            .flatMap { it.rows }
+            .filter { it.referenceBucket == rawOnlyBucket }
+            .map { checkNotNull(it.rankUserId) }
+            .distinct()
+            .single()
+        val rawOnlyFingerprint =
+          ByteString.copyFrom(
+            MessageDigest.getInstance("SHA-256").digest(rawOnlyUser.encodeToByteArray()),
+            0,
+            12,
+          )
+        for (rankMap in originalRanks) {
+          assertThat(rankMap.fingerprints.substring(24)).isEqualTo(rawOnlyFingerprint)
+        }
+        val rawCsv = temp.newFile().apply { writeText(csv(rawOnlyUser)) }
         val target = column
-        submitAndWait(listOf("--purge-archived-files"), rawCsv, target, "plaintext")
+        submitAndWait(listOf("--purge-archived-files"), rawCsv, RANK_USER_ID, "plaintext")
         checkPrivateStagingCleared()
         checkRawCatalog()
         for ((id, original) in priorRaw) {
@@ -345,6 +362,11 @@ class ImpressionScrubCloudTest {
         checkRawArchives(priorRawVersions, plaintextBuckets)
         for (id in rankObjects + untouchedObject) {
           assertThat(live(storage, id).generation).isEqualTo(generations.getValue(id))
+        }
+        for ((index, id) in rankObjects.withIndex()) {
+          val row = readRank(index)
+          assertThat(row).isEqualTo(originalRankRows[index])
+          assertThat(readRankMap(row, id)).isEqualTo(originalRanks[index])
         }
 
         val rankCsv =
@@ -411,7 +433,7 @@ class ImpressionScrubCloudTest {
               .toBuilder()
               .setFingerprints(original.fingerprints.substring(12))
               .clearRanks()
-              .addRanks(original.getRanks(1))
+              .addAllRanks(original.ranksList.drop(1))
               .setLastSeenDays(original.lastSeenDays.substring(2))
               .build()
           assertThat(readRankMap(replacement, replacementId)).isEqualTo(expected)
