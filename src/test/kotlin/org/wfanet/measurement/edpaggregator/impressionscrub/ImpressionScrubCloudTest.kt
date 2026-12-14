@@ -21,6 +21,7 @@ import com.google.cloud.storage.StorageOptions
 import com.google.common.truth.Truth.assertThat
 import com.google.crypto.tink.aead.AeadConfig
 import com.google.crypto.tink.integration.gcpkms.GcpKmsClient
+import com.google.protobuf.ByteString
 import java.io.File
 import java.nio.file.Files
 import java.security.MessageDigest
