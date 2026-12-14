@@ -55,9 +55,9 @@ import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadFileServi
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadModelLineServiceGrpcKt.RawImpressionUploadModelLineServiceCoroutineStub
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadServiceGrpcKt.RawImpressionUploadServiceCoroutineStub
 import org.wfanet.measurement.edpaggregator.v1alpha.UploadHealingOperationServiceGrpcKt.UploadHealingOperationServiceCoroutineStub
-import org.wfanet.measurement.edpaggregator.v1alpha.getUploadHealingOperationRequest
 import org.wfanet.measurement.edpaggregator.vidlabeling.DataAvailabilitySyncWorkItemPublisher
 import org.wfanet.measurement.edpaggregator.vidlabeling.RawImpressionUploadManifestClassifier
+import org.wfanet.measurement.edpaggregator.vidlabeling.VidLabelingMetadataReader
 import org.wfanet.measurement.edpaggregator.vidlabeling.healing.CorrectionManifestReader
 import org.wfanet.measurement.edpaggregator.vidlabeling.healing.DoneBlobReplayer
 import org.wfanet.measurement.edpaggregator.vidlabeling.healing.DoneObjectMetadata
@@ -200,11 +200,11 @@ class VidLabelingHealingControllerFunction(
           modelLines,
           ranks,
           getHealingOperation = { name ->
-            rpcThrottlers.metadataRead.onReady {
-              operations.getUploadHealingOperation(
-                getUploadHealingOperationRequest { this.name = name }
-              )
-            }
+            VidLabelingMetadataReader.getHealingOperationWithSteps(
+              operations,
+              name,
+              rpcThrottlers.metadataRead,
+            )
           },
           rewriteDoneBlob = GcsDoneBlobRecoveryWriter(storage)::rewrite,
           rpcThrottlers = rpcThrottlers,
