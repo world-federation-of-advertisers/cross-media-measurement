@@ -194,6 +194,9 @@ internal constructor(
       "The requested column is not configured as a VID labeler identity column for the DataProvider"
     }
     val prefix = config.inputPrefix
+    require(config.protectedIdentityColumns.getValue(edp.toName()).isEmpty()) {
+      "A labeler identity column is also used for protected impression data"
+    }
     val channel = channelFactory(apiTarget, tls, certHost)
     var metadataChannel: ManagedChannel? = null
     try {
