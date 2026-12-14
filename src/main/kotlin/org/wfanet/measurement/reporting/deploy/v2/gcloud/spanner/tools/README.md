@@ -173,23 +173,31 @@ every group must contain results, and every result must contain component
 summaries with populated DataProvider IDs, even when its Campaign Group is
 already valid.
 
-By default, a legacy report needing repair must have the same ordered
-DataProvider components and the same component EventGroup membership across
-results within each group. Different groups may use different reporting units,
-and EventGroup membership is a set: order and repeated copies of the same ID do
-not change it. For example, `[eg1, eg1]` and `[eg1]` have the same membership,
-while `[eg1, eg2]` and `[eg1]` conflict. The backfill preserves every saved
-EventGroup summary and metric value; it does not remove repeated metadata.
+By default, a legacy report needing repair must have the same DataProvider
+components and exact component EventGroup membership across results within each
+group. When every result in that group has no stacked incremental reach and
+each provider identity is unique, provider order does not affect matching. For
+example, A+B and B+A qualify as a standard repair without an opt-in. If any
+result has stacked incremental reach, component order must remain consistent
+throughout that group. Different groups may use different reporting units.
+
+EventGroup membership is a set: order and repeated copies of the same ID do not
+change it. For example, `[eg1, eg1]` and `[eg1]` have the same membership, while
+`[eg1, eg2]` and `[eg1]` conflict. The backfill preserves every saved component
+and EventGroup summary in its original order, and preserves all metric values.
 
 `--allow-partial-legacy-results` permits restoration when some nonempty results
 omit components recorded in another result of the same group. One result must
 contain all components recorded in that group; each other result must retain
-the same identities, exact EventGroup membership, and relative component order.
-For example, results with A+B and A are eligible. Results with A+B and A+C, or
-with conflicting EventGroups for A, remain blocked. A result with stacked
-incremental reach must retain a prefix of that ordered component list and have
-one stacked value per retained component, so omissions cannot shift indexed
-metric positions. Missing components and metric values are never reconstructed.
+the same identities and exact EventGroup membership. For example, results with
+A+B and A are eligible. A+B+C and C+B are also eligible when every result in
+the group has no stacked incremental reach; no additional flag is needed.
+Results with A+B and A+C, or with conflicting EventGroups for A, remain blocked.
+If any result has stacked incremental reach, all results must preserve relative
+component order. Each result with stacked values must retain a prefix of that
+ordered component list and have one stacked value per retained component, so
+omissions cannot shift indexed metric positions. Missing components and metric
+values are never reconstructed.
 
 The option applies only to this standalone command and only to legacy reports
 without stored request specs. It does not relax normal report creation or

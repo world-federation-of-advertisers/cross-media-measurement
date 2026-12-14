@@ -597,6 +597,121 @@ class BasicReportReportingSetBackfillerTest {
     }
 
   @Test
+  fun `legacy provider order restores complete membership without opt in`() =
+    runBlocking<Unit> {
+      insertLegacyProviderOrderReport(listOf(listOf(0, 1), listOf(1, 0)))
+
+      assertLegacyProviderOrderRestoration(allowPartialLegacyResults = false)
+    }
+
+  @Test
+  fun `legacy provider order restores complete membership with opt in`() =
+    runBlocking<Unit> {
+      insertLegacyProviderOrderReport(listOf(listOf(0, 1), listOf(1, 0)))
+
+      assertLegacyProviderOrderRestoration(allowPartialLegacyResults = true)
+    }
+
+  @Test
+  fun `legacy provider order counts reordered partial results without opt in`() =
+    runBlocking<Unit> {
+      insertLegacyProviderOrderReport(listOf(listOf(0, 1, 2), listOf(2, 1)))
+      val before = readInternalBasicReport()
+      val reportingSetsBefore = readAllReportingSets()
+
+      for (dryRun in listOf(true, false)) {
+        val result = newBackfiller(dryRun).run()
+        assertThat(result.partialLegacyReports).isEqualTo(1)
+        assertThat(result.partialLegacyReportsSkipped).isEqualTo(1)
+        assertThat(result.otherReportsSkipped).isEqualTo(0)
+        assertThat(result.updated).isEqualTo(0)
+        assertThat(result.standardReportsBackfilled).isEqualTo(0)
+        assertThat(result.partialLegacyReportsBackfilled).isEqualTo(0)
+        assertThat(result.skipped).isEqualTo(1)
+        assertThat(result.reportingSetsCreated).isEqualTo(0)
+        assertThat(result.readyToRemoveReadPathFallback).isFalse()
+        assertThat(readInternalBasicReport()).isEqualTo(before)
+        assertThat(readAllReportingSets()).containsExactlyElementsIn(reportingSetsBefore)
+      }
+    }
+
+  @Test
+  fun `legacy provider order restores reordered partial results with opt in`() =
+    runBlocking<Unit> {
+      insertLegacyProviderOrderReport(listOf(listOf(0, 1, 2), listOf(2, 1)))
+
+      assertPartialLegacyRestoration()
+    }
+
+  @Test
+  fun `legacy provider order blocks mixed stacked and unordered results`() =
+    runBlocking<Unit> {
+      insertLegacyProviderOrderReport(listOf(listOf(0, 1), listOf(1, 0)))
+      val report = readInternalBasicReport().toBuilder()
+      report.resultDetailsBuilder
+        .getResultGroupsBuilder(0)
+        .getResultsBuilder(1)
+        .metricSetBuilder
+        .reportingUnitBuilder
+        .addAllStackedIncrementalReach(listOf(7, 3))
+      writeTestReport(report.build())
+
+      assertLegacyMembershipConflict()
+    }
+
+  @Test
+  @Suppress("DEPRECATION")
+  fun `legacy provider order blocks mismatched EventGroup membership`() =
+    runBlocking<Unit> {
+      insertLegacyProviderOrderReport(listOf(listOf(0, 1), listOf(1, 0)))
+      val report = readInternalBasicReport().toBuilder()
+      report.resultDetailsBuilder
+        .getResultGroupsBuilder(0)
+        .getResultsBuilder(1)
+        .metadataBuilder
+        .reportingUnitSummaryBuilder
+        .getReportingUnitComponentSummaryBuilder(1)
+        .removeEventGroupSummaries(0)
+      writeTestReport(report.build())
+
+      assertLegacyMembershipConflict()
+    }
+
+  @Test
+  fun `legacy provider order blocks duplicate provider components`() =
+    runBlocking<Unit> {
+      insertLegacyProviderOrderReport(listOf(listOf(0, 0, 1), listOf(0, 1, 0)))
+
+      assertLegacyMembershipConflict()
+    }
+
+  @Test
+  fun `legacy provider order still requires one complete saved result`() =
+    runBlocking<Unit> {
+      insertLegacyProviderOrderReport(listOf(listOf(0, 1), listOf(2, 1)))
+
+      assertLegacyMembershipConflict()
+    }
+
+  @Test
+  fun `legacy provider order treats stacked reach independently per group`() =
+    runBlocking<Unit> {
+      insertLegacyProviderOrderReport(listOf(listOf(0, 1), listOf(1, 0)))
+      val report = readInternalBasicReport().toBuilder()
+      val stackedGroup = report.resultDetails.getResultGroups(0).toBuilder()
+      stackedGroup.clearResults()
+      val stackedResult = report.resultDetails.getResultGroups(0).getResults(0).toBuilder()
+      stackedResult.metricSetBuilder.reportingUnitBuilder.addAllStackedIncrementalReach(
+        listOf(7, 3)
+      )
+      stackedGroup.addResults(stackedResult).addResults(stackedResult)
+      report.resultDetailsBuilder.addResultGroups(stackedGroup)
+      writeTestReport(report.build())
+
+      assertLegacyProviderOrderRestoration(allowPartialLegacyResults = false)
+    }
+
+  @Test
   fun `run blocks inconsistent legacy component order with stacked reach`() =
     runBlocking<Unit> {
       createNonCampaignGroup()
@@ -6189,6 +6304,107 @@ class BasicReportReportingSetBackfillerTest {
       assertThat(result.partialLegacyReportsBackfilled).isEqualTo(0)
       assertThat(result.partialLegacyReportsSkipped).isEqualTo(0)
       assertThat(result.otherReportsSkipped).isEqualTo(1)
+    }
+  }
+
+  private suspend fun insertLegacyProviderOrderReport(providerIndexes: List<List<Int>>) {
+    createNonCampaignGroup()
+    createCampaignGroup()
+    reportingSetsService.createReportingSet(
+      createReportingSetRequest {
+        externalReportingSetId = "third-provider-directory"
+        reportingSet = internalReportingSet {
+          cmmsMeasurementConsumerId = CMMS_MEASUREMENT_CONSUMER_ID
+          primitive =
+            ReportingSetKt.primitive { eventGroupKeys += eventGroupKey(EVENT_GROUP_ID_4, "dp3") }
+        }
+      }
+    )
+    val components =
+      compositeUniverseComponents() +
+        ComponentSpec(cmmsDataProviderId = "dp3", cmmsEventGroupIds = listOf(EVENT_GROUP_ID_4))
+    insertIdentityBasicReport(
+      dataProviderReportingUnit(components.map { it.cmmsDataProviderId }),
+      components,
+      emptyList(),
+      components.map { it.cmmsDataProviderId },
+      INVALID_CAMPAIGN_GROUP_ID,
+    )
+    val report = readInternalBasicReport().toBuilder()
+    report.detailsBuilder.clearResultGroupSpecs()
+    val group = report.resultDetailsBuilder.getResultGroupsBuilder(0)
+    val template = group.getResults(0)
+    group.clearResults()
+    for (indexes in providerIndexes) {
+      val result = template.toBuilder()
+      val summaries =
+        indexes.map { template.metadata.reportingUnitSummary.getReportingUnitComponentSummary(it) }
+      result.metadataBuilder.reportingUnitSummaryBuilder
+        .clearReportingUnitComponentSummary()
+        .addAllReportingUnitComponentSummary(summaries)
+      result.metricSetBuilder.clearComponents()
+      for (index in indexes.distinct()) {
+        val metric = template.metricSet.getComponents(index).toBuilder()
+        metric.valueBuilder.nonCumulativeBuilder.reach = 100L * (index + 1)
+        metric.valueBuilder.nonCumulativeBuilder.addAllKPlusReach(listOf(80, 40))
+        metric.valueBuilder.cumulativeBuilder.reach = 200L * (index + 1)
+        result.metricSetBuilder.addComponents(metric)
+      }
+      group.addResults(result)
+    }
+    writeTestReport(report.build())
+  }
+
+  @Suppress("DEPRECATION")
+  private suspend fun assertLegacyProviderOrderRestoration(allowPartialLegacyResults: Boolean) {
+    val before = readInternalBasicReport()
+    val reportingSetsBefore = readAllReportingSets()
+    for (allowPartial in listOf(false, true)) {
+      val dryRun = newBackfiller(dryRun = true, allowPartialLegacyResults = allowPartial).run()
+      assertThat(dryRun.updated).isEqualTo(1)
+      assertThat(dryRun.standardReportsBackfilled).isEqualTo(1)
+      assertThat(dryRun.partialLegacyReports).isEqualTo(0)
+      assertThat(dryRun.partialLegacyReportsBackfilled).isEqualTo(0)
+      assertThat(dryRun.skipped).isEqualTo(0)
+      assertThat(dryRun.reportWritesSuppressedByDryRun).isEqualTo(1)
+      assertThat(readInternalBasicReport()).isEqualTo(before)
+      assertThat(readAllReportingSets()).containsExactlyElementsIn(reportingSetsBefore)
+    }
+
+    val applied = newBackfiller(dryRun = false, allowPartialLegacyResults).run()
+    assertThat(applied.updated).isEqualTo(1)
+    assertThat(applied.standardReportsBackfilled).isEqualTo(1)
+    assertThat(applied.partialLegacyReports).isEqualTo(0)
+    assertThat(applied.partialLegacyReportsBackfilled).isEqualTo(0)
+    assertThat(applied.skipped).isEqualTo(0)
+    assertThat(applied.reportWritesSuppressedByDryRun).isEqualTo(0)
+    assertThat(applied.readyToRemoveReadPathFallback).isTrue()
+    val after = readInternalBasicReport()
+    assertOnlyCampaignGroupAndComponentIdsChanged(before, after)
+    val reportingSetsAfter = readAllReportingSets()
+    assertThat(reportingSetsAfter).containsAtLeastElementsIn(reportingSetsBefore)
+    for (group in after.resultDetails.resultGroupsList) {
+      for (result in group.resultsList) {
+        for (summary in result.metadata.reportingUnitSummary.reportingUnitComponentSummaryList) {
+          val reportingSet = readReportingSet(summary.externalReportingSetId)
+          assertThat(reportingSet.externalCampaignGroupId).isEqualTo(after.externalCampaignGroupId)
+          assertThat(reportingSet.primitive.eventGroupKeysList)
+            .containsExactlyElementsIn(
+              summary.eventGroupSummariesList.map {
+                eventGroupKey(it.cmmsEventGroupId, summary.cmmsDataProviderId)
+              }
+            )
+        }
+      }
+    }
+    for (dryRun in listOf(true, false)) {
+      val verification = newBackfiller(dryRun).run()
+      assertThat(verification.updated).isEqualTo(0)
+      assertThat(verification.alreadyValid).isEqualTo(1)
+      assertThat(verification.skipped).isEqualTo(0)
+      assertThat(verification.readyToRemoveReadPathFallback).isTrue()
+      assertThat(readInternalBasicReport()).isEqualTo(after)
+      assertThat(readAllReportingSets()).containsExactlyElementsIn(reportingSetsAfter)
     }
   }
 

@@ -853,19 +853,31 @@ class BasicReportReportingSetBackfiller(
             )
           }
         }
-      if (reportingUnits.distinct().size <= 1) {
+      val hasStackedReach =
+        group.resultsList.any { it.metricSet.reportingUnit.stackedIncrementalReachCount > 0 }
+      val allProvidersUnique =
+        reportingUnits.all { unit -> unit.map { it.cmmsDataProviderId }.toSet().size == unit.size }
+      // Only stacked reach depends on provider order. Normalize comparisons without changing
+      // saved metadata, and retain order checks for groups with indexed metrics or duplicate IDs.
+      val comparableReportingUnits =
+        if (!hasStackedReach && allProvidersUnique) {
+          reportingUnits.map { unit -> unit.sortedBy { it.cmmsDataProviderId } }
+        } else {
+          reportingUnits
+        }
+      if (comparableReportingUnits.distinct().size <= 1) {
         continue
       }
-      val reference = checkNotNull(reportingUnits.maxByOrNull { it.size })
+      val reference = checkNotNull(comparableReportingUnits.maxByOrNull { it.size })
       val hasUniqueProviders =
         reference.map { it.cmmsDataProviderId }.toSet().size == reference.size
       val isRestorablePartial =
         hasUniqueProviders &&
-          group.resultsList.zip(reportingUnits).all { (result, unit) ->
+          group.resultsList.zip(comparableReportingUnits).all { (result, unit) ->
             val providerIds = unit.map { it.cmmsDataProviderId }.toSet()
             val stackedReachCount = result.metricSet.reportingUnit.stackedIncrementalReachCount
-            // Retained components must preserve membership and relative order. Indexed metrics
-            // additionally require a retained prefix so missing components cannot shift positions.
+            // Retained components must match the reference membership. Indexed metrics
+            // require a retained prefix so missing components cannot shift positions.
             unit.isNotEmpty() &&
               reference.filter { it.cmmsDataProviderId in providerIds } == unit &&
               (stackedReachCount == 0 ||
