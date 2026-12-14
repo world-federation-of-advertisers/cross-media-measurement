@@ -597,8 +597,12 @@ Rank cleanup and raw publication have separate WorkItems and fences when rank
 deletion is enabled. Metadata Storage checks the responsible attempt before
 allowing publication and checks again before recording a cleanup checkpoint.
 If an item fails, use the request status to identify the incomplete phase
-and retry its failed WorkItem. The request keeps its reservation until cleanup
-succeeds. Deploy both updated Metadata Storage servers and the updated worker
+and retry its failed WorkItem. If a raw file fails processing, the worker logs
+its URI and generation and increments
+`edpa.impression_deletion.parquet_file_processing_failures`. The remaining
+files continue processing. The retry reuses recorded results and checks files
+that are still outstanding. The request keeps its reservation until every
+registered file has been checked and cleanup succeeds. Deploy both updated Metadata Storage servers and the updated worker
 before enabling coordinated deletion. Finish active preview deletions before
 upgrading either service or the worker.
 

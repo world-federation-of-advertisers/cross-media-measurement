@@ -70,6 +70,69 @@ class ImpressionDeletionInProcessTest {
     }
 
   @Test
+  fun `a raw file failure lets later batches run and only unfinished versions are retried`() =
+    runBlocking<Unit> {
+      val fixture = Fixture(purgeRanks = true, maxFilesPerBatch = 2)
+      fixture.stagingCleanupFails = false
+      fixture.live[C] = 3L
+      fixture.live[D] = 4L
+      fixture.live[E] = 105L
+      fixture.unreadable += ScrubObjectVersion(B, 2L)
+      fixture.planDeletion()
+      fixture.coordinator.run(ImpressionDeletionTasks.cleanRanks(NAME), 1)
+      val first = ImpressionDeletionTasks.batch(NAME, 0)
+      val second = ImpressionDeletionTasks.batch(NAME, 1)
+      val third = ImpressionDeletionTasks.batch(NAME, 2)
+      val apply = ImpressionDeletionTasks.apply(NAME)
+
+      val failure = assertFailsWith<IllegalStateException> { fixture.coordinator.run(first, 1) }
+      assertThat(failure).hasMessageThat().contains("still has 1 file versions")
+      assertThat(fixture.tasks).contains(third)
+      fixture.coordinator.run(third, 1)
+      fixture.coordinator.run(second, 1)
+      assertThat(fixture.tasks).doesNotContain(apply)
+      assertThat(fixture.current.state).isEqualTo(State.RANKS_CLEANED)
+
+      fixture.unreadable.clear()
+      fixture.coordinator.run(first, 2)
+      assertThat(fixture.tasks).contains(apply)
+      fixture.coordinator.run(apply, 1)
+      assertThat(fixture.current.state).isEqualTo(State.SUCCEEDED)
+      assertThat(fixture.rankLists).isEqualTo(1)
+      assertThat(fixture.rawLists).isEqualTo(1)
+      assertThat(fixture.readDuringStaging)
+        .containsExactly(A to 1L, B to 2L, B to 2L, C to 3L, D to 4L, E to 105L)
+      assertThat(fixture.publications).containsExactly(A to 1L, B to 2L, C to 3L, D to 4L)
+    }
+
+  @Test
+  fun `late file failures do not repeat verified matches or misses`() =
+    runBlocking<Unit> {
+      val fixture = Fixture()
+      fixture.stagingCleanupFails = false
+      fixture.planDeletion()
+      fixture.stageRaw()
+      fixture.live[C] = 103L
+      fixture.live[D] = 4L
+      fixture.live[E] = 5L
+      fixture.late +=
+        listOf(ScrubObjectVersion(C, 103L), ScrubObjectVersion(D, 4L), ScrubObjectVersion(E, 5L))
+      fixture.unreadable += ScrubObjectVersion(D, 4L)
+      val apply = ImpressionDeletionTasks.apply(NAME)
+
+      val failure = assertFailsWith<IllegalStateException> { fixture.coordinator.run(apply, 1) }
+      assertThat(failure).hasMessageThat().contains("1 late-registered file versions")
+      assertThat(fixture.current.state).isEqualTo(State.APPLYING)
+      assertThat(fixture.publications).containsExactly(A to 1L, B to 2L, E to 5L)
+
+      fixture.unreadable.clear()
+      fixture.coordinator.run(apply, 2)
+      assertThat(fixture.readDuringCutover).containsExactly(C to 103L, D to 4L, D to 4L, E to 5L)
+      assertThat(fixture.publications).containsExactly(A to 1L, B to 2L, D to 4L, E to 5L)
+      assertThat(fixture.current.state).isEqualTo(State.SUCCEEDED)
+    }
+
+  @Test
   fun mixedImpressionDatesCanStageAndPublishInOneBatch() =
     runBlocking<Unit> {
       val fixture = Fixture(maxFilesPerBatch = 2)
@@ -453,6 +516,7 @@ class ImpressionDeletionInProcessTest {
     val registeredArchives = mutableMapOf<String, Set<Long>>()
     val postCutoff = mutableSetOf<String>()
     val managedPublications = mutableListOf<ScrubObjectVersion>()
+    val unreadable = mutableSetOf<ScrubObjectVersion>()
     val readDuringStaging = mutableListOf<Pair<String, Long>>()
     val readDuringCutover = mutableListOf<Pair<String, Long>>()
     val publications = mutableListOf<Pair<String, Long>>()
@@ -694,6 +758,9 @@ class ImpressionDeletionInProcessTest {
         check(!purgeRanks || current.state == State.RANKS_CLEANED)
         readDuringStaging += original.uri to original.generation
       }
+      if (original in unreadable) {
+        throw ImpressionScrubFiles.InvalidParquetSchema("Signed 32-bit deletion key")
+      }
       if (original.generation >= 100) return null
       beforeParquetUpload(attempt)
       return ScrubObjectVersion(
@@ -709,6 +776,8 @@ class ImpressionDeletionInProcessTest {
     private const val A = "gs://raw/impressions/a.parquet"
     private const val B = "gs://raw/impressions/b.parquet"
     private const val C = "gs://raw/impressions/c.parquet"
+    private const val D = "gs://raw/impressions/d.parquet"
+    private const val E = "gs://raw/impressions/e.parquet"
     private const val MODEL_LINE = "modelProviders/mp/modelSuites/ms/modelLines/ml"
   }
 }

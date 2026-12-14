@@ -431,14 +431,14 @@ class ImpressionDeletionManifestsTest {
       val batch = manifests.loadBatch(plan, 1)
       storage.readKeys.clear()
 
-      assertFailsWith<IllegalStateException> { manifests.assertPredecessorStaged(plan, 1) }
+      assertFailsWith<IllegalStateException> { manifests.assertPredecessorRecorded(plan, 1) }
 
       // This object passes the metadata check but cannot prove that its batch completed.
       storage.create(
         "attempt-1/receipts/0.pb",
         ImpressionDeletionBatchReceipt.newBuilder().setIndex(7).build().toByteArray(),
       )
-      manifests.assertPredecessorStaged(plan, 1)
+      manifests.assertPredecessorRecorded(plan, 1)
       assertThat(storage.readKeys).isEmpty()
 
       assertFailsWith<IllegalStateException> { manifests.recordReceipt(plan, batch, emptyList()) }

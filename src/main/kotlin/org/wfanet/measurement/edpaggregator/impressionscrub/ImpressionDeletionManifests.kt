@@ -18,6 +18,7 @@ import com.google.cloud.storage.BlobId
 import com.google.cloud.storage.BlobInfo
 import com.google.cloud.storage.Storage
 import com.google.cloud.storage.StorageException
+import java.security.MessageDigest
 import java.util.Properties
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
@@ -25,6 +26,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.withContext
@@ -103,16 +105,25 @@ class ImpressionDeletionManifests(
     plan: SealedPlan,
     batchIndex: Int?,
     attempt: Int,
+    allowUnsettledResult: (T) -> Boolean = { false },
     block: suspend (StagingUploads) -> T,
-  ): T = withWriterAttempt(stagingKey(plan, batchIndex), attempt, batchIndex == null, block)
+  ): T =
+    withWriterAttempt(
+      stagingKey(plan, batchIndex),
+      attempt,
+      batchIndex == null,
+      allowUnsettledResult,
+      block,
+    )
 
   suspend fun <T> withRankStagingAttempt(attempt: Int, block: suspend (StagingUploads) -> T): T =
-    withWriterAttempt("writers/clean-ranks", attempt, true, block)
+    withWriterAttempt("writers/clean-ranks", attempt, true, { false }, block)
 
   private suspend fun <T> withWriterAttempt(
     key: String,
     attempt: Int,
     requireRecoverablePriorWrites: Boolean,
+    allowUnsettledResult: (T) -> Boolean,
     block: suspend (StagingUploads) -> T,
   ): T {
     val uploads =
@@ -147,7 +158,9 @@ class ImpressionDeletionManifests(
         settleAttempts(key, previousAttempts)
       }
       val result = block(uploads)
-      check(uploads.isSettled) { "Deletion pending: staging writes at $key are not settled" }
+      check(uploads.isSettled || allowUnsettledResult(result)) {
+        "Deletion pending: staging writes at $key are not settled"
+      }
       return result
     } finally {
       // Never treat a stopped process as proof that a storage request has finished.
@@ -294,6 +307,47 @@ class ImpressionDeletionManifests(
     return ImpressionScrubBatch(index.toLong(), files)
   }
 
+  data class BatchProgress(
+    val replacements: List<StagedReplacement>,
+    val failedFiles: Set<ScrubObjectVersion>,
+  )
+
+  suspend fun loadProgress(
+    plan: SealedPlan,
+    batch: ImpressionScrubBatch,
+    throughAttempt: Int,
+  ): BatchProgress? {
+    if (throughAttempt <= 0) return null
+    val prefix = progressPrefix(plan.attempt, batch.index)
+    var latest = 0
+    storage.listKeys(prefix).collect { key ->
+      val attempt = key.removePrefix(prefix).removeSuffix(".pb").toInt()
+      if (attempt > latest && attempt <= throughAttempt) latest = attempt
+    }
+    if (latest == 0) return null
+    val bytes = checkNotNull(storage.read("$prefix$latest.pb"))
+    val progress = ImpressionDeletionBatchReceipt.parseFrom(bytes).toProgress(batch)
+    check(progress.failedFiles.isNotEmpty()) { "A partial receipt must identify outstanding files" }
+    return progress
+  }
+
+  suspend fun recordProgress(
+    plan: SealedPlan,
+    batch: ImpressionScrubBatch,
+    attempt: Int,
+    replacements: List<StagedReplacement>,
+    failedFiles: Set<ScrubObjectVersion>,
+  ) {
+    check(failedFiles.isNotEmpty())
+    val receipt = batchReceipt(batch, replacements, failedFiles)
+    receipt.toProgress(batch)
+    val key = progressPrefix(plan.attempt, batch.index) + "$attempt.pb"
+    val previous = storage.create(key, receipt.toByteArray())
+    check(ImpressionDeletionBatchReceipt.parseFrom(previous) == receipt) {
+      "A deletion attempt already recorded different progress"
+    }
+  }
+
   /** A receipt exists only after all exact generations in the batch have been checked. */
   suspend fun loadReceipt(plan: SealedPlan, batch: ImpressionScrubBatch): List<StagedReplacement>? =
     storage.read(receiptKey(plan.attempt, batch.index))?.toReplacements(batch)
@@ -305,10 +359,27 @@ class ImpressionDeletionManifests(
   ): List<StagedReplacement> {
     val index = Math.toIntExact(batch.index)
     check(loadBatch(plan, index) == batch) { "Receipt does not match the sealed batch" }
-    checkPredecessor(plan, index) { hasValidReceipt(plan, it) }
+    checkPredecessor(plan, index) {
+      hasValidReceipt(plan, it) || loadProgress(plan, loadBatch(plan, it), Int.MAX_VALUE) != null
+    }
     validateReceipt(batch, replacements)
+    return storage
+      .create(
+        receiptKey(plan.attempt, batch.index),
+        batchReceipt(batch, replacements).toByteArray(),
+      )
+      .toReplacements(batch)
+  }
+
+  private fun batchReceipt(
+    batch: ImpressionScrubBatch,
+    replacements: List<StagedReplacement>,
+    failedFiles: Set<ScrubObjectVersion> = emptySet(),
+  ): ImpressionDeletionBatchReceipt {
     val receipt =
-      ImpressionDeletionBatchReceipt.newBuilder().setIndex(index).setClearsAllIdentities(true)
+      ImpressionDeletionBatchReceipt.newBuilder()
+        .setIndex(Math.toIntExact(batch.index))
+        .setClearsAllIdentities(true)
     for ((original, staged) in replacements) {
       receipt.addReplacements(
         ImpressionDeletionBatchReceipt.StagedReplacement.newBuilder()
@@ -318,14 +389,22 @@ class ImpressionDeletionManifests(
           .setStagedGeneration(staged.generation)
       )
     }
-    return storage
-      .create(receiptKey(plan.attempt, batch.index), receipt.build().toByteArray())
-      .toReplacements(batch)
+    for (failed in failedFiles) {
+      receipt.addFailedFiles(
+        ImpressionDeletionBatchManifest.RegisteredFile.newBuilder()
+          .setUri(failed.uri)
+          .setGeneration(failed.generation)
+      )
+    }
+    return receipt.build()
   }
 
-  /** Checks for a predecessor before opening any files. Receipt creation validates its contents. */
-  suspend fun assertPredecessorStaged(plan: SealedPlan, index: Int) {
-    checkPredecessor(plan, index) { storage.exists(receiptKey(plan.attempt, it.toLong())) }
+  /** A predecessor can hand off to the next batch after recording partial progress. */
+  suspend fun assertPredecessorRecorded(plan: SealedPlan, index: Int) {
+    checkPredecessor(plan, index) {
+      storage.exists(receiptKey(plan.attempt, it.toLong())) ||
+        storage.listKeys(progressPrefix(plan.attempt, it.toLong())).firstOrNull() != null
+    }
   }
 
   private suspend fun checkPredecessor(
@@ -347,15 +426,28 @@ class ImpressionDeletionManifests(
     storage.create(RANKS_COMPLETE, byteArrayOf())
   }
 
-  /**
-   * Only the last batch in each lane needs to be checked; receipts require a completed predecessor.
-   */
+  /** A lane can finish even if an earlier batch still has outstanding files. */
   suspend fun allStaged(plan: SealedPlan): Boolean {
     val count = plan.dispatch.batchCount
     for (index in (count - minOf(plan.dispatch.maxConcurrentBatches, count)) until count) {
       if (!hasValidReceipt(plan, index)) return false
     }
-    return true
+    if (count <= plan.dispatch.maxConcurrentBatches) return true
+    val prefix = receiptPrefix(plan.attempt)
+    var completed = 0
+    storage.listKeys(prefix).collect { key ->
+      val index = key.removePrefix(prefix).removeSuffix(".pb").toLong()
+      check(key == receiptKey(plan.attempt, index) && index in 0 until count.toLong())
+      completed++
+    }
+    return completed == count
+  }
+
+  suspend fun checkedLateFile(version: ScrubObjectVersion): Boolean =
+    storage.exists(lateNoMatchKey(version))
+
+  suspend fun recordLateNoMatch(version: ScrubObjectVersion) {
+    storage.create(lateNoMatchKey(version), byteArrayOf())
   }
 
   private suspend fun hasValidReceipt(plan: SealedPlan, index: Int): Boolean {
@@ -365,20 +457,31 @@ class ImpressionDeletionManifests(
   }
 
   private fun ByteArray.toReplacements(batch: ImpressionScrubBatch): List<StagedReplacement> {
-    val receipt = ImpressionDeletionBatchReceipt.parseFrom(this)
-    check(receipt.index.toLong() == batch.index)
-    check(receipt.clearsAllIdentities) {
+    val progress = ImpressionDeletionBatchReceipt.parseFrom(this).toProgress(batch)
+    check(progress.failedFiles.isEmpty()) { "A completion receipt has outstanding files" }
+    return progress.replacements
+  }
+
+  private fun ImpressionDeletionBatchReceipt.toProgress(
+    batch: ImpressionScrubBatch
+  ): BatchProgress {
+    check(index.toLong() == batch.index)
+    check(clearsAllIdentities) {
       "Deletion batch receipt was written without clearing all configured identities"
     }
     val replacements =
-      receipt.replacementsList.map {
+      replacementsList.map {
         StagedReplacement(
           ScrubObjectVersion(it.originalUri, it.originalGeneration),
           ScrubObjectVersion(it.stagedUri, it.stagedGeneration),
         )
       }
     validateReceipt(batch, replacements)
-    return replacements
+    val failed = failedFilesList.map { ScrubObjectVersion(it.uri, it.generation) }.toSet()
+    val sources = replacements.map { it.original }.toSet()
+    check(failed.size == failedFilesCount && batch.files.toSet().containsAll(failed))
+    check(failed.none { it in sources }) { "An outstanding file has a completed replacement" }
+    return BatchProgress(replacements, failed)
   }
 
   private fun validateReceipt(batch: ImpressionScrubBatch, replacements: List<StagedReplacement>) {
@@ -422,7 +525,17 @@ class ImpressionDeletionManifests(
 
     private fun batchKey(attempt: Int, index: Int) = "attempt-$attempt/batches/$index.pb"
 
-    private fun receiptKey(attempt: Int, index: Long) = "attempt-$attempt/receipts/$index.pb"
+    private fun receiptPrefix(attempt: Int) = "attempt-$attempt/receipts/"
+
+    private fun receiptKey(attempt: Int, index: Long) = receiptPrefix(attempt) + "$index.pb"
+
+    private fun progressPrefix(attempt: Int, index: Long) = "attempt-$attempt/progress/$index/"
+
+    private fun lateNoMatchKey(version: ScrubObjectVersion): String {
+      val digest = MessageDigest.getInstance("SHA-256")
+      val key = "${version.uri}\u0000${version.generation}"
+      return "late-no-matches/" + digest.digest(key.encodeToByteArray()).toHexString()
+    }
   }
 }
 

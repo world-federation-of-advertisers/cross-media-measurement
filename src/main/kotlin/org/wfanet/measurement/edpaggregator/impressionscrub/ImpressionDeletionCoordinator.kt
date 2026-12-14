@@ -65,15 +65,15 @@ class ImpressionDeletionCoordinator(
     suspend fun getPlan(deletion: ImpressionDeletion): Plan
 
     /**
-     * Stages one batch and durably records its result, including no-match results. A retry must
-     * reuse the recorded result. Returns whether all batches in the sealed plan have completed.
+     * Stages one batch and durably records its result, including no-match results. A retry only
+     * processes the files still outstanding.
      */
     suspend fun stage(
       deletion: ImpressionDeletion,
       plan: Plan,
       index: Int,
       attemptNumber: Int,
-    ): Boolean
+    ): BatchResult
 
     suspend fun allStaged(deletion: ImpressionDeletion, plan: Plan): Boolean
 
@@ -95,6 +95,8 @@ class ImpressionDeletionCoordinator(
       progress: PublicationProgress,
     )
   }
+
+  data class BatchResult(val readyToApply: Boolean = false, val failedFiles: Int = 0)
 
   fun interface PublicationProgress {
     /** Call with the drained fence held and before changing any registered files. */
@@ -203,13 +205,16 @@ class ImpressionDeletionCoordinator(
     }
     val plan = batches.getPlan(deletion)
     require(index in 0 until plan.batchCount)
-    val ready = batches.stage(deletion, plan, index, attemptNumber)
+    val result = batches.stage(deletion, plan, index, attemptNumber)
 
     val next = index.toLong() + plan.maxConcurrentBatches
     if (next < plan.batchCount) {
       tasks.ensure(ImpressionDeletionTasks.batch(deletion.name, next.toInt()))
     }
-    if (ready) tasks.ensure(ImpressionDeletionTasks.apply(deletion.name))
+    check(result.failedFiles == 0) {
+      "Deletion batch $index still has ${result.failedFiles} file versions to process"
+    }
+    if (result.readyToApply) tasks.ensure(ImpressionDeletionTasks.apply(deletion.name))
   }
 
   private suspend fun apply(deletion: ImpressionDeletion, attemptNumber: Int) {

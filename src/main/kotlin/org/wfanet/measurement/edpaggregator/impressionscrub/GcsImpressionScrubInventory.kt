@@ -105,14 +105,12 @@ class GcsImpressionScrubInventory(
           if (file.hasSourceBlobCreateTime()) {
             file.sourceBlobCreateTime.let { Instant.ofEpochSecond(it.seconds, it.nanos.toLong()) }
           } else {
-            // A late registration with no verified time is still in scope if its exact
-            // generation was uploaded before admission. A missing generation must fail closed.
+            // Treat an unverifiable generation as in scope. The worker will record a
+            // per-file failure if the exact generation is missing when it opens the file.
             withContext(Dispatchers.IO) {
               val blob = storage.get(id(file.blobUri, file.blobGeneration))
-              check(blob?.generation == file.blobGeneration) {
-                "A registered impression generation is missing"
-              }
-              checkNotNull(blob).createTimeOffsetDateTime?.toInstant()
+              check(blob == null || blob.generation == file.blobGeneration)
+              blob?.createTimeOffsetDateTime?.toInstant()
             }
           }
         time == null || !time.isAfter(cutoff)

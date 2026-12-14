@@ -49,7 +49,7 @@ message ImpressionDeletionBatchManifest {
   repeated RegisteredFile files = 4;
 }
 
-// Private receipt written after every generation in a batch has been checked.
+// Private record of a batch attempt, or a completion receipt with no failures.
 message ImpressionDeletionBatchReceipt {
   // Identifies the exact source and its verified replacement.
   message StagedReplacement {
@@ -77,4 +77,9 @@ message ImpressionDeletionBatchReceipt {
   // Whether staged replacements cleared every configured identity on matching
   // rows.
   bool clears_all_identities = 4;
+
+  // Exact files that still need to be processed. Only partial progress records
+  // contain failures. Every other file in the batch has a verified replacement
+  // or was checked and found to have no match.
+  repeated ImpressionDeletionBatchManifest.RegisteredFile failed_files = 5;
 }

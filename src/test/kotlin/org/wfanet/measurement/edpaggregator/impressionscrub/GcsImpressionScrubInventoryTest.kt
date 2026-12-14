@@ -163,14 +163,12 @@ class GcsImpressionScrubInventoryTest {
     }
 
   @Test
-  fun `a late registration with unknown time and missing generation fails closed`() {
-    unknownLateGeneration = true
-    val failure =
-      assertThrows(IllegalStateException::class.java) {
-        runBlocking { inventory().registeredDuringDeletion(Instant.ofEpochSecond(20)).toList() }
-      }
-    assertThat(failure).hasMessageThat().contains("registered impression generation is missing")
-  }
+  fun `a missing late generation with unknown time remains in scope`() =
+    runBlocking<Unit> {
+      unknownLateGeneration = true
+      val files = inventory().registeredDuringDeletion(Instant.ofEpochSecond(20)).toList()
+      assertThat(files.map { it.generation }).containsExactly(11L)
+    }
 
   private fun inventory() =
     GcsImpressionScrubInventory(

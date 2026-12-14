@@ -28,6 +28,7 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.toList
 import org.wfanet.measurement.edpaggregator.ImpressionDeletionIdentity.deletionPublicationOperationId
 import org.wfanet.measurement.edpaggregator.ImpressionDeletionIdentity.deletionRankCleanupOperationId
+import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionDeletionCoordinator.BatchResult
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionDeletionCoordinator.InvalidInput
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionDeletionCoordinator.Plan
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionDeletionManifests.SealedPlan
@@ -86,7 +87,11 @@ class ImpressionDeletionBatchStager(
     context.manifests.getPlan()?.let {
       return it.dispatch
     }
-    if (!request.scope.purgeRankMaps) validateInput(request, context)
+    if (request.scope.purgeRankMaps) {
+      check(deletion.state == ImpressionDeletion.State.RANKS_CLEANED)
+    } else {
+      validateInput(request, context)
+    }
     return context.manifests.seal(attemptNumber, config, context.inventory).dispatch
   }
 
@@ -154,17 +159,24 @@ class ImpressionDeletionBatchStager(
     plan: Plan,
     index: Int,
     attemptNumber: Int,
-  ): Boolean {
+  ): BatchResult {
     val request = deletion.toRequest()
     val context = contextFor(deletion, request)
     val manifests = context.manifests
     val sealed = context.requirePlan(plan)
     val batch = manifests.loadBatch(sealed, index)
     if (manifests.loadReceipt(sealed, batch) == null) {
-      manifests.assertPredecessorStaged(sealed, index)
+      manifests.assertPredecessorRecorded(sealed, index)
       val planId = ImpressionDeletionTasks.id(ImpressionDeletionTasks.plan(deletion.name))
-      val results =
-        manifests.withStagingAttempt(sealed, index, attemptNumber) { uploads ->
+      val failedFiles =
+        manifests.withStagingAttempt(
+          sealed,
+          index,
+          attemptNumber,
+          allowUnsettledResult = { it > 0 },
+        ) { uploads ->
+          val prior = manifests.loadProgress(sealed, batch, attemptNumber - 1)
+          val versions = prior?.failedFiles ?: batch.files.toSet()
           val attempt =
             ImpressionScrubAttempt(
               request,
@@ -172,24 +184,35 @@ class ImpressionDeletionBatchStager(
               ImpressionScrubAttempt.Batch(planId, index),
               uploads,
             )
-          var inputIds: Set<String>? = null
-          batch.files
-            .distinct()
-            .asFlow()
-            .flatMapMerge(concurrency = maxFilesInParallel) { original ->
-              val buckets = inputIds ?: readIds(request).also { inputIds = it }
-              flow {
-                files.stageParquet(original, request.scope, buckets, attempt)?.let { staged ->
-                  emit(StagedReplacement(original, staged))
+          val buckets = readIds(request)
+          val outcomes =
+            versions
+              .asFlow()
+              .flatMapMerge(concurrency = maxFilesInParallel) { original ->
+                flow {
+                  emit(original to files.tryStageParquet(original, request.scope, buckets, attempt))
                 }
               }
-            }
-            .toList()
+              .toList()
+          val failed = outcomes.filter { (_, result) -> result.isFailure }.map { it.first }.toSet()
+          val replacements =
+            prior?.replacements.orEmpty() +
+              outcomes.mapNotNull { (original, result) ->
+                result.getOrNull()?.let { StagedReplacement(original, it) }
+              }
+          if (failed.isNotEmpty()) {
+            manifests.recordProgress(sealed, batch, attemptNumber, replacements, failed)
+          } else {
+            check(uploads.isSettled) { "The batch still has unsettled staging writes" }
+            manifests.recordReceipt(sealed, batch, replacements)
+          }
+          failed.size
         }
-      manifests.recordReceipt(sealed, batch, results)
+      if (failedFiles > 0) return BatchResult(failedFiles = failedFiles)
     }
-    return index.toLong() + plan.maxConcurrentBatches >= plan.batchCount &&
-      manifests.allStaged(sealed)
+    val canFinish =
+      index.toLong() + plan.maxConcurrentBatches >= plan.batchCount || attemptNumber > 1
+    return BatchResult(readyToApply = canFinish && manifests.allStaged(sealed))
   }
 
   override suspend fun allStaged(deletion: ImpressionDeletion, plan: Plan): Boolean {

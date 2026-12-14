@@ -16,6 +16,7 @@ package org.wfanet.measurement.edpaggregator.impressionscrub
 
 import com.google.protobuf.Any
 import com.google.protobuf.ByteString
+import java.util.logging.Logger
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
@@ -25,6 +26,7 @@ import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.flatMapMerge
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.toList
+import org.wfanet.measurement.common.Instrumentation
 import org.wfanet.measurement.edpaggregator.rawimpressions.UserIdDigest
 import org.wfanet.measurement.edpaggregator.rawimpressions.UserIdDigestExtractor
 import org.wfanet.measurement.edpaggregator.v1alpha.EncryptedDek
@@ -306,6 +308,34 @@ class ImpressionScrubApp(
       }
   }
 }
+
+private val parquetFailureLogger = Logger.getLogger(ImpressionScrubFiles::class.java.name)
+private val parquetFileProcessingFailures =
+  Instrumentation.meter
+    .counterBuilder("edpa.impression_deletion.parquet_file_processing_failures")
+    .setDescription("Failed attempts to process a registered Parquet file version")
+    .setUnit("{file}")
+    .build()
+
+/** Records per-file failures without canceling other reads or writes in the batch. */
+suspend fun ImpressionScrubFiles.tryStageParquet(
+  original: ScrubObjectVersion,
+  scope: ImpressionScrubScope.ReferenceBuckets,
+  buckets: Set<String>,
+  attempt: ImpressionScrubAttempt,
+): Result<ScrubObjectVersion?> =
+  try {
+    Result.success(stageParquet(original, scope, buckets, attempt))
+  } catch (e: Exception) {
+    if (e is CancellationException || e is InterruptedException) throw e
+    // Exception messages may include impression data. Log only the location and error type.
+    parquetFailureLogger.warning(
+      "Unable to process registered impression file ${original.uri}#${original.generation} " +
+        "(${e.javaClass.simpleName})"
+    )
+    parquetFileProcessingFailures.add(1)
+    Result.failure(e)
+  }
 
 @OptIn(ExperimentalCoroutinesApi::class)
 suspend fun ImpressionScrubCatalog.Session.clearRankAssignments(
