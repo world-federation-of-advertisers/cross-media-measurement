@@ -110,6 +110,8 @@ import org.wfanet.measurement.edpaggregator.eventgroups.v1alpha.copy
 import org.wfanet.measurement.edpaggregator.eventgroups.v1alpha.eventGroup
 import org.wfanet.measurement.edpaggregator.eventgroups.v1alpha.mappedEventGroup
 
+private const val RUN_OPERATION_RATIO_METRIC = "edpa.event_group.sync_run_operation_failure_ratio"
+
 @RunWith(JUnit4::class)
 class EventGroupSyncTest {
 
@@ -940,6 +942,7 @@ class EventGroupSyncTest {
         )
       eventGroupSync.sync().collect()
 
+      assertThat(operationRatios()).isEmpty()
       val metrics = getMetrics()
       val syncDeletedMetric = metrics.find { it.name == "edpa.event_group.sync_deleted" }
       if (syncDeletedMetric != null) {
@@ -2041,7 +2044,7 @@ class EventGroupSyncTest {
       eventGroupSync.sync().collect()
 
       val metrics = getMetrics()
-      assertThat(metrics.map { it.name }).doesNotContain("edpa.event_group.sync_run_failure_ratio")
+      assertThat(metrics.map { it.name }).doesNotContain(RUN_OPERATION_RATIO_METRIC)
 
       val syncAttemptsMetric = metrics.find { it.name == "edpa.event_group.sync_attempts" }
       val syncSuccessMetric = metrics.find { it.name == "edpa.event_group.sync_success" }
@@ -3765,14 +3768,7 @@ class EventGroupSyncTest {
     val metrics = getMetrics()
     val failureMetric = metrics.single { it.name == "edpa.event_group.sync_failure" }
     assertThat(failureMetric.longSumData.points.sumOf { it.value }).isEqualTo(2)
-    val ratio =
-      metrics
-        .single { it.name == "edpa.event_group.sync_run_failure_ratio" }
-        .histogramData
-        .points
-        .single()
-    assertThat(ratio.count).isEqualTo(1L)
-    assertThat(ratio.sum).isEqualTo(1.0)
+    assertThat(metrics.map { it.name }).doesNotContain(RUN_OPERATION_RATIO_METRIC)
   }
 
   @Test
@@ -3864,14 +3860,11 @@ class EventGroupSyncTest {
 
     val results = runBlocking { eventGroupSync.sync().toList() }
     val ratio =
-      getMetrics()
-        .single { it.name == "edpa.event_group.sync_run_failure_ratio" }
-        .histogramData
-        .points
-        .single()
+      getMetrics().single { it.name == RUN_OPERATION_RATIO_METRIC }.histogramData.points.single()
     assertThat(ratio.count).isEqualTo(1)
     assertThat(ratio.sum).isEqualTo(1.0)
     assertThat(ratio.boundaries).contains(0.05)
+    assertThat(ratio.attributes.get(AttributeKey.stringKey("operation"))).isEqualTo("create")
     assertThat(ratio.attributes.get(AttributeKey.stringKey("data_provider_name")))
       .isEqualTo("edp-name")
 
@@ -3898,6 +3891,168 @@ class EventGroupSyncTest {
     assertThat(point.attributes.get(AttributeKey.stringKey("entity_id")))
       .isEqualTo("edpa-eg-creative-id-1")
   }
+
+  private fun operationRatios() =
+    getMetrics()
+      .singleOrNull { it.name == RUN_OPERATION_RATIO_METRIC }
+      ?.histogramData
+      ?.points
+      .orEmpty()
+      .associateBy { it.attributes.get(AttributeKey.stringKey("operation")) }
+
+  @Test
+  fun `sync reports a failed create separately from successful updates`() = runBlocking {
+    val provider = "dataProviders/test-edp-operation-ratios"
+    val consumer = "measurementConsumers/measurement-consumer-1"
+    val availability = interval {
+      startTime = timestamp { seconds = 200 }
+      endTime = timestamp { seconds = 300 }
+    }
+    wheneverBlocking { eventGroupsServiceMock.listEventGroups(any<ListEventGroupsRequest>()) }
+      .thenAnswer {
+        listEventGroupsResponse {
+          eventGroups +=
+            (1..99).map { index ->
+              cmmsEventGroup {
+                name = "$provider/eventGroups/resource-$index"
+                measurementConsumer = consumer
+                eventGroupReferenceId = "existing-$index"
+                dataAvailabilityInterval = availability
+                mediaTypes += CmmsMediaType.VIDEO
+              }
+            }
+        }
+      }
+    wheneverBlocking { eventGroupsServiceMock.batchCreateEventGroups(any()) }
+      .thenThrow(Status.INVALID_ARGUMENT.asRuntimeException())
+    wheneverBlocking { eventGroupsServiceMock.createEventGroup(any()) }
+      .thenThrow(Status.INVALID_ARGUMENT.asRuntimeException())
+    wheneverBlocking {
+        eventGroupsServiceMock.batchUpdateEventGroups(any<BatchUpdateEventGroupsRequest>())
+      }
+      .thenAnswer { invocation ->
+        val request = invocation.getArgument<BatchUpdateEventGroupsRequest>(0)
+        batchUpdateEventGroupsResponse { eventGroups += request.requestsList.map { it.eventGroup } }
+      }
+
+    fun changedGroup(referenceId: String) = eventGroup {
+      eventGroupReferenceId = referenceId
+      measurementConsumer = consumer
+      eventGroupMetadata = validEventGroupMetadata()
+      dataAvailabilityInterval = availability
+      mediaTypes += MediaType.VIDEO
+    }
+
+    val inputs = listOf(changedGroup("new")) + (1..99).map { changedGroup("existing-$it") }
+    val eventGroupSync =
+      EventGroupSync(
+        provider,
+        eventGroupsStub,
+        clientAccountsStub,
+        unlinkedClientAccountsStub,
+        inputs.asFlow(),
+        MinimumIntervalThrottler(Clock.systemUTC(), Duration.ZERO),
+        100,
+        entityKeyTypes = emptyList(),
+        eventGroupReferenceIdEntityKeyMapping = null,
+      )
+    assertThat(eventGroupSync.sync().toList()).hasSize(99)
+    verifyBlocking(eventGroupsServiceMock, times(1)) { batchCreateEventGroups(any()) }
+    verifyBlocking(eventGroupsServiceMock, times(1)) { createEventGroup(any()) }
+    verifyBlocking(eventGroupsServiceMock, times(2)) { batchUpdateEventGroups(any()) }
+
+    val ratios = operationRatios()
+    assertThat(ratios.keys).containsExactly("create", "update")
+    assertThat(ratios.getValue("create").sum).isEqualTo(1.0)
+    assertThat(ratios.getValue("update").sum).isEqualTo(0.0)
+    for (ratio in ratios.values) {
+      assertThat(ratio.count).isEqualTo(1L)
+      assertThat(ratio.attributes.get(AttributeKey.stringKey("data_provider_name")))
+        .isEqualTo(provider)
+    }
+  }
+
+  @Test
+  fun `sync records successful and failed deletes once before propagating the delete error`() =
+    runBlocking {
+      val provider = "dataProviders/test-edp-aborted-delete"
+      val consumer = "measurementConsumers/measurement-consumer-1"
+      wheneverBlocking { eventGroupsServiceMock.listEventGroups(any<ListEventGroupsRequest>()) }
+        .thenAnswer {
+          listEventGroupsResponse {
+            eventGroups +=
+              listOf("first", "broken", "not-reached").map { id ->
+                cmmsEventGroup {
+                  name = "$provider/eventGroups/$id"
+                  measurementConsumer = consumer
+                  eventGroupReferenceId = id
+                  entityKey = cmmsEntityKey {
+                    entityType = "campaign"
+                    entityId = id
+                  }
+                }
+              }
+          }
+        }
+      wheneverBlocking { eventGroupsServiceMock.deleteEventGroup(any<DeleteEventGroupRequest>()) }
+        .thenAnswer { invocation ->
+          if (invocation.getArgument<DeleteEventGroupRequest>(0).name.endsWith("/broken")) {
+            throw StatusException(Status.PERMISSION_DENIED)
+          }
+          cmmsEventGroup {}
+        }
+
+      fun deleted(id: String) = eventGroup {
+        eventGroupReferenceId = id
+        measurementConsumer = consumer
+        state = State.DELETED
+        entityKey = entityKey {
+          entityType = "campaign"
+          entityId = id
+        }
+      }
+      val bufferedCreate = eventGroup {
+        eventGroupReferenceId = "would-be-created"
+        measurementConsumer = consumer
+        eventGroupMetadata = validEventGroupMetadata()
+        dataAvailabilityInterval = interval {
+          startTime = timestamp { seconds = 200 }
+          endTime = timestamp { seconds = 300 }
+        }
+        mediaTypes += MediaType.VIDEO
+      }
+      val eventGroupSync =
+        EventGroupSync(
+          provider,
+          eventGroupsStub,
+          clientAccountsStub,
+          unlinkedClientAccountsStub,
+          listOf(
+              bufferedCreate,
+              deleted("no-match"),
+              deleted("first"),
+              deleted("broken"),
+              deleted("not-reached"),
+            )
+            .asFlow(),
+          MinimumIntervalThrottler(Clock.systemUTC(), Duration.ZERO),
+          100,
+          entityKeyTypes = emptyList(),
+          eventGroupReferenceIdEntityKeyMapping = null,
+        )
+
+      val error = assertFailsWith<StatusException> { eventGroupSync.sync().collect() }
+      assertThat(error.status.code).isEqualTo(Status.Code.PERMISSION_DENIED)
+      verifyBlocking(eventGroupsServiceMock, times(2)) { deleteEventGroup(any()) }
+      verifyBlocking(eventGroupsServiceMock, times(0)) { batchCreateEventGroups(any()) }
+      val ratios = operationRatios()
+      assertThat(ratios.keys).containsExactly("delete")
+      val ratio = ratios.getValue("delete")
+      assertThat(ratio.count).isEqualTo(1L)
+      assertThat(ratio.sum).isEqualTo(0.5)
+      assertThat(ratio.attributes.get(AttributeKey.stringKey("data_provider_name")))
+        .isEqualTo(provider)
+    }
 
   @Test
   fun `sync preserves the strict failure boundary for each run independently`() = runBlocking {
@@ -3958,12 +4113,9 @@ class EventGroupSyncTest {
     syncRun(good) // Larger clean run for the same provider.
 
     val point =
-      getMetrics()
-        .single { it.name == "edpa.event_group.sync_run_failure_ratio" }
-        .histogramData
-        .points
-        .single()
+      getMetrics().single { it.name == RUN_OPERATION_RATIO_METRIC }.histogramData.points.single()
     assertThat(point.count).isEqualTo(3L)
+    assertThat(point.attributes.get(AttributeKey.stringKey("operation"))).isEqualTo("create")
     assertThat(point.sum).isWithin(1e-9).of(1.0 / 19 + 1.0 / 20)
     val thresholdIndex = point.boundaries.indexOf(0.05)
     assertThat(thresholdIndex).isAtLeast(0)
@@ -4027,8 +4179,9 @@ class EventGroupSyncTest {
     // No per-item fan-out on a transient failure.
     verifyBlocking(eventGroupsServiceMock, times(0)) { createEventGroup(any()) }
 
-    assertThat(getMetrics().map { it.name })
-      .doesNotContain("edpa.event_group.sync_run_failure_ratio")
+    val ratio = operationRatios().getValue("create")
+    assertThat(ratio.count).isEqualTo(1L)
+    assertThat(ratio.sum).isEqualTo(1.0)
 
     val failureMetric = getMetrics().firstOrNull { it.name == "edpa.event_group.sync_failure" }
     assertThat(failureMetric).isNotNull()
@@ -4118,6 +4271,10 @@ class EventGroupSyncTest {
     assertThat(statusException.status.code).isEqualTo(Status.Code.UNAVAILABLE)
     verifyBlocking(eventGroupsServiceMock, times(1)) { batchUpdateEventGroups(any()) }
     verifyBlocking(eventGroupsServiceMock, times(0)) { updateEventGroup(any()) }
+
+    val ratio = operationRatios().getValue("update")
+    assertThat(ratio.count).isEqualTo(1L)
+    assertThat(ratio.sum).isEqualTo(1.0)
 
     val failureMetric = getMetrics().firstOrNull { it.name == "edpa.event_group.sync_failure" }
     assertThat(failureMetric).isNotNull()
