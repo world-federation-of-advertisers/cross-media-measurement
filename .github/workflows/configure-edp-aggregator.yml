@@ -161,7 +161,12 @@ jobs:
         gcloud secrets versions access latest --project="$GCLOUD_PROJECT" \
           --secret=edpa-deletion-submitter-tls-pem \
           --out-file="$config/edpa_deletion_submitter_tls.pem"
-        printf '    - edpa_deletion_submitter_tls.pem\n' >> "$config/kustomization.yaml"
+        {
+          cat "$config/trusted_certs.pem"
+          printf '\n'
+          cat "$config/edpa_deletion_submitter_tls.pem"
+        } > "$config/system_api_trusted_certs.pem"
+        printf '    - edpa_deletion_submitter_tls.pem\n    - system_api_trusted_certs.pem\n' >> "$config/kustomization.yaml"
 
     - name: Copy kingdom root cert
       run: >

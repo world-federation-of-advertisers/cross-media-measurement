@@ -60,10 +60,10 @@ in EDPA Spanner. Use a gcloud identity that can fetch the dev test TLS credentia
 
 ### Provision the test identity
 
-Before enabling the fixture in an environment, provision a dedicated TLS
-client certificate trusted by that environment's EDPA server. Store the
-certificate and private key as `edpa-deletion-submitter-tls-pem` and
-`edpa-deletion-submitter-tls-key` in the environment's Secret Manager. Give
-the deployment configuration service account access to the certificate only.
-Give the test runner access to both. The server pins the certificate and
-restricts deletion to the synthetic provider.
+The workflow creates and renews a dedicated test identity in each environment.
+It stores the certificate and private key in Secret Manager under
+`edpa-deletion-submitter-tls-pem` and `edpa-deletion-submitter-tls-key`.
+The deployment configuration service account reads the certificate. The test
+runner reads both. The public Control Plane and Metadata Storage accept this
+specific certificate, and Metadata Storage limits deletion to the synthetic
+provider.

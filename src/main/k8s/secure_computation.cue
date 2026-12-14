@@ -52,6 +52,7 @@ package k8s
 	}
 
 	_secureComputationSecretName: string
+	_publicApiCertCollectionFile: string | *"/var/run/secrets/files/secure_computation_root.pem"
 
 	_debugVerboseGrpcClientLoggingFlag: "--debug-verbose-grpc-client-logging=\(_verboseGrpcClientLogging)"
 	_debugVerboseGrpcServerLoggingFlag: "--debug-verbose-grpc-server-logging=\(_verboseGrpcServerLogging)"
@@ -121,7 +122,7 @@ package k8s
 			_container: args: [
 						_debugVerboseGrpcClientLoggingFlag,
 						_debugVerboseGrpcServerLoggingFlag,
-						"--cert-collection-file=/var/run/secrets/files/secure_computation_root.pem",
+						"--cert-collection-file=\(_publicApiCertCollectionFile)",
 						"--tls-cert-file=/var/run/secrets/files/secure_computation_tls.pem",
 						"--tls-key-file=/var/run/secrets/files/secure_computation_tls.key",
 			] + _secureComputationInternalApiTarget.args

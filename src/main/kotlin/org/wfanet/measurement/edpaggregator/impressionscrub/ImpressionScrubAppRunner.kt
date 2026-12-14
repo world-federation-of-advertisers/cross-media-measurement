@@ -69,11 +69,18 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
     val namespaces = mutableListOf(input)
     val syntheticKek = properties.getProperty("synthetic-fixture-kms-key")
     if (syntheticKek != null) {
-      require(googleProjectId == "halo-cmm-dev" && providers == setOf("edpa-scrub-cloud-fixture"))
+      require(
+        googleProjectId in setOf("halo-cmm-dev", "halo-cmm-head") &&
+          providers == setOf("edpa-scrub-cloud-fixture")
+      ) {
+        "The synthetic deletion fixture can only run in Halo dev or Head"
+      }
       require(
         syntheticKek ==
-          "gcp-kms://projects/halo-cmm-dev/locations/global/keyRings/edpa-impression-deletion-fixture/cryptoKeys/impressions"
-      )
+          "gcp-kms://projects/$googleProjectId/locations/global/keyRings/edpa-impression-deletion-fixture/cryptoKeys/impressions"
+      ) {
+        "The synthetic deletion fixture must use its own project's KMS key"
+      }
     }
     val byProvider =
       providers.associate { providerId ->
@@ -83,7 +90,7 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
             val edp = edpsConfig.eventDataProviderConfigList.single { it.dataProvider == name }
             buildKmsClient(edp) to edp.kmsConfig.kekUri
           } else {
-            // The dev fixture VM service account can use only the synthetic key.
+            // The synthetic fixture VM service account can use only the synthetic key.
             GcpKmsClient().withDefaultCredentials() to syntheticKek
           }
         require(kekUri.startsWith("gcp-kms://") && kms.doesSupport(kekUri)) {
