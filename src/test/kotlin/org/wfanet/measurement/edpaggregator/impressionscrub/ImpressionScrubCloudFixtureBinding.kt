@@ -14,6 +14,7 @@
 
 package org.wfanet.measurement.edpaggregator.impressionscrub
 
+import java.io.File
 import java.util.Properties
 
 /** Restricts destructive cloud tests to the provisioned synthetic Halo fixtures. */
@@ -83,6 +84,16 @@ internal enum class ImpressionScrubCloudFixtureBinding(
     const val CONFIG_OBJECT = "impression-scrub-fixture.properties"
     const val MODEL_LINE =
       "modelProviders/scrub-fixture/modelSuites/scrub-fixture/modelLines/scrub-target"
+
+    fun writeCliTrustBundle(destination: File, controlPlaneRoots: File, metadataRoots: File) {
+      // Conscrypt stops loading certificates at the first blank line.
+      destination.writeText(
+        sequenceOf(controlPlaneRoots, metadataRoots)
+          .flatMap { it.readText().lineSequence() }
+          .filter(String::isNotBlank)
+          .joinToString(separator = "\n", postfix = "\n")
+      )
+    }
 
     fun forEnvironment(environment: String): ImpressionScrubCloudFixtureBinding =
       requireNotNull(entries.find { it.environment == environment }) {

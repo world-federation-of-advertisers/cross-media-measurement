@@ -151,11 +151,9 @@ jobs:
         config="$KUSTOMIZATION_PATH/src/main/k8s/dev/edp_aggregator_config"
         cp src/main/k8s/testing/secretfiles/edpa_deletion_test_client.pem \
           "$config/edpa_deletion_submitter_tls.pem"
-        {
-          cat "$config/trusted_certs.pem"
-          printf '\n'
-          cat "$config/edpa_deletion_submitter_tls.pem"
-        } > "$config/system_api_trusted_certs.pem"
+        # Conscrypt stops loading certificates at a blank line.
+        awk 'NF' "$config/trusted_certs.pem" "$config/edpa_deletion_submitter_tls.pem" \
+          > "$config/system_api_trusted_certs.pem"
         printf '    - edpa_deletion_submitter_tls.pem\n    - system_api_trusted_certs.pem\n' >> "$config/kustomization.yaml"
 
     - name: Copy kingdom root cert

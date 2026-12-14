@@ -94,10 +94,12 @@ class ImpressionDeletionScaleCloudTest {
     val key = credential("key-file")
     val metadataRoots = credential("metadata-cert-collection-file")
     val controlPlaneRoots = credential("cert-collection-file")
-    val cliRoots =
-      temp.newFile().apply {
-        writeText(metadataRoots.readText() + "\n" + controlPlaneRoots.readText())
-      }
+    val cliRoots = temp.newFile()
+    ImpressionScrubCloudFixtureBinding.writeCliTrustBundle(
+      cliRoots,
+      controlPlaneRoots,
+      metadataRoots,
+    )
     val catalog =
       buildMutualTlsChannel(binding.catalog, SigningCerts.fromPemFiles(cert, key, metadataRoots))
     val controlPlane =
