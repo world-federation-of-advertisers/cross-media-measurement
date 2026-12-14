@@ -663,7 +663,7 @@ class EventGroupsService(
             } else {
               listOf(DEFAULT_ENTITY_TYPE)
             }
-          includeDeletedWithoutEntityType = showDeleted && filter.entityTypeInList.isEmpty()
+          includeDeletedWithoutEntityType = showDeleted
           entityPathStartsWith += filter.entityPathStartsWithList.map { it.toInternal() }
           metadataSearchQuery = filter.metadataSearchQuery
           this.showDeleted = showDeleted

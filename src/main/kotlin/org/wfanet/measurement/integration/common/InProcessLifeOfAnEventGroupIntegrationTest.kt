@@ -216,24 +216,27 @@ abstract class InProcessLifeOfAnEventGroupIntegrationTest {
 
   @Test
   fun `list returns deleted EventGroups when show_deleted is true`(): Unit = runBlocking {
-    val createdEventGroup1 = createEventGroup("1")
-    val deletedEventGroup1 = deleteEventGroup(createdEventGroup1.name)
-    val createdEventGroup2 = createEventGroup("2")
-    createEventGroupWithEntityKey("creative", entityType = "creative", entityId = "1")
+    val deletedCampaign = deleteEventGroup(createEventGroup("1").name)
+    val activeCampaign = createEventGroup("2")
+    val activeCreative =
+      createEventGroupWithEntityKey("creative", entityType = "creative", entityId = "1")
 
     val request = listEventGroupsRequest {
       parent = edpResourceName
       showDeleted = true
     }
 
-    val allEventGroups = publicEventGroupsClient.listEventGroups(request).eventGroupsList
-    assertThat(allEventGroups).containsExactly(createdEventGroup2, deletedEventGroup1)
+    val defaultTypeEventGroups = publicEventGroupsClient.listEventGroups(request).eventGroupsList
+    assertThat(defaultTypeEventGroups).containsExactly(activeCampaign, deletedCampaign)
 
-    val typedEventGroups =
-      publicEventGroupsClient
-        .listEventGroups(request.copy { filter = filter { entityTypeIn += "campaign" } })
-        .eventGroupsList
-    assertThat(typedEventGroups).containsExactly(createdEventGroup2)
+    val creativeRequest = request.copy { filter = filter { entityTypeIn += "creative" } }
+    val creativesWithDeleted = publicEventGroupsClient.listEventGroups(creativeRequest)
+    assertThat(creativesWithDeleted.eventGroupsList.map { it.name })
+      .containsExactly(activeCreative.name, deletedCampaign.name)
+
+    val activeCreatives =
+      publicEventGroupsClient.listEventGroups(creativeRequest.copy { showDeleted = false })
+    assertThat(activeCreatives.eventGroupsList.map { it.name }).containsExactly(activeCreative.name)
   }
 
   @Test
