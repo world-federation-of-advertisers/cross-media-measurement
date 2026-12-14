@@ -357,7 +357,7 @@ class ImpressionDeletionManifestsTest {
           config,
           flow {
             emit(family(1))
-            error("Storage listing interrupted")
+            error("Metadata Storage listing interrupted")
           },
         )
       }
@@ -370,8 +370,10 @@ class ImpressionDeletionManifestsTest {
       assertThat(manifests.loadBatch(plan, 1).files).containsExactly(family(3).version)
       val retry = manifests.seal(3, configuration(lanes = 4), emptyFlow())
       assertThat(retry).isEqualTo(plan)
-      assertThat(manifests.baseline(plan).toList())
-        .containsExactlyElementsIn(listOf(0, 1).flatMap { manifests.loadBatch(plan, it).families })
+      assertThat(
+          (0 until retry.dispatch.batchCount).flatMap { manifests.loadBatch(retry, it).files }
+        )
+        .containsExactly(family(2).version, family(3).version)
         .inOrder()
     }
 
@@ -386,7 +388,7 @@ class ImpressionDeletionManifestsTest {
     }
 
   @Test
-  fun `empty receipts are durable and the last receipt in each lane proves completion`() =
+  fun `empty receipts are durable and retained with all completed batches`() =
     runBlocking<Unit> {
       val storage = MemoryImpressionDeletionManifestObjects()
       val manifests = ImpressionDeletionManifests(storage)
