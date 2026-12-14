@@ -271,6 +271,19 @@ class ImpressionDeletionInProcessTest {
     }
 
   @Test
+  fun `rank cleanup rejects a column that no model line uses as a rank key`() =
+    runBlocking<Unit> {
+      val fixture = Fixture(purgeRanks = true, rankKeyColumn = "other_id")
+      val error =
+        assertFailsWith<ImpressionDeletionCoordinator.InvalidInput> { fixture.planDeletion() }
+      assertThat(error).hasMessageThat().contains("Rank key columns: other_id")
+      assertThat(fixture.current.state).isEqualTo(State.REJECTED)
+      assertThat(fixture.tasks).isEmpty()
+      assertThat(fixture.publications).isEmpty()
+      assertThat(fixture.rankRemovals).isEmpty()
+    }
+
+  @Test
   fun `a retained rank map with an unknown mapping rejects the request during planning`() =
     runBlocking<Unit> {
       val fixture = Fixture(purgeRanks = true)
@@ -410,7 +423,11 @@ class ImpressionDeletionInProcessTest {
       assertThat(fixture.rankRemovals).containsExactlyElementsIn(lookups).inOrder()
     }
 
-  private class Fixture(private val purgeRanks: Boolean = false, maxFilesPerBatch: Int = 1) :
+  private class Fixture(
+    private val purgeRanks: Boolean = false,
+    maxFilesPerBatch: Int = 1,
+    private val rankKeyColumn: String = "bucket",
+  ) :
     ImpressionDeletionCoordinator.Requests,
     ImpressionDeletionCoordinator.Tasks,
     ImpressionScrubCatalog,
@@ -490,7 +507,7 @@ class ImpressionDeletionInProcessTest {
         this,
         this,
         ImpressionDeletionLivePublisher(this, 2),
-        mapOf("dataProviders/edp" to mapOf(MODEL_LINE to "bucket")),
+        mapOf("dataProviders/edp" to mapOf(MODEL_LINE to rankKeyColumn)),
         2,
       )
     private val stager =
@@ -508,6 +525,7 @@ class ImpressionDeletionInProcessTest {
             setOf("bucket"),
             setOf("event_id"),
             canPurgeRankMaps = purgeRanks,
+            rankKeyColumns = setOf(rankKeyColumn),
             cleanupStaging = {
               check(!stagingCleanupFails) { "Staging cleanup failed" }
               pendingStagingObjects.clear()

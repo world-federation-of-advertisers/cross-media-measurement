@@ -212,6 +212,7 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
             protectedIdentityColumns = config.protectedIdentityColumns.getValue(provider),
             protectedEventIdColumns = config.eventIdColumnsByProvider.getValue(provider),
             canPurgeRankMaps = providerStorage.ranks != null,
+            rankKeyColumns = config.rankUserIdColumns[provider].orEmpty().values.toSet(),
             cleanupStaging = {
               versions.purgeBatchedStaging(staging.child("batched").child(planId).toUri())
             },

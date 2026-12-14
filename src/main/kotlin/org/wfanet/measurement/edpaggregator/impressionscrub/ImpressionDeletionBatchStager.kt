@@ -51,6 +51,7 @@ class ImpressionDeletionBatchStager(
     val cleanupStaging: suspend () -> Unit,
     val protectedIdentityColumns: Set<String> = emptySet(),
     val firstUnmappedRankModelLine: suspend () -> String? = { null },
+    val rankKeyColumns: Set<String> = emptySet(),
     val lateRegistrations: Flow<ScrubObjectVersion> = emptyFlow(),
     val stillRegistered: suspend (List<ScrubObjectVersion>) -> Set<ScrubObjectVersion>,
   )
@@ -98,6 +99,12 @@ class ImpressionDeletionBatchStager(
       throw InvalidInput("The DataProvider has no rank map storage configured")
     }
     if (scope.purgeRankMaps) {
+      if (scope.column !in context.rankKeyColumns) {
+        val configured = context.rankKeyColumns.sorted().joinToString().ifEmpty { "none" }
+        throw InvalidInput(
+          "Column '${scope.column}' is not a configured rank key. Rank key columns: $configured"
+        )
+      }
       context.firstUnmappedRankModelLine()?.let { modelLine ->
         throw InvalidInput("No scalar rank user ID column configured for model line $modelLine")
       }
