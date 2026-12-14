@@ -20,6 +20,7 @@ import com.google.auth.oauth2.IdToken
 import com.google.auth.oauth2.IdTokenProvider
 import com.google.common.truth.Truth.assertThat
 import com.sun.net.httpserver.HttpServer
+import java.io.IOException
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.time.Duration
@@ -124,6 +125,20 @@ class ValidationCloudFunctionClientTest {
         client.call("http://localhost:$unusedPort", REQUEST, TIMEOUT)
       }
     assertThat(exception.httpStatus).isNull()
+    assertThat(exception.errorType).isEqualTo(CloudFunctionException.ERROR_TYPE_REQUEST)
+  }
+
+  @Test
+  fun `call throws an ID token error without sending the request when no token is available`() {
+    val failingClient = ValidationCloudFunctionClient(idTokenProvider = FailingIdTokenProvider())
+
+    val exception =
+      assertFailsWith<CloudFunctionException> { failingClient.call(endpointUri, REQUEST, TIMEOUT) }
+
+    assertThat(exception.errorType).isEqualTo(CloudFunctionException.ERROR_TYPE_ID_TOKEN)
+    assertThat(exception.httpStatus).isNull()
+    assertThat(exception).hasCauseThat().isInstanceOf(IOException::class.java)
+    assertThat(fakeCloudFunction.lastAuthorizationHeader).isNull()
   }
 
   companion object {
@@ -152,6 +167,14 @@ private class FakeIdTokenProvider : IdTokenProvider {
     private const val JWT_TOKEN =
       "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIiwiYWRtaW4iOnRydWUsImlhdCI6MTUxNjIzOTAyMiwiZXhwIjoxNTE2MjQyNjIyfQ.KMUFsIDTnFmyG3nMiGM6H9FNFUROf3wh7SmqJp-QV30"
   }
+}
+
+/** [IdTokenProvider] that fails, standing in for an unavailable metadata server. */
+private class FailingIdTokenProvider : IdTokenProvider {
+  override fun idTokenWithAudience(
+    targetAudience: String,
+    options: MutableList<IdTokenProvider.Option>?,
+  ): IdToken = throw IOException("Metadata server unavailable")
 }
 
 /** In-process HTTP server standing in for a DataProvider's validation cloud function. */

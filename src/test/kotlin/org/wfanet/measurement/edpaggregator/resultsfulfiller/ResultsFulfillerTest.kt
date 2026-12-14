@@ -222,6 +222,7 @@ import org.wfanet.measurement.edpaggregator.v1alpha.listImpressionMetadataRespon
 import org.wfanet.measurement.edpaggregator.v1alpha.listRequisitionMetadataResponse
 import org.wfanet.measurement.edpaggregator.v1alpha.requisitionMetadata
 import org.wfanet.measurement.edpaggregator.v1alpha.resultsFulfillerParams
+import org.wfanet.measurement.edpaggregator.validation.CloudFunctionException
 import org.wfanet.measurement.edpaggregator.validation.EdpValidationMetrics
 import org.wfanet.measurement.edpaggregator.validation.ValidationCloudFunctionClient
 import org.wfanet.measurement.edpaggregator.validation.testing.FakeImpressionQueryFunction
@@ -5456,21 +5457,31 @@ class ResultsFulfillerTest {
   }
 
   @Test
-  fun `impression validation errors are recorded and do not affect fulfillment`() = runBlocking {
-    val run =
-      fulfillWithImpressionValidation(
-        mapOf(
-          FakeImpressionQueryFunction.IMPRESSION_COUNT_ENV to VALIDATION_IMPRESSION_COUNT.toString()
-        ),
-        idTokenProvider = FailingIdTokenProvider(),
-      )
+  fun `impression validation counts an ID token failure as a request error and still fulfills`() =
+    runBlocking {
+      val run =
+        fulfillWithImpressionValidation(
+          mapOf(
+            FakeImpressionQueryFunction.IMPRESSION_COUNT_ENV to
+              VALIDATION_IMPRESSION_COUNT.toString()
+          ),
+          idTokenProvider = FailingIdTokenProvider(),
+        )
 
-    assertThat(run.sentRequest).isNull()
-    assertThat(run.skipReasons())
-      .containsExactly(RequisitionImpressionValidator.SKIP_REASON_VALIDATION_ERROR)
-    verifyBlocking(requisitionsServiceMock, times(1)) { fulfillDirectRequisition(any()) }
-    verifyBlocking(requisitionMetadataServiceMock, times(1)) { fulfillRequisitionMetadata(any()) }
-  }
+      assertThat(run.sentRequest).isNull()
+      assertThat(
+          run.counterAttributeValues("edp_validation.cf_errors", "edp_validation.error_type")
+        )
+        .containsExactly(CloudFunctionException.ERROR_TYPE_ID_TOKEN)
+      assertThat(
+          run.counterAttributeValues("edp_validation.cf_errors", "edp_validation.data_provider")
+        )
+        .containsExactly(EDP_NAME)
+      assertThat(run.skipReasons()).containsExactly("cf_error")
+      assertThat(run.reportResult()).isEqualTo("SKIPPED")
+      verifyBlocking(requisitionsServiceMock, times(1)) { fulfillDirectRequisition(any()) }
+      verifyBlocking(requisitionMetadataServiceMock, times(1)) { fulfillRequisitionMetadata(any()) }
+    }
 
   /** Outcome of fulfilling a direct impression requisition with impression validation enabled. */
   private class ImpressionValidationRun(
