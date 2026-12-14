@@ -109,6 +109,7 @@ def check_function_policies(plan, project):
         'vid_labeling_dispatcher_http_failures': ('response_code_class="5xx"', '15m', '>= 3'),
         'vid_correction_candidates': ('vid_labeling_dispatcher.correction_candidates',),
         'vid_dispatch_latency': ('sum by (le,job,edpa_vid_labeling_dispatcher_data_provider)', '> 400'),
+        'requisition_fetcher_http_failures': ('run.googleapis.com/request_count', 'response_code_class="5xx"', '>= 3'),
         'fetcher_report_failures': ('sum by (edpa_data_provider_name)', '[5m]'),
         'fetcher_page_reductions': ('sum by (edpa_data_provider_name)', '[5m]'),
         'availability_cleanup_retry': ('data_availability.cleanup_work_item_failures',),
@@ -143,7 +144,7 @@ def check_function_policies(plan, project):
     scheduled_jobs = {
         "activities_sync_overdue": "event_group_activities",
         "availability_monitor_overdue": "availability",
-        "fetcher_recent_invocation_missing": "fetcher_http",
+        "fetcher_recent_invocation_missing": "fetcher_provider",
         "vid_missing_dispatch": "vid_dispatch",
         "vid_missing_health": "vid_health",
         "vid_missing_healing": "vid_healing",
@@ -159,6 +160,17 @@ def check_function_policies(plan, project):
         "GAUGE", "INT64", "s"
     ), descriptor_address
     assert {"task", "data_provider_name"} <= {label["key"] for label in descriptor["labels"]}, descriptor_address
+    if any(row["job"] == "fetcher_provider" for row in inventory.values()):
+        fetcher_descriptor, = (
+            row["values"] for row in planned_resources
+            if row["address"] == EDPA + "google_monitoring_metric_descriptor.requisition_fetcher_latency"
+        )
+        assert fetcher_descriptor["type"] == "workload.googleapis.com/edpa.requisition_fetcher.fetch_latency"
+        assert fetcher_descriptor["project"] == project
+        assert (fetcher_descriptor["metric_kind"], fetcher_descriptor["value_type"], fetcher_descriptor["unit"]) == (
+            "CUMULATIVE", "DISTRIBUTION", "s"
+        )
+        assert "edpa_data_provider_name" in {label["key"] for label in fetcher_descriptor["labels"]}
     vid_tasks = {"vid_dispatch": "dispatch", "vid_health": "health", "vid_healing": "healing"}
     found = {}
     for resource in planned_resources:
@@ -174,7 +186,7 @@ def check_function_policies(plan, project):
         jobs = {key: row for key, row in inventory.items() if row["job"] == kind}
         if (
             (kind == "vid_healing" and not inputs.get("tee_consumers_enabled", True))
-            or (kind == "fetcher_http" and not inputs.get("requisition_fetcher_enabled", True))
+            or (kind == "fetcher_provider" and not inputs.get("requisition_fetcher_enabled", True))
         ):
             jobs = {}
         eligible = kind is None or bool(jobs)
@@ -205,16 +217,18 @@ def check_function_policies(plan, project):
                 if kind != "vid_healing":
                     terms.append("data_provider_name=" + json.dumps(job["labels"]["data_provider_name"]))
                 assert all(term in rule["query"] for term in terms), name
-            if kind == "fetcher_http":
+            if kind == "fetcher_provider":
+                assert job["max_age_seconds"] == 1200, job_id
                 assert all(
                     term in rule["query"]
                     for term in (
-                        '"run.googleapis.com/request_count"',
-                        'monitored_resource="cloud_run_revision"',
-                        'response_code="200"',
-                        'service_name=' + json.dumps(job["labels"]["service_name"]),
+                        '"workload.googleapis.com/edpa.requisition_fetcher.fetch_latency_count"',
+                        'monitored_resource="generic_task"',
+                        'edpa_data_provider_name=' + json.dumps(job["labels"]["edpa_data_provider_name"]),
+                        'unless on ()',
                     )
                 ), name
+                assert 'run.googleapis.com/request_count' not in rule["query"], name
             if kind == "event_group_activities":
                 assert job["max_age_seconds"] == 90000, job_id
                 for label in ("container_name", "data_provider_name"):
