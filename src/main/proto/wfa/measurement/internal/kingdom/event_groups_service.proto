@@ -135,7 +135,8 @@ message StreamEventGroupsRequest {
     repeated string entity_type_in = 17;
 
     // Direct children of any of these EventGroups. Each parent is identified
-    // by its external DataProvider ID and EventGroup ID.
+    // by its external EventGroup ID and either its external DataProvider ID or
+    // its external MeasurementConsumer ID.
     repeated EventGroupKey parent_event_group_in = 18;
 
     // Matches the EventGroup at this path and its descendants.
@@ -177,4 +178,8 @@ message StreamEventGroupsRequest {
 message EventGroupKey {
   fixed64 external_data_provider_id = 1;
   fixed64 external_event_group_id = 2;
+
+  // Alternate parent filter scope. When set, external_data_provider_id must be
+  // unset. Pagination keys use external_data_provider_id.
+  fixed64 external_measurement_consumer_id = 3;
 }

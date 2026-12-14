@@ -62,6 +62,7 @@ class DeleteEventGroup(private val request: DeleteEventGroupRequest) :
     }
     requireNoLiveChildren(result)
 
+    // Deleting a child leaves its ancestors' accumulated media types and availability unchanged.
     transactionContext.bufferUpdateMutation("EventGroups") {
       set("DataProviderId" to result.internalDataProviderId.value)
       set("EventGroupId" to result.internalEventGroupId.value)

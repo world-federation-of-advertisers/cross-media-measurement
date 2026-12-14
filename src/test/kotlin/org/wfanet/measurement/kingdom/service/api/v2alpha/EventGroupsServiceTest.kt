@@ -148,6 +148,8 @@ private const val MEASUREMENT_CONSUMER_NAME = "measurementConsumers/AAAAAAAAAHs"
 private const val MEASUREMENT_CONSUMER_NAME_2 = "measurementConsumers/BBBBBBBBBHs"
 private const val MEASUREMENT_CONSUMER_EVENT_GROUP_NAME =
   "$MEASUREMENT_CONSUMER_NAME/eventGroups/AAAAAAAAAHs"
+private const val MEASUREMENT_CONSUMER_EVENT_GROUP_NAME_2 =
+  "$MEASUREMENT_CONSUMER_NAME/eventGroups/AAAAAAAAAJs"
 private val ENCRYPTED_METADATA = encryptedMessage {
   ciphertext = ByteString.copyFromUtf8("encryptedMetadata")
   typeUrl = ProtoReflection.getTypeUrl(EventGroup.Metadata.getDescriptor())
@@ -1906,52 +1908,38 @@ class EventGroupsServiceTest {
   }
 
   @Test
-  fun `listEventGroups resolves a measurement consumer name to the canonical parent key`() {
+  fun `listEventGroups sends all distinct measurement consumer parent keys in the list request`() {
     val request = listEventGroupsRequest {
       parent = MEASUREMENT_CONSUMER_NAME
-      filter = filter { parentEventGroupIn += MEASUREMENT_CONSUMER_EVENT_GROUP_NAME }
+      filter = filter {
+        parentEventGroupIn +=
+          listOf(
+            MEASUREMENT_CONSUMER_EVENT_GROUP_NAME,
+            MEASUREMENT_CONSUMER_EVENT_GROUP_NAME_2,
+            MEASUREMENT_CONSUMER_EVENT_GROUP_NAME,
+          )
+      }
     }
     withMeasurementConsumerPrincipal(MEASUREMENT_CONSUMER_NAME) {
       runBlocking { service.listEventGroups(request) }
     }
 
-    verifyProtoArgument(internalEventGroupsMock, EventGroupsCoroutineImplBase::getEventGroup)
-      .isEqualTo(
-        internalGetEventGroupRequest {
-          externalMeasurementConsumerId = MEASUREMENT_CONSUMER_EXTERNAL_ID
-          externalEventGroupId = EVENT_GROUP_EXTERNAL_ID
-        }
-      )
+    runBlocking { verify(internalEventGroupsMock, never()).getEventGroup(any()) }
     val streamRequest = captureFirst {
       verify(internalEventGroupsMock).streamEventGroups(capture())
     }
     assertThat(streamRequest.filter.parentEventGroupInList)
       .containsExactly(
         eventGroupKey {
-          externalDataProviderId = DATA_PROVIDER_EXTERNAL_ID
+          externalMeasurementConsumerId = MEASUREMENT_CONSUMER_EXTERNAL_ID
           externalEventGroupId = EVENT_GROUP_EXTERNAL_ID
-        }
+        },
+        eventGroupKey {
+          externalMeasurementConsumerId = MEASUREMENT_CONSUMER_EXTERNAL_ID
+          externalEventGroupId = EVENT_GROUP_EXTERNAL_ID_2
+        },
       )
     assertThat(streamRequest.filter.entityTypeInList).containsExactly("campaign")
-  }
-
-  @Test
-  fun `listEventGroups returns no matches for an unresolved hierarchy parent`() {
-    internalEventGroupsMock.stub {
-      onBlocking { getEventGroup(any()) }.thenThrow(Status.NOT_FOUND.asRuntimeException())
-    }
-    val request = listEventGroupsRequest {
-      parent = MEASUREMENT_CONSUMER_NAME
-      filter = filter { parentEventGroupIn += MEASUREMENT_CONSUMER_EVENT_GROUP_NAME }
-    }
-
-    val response =
-      withMeasurementConsumerPrincipal(MEASUREMENT_CONSUMER_NAME) {
-        runBlocking { service.listEventGroups(request) }
-      }
-
-    assertThat(response.eventGroupsList).isEmpty()
-    verify(internalEventGroupsMock, never()).streamEventGroups(any())
   }
 
   @Test
@@ -2350,7 +2338,7 @@ class EventGroupsServiceTest {
   }
 
   @Test
-  fun `batchCreateEventGroups preserves FAILED_PRECONDITION for a missing parent`() {
+  fun `batchCreateEventGroups reports a public hierarchy conflict for a missing parent`() {
     internalEventGroupsMock.stub {
       onBlocking { batchCreateEventGroups(any()) }
         .thenThrow(
@@ -2373,7 +2361,8 @@ class EventGroupsServiceTest {
       }
 
     assertThat(exception.status.code).isEqualTo(Status.Code.FAILED_PRECONDITION)
-    assertThat(exception.status.description).contains("supplied parent path")
+    assertThat(exception.errorInfo?.reason).isEqualTo("EVENT_GROUP_HIERARCHY_CONFLICT")
+    assertThat(exception.status.description).isEqualTo("EventGroup hierarchy conflict.")
   }
 
   @Test

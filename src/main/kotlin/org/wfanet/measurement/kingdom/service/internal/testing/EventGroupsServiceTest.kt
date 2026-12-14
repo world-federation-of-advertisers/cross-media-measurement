@@ -3637,6 +3637,12 @@ abstract class EventGroupsServiceTest<T : EventGroupsCoroutineImplBase> {
       val pathFilters =
         listOf(
           filter { parentEventGroupIn += parentKey },
+          filter {
+            parentEventGroupIn += eventGroupKey {
+              externalMeasurementConsumerId = parent.externalMeasurementConsumerId
+              externalEventGroupId = parent.externalEventGroupId
+            }
+          },
           filter { entityPathStartsWith += prefix },
         )
 
@@ -3700,14 +3706,15 @@ abstract class EventGroupsServiceTest<T : EventGroupsCoroutineImplBase> {
             eventGroup.copy { externalDataProviderId = otherDataProvider.externalDataProviderId }
         }
       )
-      createLegacyEventGroup(
-        parentRequests.last().copy {
-          eventGroup =
-            eventGroup.copy {
-              externalMeasurementConsumerId = otherConsumer.externalMeasurementConsumerId
-            }
-        }
-      )
+      val otherConsumerChild =
+        createLegacyEventGroup(
+          parentRequests.last().copy {
+            eventGroup =
+              eventGroup.copy {
+                externalMeasurementConsumerId = otherConsumer.externalMeasurementConsumerId
+              }
+          }
+        )
       configureHierarchy(root.externalDataProviderId)
       configureHierarchy(otherDataProvider.externalDataProviderId)
 
@@ -3726,6 +3733,26 @@ abstract class EventGroupsServiceTest<T : EventGroupsCoroutineImplBase> {
           .toList()
       assertThat(children.map { it.externalEventGroupId })
         .containsExactly(directChild.externalEventGroupId)
+
+      val unmatchedParents =
+        eventGroupsService
+          .streamEventGroups(
+            streamEventGroupsRequest {
+              filter = filter {
+                entityPathStartsWith += root.entityKey
+                parentEventGroupIn += eventGroupKey {
+                  externalMeasurementConsumerId = otherConsumer.externalMeasurementConsumerId
+                  externalEventGroupId = root.externalEventGroupId
+                }
+                parentEventGroupIn += eventGroupKey {
+                  externalMeasurementConsumerId = root.externalMeasurementConsumerId
+                  externalEventGroupId = otherConsumerChild.externalEventGroupId
+                }
+              }
+            }
+          )
+          .toList()
+      assertThat(unmatchedParents).isEmpty()
 
       val subtree =
         eventGroupsService
@@ -3795,7 +3822,10 @@ abstract class EventGroupsServiceTest<T : EventGroupsCoroutineImplBase> {
     runBlocking<Unit> {
       val childRequest = newHierarchicalCreateRequest()
       val parent = createHierarchyParents(childRequest).last()
-      val child = eventGroupsService.createEventGroup(childRequest)
+      val child =
+        eventGroupsService.createEventGroup(
+          childRequest.withAvailabilityStartTime(Instant.ofEpochSecond(20))
+        )
 
       assertParentDeletionRequiresDeletingChild(parent, child)
     }
@@ -3815,7 +3845,8 @@ abstract class EventGroupsServiceTest<T : EventGroupsCoroutineImplBase> {
     parent: EventGroup,
     child: EventGroup,
   ) {
-    assertThat(fetchEventGroup(parent).hasChildren).isTrue()
+    val parentBeforeDelete = fetchEventGroup(parent)
+    assertThat(parentBeforeDelete.hasChildren).isTrue()
     assertThat(fetchEventGroup(child).externalParentEventGroupId)
       .isEqualTo(parent.externalEventGroupId)
 
@@ -3834,7 +3865,12 @@ abstract class EventGroupsServiceTest<T : EventGroupsCoroutineImplBase> {
         externalEventGroupId = child.externalEventGroupId
       }
     )
-    assertThat(fetchEventGroup(parent).hasChildren).isFalse()
+    val parentAfterDelete = fetchEventGroup(parent)
+    assertThat(parentAfterDelete.hasChildren).isFalse()
+    assertThat(parentAfterDelete.mediaTypesList)
+      .containsExactlyElementsIn(parentBeforeDelete.mediaTypesList)
+    assertThat(parentAfterDelete.dataAvailabilityInterval)
+      .isEqualTo(parentBeforeDelete.dataAvailabilityInterval)
     assertThat(eventGroupsService.deleteEventGroup(deleteParent).state)
       .isEqualTo(EventGroup.State.DELETED)
   }

@@ -19,6 +19,7 @@ import com.google.cloud.spanner.Key
 import com.google.cloud.spanner.KeySet
 import com.google.cloud.spanner.Statement
 import com.google.cloud.spanner.Struct
+import com.google.cloud.spanner.Type
 import com.google.protobuf.Struct as ProtobufStruct
 import com.google.type.interval
 import java.time.LocalDate
@@ -34,9 +35,13 @@ import org.wfanet.measurement.gcloud.spanner.appendClause
 import org.wfanet.measurement.gcloud.spanner.bind
 import org.wfanet.measurement.gcloud.spanner.getInternalId
 import org.wfanet.measurement.gcloud.spanner.getNullableTimestamp
+import org.wfanet.measurement.gcloud.spanner.set
+import org.wfanet.measurement.gcloud.spanner.struct
+import org.wfanet.measurement.gcloud.spanner.to
 import org.wfanet.measurement.gcloud.spanner.toInt64
 import org.wfanet.measurement.internal.kingdom.EventGroup
 import org.wfanet.measurement.internal.kingdom.EventGroupDetails
+import org.wfanet.measurement.internal.kingdom.EventGroupKey
 import org.wfanet.measurement.internal.kingdom.EventGroupKt.aggregatedActivity
 import org.wfanet.measurement.internal.kingdom.EventGroupKt.entityKey
 import org.wfanet.measurement.internal.kingdom.MediaType
@@ -259,6 +264,35 @@ private constructor(private val view: EventGroup.View, private val index: Index)
     }
   }
 
+  /** Reads EventGroups matching exact MeasurementConsumer and EventGroup ID pairs. */
+  suspend fun batchReadByMeasurementConsumer(
+    readContext: AsyncDatabaseClient.ReadContext,
+    keys: Collection<EventGroupKey>,
+  ): List<Result> =
+    fillStatementBuilder {
+        appendClause(
+          """
+          JOIN UNNEST(@parentKeys) AS requested
+            ON requested.ExternalMeasurementConsumerId =
+              MeasurementConsumers.ExternalMeasurementConsumerId
+            AND requested.ExternalEventGroupId = EventGroups.ExternalEventGroupId
+          """
+            .trimIndent()
+        )
+        bind("parentKeys")
+          .toStructArray(
+            MEASUREMENT_CONSUMER_EVENT_GROUP_KEY_STRUCT,
+            keys.map { key ->
+              struct {
+                set("ExternalMeasurementConsumerId").to(key.externalMeasurementConsumerId)
+                set("ExternalEventGroupId").to(key.externalEventGroupId)
+              }
+            },
+          )
+      }
+      .execute(readContext)
+      .toList()
+
   suspend fun readByMeasurementConsumer(
     readContext: AsyncDatabaseClient.ReadContext,
     externalMeasurementConsumerId: ExternalId,
@@ -389,6 +423,12 @@ private constructor(private val view: EventGroup.View, private val index: Index)
   }
 
   companion object {
+    private val MEASUREMENT_CONSUMER_EVENT_GROUP_KEY_STRUCT =
+      Type.struct(
+        Type.StructField.of("ExternalMeasurementConsumerId", Type.int64()),
+        Type.StructField.of("ExternalEventGroupId", Type.int64()),
+      )
+
     /** Returns a reader using the index ordered by DataProviderId and ExternalEventGroupId. */
     fun usingExternalIdIndex(view: EventGroup.View): EventGroupReader =
       EventGroupReader(view, Index.EXTERNAL_ID)

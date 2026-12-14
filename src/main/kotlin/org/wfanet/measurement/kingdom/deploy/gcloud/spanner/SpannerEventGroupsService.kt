@@ -479,10 +479,12 @@ class SpannerEventGroupsService(
       }
       grpcRequire(
         filter.parentEventGroupInList.all {
-          it.externalDataProviderId != 0L && it.externalEventGroupId != 0L
+          val hasDataProviderId = it.externalDataProviderId != 0L
+          val hasMeasurementConsumerId = it.externalMeasurementConsumerId != 0L
+          it.externalEventGroupId != 0L && (hasDataProviderId != hasMeasurementConsumerId)
         }
       ) {
-        "filter.parent_event_group_in must specify the DataProvider and EventGroup IDs"
+        "filter.parent_event_group_in must specify an EventGroup ID and exactly one owner ID"
       }
       return streamHierarchyEventGroups(request)
     }
@@ -611,60 +613,68 @@ class SpannerEventGroupsService(
     transaction: AsyncDatabaseClient.ReadContext,
     filter: StreamEventGroupsRequest.Filter,
     hierarchy: EventGroupHierarchyReader,
-  ): List<StreamEventGroups.ParentPath> = buildList {
-    for ((providerId, keys) in
-      filter.parentEventGroupInList.groupBy { it.externalDataProviderId }) {
-      if (filter.externalDataProviderId != 0L && providerId != filter.externalDataProviderId) {
-        continue
+  ): List<StreamEventGroups.ParentPath> {
+    val (consumerKeys, providerKeys) =
+      filter.parentEventGroupInList.partition { it.externalMeasurementConsumerId != 0L }
+    val parentRows = buildList {
+      val scopedConsumerKeys =
+        consumerKeys.filter { filter.includesMeasurementConsumer(it.externalMeasurementConsumerId) }
+      if (scopedConsumerKeys.isNotEmpty()) {
+        addAll(
+          EventGroupReader()
+            .batchReadByMeasurementConsumer(transaction, scopedConsumerKeys.distinct())
+        )
       }
-      if (
-        filter.externalDataProviderIdInCount > 0 &&
-          providerId !in filter.externalDataProviderIdInList
-      ) {
-        continue
-      }
-      val parents =
-        EventGroupReader()
-          .batchReadByExternalIds(
-            transaction,
-            ExternalId(providerId),
-            keys.map { ExternalId(it.externalEventGroupId) }.distinct(),
-          )
-      for (row in parents.values) {
-        val parent = row.eventGroup
-        if (parent.state != EventGroup.State.ACTIVE) continue
-
-        val consumerId = parent.externalMeasurementConsumerId
-        if (
-          filter.externalMeasurementConsumerId != 0L &&
-            consumerId != filter.externalMeasurementConsumerId
-        ) {
-          continue
-        }
-        if (
-          filter.externalMeasurementConsumerIdInCount > 0 &&
-            consumerId !in filter.externalMeasurementConsumerIdInList
-        ) {
-          continue
-        }
-
-        val path = hierarchy.withPath(row).entityPathList
-        if (path.isEmpty()) continue
-
-        val levels =
-          hierarchy.levels(row.internalDataProviderId).activeByType[parent.entityKey.entityType]
-        val childType = levels?.getOrNull(path.size)?.entityType ?: continue
-        add(
-          StreamEventGroups.ParentPath(
-            row.internalDataProviderId,
-            row.internalMeasurementConsumerId,
-            path,
-            childType,
-          )
+      for ((providerId, keys) in providerKeys.groupBy { it.externalDataProviderId }) {
+        if (!filter.includesDataProvider(providerId)) continue
+        addAll(
+          EventGroupReader()
+            .batchReadByExternalIds(
+              transaction,
+              ExternalId(providerId),
+              keys.map { ExternalId(it.externalEventGroupId) }.distinct(),
+            )
+            .values
         )
       }
     }
+    return parentRows
+      .mapNotNull { row ->
+        val parent = row.eventGroup
+        if (
+          parent.state != EventGroup.State.ACTIVE ||
+            !filter.includesDataProvider(parent.externalDataProviderId) ||
+            !filter.includesMeasurementConsumer(parent.externalMeasurementConsumerId)
+        ) {
+          return@mapNotNull null
+        }
+
+        val path = hierarchy.withPath(row).entityPathList
+        if (path.isEmpty()) return@mapNotNull null
+
+        val levels =
+          hierarchy.levels(row.internalDataProviderId).activeByType[parent.entityKey.entityType]
+        val childType = levels?.getOrNull(path.size)?.entityType ?: return@mapNotNull null
+        StreamEventGroups.ParentPath(
+          row.internalDataProviderId,
+          row.internalMeasurementConsumerId,
+          path,
+          childType,
+        )
+      }
+      .distinct()
   }
+
+  private fun StreamEventGroupsRequest.Filter.includesDataProvider(providerId: Long): Boolean =
+    (externalDataProviderId == 0L || providerId == externalDataProviderId) &&
+      (externalDataProviderIdInCount == 0 || providerId in externalDataProviderIdInList)
+
+  private fun StreamEventGroupsRequest.Filter.includesMeasurementConsumer(
+    consumerId: Long
+  ): Boolean =
+    (externalMeasurementConsumerId == 0L || consumerId == externalMeasurementConsumerId) &&
+      (externalMeasurementConsumerIdInCount == 0 ||
+        consumerId in externalMeasurementConsumerIdInList)
 
   @OptIn(ExperimentalCoroutinesApi::class) // Flow.chunked bounds each batch of owner lookups.
   private fun Flow<EventGroupReader.Result>.withHierarchyDetails(

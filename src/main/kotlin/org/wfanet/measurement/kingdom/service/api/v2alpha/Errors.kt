@@ -229,7 +229,7 @@ fun Status.toExternalStatusRuntimeException(
         }
       }
       ErrorCode.EVENT_GROUP_HIERARCHY_CONFLICT -> {
-        errorMessage = internalApiException.status.description ?: "EventGroup hierarchy conflict."
+        errorMessage = "EventGroup hierarchy conflict."
       }
       ErrorCode.MEASUREMENT_NOT_FOUND -> {
         val measurementName =

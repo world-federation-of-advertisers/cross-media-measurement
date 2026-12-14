@@ -591,7 +591,7 @@ class EventGroupsService(
    *
    * @throws io.grpc.StatusRuntimeException if the [ListEventGroupsRequest] is found to be invalid
    */
-  private suspend fun buildInternalStreamEventGroupsRequest(
+  private fun buildInternalStreamEventGroupsRequest(
     filter: ListEventGroupsRequest.Filter,
     showDeleted: Boolean,
     orderBy: ListEventGroupsRequest.OrderBy?,
@@ -723,7 +723,7 @@ class EventGroupsService(
     }
     val parentKeys =
       filter.parentEventGroupInList.distinct().mapNotNull {
-        resolveHierarchyParent(it, internalRequest.filter)
+        parseHierarchyParent(it, internalRequest.filter)
       }
     if (parentKeys.isEmpty()) {
       return null
@@ -733,7 +733,7 @@ class EventGroupsService(
     }
   }
 
-  private suspend fun resolveHierarchyParent(
+  private fun parseHierarchyParent(
     name: String,
     filter: StreamEventGroupsRequest.Filter,
   ): InternalEventGroupKey? {
@@ -765,30 +765,9 @@ class EventGroupsService(
       return null
     }
 
-    val eventGroup =
-      try {
-        internalEventGroupsStub.getEventGroup(
-          internalGetEventGroupRequest {
-            externalMeasurementConsumerId = consumerId
-            externalEventGroupId = eventGroupId
-          }
-        )
-      } catch (e: StatusException) {
-        throw when (e.status.code) {
-          Status.Code.NOT_FOUND -> return null
-          Status.Code.DEADLINE_EXCEEDED -> Status.DEADLINE_EXCEEDED
-          else -> Status.UNKNOWN
-        }.toExternalStatusRuntimeException(e)
-      }
-    if (
-      eventGroup.externalMeasurementConsumerId != consumerId ||
-        !filter.includesDataProvider(eventGroup.externalDataProviderId)
-    ) {
-      return null
-    }
     return eventGroupKey {
-      externalDataProviderId = eventGroup.externalDataProviderId
-      externalEventGroupId = eventGroup.externalEventGroupId
+      externalMeasurementConsumerId = consumerId
+      externalEventGroupId = eventGroupId
     }
   }
 
