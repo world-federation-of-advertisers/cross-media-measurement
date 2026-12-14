@@ -121,40 +121,6 @@ jobs:
           exit 1
         fi
 
-  prepare-impression-deletion-fixture:
-    name: Provision the synthetic deletion identity
-    if: inputs.apply && (inputs.environment == 'head' || (inputs.environment == 'dev' && inputs.run-impression-scrub-test))
-    needs: [validate-deployment-revision]
-    runs-on: ubuntu-24.04
-    environment: ${{ inputs.environment }}
-    permissions:
-      contents: read
-      id-token: write
-    steps:
-    - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-
-    - name: Load CMMS environment configuration
-      id: cmms-config
-      uses: ./.github/actions/load-cmms-environment
-      with:
-        environment: ${{ inputs.environment }}
-
-    - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
-      with:
-        workload_identity_provider: ${{ fromJSON(steps.cmms-config.outputs.config).WORKLOAD_IDENTITY_PROVIDER }}
-        service_account: ${{ fromJSON(steps.cmms-config.outputs.config).TF_SERVICE_ACCOUNT }}
-
-    - uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
-
-    - name: Create or renew the test certificate
-      if: >-
-        ${{ fromJSON(steps.cmms-config.outputs.config).IMPRESSION_SCRUB_DEV_FIXTURE_ENABLED == 'true'
-        && (fromJSON(steps.cmms-config.outputs.config).EDPA_DELETION_SUBMITTER_ENABLED == 'true'
-            || (inputs.environment == 'dev' && inputs.run-impression-scrub-test)) }}
-      env:
-        GKE_CONFIG_SERVICE_ACCOUNT: ${{ fromJSON(steps.cmms-config.outputs.config).GKE_CONFIG_SERVICE_ACCOUNT }}
-      run: bash .github/workflows/scripts/provision-impression-deletion-fixture-identity.sh
-
   publish-images:
     uses: ./.github/workflows/maybe-push-images.yml
     needs: [validate-deployment-revision]
@@ -307,15 +273,9 @@ jobs:
         echo "paused-at=$(date +%s)" >> "$GITHUB_OUTPUT"
 
   update-secure-computation-dlq-paused:
-    if: >-
-      ${{ !cancelled() && inputs.apply && inputs.drain-workers
-      && needs.publish-images.result == 'success'
-      && needs.validate-direct-dispatch-config.result == 'success'
-      && needs.prepare-rollout.result == 'success'
-      && (needs.prepare-impression-deletion-fixture.result == 'success'
-          || needs.prepare-impression-deletion-fixture.result == 'skipped') }}
+    if: inputs.apply && inputs.drain-workers
     uses: ./.github/workflows/configure-secure-computation-control-plane.yml
-    needs: [publish-images, validate-direct-dispatch-config, prepare-rollout, prepare-impression-deletion-fixture]
+    needs: [publish-images, validate-direct-dispatch-config, prepare-rollout]
     secrets: inherit
     permissions:
       contents: read
@@ -497,11 +457,9 @@ jobs:
     if: >-
       ${{ !cancelled()
       && needs.publish-images.result == 'success'
-      && needs.update-kingdom.result == 'success'
-      && (needs.prepare-impression-deletion-fixture.result == 'success'
-          || needs.prepare-impression-deletion-fixture.result == 'skipped') }}
+      && needs.update-kingdom.result == 'success' }}
     uses: ./.github/workflows/configure-secure-computation-control-plane.yml
-    needs: [publish-images, update-kingdom, prepare-impression-deletion-fixture]
+    needs: [publish-images, update-kingdom]
     secrets: inherit
     permissions:
       contents: read
