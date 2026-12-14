@@ -160,6 +160,7 @@ suspend fun AsyncDatabaseClient.ReadContext.hasIncompleteRawImpressionUploadRegi
 suspend fun AsyncDatabaseClient.ReadContext.hasActiveRawImpressionUploadModelLine(
   dataProviderResourceId: String,
   deletionCutoff: Timestamp? = null,
+  drainRankWork: Boolean = false,
 ): Boolean {
   val activeStates =
     listOf(
@@ -189,6 +190,13 @@ suspend fun AsyncDatabaseClient.ReadContext.hasActiveRawImpressionUploadModelLin
           AND (
             upload.OldestSourceBlobCreateTime IS NULL
             OR upload.OldestSourceBlobCreateTime <= @deletionCutoff
+            OR (
+              @drainRankWork
+              AND (
+                CAST(modelLine.State AS INT64) IN UNNEST(@rankWriterStates)
+                OR (modelLine.State = @labelingState AND modelLine.MarkRankingRequestId IS NOT NULL)
+              )
+            )
           )
         )
       )
@@ -206,6 +214,21 @@ suspend fun AsyncDatabaseClient.ReadContext.hasActiveRawImpressionUploadModelLin
       statement(sql) {
         bind("dataProviderResourceId").to(dataProviderResourceId)
         bind("activeStates").toInt64Array(activeStates.map { it.number.toLong() })
+        bind("drainRankWork").to(drainRankWork)
+        bind("labelingState")
+          .to(RawImpressionUploadModelLineState.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_LABELING)
+        bind("rankWriterStates")
+          .toInt64Array(
+            listOf(
+              RawImpressionUploadModelLineState
+                .RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_POOL_ASSIGNING
+                .number
+                .toLong(),
+              RawImpressionUploadModelLineState.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_RANKING
+                .number
+                .toLong(),
+            )
+          )
         bind("deletionCutoff").to(Value.timestamp(deletionCutoff))
         bind("createdState")
           .to(RawImpressionUploadModelLineState.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_CREATED)
