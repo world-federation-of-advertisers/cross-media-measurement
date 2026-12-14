@@ -789,8 +789,8 @@ time fits within 48 hours before setting that expectation for production.
 
 ## Run the repository cloud acceptance test
 
-The Halo nightly Head deployment runs a small, self-seeding test against an
-isolated synthetic provider. See the
+Normal Halo deployments to dev, Head, and QA run a small, self-seeding test
+against an isolated synthetic provider. See the
 [cloud acceptance test](../../src/test/kotlin/org/wfanet/measurement/integration/k8s/README.md#impression-deletion-acceptance-test)
 for the test scope, dev reruns, and test credential setup. Markets verifying
 their own deployment can use the [synthetic smoke test](#verify-deletion-with-synthetic-impressions).

@@ -34,10 +34,10 @@ setup and retain the last RPC failure and pipeline state. Each RPC has a
 The small deletion test runs after normal dev deployments, Head nightlies,
 and QA release deployments. It uses
 `dataProviders/edpa-scrub-cloud-fixture`. The test writes two dates of
-KMS-encrypted Parquet, registers the exact file generations, and seeds two
-rank maps with fixed entries. The test seeds the rank maps directly. Before
-writing anything, it checks the worker configuration against the selected
-environment's dedicated provider and storage.
+KMS-encrypted Parquet, registers the exact file generations, and writes two
+rank maps directly with fixed entries. Before writing anything, it checks the
+worker configuration against the selected environment's dedicated provider
+and storage.
 
 The test uses the operator CLI to submit a plaintext request, an encrypted
 request that also removes matching ranks, and a repeat request. It verifies
