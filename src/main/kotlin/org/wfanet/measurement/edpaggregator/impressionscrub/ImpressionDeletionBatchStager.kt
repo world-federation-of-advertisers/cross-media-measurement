@@ -84,18 +84,15 @@ class ImpressionDeletionBatchStager(
   override suspend fun plan(deletion: ImpressionDeletion, attemptNumber: Int): Plan {
     val request = deletion.toRequest()
     val context = contextFor(deletion, request)
-    context.manifests.getPlan()?.let {
-      return it.dispatch
-    }
+    val existing = context.manifests.getPlan()
     val scope = request.scope
-    if (
-      scope.column !in context.eligibleColumns || scope.column in context.protectedEventIdColumns
-    ) {
-      throw InvalidInput("The selected Parquet column is not eligible for deletion")
+    val columnError = context.deletionColumnError(scope.column)
+    if (columnError != null) {
+      // A sealed plan may already have staged files. Keep the deletion active for cleanup.
+      check(existing == null) { columnError }
+      throw InvalidInput(columnError)
     }
-    if (context.protectedIdentityColumns.isNotEmpty()) {
-      throw InvalidInput("A labeler identity column is also used for protected impression data")
-    }
+    if (existing != null) return existing.dispatch
     if (scope.archiveAction == PURGE_ARCHIVED_FILES && !context.canPreserveArchives) {
       throw InvalidInput("The DataProvider has no archive storage configured")
     }
@@ -160,6 +157,7 @@ class ImpressionDeletionBatchStager(
   ): Boolean {
     val request = deletion.toRequest()
     val context = contextFor(deletion, request)
+    context.deletionColumnError(request.scope.column)?.let { error(it) }
     val manifests = context.manifests
     val sealed = context.requirePlan(plan)
     val batch = manifests.loadBatch(sealed, index)
@@ -238,6 +236,15 @@ class ImpressionDeletionBatchStager(
       }
     }
   }
+
+  private fun Context.deletionColumnError(column: String): String? =
+    when {
+      column !in eligibleColumns || column in protectedEventIdColumns ->
+        "The selected Parquet column is not eligible for deletion"
+      protectedIdentityColumns.isNotEmpty() ->
+        "A labeler identity column is also used for protected impression data"
+      else -> null
+    }
 
   private suspend fun Context.requirePlan(plan: Plan? = null): SealedPlan {
     val sealed = checkNotNull(manifests.getPlan()) { "The deletion plan is not sealed" }

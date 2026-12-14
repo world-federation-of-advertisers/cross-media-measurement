@@ -39,6 +39,7 @@ message ImpressionDeletionTask {
 
   // Assignment to publish the replacements and verify cleanup.
   message Apply {}
+
   // Assignment to clean and verify rank maps before raw replacement staging.
   message CleanRanks {}
 
