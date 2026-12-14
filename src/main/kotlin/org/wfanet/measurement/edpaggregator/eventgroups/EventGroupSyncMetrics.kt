@@ -64,11 +64,11 @@ class EventGroupSyncMetrics(meter: Meter) {
       .setDescription("Number of failed Event Group syncs")
       .build()
 
-  /** Fraction of attempted items that failed in a completed synchronization. */
-  val runFailureRatio: DoubleHistogram =
+  /** Fraction of attempted writes that failed per run, partitioned by the `operation` attribute. */
+  val runOperationFailureRatio: DoubleHistogram =
     meter
-      .histogramBuilder("edpa.event_group.sync_run_failure_ratio")
-      .setDescription("Fraction of attempted Event Group items that failed in a completed sync")
+      .histogramBuilder("edpa.event_group.sync_run_operation_failure_ratio")
+      .setDescription("Fraction of attempted Event Group writes that failed per sync and operation")
       .setUnit("1")
       .setExplicitBucketBoundariesAdvice(listOf(0.0, 0.05, 1.0))
       .build()
