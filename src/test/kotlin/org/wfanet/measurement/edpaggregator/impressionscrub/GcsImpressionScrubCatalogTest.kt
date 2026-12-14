@@ -117,6 +117,7 @@ class GcsImpressionScrubCatalogTest {
           protectedEventIdColumns = setOf("event_id"),
           canPurgeRankMaps = false,
           cleanupStaging = { error("Must not clean up an unfinished request") },
+          firstUnmappedRankModelLine = { error("This fixture does not use rank storage") },
         )
 
       for (pending in
@@ -215,8 +216,12 @@ class GcsImpressionScrubCatalogTest {
     override suspend fun withFencedScope(
       request: ImpressionScrubRequest,
       attempt: ImpressionScrubAttempt,
+      releaseOnSuccess: (suspend () -> Unit)?,
       block: suspend (ImpressionScrubPublicationStore.Scope) -> Unit,
-    ) = block(this)
+    ) {
+      block(this)
+      releaseOnSuccess?.invoke()
+    }
 
     override fun pendingPublications() =
       listOfNotNull(prepared)
