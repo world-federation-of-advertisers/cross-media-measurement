@@ -142,6 +142,10 @@ class BasicReportReportingSetBackfiller(
     val partialLegacyReportsBackfilled: Int,
     /** Eligible partial legacy reports skipped because the opt-in is disabled. */
     val partialLegacyReportsSkipped: Int,
+    /** Eligible partial reports with a group lacking one complete saved reference. */
+    val complementaryPartialLegacyReports: Int,
+    val complementaryPartialLegacyReportsBackfilled: Int,
+    val complementaryPartialLegacyReportsSkipped: Int,
     val skipped: Int,
     val componentSummariesFilled: Int,
     val reportingSetsReused: Int,
@@ -161,6 +165,15 @@ class BasicReportReportingSetBackfiller(
     /** Latest create_time among the backfilled BasicReports, if any. */
     val latestCreateTime: Timestamp?,
   ) {
+    val referencedPartialLegacyReports: Int
+      get() = partialLegacyReports - complementaryPartialLegacyReports
+
+    val referencedPartialLegacyReportsBackfilled: Int
+      get() = partialLegacyReportsBackfilled - complementaryPartialLegacyReportsBackfilled
+
+    val referencedPartialLegacyReportsSkipped: Int
+      get() = partialLegacyReportsSkipped - complementaryPartialLegacyReportsSkipped
+
     val standardReportsBackfilled: Int
       get() = updated - partialLegacyReportsBackfilled
 
@@ -180,6 +193,12 @@ class BasicReportReportingSetBackfiller(
         "partialLegacyReports=$partialLegacyReports, " +
         "partialLegacyReportsBackfilled=$partialLegacyReportsBackfilled, " +
         "partialLegacyReportsSkipped=$partialLegacyReportsSkipped, " +
+        "referencedPartialLegacyReports=$referencedPartialLegacyReports, " +
+        "referencedPartialLegacyReportsBackfilled=$referencedPartialLegacyReportsBackfilled, " +
+        "referencedPartialLegacyReportsSkipped=$referencedPartialLegacyReportsSkipped, " +
+        "complementaryPartialLegacyReports=$complementaryPartialLegacyReports, " +
+        "complementaryPartialLegacyReportsBackfilled=$complementaryPartialLegacyReportsBackfilled, " +
+        "complementaryPartialLegacyReportsSkipped=$complementaryPartialLegacyReportsSkipped, " +
         "otherReportsSkipped=$otherReportsSkipped, " +
         "reportWritesSuppressedByDryRun=$reportWritesSuppressedByDryRun, " +
         "skipped=$skipped, componentSummariesFilled=$componentSummariesFilled, " +
@@ -204,6 +223,9 @@ class BasicReportReportingSetBackfiller(
   private var partialLegacyReports = 0
   private var partialLegacyReportsBackfilled = 0
   private var partialLegacyReportsSkipped = 0
+  private var complementaryPartialLegacyReports = 0
+  private var complementaryPartialLegacyReportsBackfilled = 0
+  private var complementaryPartialLegacyReportsSkipped = 0
   private var skipped = 0
   private var componentSummariesFilled = 0
   private val reusedReportingSetIds = mutableSetOf<String>()
@@ -268,6 +290,9 @@ class BasicReportReportingSetBackfiller(
         partialLegacyReports = partialLegacyReports,
         partialLegacyReportsBackfilled = partialLegacyReportsBackfilled,
         partialLegacyReportsSkipped = partialLegacyReportsSkipped,
+        complementaryPartialLegacyReports = complementaryPartialLegacyReports,
+        complementaryPartialLegacyReportsBackfilled = complementaryPartialLegacyReportsBackfilled,
+        complementaryPartialLegacyReportsSkipped = complementaryPartialLegacyReportsSkipped,
         skipped = skipped,
         componentSummariesFilled = componentSummariesFilled,
         reportingSetsReused = reusedReportingSetIds.size,
@@ -702,8 +727,14 @@ class BasicReportReportingSetBackfiller(
 
     if (legacyReportingUnits.hasPartialResults) {
       partialLegacyReports++
+      if (legacyReportingUnits.hasComplementaryResults) {
+        complementaryPartialLegacyReports++
+      }
       if (!allowPartialLegacyResults) {
         partialLegacyReportsSkipped++
+        if (legacyReportingUnits.hasComplementaryResults) {
+          complementaryPartialLegacyReportsSkipped++
+        }
         unresolvedComponents++
         skipped++
         logger.warning {
@@ -793,6 +824,9 @@ class BasicReportReportingSetBackfiller(
     updated++
     if (legacyReportingUnits.hasPartialResults) {
       partialLegacyReportsBackfilled++
+      if (legacyReportingUnits.hasComplementaryResults) {
+        complementaryPartialLegacyReportsBackfilled++
+      }
     }
     if (!hasStoredResultGroupSpecs) {
       backfilledWithoutRequestSpecs++
@@ -833,14 +867,16 @@ class BasicReportReportingSetBackfiller(
   private data class LegacyReportingUnitCheck(
     val conflictingGroups: Int,
     val hasPartialResults: Boolean,
+    val hasComplementaryResults: Boolean,
   )
 
   private fun checkLegacyReportingUnits(basicReport: BasicReport): LegacyReportingUnitCheck {
     if (basicReport.details.resultGroupSpecsCount > 0) {
-      return LegacyReportingUnitCheck(0, false)
+      return LegacyReportingUnitCheck(0, false, false)
     }
     var mismatches = 0
     var hasPartialResults = false
+    var hasComplementaryResults = false
     for ((groupIndex, group) in basicReport.resultDetails.resultGroupsList.withIndex()) {
       val reportingUnits =
         group.resultsList.map { result ->
@@ -885,6 +921,19 @@ class BasicReportReportingSetBackfiller(
           }
       if (isRestorablePartial) {
         hasPartialResults = true
+      } else if (
+        !hasStackedReach &&
+          allProvidersUnique &&
+          reportingUnits.all { it.isNotEmpty() } &&
+          reportingUnits
+            .flatten()
+            .groupBy { it.cmmsDataProviderId }
+            .values
+            .all { it.distinct().size == 1 }
+      ) {
+        // Restore recorded components even when no saved result contains their complete union.
+        hasPartialResults = true
+        hasComplementaryResults = true
       } else {
         mismatches++
         logger.warning {
@@ -894,7 +943,7 @@ class BasicReportReportingSetBackfiller(
         }
       }
     }
-    return LegacyReportingUnitCheck(mismatches, hasPartialResults)
+    return LegacyReportingUnitCheck(mismatches, hasPartialResults, hasComplementaryResults)
   }
 
   private fun countDataProviderSummaryCoverageMismatches(
@@ -1282,6 +1331,18 @@ class BasicReportReportingSetBackfiller(
         "Partial legacy repairs available" to result.partialLegacyReports.toString(),
         "Partial legacy reports backfilled" to result.partialLegacyReportsBackfilled.toString(),
         "Partial legacy skipped (opt-in disabled)" to result.partialLegacyReportsSkipped.toString(),
+        "Partial with complete reference available" to
+          result.referencedPartialLegacyReports.toString(),
+        "Partial with complete reference backfilled" to
+          result.referencedPartialLegacyReportsBackfilled.toString(),
+        "Partial with complete reference skipped" to
+          result.referencedPartialLegacyReportsSkipped.toString(),
+        "Complementary partial repairs available" to
+          result.complementaryPartialLegacyReports.toString(),
+        "Complementary partial reports backfilled" to
+          result.complementaryPartialLegacyReportsBackfilled.toString(),
+        "Complementary partial skipped (opt-in disabled)" to
+          result.complementaryPartialLegacyReportsSkipped.toString(),
         "Reports skipped by other checks" to result.otherReportsSkipped.toString(),
         "Report writes suppressed by dry-run" to result.reportWritesSuppressedByDryRun.toString(),
         "Backfilled without request specs" to result.backfilledWithoutRequestSpecs.toString(),

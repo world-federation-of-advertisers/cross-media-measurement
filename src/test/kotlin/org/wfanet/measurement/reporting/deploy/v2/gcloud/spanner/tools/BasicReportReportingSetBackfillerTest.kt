@@ -172,7 +172,7 @@ class BasicReportReportingSetBackfillerTest {
       group.getResultsBuilder(1).metricSetBuilder.reportingUnitBuilder.addStackedIncrementalReach(7)
       writeTestReport(seeded.build())
 
-      assertPartialLegacyRestoration()
+      assertPartialLegacyRestoration(expectedComplementaryReports = 0)
     }
 
   @Test
@@ -181,7 +181,7 @@ class BasicReportReportingSetBackfillerTest {
       createCampaignGroup()
       insertPartialLegacyReport(CAMPAIGN_GROUP_ID)
 
-      assertPartialLegacyRestoration()
+      assertPartialLegacyRestoration(expectedComplementaryReports = 0)
     }
 
   @Test
@@ -191,7 +191,7 @@ class BasicReportReportingSetBackfillerTest {
       val childId = createChildReportingSet(listOf(EVENT_GROUP_ID_1, EVENT_GROUP_ID_2))
       insertPartialLegacyReport(CAMPAIGN_GROUP_ID, firstProviderReportingSetId = childId)
 
-      assertPartialLegacyRestoration()
+      assertPartialLegacyRestoration(expectedComplementaryReports = 0)
       val result = readInternalBasicReport().resultDetails.resultGroupsList.single()
       for (entry in result.resultsList) {
         assertThat(
@@ -640,7 +640,7 @@ class BasicReportReportingSetBackfillerTest {
     runBlocking<Unit> {
       insertLegacyProviderOrderReport(listOf(listOf(0, 1, 2), listOf(2, 1)))
 
-      assertPartialLegacyRestoration()
+      assertPartialLegacyRestoration(expectedComplementaryReports = 0)
     }
 
   @Test
@@ -686,9 +686,221 @@ class BasicReportReportingSetBackfillerTest {
     }
 
   @Test
-  fun `legacy provider order still requires one complete saved result`() =
+  fun `complementary partial results count repairs without opt in`() =
     runBlocking<Unit> {
       insertLegacyProviderOrderReport(listOf(listOf(0, 1), listOf(2, 1)))
+      val before = readInternalBasicReport()
+      val reportingSetsBefore = readAllReportingSets()
+
+      for (dryRun in listOf(true, false)) {
+        val result = newBackfiller(dryRun).run()
+        assertThat(result.partialLegacyReports).isEqualTo(1)
+        assertThat(result.complementaryPartialLegacyReports).isEqualTo(1)
+        assertThat(result.referencedPartialLegacyReports).isEqualTo(0)
+        assertThat(result.partialLegacyReportsSkipped).isEqualTo(1)
+        assertThat(result.complementaryPartialLegacyReportsSkipped).isEqualTo(1)
+        assertThat(result.referencedPartialLegacyReportsSkipped).isEqualTo(0)
+        assertThat(result.complementaryPartialLegacyReportsBackfilled).isEqualTo(0)
+        assertThat(result.updated).isEqualTo(0)
+        assertThat(result.skipped).isEqualTo(1)
+        assertThat(result.otherReportsSkipped).isEqualTo(0)
+        assertThat(result.reportingSetsCreated).isEqualTo(0)
+        assertThat(result.reportWritesSuppressedByDryRun).isEqualTo(0)
+        assertThat(result.readyToRemoveReadPathFallback).isFalse()
+        assertThat(readInternalBasicReport()).isEqualTo(before)
+        assertThat(readAllReportingSets()).containsExactlyElementsIn(reportingSetsBefore)
+      }
+    }
+
+  @Test
+  fun `complementary partial results restore overlapping subsets with opt in`() =
+    runBlocking<Unit> {
+      insertLegacyProviderOrderReport(listOf(listOf(0, 1), listOf(0, 2)))
+
+      assertPartialLegacyRestoration(expectedComplementaryReports = 1)
+    }
+
+  @Test
+  fun `complementary partial results restore disjoint subsets with opt in`() =
+    runBlocking<Unit> {
+      insertLegacyProviderOrderReport(listOf(listOf(0), listOf(1)))
+
+      assertPartialLegacyRestoration(expectedComplementaryReports = 1)
+    }
+
+  @Test
+  fun `complementary partial results restore three overlapping subsets with opt in`() =
+    runBlocking<Unit> {
+      insertLegacyProviderOrderReport(listOf(listOf(0, 1), listOf(1, 2), listOf(2, 0)))
+
+      assertPartialLegacyRestoration(expectedComplementaryReports = 1)
+    }
+
+  @Test
+  fun `complementary partial results preserve independent complete groups`() =
+    runBlocking<Unit> {
+      insertLegacyProviderOrderReport(listOf(listOf(0, 1, 2), listOf(2, 1, 0)))
+      val report = readInternalBasicReport().toBuilder()
+      val group = report.resultDetailsBuilder.getResultGroupsBuilder(0)
+      val completeGroup = group.build()
+      for ((index, removedIndex) in listOf(2, 1).withIndex()) {
+        val result = group.getResultsBuilder(index)
+        result.metadataBuilder.reportingUnitSummaryBuilder.removeReportingUnitComponentSummary(
+          removedIndex
+        )
+        result.metricSetBuilder.removeComponents(removedIndex)
+      }
+      report.resultDetailsBuilder.addResultGroups(completeGroup)
+      writeTestReport(report.build())
+
+      assertPartialLegacyRestoration(expectedComplementaryReports = 1)
+    }
+
+  @Test
+  fun `complementary partial results preserve populated references under a valid Campaign Group`() =
+    runBlocking<Unit> {
+      insertLegacyProviderOrderReport(listOf(listOf(0), listOf(1)))
+      val childId = createChildReportingSet(listOf(EVENT_GROUP_ID_1, EVENT_GROUP_ID_2))
+      val report = readInternalBasicReport().toBuilder()
+      report.externalCampaignGroupId = CAMPAIGN_GROUP_ID
+      report.resultDetailsBuilder
+        .getResultGroupsBuilder(0)
+        .getResultsBuilder(0)
+        .metadataBuilder
+        .reportingUnitSummaryBuilder
+        .getReportingUnitComponentSummaryBuilder(0)
+        .externalReportingSetId = childId
+      writeTestReport(report.build())
+
+      assertPartialLegacyRestoration(expectedComplementaryReports = 1)
+      val summary =
+        readInternalBasicReport()
+          .resultDetails
+          .getResultGroups(0)
+          .getResults(0)
+          .metadata
+          .reportingUnitSummary
+          .getReportingUnitComponentSummary(0)
+      assertThat(summary.externalReportingSetId).isEqualTo(childId)
+    }
+
+  @Test
+  @Suppress("DEPRECATION")
+  fun `complementary partial results keep conflicting membership blocking`() =
+    runBlocking<Unit> {
+      insertLegacyProviderOrderReport(listOf(listOf(0, 1), listOf(0, 2)))
+      val report = readInternalBasicReport().toBuilder()
+      report.resultDetailsBuilder
+        .getResultGroupsBuilder(0)
+        .getResultsBuilder(1)
+        .metadataBuilder
+        .reportingUnitSummaryBuilder
+        .getReportingUnitComponentSummaryBuilder(0)
+        .removeEventGroupSummaries(0)
+      writeTestReport(report.build())
+
+      assertLegacyMembershipConflict()
+    }
+
+  @Test
+  fun `complementary partial results keep stacked reach blocking`() =
+    runBlocking<Unit> {
+      insertLegacyProviderOrderReport(listOf(listOf(0, 1), listOf(0, 2)))
+      val report = readInternalBasicReport().toBuilder()
+      report.resultDetailsBuilder
+        .getResultGroupsBuilder(0)
+        .getResultsBuilder(0)
+        .metricSetBuilder
+        .reportingUnitBuilder
+        .addAllStackedIncrementalReach(listOf(7, 3))
+      writeTestReport(report.build())
+
+      assertLegacyMembershipConflict()
+    }
+
+  @Test
+  fun `complementary partial results keep duplicate providers blocking`() =
+    runBlocking<Unit> {
+      insertLegacyProviderOrderReport(listOf(listOf(0, 1), listOf(0, 0, 2)))
+
+      assertLegacyMembershipConflict()
+    }
+
+  @Test
+  @Suppress("DEPRECATION")
+  fun `complementary partial results keep unknown EventGroups blocking`() =
+    runBlocking<Unit> {
+      insertLegacyProviderOrderReport(listOf(listOf(0, 1), listOf(0, 2)))
+      val report = readInternalBasicReport().toBuilder()
+      report.resultDetailsBuilder
+        .getResultGroupsBuilder(0)
+        .getResultsBuilder(0)
+        .metadataBuilder
+        .reportingUnitSummaryBuilder
+        .getReportingUnitComponentSummaryBuilder(1)
+        .getEventGroupSummariesBuilder(0)
+        .cmmsEventGroupId = "unknown-event-group"
+      writeTestReport(report.build())
+
+      assertLegacyMembershipConflict()
+    }
+
+  @Test
+  @Suppress("DEPRECATION")
+  fun `complementary partial results keep foreign consumer metadata blocking`() =
+    runBlocking<Unit> {
+      insertLegacyProviderOrderReport(listOf(listOf(0, 1), listOf(0, 2)))
+      val report = readInternalBasicReport().toBuilder()
+      report.resultDetailsBuilder
+        .getResultGroupsBuilder(0)
+        .getResultsBuilder(0)
+        .metadataBuilder
+        .reportingUnitSummaryBuilder
+        .getReportingUnitComponentSummaryBuilder(1)
+        .getEventGroupSummariesBuilder(0)
+        .cmmsMeasurementConsumerId = "other-consumer"
+      writeTestReport(report.build())
+
+      assertLegacyMembershipConflict()
+    }
+
+  @Test
+  fun `complementary partial results keep conflicting metric identities blocking`() =
+    runBlocking<Unit> {
+      insertLegacyProviderOrderReport(listOf(listOf(0, 1), listOf(0, 2)))
+      val report = readInternalBasicReport().toBuilder()
+      val group = report.resultDetailsBuilder.getResultGroupsBuilder(0)
+      group
+        .getResultsBuilder(0)
+        .metricSetBuilder
+        .addComponents(group.getResults(1).metricSet.getComponents(1))
+      writeTestReport(report.build())
+
+      assertLegacyMembershipConflict()
+    }
+
+  @Test
+  fun `complementary partial results keep stored request coverage strict`() =
+    runBlocking<Unit> {
+      insertLegacyProviderOrderReport(listOf(listOf(0, 1), listOf(0, 2)))
+      val report = readInternalBasicReport().toBuilder()
+      report.detailsBuilder.addResultGroupSpecs(
+        resultGroupSpec {
+          reportingUnit =
+            dataProviderReportingUnit(
+              listOf(CMMS_DATA_PROVIDER_ID, OTHER_CMMS_DATA_PROVIDER_ID, "dp3")
+            )
+        }
+      )
+      writeTestReport(report.build())
+
+      assertLegacyMembershipConflict()
+    }
+
+  @Test
+  fun `complementary partial results keep empty results blocking`() =
+    runBlocking<Unit> {
+      insertLegacyProviderOrderReport(listOf(listOf(0, 1), listOf(0, 2), emptyList()))
 
       assertLegacyMembershipConflict()
     }
@@ -6508,7 +6720,27 @@ class BasicReportReportingSetBackfillerTest {
           .getEventGroupSummariesBuilder(0)
       summary.cmmsEventGroupId = "unknown-event-group"
     }
-    val reportsBefore = listOf(partialReport, standardReport.build(), blockedReport.build())
+    val complementaryReport =
+      partialReport.toBuilder().setExternalBasicReportId("complementary-report")
+    val complementaryGroup = complementaryReport.resultDetailsBuilder.getResultGroupsBuilder(0)
+    val completeResult = complementaryGroup.getResults(0)
+    complementaryGroup.clearResults()
+    for (summary in
+      completeResult.metadata.reportingUnitSummary.reportingUnitComponentSummaryList) {
+      val result = completeResult.toBuilder()
+      result.metadataBuilder.reportingUnitSummaryBuilder
+        .clearReportingUnitComponentSummary()
+        .addReportingUnitComponentSummary(summary)
+      result.metricSetBuilder.clearComponents().clearComponentIntersections()
+      complementaryGroup.addResults(result)
+    }
+    val reportsBefore =
+      listOf(
+        partialReport,
+        standardReport.build(),
+        blockedReport.build(),
+        complementaryReport.build(),
+      )
     spannerClient.readWriteTransaction().run { txn ->
       for ((index, report) in reportsBefore.drop(1).withIndex()) {
         txn.insertBasicReport(
@@ -6528,17 +6760,27 @@ class BasicReportReportingSetBackfillerTest {
 
     assertThat(result.dryRun).isEqualTo(dryRun)
     assertThat(result.allowPartialLegacyResults).isEqualTo(allowPartialLegacyResults)
-    assertThat(result.examined).isEqualTo(3)
+    assertThat(result.examined).isEqualTo(4)
     assertThat(result.alreadyValid).isEqualTo(0)
     assertThat(result.standardReportsBackfilled).isEqualTo(1)
-    assertThat(result.partialLegacyReports).isEqualTo(1)
-    assertThat(result.partialLegacyReportsBackfilled)
+    assertThat(result.partialLegacyReports).isEqualTo(2)
+    assertThat(result.referencedPartialLegacyReports).isEqualTo(1)
+    assertThat(result.complementaryPartialLegacyReports).isEqualTo(1)
+    assertThat(result.referencedPartialLegacyReportsBackfilled)
       .isEqualTo(if (allowPartialLegacyResults) 1 else 0)
-    assertThat(result.partialLegacyReportsSkipped)
+    assertThat(result.complementaryPartialLegacyReportsBackfilled)
+      .isEqualTo(if (allowPartialLegacyResults) 1 else 0)
+    assertThat(result.referencedPartialLegacyReportsSkipped)
       .isEqualTo(if (allowPartialLegacyResults) 0 else 1)
+    assertThat(result.complementaryPartialLegacyReportsSkipped)
+      .isEqualTo(if (allowPartialLegacyResults) 0 else 1)
+    assertThat(result.partialLegacyReportsBackfilled)
+      .isEqualTo(if (allowPartialLegacyResults) 2 else 0)
+    assertThat(result.partialLegacyReportsSkipped)
+      .isEqualTo(if (allowPartialLegacyResults) 0 else 2)
     assertThat(result.otherReportsSkipped).isEqualTo(1)
-    assertThat(result.skipped).isEqualTo(if (allowPartialLegacyResults) 1 else 2)
-    assertThat(result.updated).isEqualTo(if (allowPartialLegacyResults) 2 else 1)
+    assertThat(result.skipped).isEqualTo(if (allowPartialLegacyResults) 1 else 3)
+    assertThat(result.updated).isEqualTo(if (allowPartialLegacyResults) 3 else 1)
     assertThat(result.reportWritesSuppressedByDryRun).isEqualTo(if (dryRun) result.updated else 0)
     assertThat(result.examined).isEqualTo(result.alreadyValid + result.updated + result.skipped)
     assertThat(result.readyToRemoveReadPathFallback).isFalse()
@@ -6551,20 +6793,29 @@ class BasicReportReportingSetBackfillerTest {
       assertOnlyCampaignGroupAndComponentIdsChanged(storedReportsBefore[1], storedReportsAfter[1])
       if (allowPartialLegacyResults) {
         assertOnlyCampaignGroupAndComponentIdsChanged(storedReportsBefore[0], storedReportsAfter[0])
+        assertOnlyCampaignGroupAndComponentIdsChanged(storedReportsBefore[3], storedReportsAfter[3])
       } else {
         assertThat(storedReportsAfter[0]).isEqualTo(storedReportsBefore[0])
+        assertThat(storedReportsAfter[3]).isEqualTo(storedReportsBefore[3])
       }
       assertThat(readAllReportingSets()).containsAtLeastElementsIn(reportingSetsBefore)
     }
   }
 
-  private suspend fun assertPartialLegacyRestoration() {
+  private suspend fun assertPartialLegacyRestoration(expectedComplementaryReports: Int) {
     val before = readInternalBasicReport()
     val reportingSetsBefore = readAllReportingSets()
     val dryRun = newBackfiller(dryRun = true, allowPartialLegacyResults = true).run()
     assertThat(dryRun.updated).isEqualTo(1)
     assertThat(dryRun.partialLegacyReports).isEqualTo(1)
     assertThat(dryRun.partialLegacyReportsBackfilled).isEqualTo(1)
+    assertThat(dryRun.complementaryPartialLegacyReports).isEqualTo(expectedComplementaryReports)
+    assertThat(dryRun.complementaryPartialLegacyReportsBackfilled)
+      .isEqualTo(expectedComplementaryReports)
+    assertThat(dryRun.complementaryPartialLegacyReportsSkipped).isEqualTo(0)
+    assertThat(dryRun.referencedPartialLegacyReports).isEqualTo(1 - expectedComplementaryReports)
+    assertThat(dryRun.referencedPartialLegacyReportsBackfilled)
+      .isEqualTo(1 - expectedComplementaryReports)
     assertThat(dryRun.standardReportsBackfilled).isEqualTo(0)
     assertThat(dryRun.readyToRemoveReadPathFallback).isFalse()
     assertThat(readInternalBasicReport()).isEqualTo(before)
@@ -6575,6 +6826,13 @@ class BasicReportReportingSetBackfillerTest {
     assertThat(applied.skipped).isEqualTo(0)
     assertThat(applied.partialLegacyReports).isEqualTo(1)
     assertThat(applied.partialLegacyReportsBackfilled).isEqualTo(1)
+    assertThat(applied.complementaryPartialLegacyReports).isEqualTo(expectedComplementaryReports)
+    assertThat(applied.complementaryPartialLegacyReportsBackfilled)
+      .isEqualTo(expectedComplementaryReports)
+    assertThat(applied.complementaryPartialLegacyReportsSkipped).isEqualTo(0)
+    assertThat(applied.referencedPartialLegacyReports).isEqualTo(1 - expectedComplementaryReports)
+    assertThat(applied.referencedPartialLegacyReportsBackfilled)
+      .isEqualTo(1 - expectedComplementaryReports)
     assertThat(applied.standardReportsBackfilled).isEqualTo(0)
     assertThat(applied.backfilledWithoutRequestSpecs).isEqualTo(1)
     assertThat(applied.readyToRemoveReadPathFallback).isTrue()
@@ -6600,6 +6858,7 @@ class BasicReportReportingSetBackfillerTest {
     assertThat(rerun.updated).isEqualTo(0)
     assertThat(rerun.alreadyValid).isEqualTo(1)
     assertThat(rerun.partialLegacyReports).isEqualTo(0)
+    assertThat(rerun.complementaryPartialLegacyReports).isEqualTo(0)
     assertThat(rerun.partialLegacyReportsBackfilled).isEqualTo(0)
     assertThat(rerun.readyToRemoveReadPathFallback).isTrue()
     assertThat(readInternalBasicReport()).isEqualTo(after)
@@ -6607,6 +6866,7 @@ class BasicReportReportingSetBackfillerTest {
     val verification = newBackfiller(dryRun = true).run()
     assertThat(verification.updated).isEqualTo(0)
     assertThat(verification.partialLegacyReports).isEqualTo(0)
+    assertThat(verification.complementaryPartialLegacyReports).isEqualTo(0)
     assertThat(verification.skipped).isEqualTo(0)
     assertThat(verification.alreadyValid).isEqualTo(1)
     assertThat(verification.readyToRemoveReadPathFallback).isTrue()

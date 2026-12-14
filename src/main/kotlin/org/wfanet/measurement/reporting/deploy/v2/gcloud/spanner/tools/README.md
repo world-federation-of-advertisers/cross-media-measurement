@@ -186,18 +186,30 @@ change it. For example, `[eg1, eg1]` and `[eg1]` have the same membership, while
 `[eg1, eg2]` and `[eg1]` conflict. The backfill preserves every saved component
 and EventGroup summary in its original order, and preserves all metric values.
 
-`--allow-partial-legacy-results` permits restoration when some nonempty results
-omit components recorded in another result of the same group. One result must
-contain all components recorded in that group; each other result must retain
-the same identities and exact EventGroup membership. For example, results with
-A+B and A are eligible. A+B+C and C+B are also eligible when every result in
-the group has no stacked incremental reach; no additional flag is needed.
-Results with A+B and A+C, or with conflicting EventGroups for A, remain blocked.
-If any result has stacked incremental reach, all results must preserve relative
-component order. Each result with stacked values must retain a prefix of that
-ordered component list and have one stacked value per retained component, so
-omissions cannot shift indexed metric positions. Missing components and metric
-values are never reconstructed.
+`--allow-partial-legacy-results` restores recorded components when nonempty
+results omit components seen in other results of the same group. For example,
+A+B and A are eligible. When every result in the group has no stacked incremental
+reach, provider order does not affect matching, and no result needs to contain
+every recorded component. A+B+C and C+B, complementary results A+B and A+C, and
+disjoint results A and B are eligible under this existing option. Each provider
+identity must be unique within a result, and its exact EventGroup membership must
+agree wherever it appears. Conflicting EventGroups for A remain blocking.
+
+If any result has stacked incremental reach, one saved result must contain every
+recorded component, and all results must preserve relative component order. Each
+result with stacked values must retain a prefix of that ordered component list
+and have one stacked value per retained component, so omissions cannot shift
+indexed metric positions. Missing components and metric values are never
+reconstructed.
+
+The summary separately counts eligible partial reports with a complete saved
+reference and complementary partial reports without one. Both categories show
+available, backfilled, and skipped counts in dry-run and applied modes. A report
+with any group lacking a complete reference counts in the complementary category;
+the two categories sum to the partial-report totals. The default run counts both
+categories and skips their repairs; enabling the option repairs both when the
+other checks pass. In dry-run, backfilled counts describe proposed repairs and
+neither database is written.
 
 The option applies only to this standalone command and only to legacy reports
 without stored request specs. It does not relax normal report creation or
@@ -308,7 +320,8 @@ entire report is left unchanged and counted as blocking. The summary reports
     `--validate-create-reporting-set` enabled. Both default to `true`.
 2.  Run an unbounded `--dry-run` against the intended environment. Review
     `Standard reports backfilled`, `Partial legacy repairs available`, the
-    blocking counts, and the per-report warnings. Both categories are reported
+    separate partial counts with a complete reference and without one, the
+    blocking counts, and the per-report warnings. All categories are reported
     automatically; no separate counting option is needed.
 3.  If the plan is acceptable, run the same tool without `--dry-run`. It
     validates each report before creating Campaign Groups or component
