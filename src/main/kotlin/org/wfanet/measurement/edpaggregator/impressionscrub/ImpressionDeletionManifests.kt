@@ -328,7 +328,27 @@ class ImpressionDeletionManifests(
     require(index in 0 until plan.dispatch.batchCount)
     val predecessor = index - plan.dispatch.maxConcurrentBatches
     if (predecessor >= 0) {
-      check(hasReceipt(predecessor)) { "Previous batch in this lane has not staged" }
+      check(hasReceipt(predecessor)) { "Previous batch in this lane is incomplete" }
+    }
+  }
+
+  suspend fun schemaValidated(plan: SealedPlan, index: Int): Boolean =
+    storage.exists("attempt-${plan.attempt}/schemas/$index.ok")
+
+  suspend fun assertPredecessorSchemaValidated(plan: SealedPlan, index: Int) {
+    checkPredecessor(plan, index) { schemaValidated(plan, it) }
+  }
+
+  suspend fun recordSchemaValidated(plan: SealedPlan, index: Int) {
+    assertPredecessorSchemaValidated(plan, index)
+    storage.create("attempt-${plan.attempt}/schemas/$index.ok", byteArrayOf())
+  }
+
+  /** Verifies the last receipt in every lane, which requires its predecessors. */
+  suspend fun allSchemasValidated(plan: SealedPlan): Boolean {
+    val count = plan.dispatch.batchCount
+    return ((count - minOf(plan.dispatch.maxConcurrentBatches, count)) until count).all {
+      schemaValidated(plan, it)
     }
   }
 

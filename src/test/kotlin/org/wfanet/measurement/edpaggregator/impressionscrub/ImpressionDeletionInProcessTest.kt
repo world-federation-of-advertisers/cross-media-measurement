@@ -70,9 +70,58 @@ class ImpressionDeletionInProcessTest {
       fixture.coordinator.run(plan, 2)
       assertThat(fixture.tasks)
         .containsExactly(
-          ImpressionDeletionTasks.batch(NAME, 0),
-          ImpressionDeletionTasks.batch(NAME, 1),
+          ImpressionDeletionTasks.validateSchema(NAME, 0),
+          ImpressionDeletionTasks.validateSchema(NAME, 1),
         )
+    }
+
+  @Test
+  fun `invalid schema rejects the request before any rank changes`() =
+    runBlocking<Unit> {
+      val fixture = Fixture(purgeRanks = true)
+      val plan = ImpressionDeletionTasks.plan(NAME)
+      val rankTask = ImpressionDeletionTasks.cleanRanks(NAME)
+      val first = ImpressionDeletionTasks.validateSchema(NAME, 0)
+      val second = ImpressionDeletionTasks.validateSchema(NAME, 1)
+      fixture.invalidSchema = ScrubObjectVersion(B, 2)
+
+      fixture.coordinator.run(plan, 1)
+      assertThat(fixture.tasks).containsExactly(first, second)
+      fixture.coordinator.run(first, 1)
+      fixture.coordinator.run(first, 2)
+      assertThat(fixture.validatedSchemas).containsExactly(ScrubObjectVersion(A, 1))
+      assertThat(fixture.tasks).doesNotContain(rankTask)
+      val premature =
+        assertFailsWith<IllegalStateException> { fixture.coordinator.run(rankTask, 1) }
+      assertThat(premature).hasMessageThat().contains("Parquet schema validation is still pending")
+      val error = assertFailsWith<InvalidInput> { fixture.coordinator.run(second, 1) }
+
+      assertThat(error).hasMessageThat().contains("$B#2")
+      assertThat(fixture.current.state).isEqualTo(State.REJECTED)
+      assertThat(fixture.tasks).doesNotContain(rankTask)
+      assertThat(fixture.rankRemovals).isEmpty()
+      assertThat(fixture.publications).isEmpty()
+    }
+
+  @Test
+  fun `a late registration is checked before the rank worker changes files`() =
+    runBlocking<Unit> {
+      val fixture = Fixture(purgeRanks = true)
+      fixture.planDeletion()
+      val late = ScrubObjectVersion(C, 3)
+      fixture.live[C] = late.generation
+      fixture.late += late
+      fixture.invalidSchema = late
+
+      val error =
+        assertFailsWith<InvalidInput> {
+          fixture.coordinator.run(ImpressionDeletionTasks.cleanRanks(NAME), 1)
+        }
+
+      assertThat(error).hasMessageThat().contains("$C#3")
+      assertThat(fixture.current.state).isEqualTo(State.REJECTED)
+      assertThat(fixture.rankRemovals).isEmpty()
+      assertThat(fixture.publications).isEmpty()
     }
 
   @Test
@@ -222,15 +271,23 @@ class ImpressionDeletionInProcessTest {
       fixture.planDeletion()
 
       val cleanRanks = ImpressionDeletionTasks.cleanRanks(NAME)
+      fixture.failRankStagingCleanup = true
+      val cleanupError =
+        assertFailsWith<IllegalStateException> { fixture.coordinator.run(cleanRanks, 1) }
+      assertThat(cleanupError).hasMessageThat().contains("Rank staging cleanup failed")
+      assertThat(fixture.current.state).isEqualTo(State.APPLYING)
+      assertThat(fixture.tasks).doesNotContain(ImpressionDeletionTasks.batch(NAME, 0))
+
+      fixture.failRankStagingCleanup = false
       fixture.failRankCheckpoint = true
-      val error = assertFailsWith<IllegalStateException> { fixture.coordinator.run(cleanRanks, 1) }
+      val error = assertFailsWith<IllegalStateException> { fixture.coordinator.run(cleanRanks, 2) }
       assertThat(error).hasMessageThat().contains("Rank checkpoint is unavailable")
       assertThat(fixture.current.state).isEqualTo(State.APPLYING)
       val removed = fixture.rankRemovals.toList()
       assertThat(removed).isNotEmpty()
 
       fixture.failRankCheckpoint = false
-      fixture.coordinator.run(cleanRanks, 2)
+      fixture.coordinator.run(cleanRanks, 3)
       fixture.stageRaw()
       fixture.coordinator.run(ImpressionDeletionTasks.apply(NAME), 1)
 
@@ -246,7 +303,12 @@ class ImpressionDeletionInProcessTest {
       fixture.live[A] = 101L
       fixture.live[B] = 102L
       fixture.planDeletion()
-      assertThat(fixture.tasks).containsExactly(ImpressionDeletionTasks.cleanRanks(NAME))
+      assertThat(fixture.tasks)
+        .containsExactly(
+          ImpressionDeletionTasks.validateSchema(NAME, 0),
+          ImpressionDeletionTasks.validateSchema(NAME, 1),
+          ImpressionDeletionTasks.cleanRanks(NAME),
+        )
 
       fixture.coordinator.run(ImpressionDeletionTasks.cleanRanks(NAME), 1)
       assertThat(fixture.current.state).isEqualTo(State.RANKS_CLEANED)
@@ -280,6 +342,19 @@ class ImpressionDeletionInProcessTest {
       assertThat(fixture.rankAssignments.getValue(MODEL_LINE)).containsExactly(kept)
       assertThat(fixture.rankAssignments.getValue(OTHER_MODEL_LINE))
         .containsExactlyElementsIn(original)
+    }
+
+  @Test
+  fun `rank cleanup rejects a column that no model line uses as a rank key`() =
+    runBlocking<Unit> {
+      val fixture = Fixture(purgeRanks = true, rankKeyColumn = "other_id")
+      val error =
+        assertFailsWith<ImpressionDeletionCoordinator.InvalidInput> { fixture.planDeletion() }
+      assertThat(error).hasMessageThat().contains("Rank key columns: other_id")
+      assertThat(fixture.current.state).isEqualTo(State.REJECTED)
+      assertThat(fixture.tasks).isEmpty()
+      assertThat(fixture.publications).isEmpty()
+      assertThat(fixture.rankRemovals).isEmpty()
     }
 
   @Test
@@ -422,7 +497,11 @@ class ImpressionDeletionInProcessTest {
       assertThat(fixture.rankRemovals).containsExactlyElementsIn(lookups).inOrder()
     }
 
-  private class Fixture(private val purgeRanks: Boolean = false, maxFilesPerBatch: Int = 1) :
+  private class Fixture(
+    private val purgeRanks: Boolean = false,
+    maxFilesPerBatch: Int = 1,
+    private val rankKeyColumn: String = "bucket",
+  ) :
     ImpressionDeletionCoordinator.Requests,
     ImpressionDeletionCoordinator.Tasks,
     ImpressionScrubCatalog,
@@ -450,6 +529,8 @@ class ImpressionDeletionInProcessTest {
     val registeredArchives = mutableMapOf<String, Set<Long>>()
     val postCutoff = mutableSetOf<String>()
     val managedPublications = mutableListOf<ScrubObjectVersion>()
+    val validatedSchemas = mutableListOf<ScrubObjectVersion>()
+    var invalidSchema: ScrubObjectVersion? = null
     val readDuringStaging = mutableListOf<Pair<String, Long>>()
     val readDuringCutover = mutableListOf<Pair<String, Long>>()
     val publications = mutableListOf<Pair<String, Long>>()
@@ -466,6 +547,7 @@ class ImpressionDeletionInProcessTest {
     val pendingStagingObjects = mutableSetOf<String>()
     var stagingCleaned = false
     var failRankCheckpoint = false
+    var failRankStagingCleanup = false
     var stagingCleanupFails = true
     private var fenced = false
 
@@ -505,7 +587,9 @@ class ImpressionDeletionInProcessTest {
         this,
         this,
         ImpressionDeletionLivePublisher(this, 2),
-        mapOf("dataProviders/edp" to mapOf(MODEL_LINE to "bucket", OTHER_MODEL_LINE to "other_id")),
+        mapOf(
+          "dataProviders/edp" to mapOf(MODEL_LINE to rankKeyColumn, OTHER_MODEL_LINE to "other_id")
+        ),
         2,
       )
     private val stager =
@@ -523,6 +607,7 @@ class ImpressionDeletionInProcessTest {
             setOf("bucket"),
             setOf("event_id"),
             canPurgeRankMaps = purgeRanks,
+            rankKeyColumns = setOf(rankKeyColumn, "other_id"),
             cleanupStaging = {
               check(!stagingCleanupFails) { "Staging cleanup failed" }
               pendingStagingObjects.clear()
@@ -539,6 +624,13 @@ class ImpressionDeletionInProcessTest {
 
     suspend fun planDeletion() {
       coordinator.run(ImpressionDeletionTasks.plan(NAME), 1)
+      if (purgeRanks) {
+        for (index in 0 until stager.getPlan(current).batchCount) {
+          val task = ImpressionDeletionTasks.validateSchema(NAME, index)
+          check(task in tasks)
+          coordinator.run(task, 1)
+        }
+      }
     }
 
     suspend fun stageRaw() {
@@ -559,7 +651,7 @@ class ImpressionDeletionInProcessTest {
       check((workItemAttemptNumber != null) == (state != State.REJECTED))
       check(current == this.current)
       check(state != State.APPLYING || fenced)
-      check(state != State.RANKS_CLEANED || !fenced)
+      check(state != State.RANKS_CLEANED || fenced)
       check(!failRankCheckpoint || state != State.RANKS_CLEANED) {
         "Rank checkpoint is unavailable"
       }
@@ -581,12 +673,15 @@ class ImpressionDeletionInProcessTest {
     override suspend fun withScope(
       request: ImpressionScrubRequest,
       attempt: ImpressionScrubAttempt,
+      onVerified: (suspend () -> Unit)?,
       block: suspend (ImpressionScrubCatalog.Session) -> Unit,
     ) {
       check(!fenced)
       fenced = true
       try {
         block(this)
+        check(onVerified == null || !failRankStagingCleanup) { "Rank staging cleanup failed" }
+        onVerified?.invoke()
       } finally {
         fenced = false
       }
@@ -657,6 +752,17 @@ class ImpressionDeletionInProcessTest {
 
     override suspend fun readIdFile(request: ImpressionScrubRequest): ByteArray =
       "reference_bucket\nexample\n".encodeToByteArray()
+
+    override suspend fun validateParquetSchema(
+      original: ScrubObjectVersion,
+      scope: ImpressionScrubScope.ReferenceBuckets,
+    ) {
+      check(scope.column == "bucket")
+      if (original == invalidSchema) {
+        throw ImpressionScrubFiles.InvalidParquetSchema("Signed 32-bit deletion key")
+      }
+      validatedSchemas += original
+    }
 
     override suspend fun stageParquet(
       original: ScrubObjectVersion,

@@ -148,7 +148,7 @@ class ParquetReferenceBucketScrubberTest {
     }
 
   @Test
-  fun `rejects signed 32-bit reference bucket columns even for small IDs`() =
+  fun `rejects signed 32-bit deletion keys even for small IDs`() =
     runBlocking<Unit> {
       for (annotation in listOf("", " (INT_32)")) {
         val input = path(if (annotation.isEmpty()) "plain-int32.pq" else "signed-int32.pq")
@@ -158,13 +158,28 @@ class ParquetReferenceBucketScrubberTest {
           it.write(SimpleGroupFactory(schema).newGroup().append("bucket", 123))
         }
 
+        assertThat(
+            assertFailsWith<ImpressionScrubFiles.InvalidParquetSchema> {
+              scrubber.validateColumn(input, "bucket")
+            }
+          )
+          .hasMessageThat()
+          .contains("unsigned 32-bit integer")
         val output = path("signed-output.pq")
-        val error =
-          assertFailsWith<IllegalArgumentException> {
-            scrubber.stage(input, output, "bucket", setOf("123"))
-          }
-        assertThat(error).hasMessageThat().contains("unsigned 32-bit integer")
-        assertThat(Files.exists(temp.root.toPath().resolve("signed-output.pq"))).isFalse()
+        for (exactRankKeys in listOf(false, true)) {
+          val ids =
+            ImpressionScrubIdList.read(
+              "reference_bucket\n123\n".encodeToByteArray(),
+              "reference_bucket",
+              exactRankKeys = exactRankKeys,
+            )
+          val error =
+            assertFailsWith<IllegalArgumentException> {
+              scrubber.stage(input, output, "bucket", ids)
+            }
+          assertThat(error).hasMessageThat().contains("unsigned 32-bit integer")
+          assertThat(Files.exists(temp.root.toPath().resolve("signed-output.pq"))).isFalse()
+        }
       }
     }
 
@@ -500,6 +515,41 @@ class ParquetReferenceBucketScrubberTest {
       .inOrder()
     assertThat(rewritten.all { it.getFieldRepetitionCount("bucket") == 0 }).isTrue()
   }
+
+  @Test
+  fun `a missing column is a no-match only if the exact file version is noncurrent`() =
+    runBlocking<Unit> {
+      val source = source(conf)
+      val destination = path("noncurrent-output.pq")
+      var lookups = 0
+      scrubber.validateColumn(source, "bucket") { error("A present column needs no lookup") }
+      scrubber.validateColumn(source, "added_later") {
+        lookups++
+        true
+      }
+      assertThat(
+          scrubber.stage(
+            source,
+            destination,
+            "added_later",
+            setOf("22"),
+            allowMissingColumn = {
+              lookups++
+              true
+            },
+          )
+        )
+        .isFalse()
+      assertThat(Files.exists(temp.root.toPath().resolve("noncurrent-output.pq"))).isFalse()
+      assertThat(lookups).isEqualTo(2)
+      assertThat(
+          assertFailsWith<ImpressionScrubFiles.InvalidParquetSchema> {
+            scrubber.validateColumn(source, "added_later") { false }
+          }
+        )
+        .hasMessageThat()
+        .contains("column is absent")
+    }
 
   @Test
   fun `rank cleanup CSV uses the same decimal integer keys as labeling`() =

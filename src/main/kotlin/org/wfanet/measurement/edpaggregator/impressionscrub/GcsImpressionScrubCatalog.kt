@@ -73,6 +73,7 @@ class GcsImpressionScrubCatalog(
   override suspend fun withScope(
     request: ImpressionScrubRequest,
     attempt: ImpressionScrubAttempt,
+    onVerified: (suspend () -> Unit)?,
     block: suspend (ImpressionScrubCatalog.Session) -> Unit,
   ) {
     val stagingPrefix =
@@ -205,6 +206,7 @@ class GcsImpressionScrubCatalog(
         "Deletion pending: a staged publication needs reconciliation"
       }
       versions.purgeStagedReplacements(stagingPrefix, attempt.number)
+      onVerified?.invoke()
     }
   }
 }

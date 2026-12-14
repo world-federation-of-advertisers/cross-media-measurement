@@ -41,10 +41,11 @@ data class StagedRankMap(
 
 /** The authoritative catalog and fencing boundary for a scrub scope. */
 interface ImpressionScrubCatalog {
-  /** Holds the scope fence until [block] returns or throws. */
+  /** Runs [onVerified] under the fence after [block] and staging cleanup succeed. */
   suspend fun withScope(
     request: ImpressionScrubRequest,
     attempt: ImpressionScrubAttempt,
+    onVerified: (suspend () -> Unit)? = null,
     block: suspend (Session) -> Unit,
   )
 
@@ -76,6 +77,17 @@ interface ImpressionScrubCatalog {
 
 /** Enclave-only access to exact input generations and encrypted staging writes. */
 interface ImpressionScrubFiles {
+  class InvalidParquetSchema(message: String, cause: Throwable? = null) :
+    IllegalArgumentException(message, cause)
+
+  /** Verifies the selected column on an immutable, registered Parquet generation. */
+  suspend fun validateParquetSchema(
+    original: ScrubObjectVersion,
+    scope: ImpressionScrubScope.ReferenceBuckets,
+  ) {
+    error("Parquet schema validation is not configured")
+  }
+
   /**
    * Reads and optionally decrypts the staged request using only this DataProvider's credentials.
    */

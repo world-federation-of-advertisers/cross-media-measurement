@@ -29,15 +29,17 @@ class ImpressionDeletionFinalizer(
     request: ImpressionScrubRequest,
     context: Context,
     attempt: ImpressionScrubAttempt,
-    progress: ImpressionDeletionCoordinator.PublicationProgress,
+    progress: ImpressionDeletionCoordinator.RankCleanupProgress,
   ) {
     val scope = request.scope
-    catalog.withScope(request, attempt) { session ->
+    catalog.withScope(request, attempt, onVerified = progress::markRanksCleaned) { session ->
       validate(request, context, session)
       if (!context.manifests.rankCleanupComplete()) {
         check(context.firstUnmappedRankModelLine() == null) {
           "A retained rank map no longer has a scalar user ID mapping"
         }
+        // Validate late registrations while new rank snapshots are held.
+        validateRegisteredSchemas(files, scope, context.lateRegistrations, maxFilesInParallel)
         progress.beginApplying()
         session.clearRankAssignments(
           scope,
@@ -54,7 +56,7 @@ class ImpressionDeletionFinalizer(
         check(attempt.stagingUploads?.isSettled != false) {
           "Deletion pending: rank staging writes are not settled"
         }
-        // If a retry follows cleanup but precedes fence release, it only has to release the fence.
+        // A retry can reuse verified rank writes if recording the phase failed.
         context.manifests.recordRankCleanupComplete()
       } else {
         progress.beginApplying()

@@ -22,6 +22,7 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.asFlow
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flatMapMerge
 import kotlinx.coroutines.flow.flow
@@ -32,6 +33,7 @@ import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionDeletionCo
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionDeletionCoordinator.Plan
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionDeletionManifests.SealedPlan
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionDeletionManifests.StagedReplacement
+import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubFiles.InvalidParquetSchema
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionDeletion
 
 /** Validates, plans and stages exact raw generations without acquiring the publication fence. */
@@ -51,6 +53,7 @@ class ImpressionDeletionBatchStager(
     val cleanupStaging: suspend () -> Unit,
     val protectedIdentityColumns: Set<String> = emptySet(),
     val firstUnmappedRankModelLine: suspend () -> String? = { null },
+    val rankKeyColumns: Set<String> = emptySet(),
     val lateRegistrations: Flow<ScrubObjectVersion> = emptyFlow(),
     val stillRegistered: suspend (List<ScrubObjectVersion>) -> Set<ScrubObjectVersion>,
   )
@@ -69,7 +72,7 @@ class ImpressionDeletionBatchStager(
       request: ImpressionScrubRequest,
       context: Context,
       attempt: ImpressionScrubAttempt,
-      progress: ImpressionDeletionCoordinator.PublicationProgress,
+      progress: ImpressionDeletionCoordinator.RankCleanupProgress,
     ) {
       error("Rank cleanup is not configured")
     }
@@ -98,6 +101,12 @@ class ImpressionDeletionBatchStager(
       throw InvalidInput("The DataProvider has no rank map storage configured")
     }
     if (scope.purgeRankMaps) {
+      if (scope.column !in context.rankKeyColumns) {
+        val configured = context.rankKeyColumns.sorted().joinToString().ifEmpty { "none" }
+        throw InvalidInput(
+          "Column '${scope.column}' is not a configured rank key. Rank key columns: $configured"
+        )
+      }
       context.firstUnmappedRankModelLine()?.let { modelLine ->
         throw InvalidInput("No scalar rank user ID column configured for model line $modelLine")
       }
@@ -118,15 +127,37 @@ class ImpressionDeletionBatchStager(
   override suspend fun getPlan(deletion: ImpressionDeletion): Plan =
     contextFor(deletion, deletion.toRequest()).requirePlan().dispatch
 
+  override suspend fun validateSchema(
+    deletion: ImpressionDeletion,
+    plan: Plan,
+    index: Int,
+  ): Boolean {
+    val request = deletion.toRequest()
+    val context = contextFor(deletion, request)
+    val manifests = context.manifests
+    val sealed = context.requirePlan(plan)
+    if (!manifests.schemaValidated(sealed, index)) {
+      manifests.assertPredecessorSchemaValidated(sealed, index)
+      val batch = manifests.loadBatch(sealed, index)
+      validateRegisteredSchemas(files, request.scope, batch.files.asFlow(), maxFilesInParallel)
+      manifests.recordSchemaValidated(sealed, index)
+    }
+    return index.toLong() + plan.maxConcurrentBatches >= plan.batchCount &&
+      manifests.allSchemasValidated(sealed)
+  }
+
   override suspend fun cleanRanks(
     deletion: ImpressionDeletion,
     plan: Plan,
     attemptNumber: Int,
-    progress: ImpressionDeletionCoordinator.PublicationProgress,
+    progress: ImpressionDeletionCoordinator.RankCleanupProgress,
   ) {
     val request = deletion.toRequest(rankCleanup = true)
     val context = contextFor(deletion, request)
     val sealed = context.requirePlan(plan)
+    check(context.manifests.allSchemasValidated(sealed)) {
+      "Parquet schema validation is still pending"
+    }
     context.manifests.withStagingAttempt(sealed, null, attemptNumber, rankCleanup = true) { uploads
       ->
       publisher.cleanRanks(
@@ -247,4 +278,27 @@ class ImpressionDeletionBatchStager(
       rawVersionCutoff = Instant.ofEpochSecond(createTime.seconds, createTime.nanos.toLong()),
     )
   }
+}
+
+@OptIn(ExperimentalCoroutinesApi::class)
+suspend fun validateRegisteredSchemas(
+  files: ImpressionScrubFiles,
+  scope: ImpressionScrubScope.ReferenceBuckets,
+  versions: Flow<ScrubObjectVersion>,
+  maxFilesInParallel: Int,
+) {
+  versions
+    .flatMapMerge(concurrency = maxFilesInParallel) { original ->
+      flow {
+        try {
+          files.validateParquetSchema(original, scope)
+        } catch (e: InvalidParquetSchema) {
+          throw InvalidInput(
+            "Invalid Parquet schema for ${original.uri}#${original.generation}: ${e.message}"
+          )
+        }
+        emit(Unit)
+      }
+    }
+    .collect()
 }
