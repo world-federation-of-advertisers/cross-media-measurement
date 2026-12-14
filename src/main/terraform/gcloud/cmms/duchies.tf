@@ -52,10 +52,10 @@ locals {
     mig_service_account_name    = "trustee-mill-mig-sa"
     replicas                    = var.duchy_aggregator_trustee_replicas
     # Using n2d for better Confidential VM availability.
-    # Production deployments may prefer c4d-standard-2 with
+    # Production deployments may prefer c4d-standard-4 with
     # hyperdisk-balanced disk (provisioned_iops=5000,
     # provisioned_throughput=1250).
-    machine_type                  = "n2d-standard-2"
+    machine_type                  = "n2d-standard-4"
     docker_image                  = "ghcr.io/world-federation-of-advertisers/duchy/trus-tee-mill:${var.image_tag}"
     signed_image_repo             = "ghcr.io/world-federation-of-advertisers/duchy/trus-tee-mill"
     mig_distribution_policy_zones = ["us-central1-a", "us-central1-b", "us-central1-c", "us-central1-f"]
