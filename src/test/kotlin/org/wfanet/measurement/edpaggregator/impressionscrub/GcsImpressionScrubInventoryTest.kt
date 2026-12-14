@@ -181,12 +181,12 @@ class GcsImpressionScrubInventoryTest {
   }
 
   @Test
-  fun `rank preflight validates all active model lines using paged metadata alone`() =
+  fun `rank preflight validates known model lines using paged metadata alone`() =
     runBlocking<Unit> {
       rankPages =
         listOf(
           listOf(rank("a", MODEL_LINE_A)),
-          listOf(rank("b", MODEL_LINE_B), rank("c", "retired", retired = true)),
+          listOf(rank("b", MODEL_LINE_B), rank("c", MODEL_LINE_A, retired = true)),
         )
       val inventory = inventory(purgeRankMaps = true)
       val versions: GcsImpressionScrubVersions = mock()
@@ -194,7 +194,7 @@ class GcsImpressionScrubInventoryTest {
       assertThat(inventory.firstUnmappedRankModelLine(setOf(MODEL_LINE_A, MODEL_LINE_B), versions))
         .isNull()
       assertThat(metadataCalls)
-        .containsExactly("permit", "ranks:false:", "permit", "ranks:false:1")
+        .containsExactly("permit", "ranks:true:", "permit", "ranks:true:1")
         .inOrder()
       verifyNoInteractions(storage, versions)
     }
@@ -214,7 +214,7 @@ class GcsImpressionScrubInventoryTest {
       assertThat(inventory.firstUnmappedRankModelLine(setOf(MODEL_LINE_A), versions))
         .isEqualTo(MODEL_LINE_B)
       assertThat(metadataCalls)
-        .containsExactly("permit", "ranks:false:", "permit", "ranks:false:1")
+        .containsExactly("permit", "ranks:true:", "permit", "ranks:true:1")
         .inOrder()
       verifyNoInteractions(storage, versions)
     }

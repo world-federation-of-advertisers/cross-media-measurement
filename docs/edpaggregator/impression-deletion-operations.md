@@ -23,13 +23,15 @@ identifies matching impressions. On a matching row, the worker makes the affecte
 Parquet fields nullable as needed and clears every configured labeler user ID and
 fingerprint. The impression row, its event data, and existing labeled files are preserved.
 
-To also remove matching assignments from the DataProvider's registered rank index maps across
-model lines and dates, use `--purge-rank-maps`. First complete the
-[rank-map rollout steps](#configure-rank-map-cleanup). For a memoized model,
-one user ID is chosen for assigning pools. The worker uses that model line's
-ID to find assignments for matching rows in current and retained raw files.
-It completes rank cleanup before clearing the raw values, so include the flag
-on the first request.
+Use a UTF-8 string, unsigned 32-bit integer, or 64-bit integer for the selected
+Parquet column. Deletion rejects signed 32-bit columns, including when removing
+ranks, because that type cannot represent reference buckets up to four billion.
+
+Use `--purge-rank-maps` to also remove saved assignments from model lines that use the
+selected Parquet column as their rank key. The worker uses the CSV values directly, including
+when a previous request already cleared the raw rows. Submit a separate request for each
+column whose rank assignments you want to remove. Complete the
+[rank-map rollout steps](#configure-rank-map-cleanup) first.
 
 GCS Object Versioning can retain previous generations, including the files just replaced.
 Every request must choose exactly one way to handle archived copies:
@@ -42,7 +44,7 @@ Every request must choose exactly one way to handle archived copies:
 *   `--delete-archived-files` deletes all archived raw files in scope, including versions with
     no matches and any copies already in the EDP's private archive prefix.
 
-Either option also includes archived rank maps if you pass `--purge-rank-maps`.
+With `--purge-rank-maps`, the archive option applies to rank maps keyed by the selected column.
 Retention policies and object holds can delay completion. The worker verifies
 that affected generations are absent from the live and noncurrent listings.
 If soft delete is enabled, GCS can still retain those copies after the request
@@ -267,20 +269,15 @@ List raw event ID columns in `event-id-columns` to protect impression identity.
 
 Deploy pool assignment, VID labeling, and deletion with the shared user ID mapping before
 building retained rank maps. All three use the single scalar Parquet column mapped to the model
-line's configured `profile_info.<UserInfo>.user_id`. This rank key can be different from the
-reference bucket column selected for deletion. Before enabling `--purge-rank-maps`, verify that
-the retained rank maps, including recoverable archived versions, were built with the configured
-user ID mapping for their model lines.
+line's configured `profile_info.<UserInfo>.user_id`. Select the same Parquet column in the deletion
+request. Use exact string IDs and decimal integer IDs without leading zeros or a plus sign.
+For example, submit `123` for the integer 123. For a string column, `0123` is a distinct ID.
 Rebuild or retire any pre-release maps keyed by event ID before enabling the flag.
-If the model line uses integer user IDs, deploy a deletion worker with integer rank key
-support before enabling the flag. Labeling and deletion use the same decimal text for an
-integer ID, so the integer `123` and the string `"123"` identify the same saved rank.
 
 Keep the user ID mapping fixed for each provider and model line as long as any of its rank maps
 are retained. Keep mappings for retired model lines and retain their original registrations for
-archive cleanup. The worker fails if it cannot resolve the model line of a registered rank map.
-Rank cleanup requires access to both current and older copies of the raw Parquet and registered
-rank maps.
+archive cleanup. Planning checks these mappings against the registrations before scheduling
+rank cleanup.
 
 When a registered rank map changes, the worker writes it at a new object name. Metadata Storage
 then switches the registration in one transaction and retains the snapshot's original computation
@@ -379,7 +376,9 @@ automatically.
 These must be the fixture's only two identity columns. Do not also map
 either identity column to an event template or an entity key. To test rank
 cleanup, enable a memoized model line that uses `secondary_user_id` as its
-rank key. Give the labeling and deletion workers access to the test KMS key
+rank key. With `--purge-rank-maps`, the smoke test submits the target ID from
+that column. Otherwise it submits the numeric bucket from `reference_bucket`.
+Give the labeling and deletion workers access to the test KMS key
 through their normal per-provider configuration.
 
 ### 3. Prepare credentials and choose dates
@@ -565,12 +564,10 @@ after deletion completes. During publication, Metadata Storage asks callers
 to retry registrations of older or unverified versions after the deletion.
 If the request includes rank-map deletion, new work that uses cumulative rank
 maps waits from the time the request is accepted. Verified clean uploads that
-label directly can continue. Batch workers first scan the requested column
-without writing replacements. The rank worker waits for any work still using
-the old maps, then reads the mapped ID columns from matching files and checks
-any file versions that the batches could not rule out, including older private
-archives. It replaces and verifies the rank maps before releasing the rank
-publication fence.
+label directly can continue. The planner seals the raw file inventory, then schedules rank
+cleanup. The rank worker waits for work still using the old maps and uses the CSV to find
+the entries to remove. It verifies the selected current maps and their archived versions
+before releasing the rank publication fence.
 
 When the request reports `RANKS_CLEANED`, verified clean uploads can resume
 memoized labeling, and raw-file replacements start staging. Older work and
@@ -758,8 +755,8 @@ The throughput target applies to parallel file processing. One worker runs
 rank publication and one runs the raw cutover, so adding batch workers does
 not directly speed up either phase. At 50 generations per second, one pass
 over 4.5 million generations takes about 25 hours. With rank-map deletion
-enabled, measure the initial column scan and the later staging of matching
-files separately. Verified clean uploads that need rank maps start labeling
+enabled, measure the rank-map phase separately from raw file staging.
+Verified clean uploads that need rank maps start labeling
 again after rank cleanup, while the raw staging and cutover continue.
 
 Measure elapsed time from request acceptance to `SUCCEEDED`. For rank-map

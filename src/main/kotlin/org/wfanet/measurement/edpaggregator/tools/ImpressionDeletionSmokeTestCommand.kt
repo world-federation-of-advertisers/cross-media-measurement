@@ -139,6 +139,12 @@ internal class ImpressionDeletionSmokeTestCommand(
     val runId = UUID.randomUUID()
     val request = artifacts.resolve("$runId.csv.enc")
     val fixture = ImpressionDeletionSmokeFixture(runId)
+    val filterColumn =
+      if (purgeRanks) ImpressionDeletionSmokeFixture.USER_ID
+      else ImpressionDeletionSmokeFixture.REFERENCE_BUCKET
+    val idCsv =
+      if (purgeRanks) "reference_bucket\n" + fixture.targetUserId + "\n"
+      else fixture.referenceBucketsCsv
     val output = spec.commandLine().out
     val certs = SigningCerts.fromPemFiles(tls.certFile, tls.privateKeyFile, tls.certCollectionFile)
     val channel = buildMutualTlsChannel(metadataTarget, certs, metadataHost)
@@ -149,9 +155,7 @@ internal class ImpressionDeletionSmokeTestCommand(
         smoke.checkEmptyDates(days)
         Files.write(
           request,
-          kms
-            .getAead(kekUri)
-            .encrypt(fixture.referenceBucketsCsv.encodeToByteArray(), byteArrayOf()),
+          kms.getAead(kekUri).encrypt(idCsv.encodeToByteArray(), byteArrayOf()),
           StandardOpenOption.CREATE_NEW,
         )
         val files = days.map { smoke.upload(runId, it, kekUri) }
@@ -188,7 +192,7 @@ internal class ImpressionDeletionSmokeTestCommand(
             "--staging-prefix=${paths.request.uri}",
             "--request-id=$runId",
             "--scrub-storage-config=$configUri",
-            "--reference-bucket-column=${ImpressionDeletionSmokeFixture.REFERENCE_BUCKET}",
+            "--reference-bucket-column=$filterColumn",
             "--input-format=edp-kms",
             "--input-file=$request",
             if (archive.purge) "--purge-archived-files" else "--delete-archived-files",

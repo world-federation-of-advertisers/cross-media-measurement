@@ -37,6 +37,7 @@ import kotlinx.coroutines.yield
 import org.junit.Assert.assertThrows
 import org.junit.Test
 import org.wfanet.measurement.edpaggregator.rawimpressions.UserIdDigest
+import org.wfanet.measurement.edpaggregator.rawimpressions.UserIdDigestExtractor
 import org.wfanet.measurement.edpaggregator.v1alpha.EncryptedDek
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubParams.InputFormat
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubRequestParams
@@ -228,7 +229,7 @@ class ImpressionScrubAppTest {
     }
 
   @Test
-  fun `opt-in finds historical fingerprints and finishes rank cleanup before raw publication`() =
+  fun `opt-in uses the submitted keys and finishes rank cleanup before raw publication`() =
     runBlocking {
       val fake = FakeStorage()
       fake.csv = "reference_bucket\n001\n"
@@ -256,7 +257,6 @@ class ImpressionScrubAppTest {
         .containsExactly(
           "open",
           "rank-list",
-          "fingerprint",
           "rank-publish",
           "rank-purge",
           "list",
@@ -267,41 +267,35 @@ class ImpressionScrubAppTest {
     }
 
   @Test
-  fun `current and archived rank maps only receive matches from their own model line`() =
-    runBlocking {
-      val fake = FakeStorage(listOf(rank, alternateRank))
-      fake.csv = "reference_bucket\n001\n"
-      val columns = mapOf(rank.modelLine to "event_id", alternateRank.modelLine to "event_id_alt")
+  fun `rank cleanup only uses the exact requested column`() = runBlocking {
+    val fake = FakeStorage(listOf(rank, alternateRank))
+    fake.csv = "reference_bucket\n001\n"
+    val columns = mapOf(rank.modelLine to "bucket", alternateRank.modelLine to "other_bucket")
 
-      app(fake, rankUserIdColumns = columns)
-        .execute(
-          request(
-            "bucket",
-            InputFormat.PLAINTEXT,
-            purgeRanks = true,
-            archive = ArchivedFilesAction.PURGE_ARCHIVED_FILES,
-          )
+    app(fake, rankUserIdColumns = columns)
+      .execute(
+        request(
+          "bucket",
+          InputFormat.PLAINTEXT,
+          purgeRanks = true,
+          archive = ArchivedFilesAction.PURGE_ARCHIVED_FILES,
         )
+      )
 
-      val expected =
-        mapOf(
-          rank.modelLine to setOf(UserIdDigest(8, 0), UserIdDigest(9, 0)),
-          alternateRank.modelLine to setOf(UserIdDigest(9, 0), UserIdDigest(10, 0)),
-        )
-      assertThat(fake.liveRankFingerprints).isEqualTo(expected)
-      assertThat(fake.archivedRankFingerprints).isEqualTo(expected)
-      assertThat(fake.fingerprintScans).isEqualTo(2)
-    }
+    val expected = mapOf(rank.modelLine to setOf(digest("001")))
+    assertThat(fake.liveRankFingerprints).isEqualTo(expected)
+    assertThat(fake.archivedRankFingerprints).isEqualTo(expected)
+  }
 
   @Test
-  fun `archive purge reads event IDs for archive-only maps and skips unused model lines`() =
-    runBlocking {
+  fun `the requested column also selects archive-only model lines`() =
+    runBlocking<Unit> {
       val fake = FakeStorage(listOf(rank), archivedRanks = listOf(alternateRank))
       fake.csv = "reference_bucket\n001\n"
       val columns =
         mapOf(
-          rank.modelLine to "event_id",
-          alternateRank.modelLine to "event_id_alt",
+          rank.modelLine to "other_bucket",
+          alternateRank.modelLine to "bucket",
           "modelProviders/models/modelSuites/suite/modelLines/unused" to "not_in_raw_schema",
         )
       app(fake, rankUserIdColumns = columns)
@@ -313,33 +307,13 @@ class ImpressionScrubAppTest {
             archive = ArchivedFilesAction.PURGE_ARCHIVED_FILES,
           )
         )
-      assertThat(fake.liveRankFingerprints)
-        .containsExactly(rank.modelLine, setOf(UserIdDigest(8, 0), UserIdDigest(9, 0)))
+      assertThat(fake.liveRankFingerprints).isEmpty()
       assertThat(fake.archivedRankFingerprints)
-        .containsExactly(alternateRank.modelLine, setOf(UserIdDigest(9, 0), UserIdDigest(10, 0)))
-      assertThat(fake.fingerprintScans).isEqualTo(2)
+        .containsExactly(alternateRank.modelLine, setOf(digest("001")))
     }
 
   @Test
-  fun `an unknown current model line stops the request before changing files`() {
-    val fake = FakeStorage(listOf(rank, alternateRank))
-    fake.csv = "reference_bucket\n001\n"
-
-    val failure =
-      assertThrows(IllegalStateException::class.java) {
-        runBlocking {
-          app(fake).execute(request("bucket", InputFormat.PLAINTEXT, purgeRanks = true))
-        }
-      }
-
-    assertThat(failure).hasMessageThat().contains(alternateRank.modelLine)
-    assertThat(fake.catalogOperations).containsExactly("open", "rank-list").inOrder()
-    assertThat(fake.liveRankFingerprints).isEmpty()
-    assertThat(fake.parquet).isEmpty()
-  }
-
-  @Test
-  fun `recoverable rank generations prevent clearing bucket values needed for retry`() {
+  fun `recoverable rank generations prevent raw processing before rank cleanup completes`() {
     val fake = FakeStorage()
     fake.csv = "reference_bucket\n001\n"
     fake.rankRecoverable = 1L
@@ -357,7 +331,7 @@ class ImpressionScrubAppTest {
       }
     }
     assertThat(fake.catalogOperations)
-      .containsExactly("open", "rank-list", "fingerprint", "rank-publish", "rank-purge")
+      .containsExactly("open", "rank-list", "rank-publish", "rank-purge")
       .inOrder()
     assertThat(fake.parquet).isEmpty()
   }
@@ -482,144 +456,55 @@ class ImpressionScrubAppTest {
   }
 
   @Test
-  fun `rank purge overlaps lookups and staging but serializes map publications`() =
-    runBlocking<Unit> {
-      val sources =
-        listOf(
-          RawFingerprintSource(source, false),
-          RawFingerprintSource(source.copy(generation = 8), true),
-          RawFingerprintSource(source.copy(generation = 7), true),
-        )
-      val ranks =
-        listOf(
-          rank,
-          alternateRank,
-          rank.copy(version = ScrubObjectVersion("gs://test/third-rank", 3)),
-        )
-      val scanStarted = CoroutineChannel<RawFingerprintSource>(CoroutineChannel.UNLIMITED)
-      val stageStarted = CoroutineChannel<ScrubRankMap>(CoroutineChannel.UNLIMITED)
-      val publishStarted = CoroutineChannel<ScrubRankMap>(CoroutineChannel.UNLIMITED)
-      val releaseScan = CoroutineChannel<Unit>()
-      val releaseStage = CompletableDeferred<Unit>()
-      val releasePublication = CoroutineChannel<Unit>()
-      val fake =
-        object : FakeStorage(ranks) {
-          override fun fingerprintSources(): Flow<RawFingerprintSource> = sources.asFlow()
-
-          override suspend fun collectRankFingerprints(
-            original: RawFingerprintSource,
-            scope: ImpressionScrubScope.ReferenceBuckets,
-            buckets: Set<String>,
-            userIdColumns: Set<String>,
-            emit: (String, UserIdDigest) -> Unit,
-          ) {
-            scanStarted.send(original)
-            releaseScan.receive()
-            super.collectRankFingerprints(original, scope, buckets, userIdColumns, emit)
-          }
-
-          override suspend fun stageRankMap(
-            original: ScrubRankMap,
-            scope: ImpressionScrubScope.ReferenceBuckets,
-            fingerprints: Set<UserIdDigest>,
-            attempt: ImpressionScrubAttempt,
-          ): StagedRankMap {
-            assertThat(fingerprints)
-              .containsExactly(UserIdDigest(7, 0), UserIdDigest(8, 0), UserIdDigest(9, 0))
-            stageStarted.send(original)
-            releaseStage.await()
-            return super.stageRankMap(original, scope, fingerprints, attempt)
-          }
-
-          override suspend fun publishRankMap(original: ScrubRankMap, replacement: StagedRankMap) {
-            publishStarted.send(original)
-            releasePublication.receive()
-            super.publishRankMap(original, replacement)
-          }
-        }
-      fake.csv = "reference_bucket\n001\n"
-
-      withTimeout(10_000) {
-        val work = launch {
-          app(
-              fake,
-              rankUserIdColumns = ranks.associate { it.modelLine to "event_id" },
-              maxFilesInParallel = 2,
-            )
-            .execute(request("bucket", InputFormat.PLAINTEXT, purgeRanks = true))
+  fun `rank purge overlaps staging but serializes map publications`() = runBlocking {
+    val ranks = listOf(rank, alternateRank)
+    val stageStarted = CoroutineChannel<ScrubRankMap>(CoroutineChannel.UNLIMITED)
+    val publishStarted = CoroutineChannel<ScrubRankMap>(CoroutineChannel.UNLIMITED)
+    val releaseStage = CompletableDeferred<Unit>()
+    val releasePublication = CoroutineChannel<Unit>()
+    val fake =
+      object : FakeStorage(ranks) {
+        override suspend fun stageRankMap(
+          original: ScrubRankMap,
+          scope: ImpressionScrubScope.ReferenceBuckets,
+          fingerprints: Set<UserIdDigest>,
+          attempt: ImpressionScrubAttempt,
+        ): StagedRankMap {
+          assertThat(fingerprints).containsExactly(digest("001"))
+          stageStarted.send(original)
+          releaseStage.await()
+          return super.stageRankMap(original, scope, fingerprints, attempt)
         }
 
-        assertThat(listOf(scanStarted.receive(), scanStarted.receive()))
-          .containsExactlyElementsIn(sources.take(2))
-        yield()
-        assertThat(scanStarted.tryReceive().isFailure).isTrue()
-        releaseScan.send(Unit)
-        assertThat(scanStarted.receive()).isEqualTo(sources.last())
-        repeat(2) { releaseScan.send(Unit) }
-
-        assertThat(listOf(stageStarted.receive(), stageStarted.receive()))
-          .containsExactlyElementsIn(ranks.take(2))
-        yield()
-        assertThat(stageStarted.tryReceive().isFailure).isTrue()
-        releaseStage.complete(Unit)
-
-        val published = mutableListOf(publishStarted.receive())
-        assertThat(stageStarted.receive()).isEqualTo(ranks.last())
-        assertThat(publishStarted.tryReceive().isFailure).isTrue()
-        repeat(ranks.size - 1) {
-          releasePublication.send(Unit)
-          published += publishStarted.receive()
+        override suspend fun publishRankMap(original: ScrubRankMap, replacement: StagedRankMap) {
+          publishStarted.send(original)
+          releasePublication.receive()
+          super.publishRankMap(original, replacement)
         }
-        releasePublication.send(Unit)
-        work.join()
-        assertThat(published).containsExactlyElementsIn(ranks)
       }
-    }
+    fake.csv = "reference_bucket\n001\n"
 
-  @Test
-  fun `rank purge at a limit of one waits for publication before staging another map`() =
-    runBlocking {
-      val second = alternateRank.copy(modelLine = rank.modelLine)
-      val staged = CoroutineChannel<ScrubRankMap>(CoroutineChannel.UNLIMITED)
-      val firstPublicationStarted = CompletableDeferred<Unit>()
-      val releaseFirstPublication = CompletableDeferred<Unit>()
-      val fake =
-        object : FakeStorage(listOf(rank, second)) {
-          override suspend fun stageRankMap(
-            original: ScrubRankMap,
-            scope: ImpressionScrubScope.ReferenceBuckets,
-            fingerprints: Set<UserIdDigest>,
-            attempt: ImpressionScrubAttempt,
-          ): StagedRankMap {
-            staged.send(original)
-            return super.stageRankMap(original, scope, fingerprints, attempt)
-          }
-
-          override suspend fun publishRankMap(original: ScrubRankMap, replacement: StagedRankMap) {
-            if (original == rank) {
-              firstPublicationStarted.complete(Unit)
-              releaseFirstPublication.await()
-            }
-            super.publishRankMap(original, replacement)
-          }
-        }
-      fake.csv = "reference_bucket\n001\n"
-
-      withTimeout(10_000) {
-        val work = launch {
-          app(fake, maxFilesInParallel = 1)
-            .execute(request("bucket", InputFormat.PLAINTEXT, purgeRanks = true))
-        }
-        firstPublicationStarted.await()
-        assertThat(staged.receive()).isEqualTo(rank)
-        yield()
-        assertThat(staged.tryReceive().isFailure).isTrue()
-
-        releaseFirstPublication.complete(Unit)
-        assertThat(staged.receive()).isEqualTo(second)
-        work.join()
+    withTimeout(10_000) {
+      val work = launch {
+        app(
+            fake,
+            rankUserIdColumns = ranks.associate { it.modelLine to "bucket" },
+            maxFilesInParallel = 2,
+          )
+          .execute(request("bucket", InputFormat.PLAINTEXT, purgeRanks = true))
       }
+
+      assertThat(listOf(stageStarted.receive(), stageStarted.receive()))
+        .containsExactlyElementsIn(ranks)
+      releaseStage.complete(Unit)
+      val first = publishStarted.receive()
+      assertThat(publishStarted.tryReceive().getOrNull()).isNull()
+      releasePublication.send(Unit)
+      assertThat(listOf(first, publishStarted.receive())).containsExactlyElementsIn(ranks)
+      releasePublication.send(Unit)
+      work.join()
     }
+  }
 
   @Test
   fun `a rank staging failure lets another map finish publishing before failing the work`() =
@@ -689,7 +574,6 @@ class ImpressionScrubAppTest {
         .containsExactly(
           "open",
           "rank-list",
-          "fingerprint",
           "rank-publish",
           "rank-clear-archives",
           "list",
@@ -768,7 +652,6 @@ class ImpressionScrubAppTest {
     val parquet = mutableListOf<Set<String>>()
     val liveRankFingerprints = mutableMapOf<String, Set<UserIdDigest>>()
     val archivedRankFingerprints = mutableMapOf<String, Set<UserIdDigest>>()
-    var fingerprintScans = 0
     var csv = ""
     var replacement: ScrubObjectVersion? = ScrubObjectVersion("gs://test/staged-impressions", 10)
     var recoverable = 0L
@@ -811,14 +694,14 @@ class ImpressionScrubAppTest {
       return recoverable
     }
 
-    override suspend fun archivedRankModelLines(liveModelLines: Set<String>) =
-      archivedRanks.mapTo(mutableSetOf()) { it.modelLine } - liveModelLines
-
     override suspend fun clearArchivedRankMaps(
-      stage: suspend (ScrubRankMap, String) -> StagedRankMap?
+      modelLines: Set<String>,
+      stage: suspend (ScrubRankMap, String) -> StagedRankMap?,
     ): Long {
       catalogOperations += "rank-clear-archives"
-      for (original in archivedRanks) checkNotNull(stage(original, "gs://test/archive/rank"))
+      for (original in archivedRanks.filter { it.modelLine in modelLines }) {
+        checkNotNull(stage(original, "gs://test/archive/rank"))
+      }
       return rankRecoverable
     }
 
@@ -851,38 +734,9 @@ class ImpressionScrubAppTest {
       return replacement
     }
 
-    override fun fingerprintSources(): Flow<RawFingerprintSource> {
-      catalogOperations += "fingerprint"
-      return listOf(
-          RawFingerprintSource(source.copy(generation = 8), true),
-          RawFingerprintSource(source, false),
-        )
-        .asFlow()
-    }
-
-    override suspend fun collectRankFingerprints(
-      original: RawFingerprintSource,
-      scope: ImpressionScrubScope.ReferenceBuckets,
-      buckets: Set<String>,
-      userIdColumns: Set<String>,
-      emit: (String, UserIdDigest) -> Unit,
-    ) {
-      assertThat(buckets).containsExactly("001")
-      fingerprintScans++
-      for (column in userIdColumns) {
-        val offset =
-          when (column) {
-            "event_id" -> 0L
-            "event_id_alt" -> 1L
-            else -> error("Unexpected event ID column")
-          }
-        emit(column, UserIdDigest(original.version.generation + offset, 0))
-      }
-    }
-
-    override fun rankMaps(): Flow<ScrubRankMap> {
+    override fun rankMaps(modelLines: Set<String>): Flow<ScrubRankMap> {
       catalogOperations += "rank-list"
-      return ranks.asFlow()
+      return ranks.filter { it.modelLine in modelLines }.asFlow()
     }
 
     override suspend fun stageRankMap(
@@ -901,13 +755,15 @@ class ImpressionScrubAppTest {
       assertThat(replacement).isEqualTo(stagedRank)
     }
 
-    override suspend fun purgeRetiredRankMaps(): Long {
+    override suspend fun purgeRetiredRankMaps(modelLines: Set<String>): Long {
       catalogOperations += "rank-purge"
       return rankRecoverable
     }
   }
 
   companion object {
+    private fun digest(id: String) = UserIdDigestExtractor().extract(ByteString.copyFromUtf8(id))
+
     private const val PROVIDER = "dataProviders/edp"
     private val idFile = ScrubObjectVersion("gs://test/manifest", 42)
     private val source = ScrubObjectVersion("gs://test/impressions", 9)
@@ -974,7 +830,7 @@ class ImpressionScrubAppTest {
     private fun app(
       storage: FakeStorage,
       referenceBucketColumns: Map<String, Set<String>> = mapOf(PROVIDER to setOf("bucket")),
-      rankUserIdColumns: Map<String, String> = mapOf(rank.modelLine to "event_id"),
+      rankUserIdColumns: Map<String, String> = mapOf(rank.modelLine to "bucket"),
       maxFilesInParallel: Int = 1,
       checkSubmission: suspend (String, ImpressionScrubRequest, Any) -> Unit = { _, _, _ -> },
     ) =

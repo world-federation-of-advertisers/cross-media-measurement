@@ -143,7 +143,7 @@ internal constructor(
 
   @Option(
     names = ["--purge-rank-maps"],
-    description = ["Also remove matching users' entries from the provider's rank maps."],
+    description = ["Also remove the submitted IDs from rank maps keyed by the selected column."],
   )
   private var purgeRanks = false
 

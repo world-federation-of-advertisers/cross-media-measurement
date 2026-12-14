@@ -377,10 +377,6 @@ class GcsImpressionScrubVersions(
     }
   }
 
-  companion object {
-    const val ARCHIVE_ORIGIN = "edpa-archive-origin"
-  }
-
   /** Enumerates private archive object families, including those with only noncurrent versions. */
   fun archiveUris(prefix: String) =
     flow {
@@ -402,6 +398,15 @@ class GcsImpressionScrubVersions(
   suspend fun currentArchive(uri: String): Archive? =
     withContext(Dispatchers.IO) {
       val blob = storage.get(objectId(uri)) ?: return@withContext null
+      Archive(ScrubObjectVersion(uri, blob.generation), blob.metadata.orEmpty())
+    }
+
+  /** Reads provenance when a private archive has only noncurrent generations. */
+  suspend fun noncurrentArchive(uri: String): Archive? =
+    withContext(Dispatchers.IO) {
+      val blob =
+        listExact(objectId(uri), Storage.BlobListOption.versions(true)).firstOrNull()
+          ?: return@withContext null
       Archive(ScrubObjectVersion(uri, blob.generation), blob.metadata.orEmpty())
     }
 
@@ -543,6 +548,10 @@ class GcsImpressionScrubVersions(
 
   private val ScrubObjectVersion.versionId: BlobId
     get() = objectId.let { BlobId.of(it.bucket, it.name, generation) }
+
+  companion object {
+    const val ARCHIVE_ORIGIN = "edpa-archive-origin"
+  }
 }
 
 private const val RAW_RELOCATION_ORIGIN = "edpa-raw-relocation-origin"

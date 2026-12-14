@@ -217,6 +217,7 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
             protectedEventIdColumns = config.eventIdColumnsByProvider.getValue(provider),
             canPreserveArchives = providerStorage.archives != null,
             canPurgeRankMaps = providerStorage.ranks != null,
+            rankKeyColumns = config.rankUserIdColumns[provider].orEmpty().values.toSet(),
             cleanupStaging = {
               versions.purgeBatchedStaging(staging.child("batched").child(planId).toUri())
             },
@@ -226,7 +227,6 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
                 versions,
               )
             },
-            savedRawFingerprintSources = inventory.streamSavedRawFingerprintSources(),
             archiveInventory = { alreadyMatched ->
               inventory.streamRawFileFamilies(request.rawVersionCutoff, alreadyMatched)
             },

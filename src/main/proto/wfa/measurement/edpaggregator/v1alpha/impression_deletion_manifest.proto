@@ -117,22 +117,3 @@ message ImpressionDeletionBatchReceipt {
   // rows.
   bool clears_all_identities = 4;
 }
-
-// Private match receipt for one batch of exact source generations. Contains
-// file locations only. An omitted readable generation had no matching rows.
-message ImpressionDeletionRankScanReceipt {
-  // A scanned file generation that contains a requested reference bucket.
-  message Match {
-    // Cloud Storage URI of the source file.
-    string uri = 1;
-
-    // Cloud Storage generation number of the scanned version.
-    int64 generation = 2;
-  }
-
-  // Zero-based index of the sealed batch.
-  int32 index = 1;
-
-  // File generations that contained a requested reference bucket.
-  repeated Match matches = 2;
-}

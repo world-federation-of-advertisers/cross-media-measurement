@@ -19,7 +19,7 @@ import java.nio.charset.CodingErrorAction
 
 /** Validates a one-column UTF-8 CSV without retaining values in error messages. */
 object ImpressionScrubIdList {
-  fun read(bytes: ByteArray, header: String): Set<String> {
+  fun read(bytes: ByteArray, header: String, exactRankKeys: Boolean = false): Set<String> {
     val text =
       Charsets.UTF_8.newDecoder()
         .onMalformedInput(CodingErrorAction.REPORT)
@@ -40,7 +40,7 @@ object ImpressionScrubIdList {
       values += field(line, row)
     }
     require(values.isNotEmpty()) { "ID file contains no IDs" }
-    return ReferenceBucketIds(values)
+    return ReferenceBucketIds(values, exactRankKeys)
   }
 
   private fun field(line: String, row: Int): String {

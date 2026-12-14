@@ -19,14 +19,12 @@ import com.google.protobuf.ByteString
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.asFlow
 import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.flatMapMerge
 import kotlinx.coroutines.flow.flow
-import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.toList
 import org.wfanet.measurement.edpaggregator.rawimpressions.UserIdDigest
+import org.wfanet.measurement.edpaggregator.rawimpressions.UserIdDigestExtractor
 import org.wfanet.measurement.edpaggregator.v1alpha.EncryptedDek
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubRequestParams.ArchivedFilesAction.DELETE_ARCHIVED_FILES
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubRequestParams.ArchivedFilesAction.PURGE_ARCHIVED_FILES
@@ -36,8 +34,6 @@ import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItemAtt
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItemsGrpcKt.WorkItemsCoroutineStub
 import org.wfanet.measurement.securecomputation.teesdk.BaseTeeApplication
 import org.wfanet.measurement.securecomputation.teesdk.BaseTeeApplication.WorkItemExecutionContext
-
-data class RawFingerprintSource(val version: ScrubObjectVersion, val archived: Boolean)
 
 data class ScrubRankMap(
   val version: ScrubObjectVersion,
@@ -95,12 +91,9 @@ interface ImpressionScrubCatalog {
     /** Active files in this scope, including any successfully published by an earlier attempt. */
     fun activeFiles(): Flow<ScrubObjectVersion>
 
-    /** Raw generations from which retained rank maps could have been built. */
-    fun fingerprintSources(): Flow<RawFingerprintSource> =
-      activeFiles().map { RawFingerprintSource(it, archived = false) }
-
-    /** All current rank maps belonging to the provider, across models and dates. */
-    fun rankMaps(): Flow<ScrubRankMap> = error("Rank-map purge is not configured")
+    /** Current rank maps for the provider and selected model lines. */
+    fun rankMaps(modelLines: Set<String>): Flow<ScrubRankMap> =
+      error("Rank-map purge is not configured")
 
     suspend fun publishRankMap(original: ScrubRankMap, replacement: StagedRankMap) {
       error("Rank-map purge is not configured")
@@ -122,14 +115,12 @@ interface ImpressionScrubCatalog {
       beforeCommit: (ScrubObjectVersion) -> Unit,
     ): Unit = error("Managed raw publication is not configured")
 
-    suspend fun purgeRetiredRankMaps(): Long = error("Rank-map purge is not configured")
-
-    /** Additional model lines with recoverable rank archives, excluding [liveModelLines]. */
-    suspend fun archivedRankModelLines(liveModelLines: Set<String>): Set<String> =
-      error("Archive rewriting is not configured")
+    suspend fun purgeRetiredRankMaps(modelLines: Set<String>): Long =
+      error("Rank-map purge is not configured")
 
     suspend fun clearArchivedRankMaps(
-      stage: suspend (ScrubRankMap, String) -> StagedRankMap?
+      modelLines: Set<String>,
+      stage: suspend (ScrubRankMap, String) -> StagedRankMap?,
     ): Long = error("Archive rewriting is not configured")
 
     suspend fun clearArchivedRawFiles(
@@ -178,24 +169,6 @@ interface ImpressionScrubFiles {
     scope: ImpressionScrubScope.ReferenceBuckets,
     attempt: ImpressionScrubAttempt,
   ): ScrubObjectVersion = error("Managed raw publication is not configured")
-
-  /** Checks the deletion column in an exact file generation without writing a replacement. */
-  suspend fun hasMatchingBucket(
-    original: RawFingerprintSource,
-    scope: ImpressionScrubScope.ReferenceBuckets,
-    buckets: Set<String>,
-  ): Boolean = error("Rank-match scans are not configured")
-
-  /** Finds the fingerprints used by rankers without changing the raw impression. */
-  suspend fun collectRankFingerprints(
-    original: RawFingerprintSource,
-    scope: ImpressionScrubScope.ReferenceBuckets,
-    buckets: Set<String>,
-    userIdColumns: Set<String>,
-    emit: (column: String, digest: UserIdDigest) -> Unit,
-  ) {
-    error("Rank-map purge is not configured")
-  }
 
   /** Rewrites a rank map with its remaining assignments and verifies the encrypted replacement. */
   suspend fun stageRankMap(
@@ -251,7 +224,12 @@ class ImpressionScrubApp(
     }
     checkSubmission(context.workItemName, request, message)
     val deletionAttempt = ImpressionScrubAttempt(request, context.attemptNumber)
-    val buckets = ImpressionScrubIdList.read(files.readIdFile(request), "reference_bucket")
+    val buckets =
+      ImpressionScrubIdList.read(
+        files.readIdFile(request),
+        "reference_bucket",
+        exactRankKeys = scope.purgeRankMaps,
+      )
     catalog.withScope(request, deletionAttempt) { session ->
       require(scope.column !in session.eventIdColumns) {
         "Cannot scrub a column mapped to event_id.id"
@@ -327,8 +305,6 @@ class ImpressionScrubApp(
   }
 }
 
-private const val MAX_RANK_FINGERPRINTS = 10_000_000
-
 @OptIn(ExperimentalCoroutinesApi::class)
 suspend fun ImpressionScrubCatalog.Session.clearRankAssignments(
   scope: ImpressionScrubScope.ReferenceBuckets,
@@ -337,90 +313,38 @@ suspend fun ImpressionScrubCatalog.Session.clearRankAssignments(
   files: ImpressionScrubFiles,
   columnsByModelLine: Map<String, String>,
   maxFilesInParallel: Int,
-  rankFingerprintSources: Flow<RawFingerprintSource>? = null,
 ) {
-  fun columnFor(modelLine: String): String =
-    checkNotNull(columnsByModelLine[modelLine]) {
-      "No scalar rank user ID column configured for model line " + modelLine
-    }
+  val modelLines = columnsByModelLine.filterValues { it == scope.column }.keys
+  if (modelLines.isEmpty()) return
 
-  val maps = rankMaps().toList()
-  val liveModelLines = maps.mapTo(mutableSetOf()) { it.modelLine }
-  // Validate every model line needed for live or archived maps before publishing a replacement.
-  val modelLines =
-    if (scope.archiveAction == PURGE_ARCHIVED_FILES) {
-      liveModelLines + archivedRankModelLines(liveModelLines)
-    } else {
-      liveModelLines
-    }
-  val columns = modelLines.mapTo(mutableSetOf(), ::columnFor)
-  val fingerprintsByColumn = columns.associateWith { mutableSetOf<UserIdDigest>() }
-  if (fingerprintsByColumn.isNotEmpty()) {
-    var numFingerprints = 0
-    (rankFingerprintSources ?: fingerprintSources())
-      .flatMapMerge(concurrency = maxFilesInParallel) { source ->
-        flow<Unit> {
-          files.collectRankFingerprints(source, scope, buckets, columns) { column, digest ->
-            // Readers emit from their IO contexts. Keep one limit across all columns and files.
-            synchronized(fingerprintsByColumn) {
-              if (fingerprintsByColumn.getValue(column).add(digest)) {
-                numFingerprints++
-                check(numFingerprints <= MAX_RANK_FINGERPRINTS) {
-                  "Too many user IDs in one rank-map purge request; submit a smaller list"
-                }
-              }
-            }
+  val extractor = UserIdDigestExtractor()
+  val fingerprints = buckets.mapTo(HashSet()) { extractor.extract(ByteString.copyFromUtf8(it)) }
+  rankMaps(modelLines)
+    .flatMapMerge(concurrency = maxFilesInParallel) { original ->
+      flow {
+        val prepared =
+          try {
+            Result.success(files.stageRankMap(original, scope, fingerprints, attempt))
+          } catch (e: CancellationException) {
+            throw e
+          } catch (e: Exception) {
+            // Let the collector finish any publication already between prepare and commit.
+            Result.failure(e)
           }
-        }
+        emit(original to prepared)
       }
-      .collect()
-  }
-  fun fingerprintsFor(map: ScrubRankMap): Set<UserIdDigest> =
-    fingerprintsByColumn.getValue(columnFor(map.modelLine))
-
-  suspend fun stage(original: ScrubRankMap): StagedRankMap? =
-    files.stageRankMap(original, scope, fingerprintsFor(original), attempt)
-
-  if (maxFilesInParallel == 1) {
-    for (original in maps) {
-      stage(original)?.let { replacement -> publishRankMap(original, replacement) }
     }
-  } else {
-    maps
-      .asFlow()
-      .flatMapMerge(concurrency = maxFilesInParallel) { original ->
-        flow {
-          val prepared =
-            try {
-              Result.success(stage(original))
-            } catch (e: CancellationException) {
-              throw e
-            } catch (e: Exception) {
-              // Let the collector finish any publication already between prepare and commit.
-              Result.failure(e)
-            }
-          emit(original to prepared)
-        }
-      }
-      .buffer(0)
-      .collect { (original, prepared) ->
-        prepared.getOrThrow()?.let { replacement -> publishRankMap(original, replacement) }
-      }
-  }
-  // Complete rank cleanup before changing the raw sources used to recover fingerprints on retry.
+    .buffer(0)
+    .collect { (original, prepared) ->
+      prepared.getOrThrow()?.let { replacement -> publishRankMap(original, replacement) }
+    }
   val remainingRankArchives =
     when (scope.archiveAction) {
       PURGE_ARCHIVED_FILES ->
-        clearArchivedRankMaps { original, destination ->
-          files.stageArchivedRankMap(
-            original,
-            destination,
-            scope,
-            fingerprintsFor(original),
-            attempt,
-          )
+        clearArchivedRankMaps(modelLines) { original, destination ->
+          files.stageArchivedRankMap(original, destination, scope, fingerprints, attempt)
         }
-      DELETE_ARCHIVED_FILES -> purgeRetiredRankMaps()
+      DELETE_ARCHIVED_FILES -> purgeRetiredRankMaps(modelLines)
       else -> error("Unexpected archived files action")
     }
   check(remainingRankArchives == 0L) {

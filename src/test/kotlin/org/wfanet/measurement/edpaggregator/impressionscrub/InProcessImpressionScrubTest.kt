@@ -192,13 +192,13 @@ class InProcessImpressionScrubTest {
       val originalMap = rankIndexMap {
         poolOffset = 100L
         rankedSize = 10
-        fingerprints = fingerprint("a").concat(fingerprint("b"))
+        fingerprints = fingerprint("42").concat(fingerprint("19"))
         ranks += listOf(3, 9)
         lastSeenDays = ByteString.copyFrom(byteArrayOf(0, 10, 0, 20))
       }
       val rankUserIdColumns =
         mapOf(
-          "modelProviders/models/modelSuites/suite/modelLines/first" to "rank_user_id",
+          "modelProviders/models/modelSuites/suite/modelLines/first" to "bucket",
           "modelProviders/models/modelSuites/suite/modelLines/second" to "rank_user_id_alt",
         )
       val seededRanks =
@@ -241,27 +241,17 @@ class InProcessImpressionScrubTest {
             attempt: ImpressionScrubAttempt,
           ): ScrubObjectVersion? {
             check(original == rawVersion)
-            return if (parquet.stage(raw, replacement, scope.column, buckets))
+            return if (
+              parquet.stage(
+                raw,
+                replacement,
+                scope.column,
+                buckets,
+                identityColumns = setOf("bucket", "rank_user_id", "rank_user_id_alt"),
+              )
+            )
               rawVersion.copy(generation = 15)
             else null
-          }
-
-          override suspend fun collectRankFingerprints(
-            original: RawFingerprintSource,
-            scope: ImpressionScrubScope.ReferenceBuckets,
-            buckets: Set<String>,
-            userIdColumns: Set<String>,
-            emit: (String, UserIdDigest) -> Unit,
-          ) {
-            check(original.version == rawVersion)
-            parquet.collectRankFingerprints(
-              raw,
-              scope.column,
-              buckets,
-              userIdColumns,
-              original.archived,
-              emit,
-            )
           }
 
           override suspend fun stageRankMap(
@@ -339,32 +329,34 @@ class InProcessImpressionScrubTest {
           val first = it.read()
           assertThat(first.getFieldRepetitionCount("bucket")).isEqualTo(0)
           assertThat(first.getString("event_id", 0)).isEqualTo("event-1")
-          assertThat(first.getString("rank_user_id", 0)).isEqualTo("a")
+          assertThat(first.getFieldRepetitionCount("rank_user_id")).isEqualTo(0)
+          assertThat(first.getFieldRepetitionCount("rank_user_id_alt")).isEqualTo(0)
           val second = it.read()
           assertThat(second.getLong("bucket", 0)).isEqualTo(19L)
           assertThat(second.getString("event_id", 0)).isEqualTo("event-2")
           assertThat(it.read()).isNull()
         }
         if (remainingVersions != 0L) return@runBlocking
+        val cleanedMap =
+          originalMap
+            .toBuilder()
+            .setFingerprints(fingerprint("19"))
+            .clearRanks()
+            .addRanks(9)
+            .setLastSeenDays(ByteString.copyFrom(byteArrayOf(0, 20)))
+            .build()
         assertThat(catalog.ranks.keys)
-          .containsExactlyElementsIn(seededRanks.map { it.version.uri + "-cleaned" })
+          .containsExactlyElementsIn(
+            seededRanks.map {
+              it.version.uri +
+                if (rankUserIdColumns.getValue(it.modelLine) == "bucket") "-cleaned" else ""
+            }
+          )
         for (rank in catalog.ranks.values) {
-          // The matched row has rank_user_id=a and rank_user_id_alt=b. Each other fingerprint is
-          // an unrelated impression in that map and must survive.
-          val usesPrimaryColumn = rankUserIdColumns.getValue(rank.modelLine) == "rank_user_id"
-          val expected =
-            originalMap
-              .toBuilder()
-              .setFingerprints(fingerprint(if (usesPrimaryColumn) "b" else "a"))
-              .clearRanks()
-              .addRanks(if (usesPrimaryColumn) 9 else 3)
-              .setLastSeenDays(
-                ByteString.copyFrom(byteArrayOf(0, if (usesPrimaryColumn) 20 else 10))
-              )
-              .build()
-          assertThat(rank.version.generation).isEqualTo(17)
+          val selected = rankUserIdColumns.getValue(rank.modelLine) == "bucket"
+          assertThat(rank.version.generation).isEqualTo(if (selected) 17L else 9L)
           assertThat(rankStore.readBlob(rank.version.localRecordKey(), dek, rank.checksum).toList())
-            .containsExactly(expected)
+            .containsExactly(if (selected) cleanedMap else originalMap)
         }
         assertThat(catalog.rewrittenArchiveScopes).containsExactly(rawScope)
         assertThat(catalog.deletedArchiveScopes).containsExactly(rankScope)
@@ -455,7 +447,8 @@ class InProcessImpressionScrubTest {
 
           override fun activeFiles() = listOf(active).asFlow()
 
-          override fun rankMaps() = ranks.values.toList().asFlow()
+          override fun rankMaps(modelLines: Set<String>) =
+            ranks.values.filter { it.modelLine in modelLines }.asFlow()
 
           override suspend fun publishRankMap(original: ScrubRankMap, replacement: StagedRankMap) {
             onRankPublication(original, replacement)
@@ -464,7 +457,7 @@ class InProcessImpressionScrubTest {
               original.copy(version = replacement.version, checksum = replacement.checksum)
           }
 
-          override suspend fun purgeRetiredRankMaps() = 0L
+          override suspend fun purgeRetiredRankMaps(modelLines: Set<String>) = 0L
 
           override suspend fun publish(
             original: ScrubObjectVersion,

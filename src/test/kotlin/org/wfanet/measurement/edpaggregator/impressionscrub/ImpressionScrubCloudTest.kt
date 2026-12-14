@@ -333,13 +333,14 @@ class ImpressionScrubCloudTest {
             assertThat(rankLocation(row, id)).isEqualTo(id)
             readRankMap(row, id)
           }
-        val rawOnlyUser =
+        fun rankUserFor(bucket: String): String =
           priorRaw.values
             .flatMap { it.rows }
-            .filter { it.referenceBucket == rawOnlyBucket }
+            .filter { it.referenceBucket == bucket }
             .map { checkNotNull(it.rankUserId) }
             .distinct()
             .single()
+        val rawOnlyUser = rankUserFor(rawOnlyBucket)
         val rawOnlyFingerprint =
           ByteString.copyFrom(
             MessageDigest.getInstance("SHA-256").digest(rawOnlyUser.encodeToByteArray()),
@@ -374,12 +375,12 @@ class ImpressionScrubCloudTest {
             writeBytes(
               kms
                 .getAead(setting("input-kms-key"))
-                .encrypt(csv(selectedBucket).encodeToByteArray(), byteArrayOf())
+                .encrypt(csv(rankUserFor(selectedBucket)).encodeToByteArray(), byteArrayOf())
             )
           }
         val rawGenerations = rawObjects.associateWith { live(storage, it).generation }
         val purgeRanksAndArchives = listOf("--purge-rank-maps", "--purge-archived-files")
-        submitAndWait(purgeRanksAndArchives, rankCsv, target, "edp-kms")
+        submitAndWait(purgeRanksAndArchives, rankCsv, RANK_USER_ID, "edp-kms")
         checkPrivateStagingCleared()
         checkRawCatalog()
         val expectedRawArchives = priorRawVersions.toMutableMap()
@@ -465,8 +466,8 @@ class ImpressionScrubCloudTest {
         fun savedGenerations() =
           (archiveVersions("raw") + archiveVersions("ranks")).map { it.blobId }
         val savedBeforeRepeat = savedGenerations()
-        // Use a fresh request ID to exercise the worker again with the same reference bucket.
-        submitAndWait(purgeRanksAndArchives, rankCsv, target, "edp-kms")
+        // Use a fresh request ID to exercise the worker again with the same rank key.
+        submitAndWait(purgeRanksAndArchives, rankCsv, RANK_USER_ID, "edp-kms")
         checkPrivateStagingCleared()
         checkRawCatalog()
         checkLiveGenerations(current)
@@ -481,7 +482,7 @@ class ImpressionScrubCloudTest {
         submitAndWait(
           listOf("--purge-rank-maps", "--delete-archived-files"),
           unmatchedCsv,
-          target,
+          RANK_USER_ID,
           "plaintext",
         )
         checkPrivateStagingCleared()

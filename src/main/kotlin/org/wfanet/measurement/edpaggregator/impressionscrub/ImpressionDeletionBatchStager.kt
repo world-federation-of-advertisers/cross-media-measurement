@@ -21,8 +21,6 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.emptyFlow
-import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.flatMapMerge
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.toList
@@ -51,12 +49,12 @@ class ImpressionDeletionBatchStager(
     val canPreserveArchives: Boolean,
     val canPurgeRankMaps: Boolean,
     val cleanupStaging: suspend () -> Unit,
-    val firstUnmappedRankModelLine: suspend () -> String?,
-    val savedRawFingerprintSources: Flow<RawFingerprintSource> = emptyFlow(),
     val protectedIdentityColumns: Set<String> = emptySet(),
     val archiveInventory: ((ScrubObjectVersion) -> Boolean) -> Flow<ImpressionScrubFileFamily> = {
       inventory
     },
+    val firstUnmappedRankModelLine: suspend () -> String? = { null },
+    val rankKeyColumns: Set<String> = emptySet(),
   )
 
   fun interface Publisher {
@@ -71,7 +69,6 @@ class ImpressionDeletionBatchStager(
 
     suspend fun cleanRanks(
       request: ImpressionScrubRequest,
-      plan: SealedPlan,
       context: Context,
       attempt: ImpressionScrubAttempt,
       progress: ImpressionDeletionCoordinator.RankCleanupProgress,
@@ -113,52 +110,23 @@ class ImpressionDeletionBatchStager(
       throw InvalidInput(e.message ?: "The input file is invalid")
     }
     if (scope.purgeRankMaps) {
+      if (scope.column !in context.rankKeyColumns) {
+        val configured = context.rankKeyColumns.sorted().joinToString().ifEmpty { "none" }
+        throw InvalidInput(
+          "Column '${scope.column}' is not a configured rank key. Rank key columns: $configured"
+        )
+      }
       context.firstUnmappedRankModelLine()?.let { modelLine ->
         throw InvalidInput("No scalar rank user ID column configured for model line $modelLine")
       }
     }
     return context.manifests
-      .seal(
-        attemptNumber,
-        config,
-        context.inventory,
-        scope.purgeRankMaps || scope.archiveAction == PURGE_ARCHIVED_FILES,
-      )
+      .seal(attemptNumber, config, context.inventory, scope.archiveAction == PURGE_ARCHIVED_FILES)
       .dispatch
   }
 
   override suspend fun getPlan(deletion: ImpressionDeletion): Plan =
     contextFor(deletion, deletion.toRequest()).requirePlan().dispatch
-
-  @OptIn(ExperimentalCoroutinesApi::class)
-  override suspend fun scanForRanks(deletion: ImpressionDeletion, plan: Plan, index: Int): Boolean {
-    val request = deletion.toRequest()
-    val context = contextFor(deletion, request)
-    val manifests = context.manifests
-    val sealed = context.requirePlan(plan)
-    val batch = manifests.loadBatch(sealed, index)
-    if (manifests.loadRankMatches(sealed, batch) == null) {
-      manifests.assertPredecessorRankScanned(sealed, index)
-      val buckets = readIds(request)
-      val matches =
-        sources(batch, keepArchives = true)
-          .flatMapMerge(concurrency = maxFilesInParallel) { (original, archived) ->
-            flow {
-              val version = RawFingerprintSource(original, archived)
-              if (files.hasMatchingBucket(version, request.scope, buckets)) emit(original)
-            }
-          }
-          .toList()
-      manifests.recordRankMatches(sealed, batch, matches.toSet())
-    }
-    return index.toLong() + plan.maxConcurrentBatches >= plan.batchCount &&
-      manifests.allRankScansComplete(sealed)
-  }
-
-  override suspend fun allRankScansComplete(deletion: ImpressionDeletion, plan: Plan): Boolean {
-    val context = contextFor(deletion, deletion.toRequest())
-    return context.manifests.allRankScansComplete(context.requirePlan(plan))
-  }
 
   override suspend fun cleanRanks(
     deletion: ImpressionDeletion,
@@ -173,7 +141,6 @@ class ImpressionDeletionBatchStager(
       ->
       publisher.cleanRanks(
         request,
-        sealed,
         context,
         ImpressionScrubAttempt(request, attemptNumber, stagingUploads = uploads),
         progress,
@@ -196,8 +163,6 @@ class ImpressionDeletionBatchStager(
     val batch = manifests.loadBatch(sealed, index)
     if (manifests.loadReceipt(sealed, batch) == null) {
       manifests.assertPredecessorStaged(sealed, index)
-      val rankMatches =
-        if (deletion.purgeRankMaps) checkNotNull(manifests.loadRankMatches(sealed, batch)) else null
       val planId = ImpressionDeletionTasks.id(ImpressionDeletionTasks.plan(deletion.name))
       val replacements =
         manifests.withStagingAttempt(sealed, index, attemptNumber) { uploads ->
@@ -210,7 +175,6 @@ class ImpressionDeletionBatchStager(
             )
           var inputIds: Set<String>? = null
           sources(batch, keepArchives = request.scope.archiveAction == PURGE_ARCHIVED_FILES)
-            .filter { rankMatches == null || it.first in rankMatches }
             .flatMapMerge(concurrency = maxFilesInParallel) { (original, archived) ->
               val buckets = inputIds ?: readIds(request).also { inputIds = it }
               flow {
@@ -289,7 +253,11 @@ class ImpressionDeletionBatchStager(
   }
 
   private suspend fun readIds(request: ImpressionScrubRequest): Set<String> =
-    ImpressionScrubIdList.read(files.readIdFile(request), "reference_bucket")
+    ImpressionScrubIdList.read(
+      files.readIdFile(request),
+      "reference_bucket",
+      exactRankKeys = request.scope.purgeRankMaps,
+    )
 
   private fun ImpressionDeletion.toRequest(rankCleanup: Boolean = false): ImpressionScrubRequest {
     check(hasCreateTime()) { "The deletion request has no admission time" }

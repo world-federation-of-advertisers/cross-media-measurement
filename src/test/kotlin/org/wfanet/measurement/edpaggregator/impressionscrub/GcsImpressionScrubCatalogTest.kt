@@ -229,14 +229,19 @@ class GcsImpressionScrubCatalogTest {
       whenever(versions.archiveUris("$providerArchivePrefix/ranks")).thenReturn(archives)
       whenever(versions.currentArchive(archiveVersion.uri)).thenReturn(archive)
       whenever(versions.purgeRetired(archiveVersion, emptySet())).thenReturn(0L)
-      whenever(versions.hasRetiredRankVersions(retiredUri, null)).thenReturn(true)
-      whenever(versions.hasRetiredRankVersions(expiredUri, null)).thenReturn(false)
-      for (uri in listOf(originalUri, retiredUri, expiredUri)) {
-        whenever(
-            versions.transformRetired(eq(uri), isNull(), eq(emptySet()), eq(true), isNull(), any())
+      whenever(versions.purgeRetiredRankMap(archiveVersion.uri)).thenReturn(0L)
+      whenever(versions.purgeRetiredRankMap(originalUri)).thenReturn(0L)
+      whenever(
+          versions.transformRetired(
+            eq(originalUri),
+            isNull(),
+            eq(emptySet()),
+            eq(true),
+            isNull(),
+            any(),
           )
-          .thenReturn(0L)
-      }
+        )
+        .thenReturn(0L)
       val catalog =
         GcsImpressionScrubCatalog(
           store,
@@ -246,11 +251,8 @@ class GcsImpressionScrubCatalogTest {
         )
       var staged = 0
       catalog.withScope(request, ImpressionScrubAttempt(request, 1)) { session ->
-        assertThat(session.archivedRankModelLines(emptySet()))
-          .containsExactly(modelLine, retiredLine)
-        assertThat(session.archivedRankModelLines(setOf(retiredLine))).containsExactly(modelLine)
         assertThat(
-            session.clearArchivedRankMaps { map, destination ->
+            session.clearArchivedRankMaps(setOf(modelLine)) { map, destination ->
               assertThat(map.modelLine).isEqualTo(modelLine)
               assertThat(map.version).isEqualTo(archiveVersion)
               assertThat(destination).isEqualTo(archiveVersion.uri)
@@ -261,13 +263,30 @@ class GcsImpressionScrubCatalogTest {
           .isEqualTo(0L)
       }
       assertThat(staged).isEqualTo(1)
+      verifyBlocking(versions, never()) {
+        transformRetired(eq(retiredUri), isNull(), eq(emptySet()), eq(true), isNull(), any())
+      }
+
+      val unrelatedSaved = "$providerArchivePrefix/ranks/unrelated"
+      whenever(versions.archiveUris("$providerArchivePrefix/ranks"))
+        .thenReturn(flowOf(archiveVersion.uri, unrelatedSaved))
+      // The other model's private archive has no live version.
+      whenever(versions.noncurrentArchive(unrelatedSaved))
+        .thenReturn(archive.copy(metadata = mapOf("edpa-archive-origin" to "$retiredUri#2")))
+      catalog.withScope(request, ImpressionScrubAttempt(request, 1)) { session ->
+        assertThat(session.purgeRetiredRankMaps(setOf(modelLine))).isEqualTo(0L)
+      }
+      verifyBlocking(versions) { purgeRetiredRankMap(archiveVersion.uri) }
+      verifyBlocking(versions) { purgeRetiredRankMap(originalUri) }
+      verifyBlocking(versions, never()) { purgeRetiredRankMap(retiredUri) }
+      verifyBlocking(versions, never()) { purgeRetiredRankMap(unrelatedSaved) }
 
       store.archiveFamilies = emptyList()
       val missing =
         assertThrows(IllegalStateException::class.java) {
           runBlocking {
             catalog.withScope(request, ImpressionScrubAttempt(request, 2)) { session ->
-              session.clearArchivedRankMaps { _, _ ->
+              session.clearArchivedRankMaps(setOf(modelLine)) { _, _ ->
                 throw AssertionError("Cannot stage an orphan")
               }
             }
@@ -457,7 +476,7 @@ class GcsImpressionScrubCatalogTest {
 
     override fun activeFiles() = listOf(active).asFlow()
 
-    override fun archivedRankMaps() = archiveFamilies.asFlow()
+    override fun archivedRankMaps(modelLines: Set<String>) = archiveFamilies.asFlow()
 
     override fun pendingPublications() =
       listOfNotNull(prepared)

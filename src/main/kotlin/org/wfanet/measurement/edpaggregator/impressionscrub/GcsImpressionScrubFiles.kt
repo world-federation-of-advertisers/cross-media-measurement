@@ -224,51 +224,6 @@ class GcsImpressionScrubFiles(
     }
   }
 
-  override suspend fun hasMatchingBucket(
-    original: RawFingerprintSource,
-    scope: ImpressionScrubScope.ReferenceBuckets,
-    buckets: Set<String>,
-  ): Boolean {
-    val provider = provider(scope)
-    val raw = requireNotNull(provider.raw)
-    val version = original.version
-    // Noncurrent generations keep their raw object URI. Saved copies under the separate archive
-    // prefix are read by collectRankFingerprints instead.
-    require(provider.admitsRaw(objectId(version))) {
-      "Raw impressions are outside the provider scope"
-    }
-    return raw.scrubber.hasMatchingBucket(
-      Path(generationMatchedBlobUri(version.uri, version.generation)),
-      scope.column,
-      buckets,
-      original.archived,
-    )
-  }
-
-  override suspend fun collectRankFingerprints(
-    original: RawFingerprintSource,
-    scope: ImpressionScrubScope.ReferenceBuckets,
-    buckets: Set<String>,
-    userIdColumns: Set<String>,
-    emit: (column: String, digest: UserIdDigest) -> Unit,
-  ) {
-    val provider = provider(scope)
-    val raw = requireNotNull(provider.raw)
-    val version = original.version
-    val id = objectId(version)
-    require(provider.admitsRaw(id) || provider.archives?.child("raw")?.contains(id) == true) {
-      "Raw impressions are outside the provider scope"
-    }
-    raw.scrubber.collectRankFingerprints(
-      Path(generationMatchedBlobUri(version.uri, version.generation)),
-      scope.column,
-      buckets,
-      userIdColumns,
-      original.archived,
-      emit,
-    )
-  }
-
   override suspend fun stageRankMap(
     original: ScrubRankMap,
     scope: ImpressionScrubScope.ReferenceBuckets,
