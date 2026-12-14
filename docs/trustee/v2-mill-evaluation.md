@@ -65,7 +65,8 @@ inconsistent:
     `PopulationSpec` is serialized. Both sides compute it with one shared
     function, covered by a golden test;
 *   a vector holds a negative byte. A count is a signed byte in `0..127`, and
-    a negative byte is not read as `128..255`.
+    a negative byte is not read as `128..255`. Tests cover the bytes `0`,
+    `127`, `-1` and `-128`.
 
 The Mill reads the event message type the subpopulation attributes are written
 against from its own configuration, as the EDP Aggregator does, so it is not an
@@ -176,7 +177,9 @@ single base vector holds for one VID, and more when the query asks for higher
 frequencies, since counts summed over several vectors can exceed 127. The
 query's `max_frequency` bins are folded from it, the last bin taking every
 higher frequency. The impression clip below reads it folded to 127 bins, as no
-clip above 127 bounds anything.
+clip above 127 bounds anything. A test sums several vectors to more than 127
+for one VID, with `max_frequency` above 127, and checks that the VID lands in
+the bin of its summed frequency.
 
 The result of evaluation is one unnoised cell per query per group, with reach as
 the sum of the histogram. Every group the `PopulationSpec`'s subpopulations
@@ -321,6 +324,21 @@ This is the second of two levels. The slice test, under Suppression and the
 corrective pass, is the first: it decides which `DataProviders` contribute to
 the cell, as each `DataProvider` decides whether it contributes to a TrusTEE v1
 measurement.
+
+## Population
+
+Each cell also reports its population: the number of VIDs in the
+`PopulationSpec` the Kingdom pinned for the measurement whose subpopulation
+passes the query's attribute filter and falls in the cell's group. The Mill
+computes it from the subpopulations' VID ranges when it compiles the query, so
+it reads no vector data and takes no noise, and it is reported on suppressed
+cells too. It covers the whole population, not the sampling interval.
+
+Reporting reads a multimeasurement report's population from these cells, so it
+issues no separate population `Measurement` for it. The Population Data Provider
+still publishes the `PopulationSpec` that the model rollout pins, and still
+answers population measurements for reports outside multimeasurement, so
+Reporting keeps its `populationDataProvider` setting until those reports move.
 
 ## Result
 
