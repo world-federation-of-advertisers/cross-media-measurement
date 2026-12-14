@@ -460,7 +460,7 @@ class ImpressionDeletionInProcessTest {
         assertFailsWith<IllegalStateException> {
           fixture.coordinator.run(ImpressionDeletionTasks.batch(NAME, 1), 1)
         }
-      assertThat(error).hasMessageThat().contains("registered generation is missing")
+      assertThat(error).hasMessageThat().contains("still has 1 file versions to process")
       assertThat(fixture.tasks).doesNotContain(ImpressionDeletionTasks.apply(NAME))
       assertThat(fixture.current.state).isEqualTo(State.PREPARING)
       assertThat(fixture.stagingCleaned).isFalse()

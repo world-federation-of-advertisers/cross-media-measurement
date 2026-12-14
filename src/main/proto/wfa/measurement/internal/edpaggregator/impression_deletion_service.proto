@@ -38,6 +38,9 @@ message ImpressionDeletionKey {
 
 // Immutable options stored with the deletion.
 message ImpressionDeletionDetails {
+  reserved 5;
+  reserved "archived_files_action";
+
   enum InputFormat {
     INPUT_FORMAT_UNSPECIFIED = 0;
     PLAINTEXT = 1;

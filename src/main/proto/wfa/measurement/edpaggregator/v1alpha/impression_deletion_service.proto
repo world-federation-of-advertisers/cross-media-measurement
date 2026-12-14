@@ -64,6 +64,9 @@ service ImpressionDeletionService {
 
 // An admitted deletion, including all of its batches and cleanup.
 message ImpressionDeletion {
+  reserved 4;
+  reserved "archived_files_action";
+
   option (google.api.resource) = {
     type: "edpaggregator.halo-cmm.org/ImpressionDeletion"
     pattern: "dataProviders/{data_provider}/impressionDeletions/{impression_deletion}"
