@@ -37,7 +37,7 @@ class ImpressionDeletionFinalizer(
     plan: SealedPlan,
     context: Context,
     attempt: ImpressionScrubAttempt,
-    beginApplying: suspend () -> Unit,
+    progress: ImpressionDeletionCoordinator.PublicationProgress,
   ) {
     val scope = request.scope
     catalog.withScope(request, attempt) { session ->
@@ -57,8 +57,10 @@ class ImpressionDeletionFinalizer(
           }
 
       val receipts = BatchReceipts(plan, context.manifests)
-      beginApplying()
-      if (scope.purgeRankMaps) {
+      progress.beginApplying()
+      if (
+        scope.purgeRankMaps && !progress.ranksCleaned && !context.manifests.rankCleanupComplete()
+      ) {
         session.clearRankAssignments(
           scope,
           buckets(),
@@ -73,6 +75,13 @@ class ImpressionDeletionFinalizer(
             checkedArchived = scope.archiveAction == PURGE_ARCHIVED_FILES,
           ),
         )
+        check(attempt.stagingUploads?.isSettled != false) {
+          "Deletion pending: rank staging writes are not settled"
+        }
+        context.manifests.recordRankCleanupComplete()
+      }
+      if (scope.purgeRankMaps && !progress.ranksCleaned) {
+        progress.recordRanksCleaned()
       }
       live.publish(request, attempt, plan, context.manifests, context.inventory, session)
       val archives =

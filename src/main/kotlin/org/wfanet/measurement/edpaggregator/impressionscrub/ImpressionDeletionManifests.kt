@@ -392,6 +392,13 @@ class ImpressionDeletionManifests(
     }
   }
 
+  suspend fun rankCleanupComplete(): Boolean = storage.exists(RANKS_COMPLETE)
+
+  /** Persists verified rank cleanup before its Metadata Storage checkpoint is advanced. */
+  suspend fun recordRankCleanupComplete() {
+    storage.create(RANKS_COMPLETE, byteArrayOf())
+  }
+
   /**
    * Only the last batch in each lane needs to be checked; receipts require a completed predecessor.
    */
@@ -489,6 +496,7 @@ class ImpressionDeletionManifests(
   private companion object {
     val SESSION_RECORD_ID = Regex("[a-f0-9-]{36}")
 
+    private const val RANKS_COMPLETE = "rank-cleanup-complete.pb"
     private const val PLAN = "plan.pb"
     private const val INVENTORY_CHUNK_SIZE = 500
 
