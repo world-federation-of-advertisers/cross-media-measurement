@@ -20,6 +20,7 @@ import com.google.cloud.storage.BlobId
 import com.google.cloud.storage.CopyWriter
 import com.google.cloud.storage.Storage
 import com.google.common.truth.Truth.assertThat
+import kotlin.test.assertFailsWith
 import kotlinx.coroutines.flow.asFlow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.single
@@ -35,7 +36,9 @@ import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.verifyBlocking
+import org.mockito.kotlin.verifyNoInteractions
 import org.mockito.kotlin.whenever
+import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionDeletionCoordinator.PublicationProgress
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubPublicationStore.Publication
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubPublicationStore.RankArchiveFamily
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubPublicationStore.RetainedFile
@@ -49,7 +52,8 @@ class GcsImpressionScrubCatalogTest {
   fun `reconciles a prepared publication before a retry scans or purges the scope`() =
     runBlocking<Unit> {
       val old = ScrubObjectVersion("gs://test/raw/object", 11L)
-      val staged = ScrubObjectVersion("gs://staging/scrubbed", 21L)
+      val staged =
+        ScrubObjectVersion("gs://staging/private-stage/all-identities-v1-scrubbed.parquet", 21L)
       val installed = old.copy(generation = 16L)
       val unchanged = ScrubObjectVersion("gs://test/raw/unchanged", 10L)
       val retiredOnly = "gs://test/raw/retired-only"
@@ -110,6 +114,72 @@ class GcsImpressionScrubCatalogTest {
     }
 
   @Test
+  fun `a current deletion plan cannot resume an older prepared raw replacement`() =
+    runBlocking<Unit> {
+      val original = ScrubObjectVersion("gs://test/raw/object", 11L)
+      val staged = ScrubObjectVersion("gs://staging/private-stage/legacy.parquet", 21L)
+      val request =
+        ImpressionScrubRequest(
+          ImpressionScrubScope.ReferenceBuckets(
+            "dataProviders/edp",
+            "bucket",
+            false,
+            ArchivedFilesAction.DELETE_ARCHIVED_FILES,
+          ),
+          ScrubObjectVersion("gs://staging/edp/input", 24L),
+          InputFormat.PLAINTEXT,
+        )
+      val versions: GcsImpressionScrubVersions = mock()
+      val manifests = ImpressionDeletionManifests(MemoryImpressionDeletionManifestObjects())
+      val plan = manifests.seal(1, ImpressionDeletionBatchConfiguration(), flowOf())
+      val store = Store(original, original, "gs://test/raw/retired")
+      val catalog =
+        GcsImpressionScrubCatalog(store, versions, stagingPrefixFor = { "gs://staging" })
+      val files: ImpressionScrubFiles = mock()
+      val finalizer =
+        ImpressionDeletionFinalizer(
+          catalog,
+          files,
+          ImpressionDeletionLivePublisher(files, 1),
+          emptyMap(),
+          1,
+        )
+      val context =
+        ImpressionDeletionBatchStager.Context(
+          manifests = manifests,
+          inventory = flowOf(),
+          stillRegistered = { it.toSet() },
+          eligibleColumns = setOf("bucket"),
+          protectedEventIdColumns = setOf("event_id"),
+          canPurgeRankMaps = false,
+          cleanupStaging = { error("Must not clean up an unfinished request") },
+        )
+
+      val progress: PublicationProgress = mock()
+
+      for (pending in
+        listOf(
+          Publication(original, staged),
+          Publication(
+            original,
+            staged,
+            destinationUri = "gs://test/managed/file",
+            relocatedRaw = true,
+          ),
+        )) {
+        store.prepared = pending
+        val refusal =
+          assertFailsWith<IllegalStateException> {
+            finalizer.apply(request, plan, context, ImpressionScrubAttempt(request, 2), progress)
+          }
+        assertThat(refusal).hasMessageThat().contains("without clearing all configured identities")
+        assertThat(store.prepared).isEqualTo(pending)
+        assertThat(store.active).isEqualTo(original)
+      }
+      verifyNoInteractions(versions, progress)
+    }
+
+  @Test
   fun `a saved archive uses the model line from its original rank registration`() =
     runBlocking<Unit> {
       val request =
@@ -158,14 +228,19 @@ class GcsImpressionScrubCatalogTest {
       whenever(versions.archiveUris("$providerArchivePrefix/ranks")).thenReturn(archives)
       whenever(versions.currentArchive(archiveVersion.uri)).thenReturn(archive)
       whenever(versions.purgeRetired(archiveVersion, emptySet())).thenReturn(0L)
-      whenever(versions.hasRetiredRankVersions(retiredUri, null)).thenReturn(true)
-      whenever(versions.hasRetiredRankVersions(expiredUri, null)).thenReturn(false)
-      for (uri in listOf(originalUri, retiredUri, expiredUri)) {
-        whenever(
-            versions.transformRetired(eq(uri), isNull(), eq(emptySet()), eq(true), isNull(), any())
+      whenever(versions.purgeRetiredRankMap(archiveVersion.uri)).thenReturn(0L)
+      whenever(versions.purgeRetiredRankMap(originalUri)).thenReturn(0L)
+      whenever(
+          versions.transformRetired(
+            eq(originalUri),
+            isNull(),
+            eq(emptySet()),
+            eq(true),
+            isNull(),
+            any(),
           )
-          .thenReturn(0L)
-      }
+        )
+        .thenReturn(0L)
       val catalog =
         GcsImpressionScrubCatalog(
           store,
@@ -175,11 +250,8 @@ class GcsImpressionScrubCatalogTest {
         )
       var staged = 0
       catalog.withScope(request, ImpressionScrubAttempt(request, 1)) { session ->
-        assertThat(session.archivedRankModelLines(emptySet()))
-          .containsExactly(modelLine, retiredLine)
-        assertThat(session.archivedRankModelLines(setOf(retiredLine))).containsExactly(modelLine)
         assertThat(
-            session.clearArchivedRankMaps { map, destination ->
+            session.clearArchivedRankMaps(setOf(modelLine)) { map, destination ->
               assertThat(map.modelLine).isEqualTo(modelLine)
               assertThat(map.version).isEqualTo(archiveVersion)
               assertThat(destination).isEqualTo(archiveVersion.uri)
@@ -190,13 +262,30 @@ class GcsImpressionScrubCatalogTest {
           .isEqualTo(0L)
       }
       assertThat(staged).isEqualTo(1)
+      verifyBlocking(versions, never()) {
+        transformRetired(eq(retiredUri), isNull(), eq(emptySet()), eq(true), isNull(), any())
+      }
+
+      val unrelatedSaved = "$providerArchivePrefix/ranks/unrelated"
+      whenever(versions.archiveUris("$providerArchivePrefix/ranks"))
+        .thenReturn(flowOf(archiveVersion.uri, unrelatedSaved))
+      // The other model's private archive has no live version.
+      whenever(versions.noncurrentArchive(unrelatedSaved))
+        .thenReturn(archive.copy(metadata = mapOf("edpa-archive-origin" to "$retiredUri#2")))
+      catalog.withScope(request, ImpressionScrubAttempt(request, 1)) { session ->
+        assertThat(session.purgeRetiredRankMaps(setOf(modelLine))).isEqualTo(0L)
+      }
+      verifyBlocking(versions) { purgeRetiredRankMap(archiveVersion.uri) }
+      verifyBlocking(versions) { purgeRetiredRankMap(originalUri) }
+      verifyBlocking(versions, never()) { purgeRetiredRankMap(retiredUri) }
+      verifyBlocking(versions, never()) { purgeRetiredRankMap(unrelatedSaved) }
 
       store.archiveFamilies = emptyList()
       val missing =
         assertThrows(IllegalStateException::class.java) {
           runBlocking {
             catalog.withScope(request, ImpressionScrubAttempt(request, 2)) { session ->
-              session.clearArchivedRankMaps { _, _ ->
+              session.clearArchivedRankMaps(setOf(modelLine)) { _, _ ->
                 throw AssertionError("Cannot stage an orphan")
               }
             }
@@ -266,16 +355,11 @@ class GcsImpressionScrubCatalogTest {
       whenever(
           storage.list(
             "test",
-            Storage.BlobListOption.prefix("raw/file"),
-            Storage.BlobListOption.softDeleted(true),
+            Storage.BlobListOption.prefix("retained/raw/"),
+            Storage.BlobListOption.versions(true),
           )
         )
         .thenReturn(emptyListing)
-      for (option in
-        listOf(Storage.BlobListOption.versions(true), Storage.BlobListOption.softDeleted(true))) {
-        whenever(storage.list("test", Storage.BlobListOption.prefix("retained/raw/"), option))
-          .thenReturn(emptyListing)
-      }
       whenever(storage.get(liveId, Storage.BlobGetOption.generationMatch(current.generation)))
         .thenReturn(live)
       val stagedBlob = blob(stagedId)
@@ -314,8 +398,6 @@ class GcsImpressionScrubCatalogTest {
       val attempt = ImpressionScrubAttempt(request, 1)
       val stagingPrefix = Storage.BlobListOption.prefix("private-stage/${attempt.operationId}/")
       whenever(storage.list("staging", stagingPrefix, Storage.BlobListOption.versions(true)))
-        .thenReturn(emptyListing)
-      whenever(storage.list("staging", stagingPrefix, Storage.BlobListOption.softDeleted(true)))
         .thenReturn(emptyListing)
 
       val family =
@@ -384,12 +466,16 @@ class GcsImpressionScrubCatalogTest {
     override suspend fun withFencedScope(
       request: ImpressionScrubRequest,
       attempt: ImpressionScrubAttempt,
+      releaseOnSuccess: (suspend () -> Unit)?,
       block: suspend (ImpressionScrubPublicationStore.Scope) -> Unit,
-    ) = block(this)
+    ) {
+      block(this)
+      releaseOnSuccess?.invoke()
+    }
 
     override fun activeFiles() = listOf(active).asFlow()
 
-    override fun archivedRankMaps() = archiveFamilies.asFlow()
+    override fun archivedRankMaps(modelLines: Set<String>) = archiveFamilies.asFlow()
 
     override fun pendingPublications() =
       listOfNotNull(prepared)

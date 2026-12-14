@@ -28,12 +28,15 @@ import org.wfanet.measurement.common.api.ETags
 import org.wfanet.measurement.common.toInstant
 import org.wfanet.measurement.common.toProtoTime
 import org.wfanet.measurement.edpaggregator.ImpressionDeletionIdentity.deletionPublicationOperationId
+import org.wfanet.measurement.edpaggregator.ImpressionDeletionIdentity.deletionRankCleanupOperationId
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getActiveImpressionDeletionId
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getImpressionScrubFenceAttempt
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getVidLabelingEvictionFence
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.hasExecutingUploadHealingOperation
+import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.hasPendingImpressionScrubPublication
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.hasPendingVidLabelingCorrection
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.hasVidLabelingHealingDispatchGate
+import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.releaseVidLabelingEvictionFence
 import org.wfanet.measurement.edpaggregator.service.internal.Errors
 import org.wfanet.measurement.edpaggregator.service.internal.InvalidFieldValueException
 import org.wfanet.measurement.edpaggregator.service.internal.RequiredFieldNotSetException
@@ -131,24 +134,21 @@ class SpannerImpressionDeletionService(
         .asRuntimeException()
     }
     val attemptField = "work_item_attempt_number"
-    val finalizerOperation =
-      if (request.targetState != State.REJECTED) {
-        if (!request.hasWorkItemAttemptNumber()) {
-          throw RequiredFieldNotSetException(attemptField)
-            .asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
-        }
-        if (request.workItemAttemptNumber <= 0) {
-          throw InvalidFieldValueException(attemptField)
-            .asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
-        }
-        deletionPublicationOperationId(key.dataProviderResourceId, key.impressionDeletionResourceId)
-      } else {
-        if (request.hasWorkItemAttemptNumber()) {
-          throw InvalidFieldValueException(attemptField)
-            .asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
-        }
-        null
+    if (request.targetState == State.REJECTED) {
+      if (request.hasWorkItemAttemptNumber()) {
+        throw InvalidFieldValueException(attemptField)
+          .asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
       }
+    } else {
+      if (!request.hasWorkItemAttemptNumber()) {
+        throw RequiredFieldNotSetException(attemptField)
+          .asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
+      }
+      if (request.workItemAttemptNumber <= 0) {
+        throw InvalidFieldValueException(attemptField)
+          .asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
+      }
+    }
     val runner =
       databaseClient.readWriteTransaction(Options.tag("action=advanceImpressionDeletion"))
     val result =
@@ -163,6 +163,20 @@ class SpannerImpressionDeletionService(
           throw Status.ABORTED.withDescription("Deletion etag no longer matches")
             .asRuntimeException()
         }
+        val finalizerOperation =
+          when {
+            request.targetState == State.REJECTED -> null
+            current.details.purgeRankMaps && request.targetState != State.SUCCEEDED ->
+              deletionRankCleanupOperationId(
+                key.dataProviderResourceId,
+                key.impressionDeletionResourceId,
+              )
+            else ->
+              deletionPublicationOperationId(
+                key.dataProviderResourceId,
+                key.impressionDeletionResourceId,
+              )
+          }
         val fence =
           finalizerOperation?.let { txn.getVidLabelingEvictionFence(key.dataProviderResourceId) }
         if (finalizerOperation != null) {
@@ -178,7 +192,8 @@ class SpannerImpressionDeletionService(
           }
         }
         if (
-          request.targetState == State.APPLYING &&
+          request.targetState in FENCED_TRANSITIONS &&
+            !(replay && request.targetState == State.RANKS_CLEANED) &&
             (fence == null ||
               fence.evictionOperationId != finalizerOperation ||
               fence.state != VID_LABELING_EVICTION_FENCE_STATE_EVICTING)
@@ -193,7 +208,10 @@ class SpannerImpressionDeletionService(
           when (current.state) {
             State.PREPARING ->
               request.targetState == State.APPLYING || request.targetState == State.REJECTED
-            State.APPLYING -> request.targetState == State.SUCCEEDED
+            State.APPLYING ->
+              request.targetState ==
+                if (current.details.purgeRankMaps) State.RANKS_CLEANED else State.SUCCEEDED
+            State.RANKS_CLEANED -> request.targetState == State.SUCCEEDED
             else -> false
           }
         if (
@@ -205,12 +223,26 @@ class SpannerImpressionDeletionService(
             .asRuntimeException()
         }
         if (
-          request.targetState == State.SUCCEEDED && fence?.evictionOperationId == finalizerOperation
+          request.targetState == State.RANKS_CLEANED &&
+            txn.hasPendingImpressionScrubPublication(
+              key.dataProviderResourceId,
+              checkNotNull(finalizerOperation),
+            )
+        ) {
+          throw Status.FAILED_PRECONDITION.withDescription("A rank publication is still pending")
+            .asRuntimeException()
+        }
+        if (
+          request.targetState in RELEASED_FENCE_TRANSITIONS &&
+            fence?.evictionOperationId == finalizerOperation
         ) {
           throw Status.FAILED_PRECONDITION.withDescription(
               "The finalizer has not released the deletion fence"
             )
             .asRuntimeException()
+        }
+        if (request.targetState == State.RANKS_CLEANED) {
+          txn.releaseVidLabelingEvictionFence(key.dataProviderResourceId)
         }
         txn.bufferUpdateMutation(DELETIONS_TABLE) {
           set("DataProviderResourceId").to(key.dataProviderResourceId)
@@ -284,8 +316,7 @@ class SpannerImpressionDeletionService(
         !GCS_OBJECT.matches(details.requestFileUri) ||
         details.requestFileUri.length > 2048 ||
         details.requestFileGeneration <= 0L ||
-        details.inputFormat !in INPUT_FORMATS ||
-        details.archivedFilesAction !in ARCHIVE_ACTIONS
+        details.inputFormat !in INPUT_FORMATS
     ) {
       throw Status.INVALID_ARGUMENT.withDescription("Invalid impression deletion options")
         .asRuntimeException()
@@ -304,16 +335,13 @@ class SpannerImpressionDeletionService(
     val DELETION_ID = Regex("[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?")
     val GCS_OBJECT = Regex("gs://[^/]+/.+")
     val COLUMNS = listOf("Details", "State", "CreateTime", "UpdateTime", "PreviousEtag")
-    val TRANSITION_TARGETS = setOf(State.APPLYING, State.SUCCEEDED, State.REJECTED)
+    val FENCED_TRANSITIONS = setOf(State.APPLYING, State.RANKS_CLEANED)
+    val RELEASED_FENCE_TRANSITIONS = setOf(State.SUCCEEDED)
+    val TRANSITION_TARGETS = FENCED_TRANSITIONS + RELEASED_FENCE_TRANSITIONS + State.REJECTED
     val INPUT_FORMATS =
       setOf(
         ImpressionDeletionDetails.InputFormat.PLAINTEXT,
         ImpressionDeletionDetails.InputFormat.EDP_KMS,
-      )
-    val ARCHIVE_ACTIONS =
-      setOf(
-        ImpressionDeletionDetails.ArchivedFilesAction.PURGE_ARCHIVED_FILES,
-        ImpressionDeletionDetails.ArchivedFilesAction.DELETE_ARCHIVED_FILES,
       )
 
     fun notFound() =

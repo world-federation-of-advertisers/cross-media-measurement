@@ -160,13 +160,11 @@ resource "google_storage_bucket_object" "impression_scrub_config" {
     providers=${local.impression_scrub_fixture_provider}
     vid-labeling-config=gs://${google_storage_bucket_object.impression_scrub_fixture_vid_labeling_config[each.key].bucket}/${google_storage_bucket_object.impression_scrub_fixture_vid_labeling_config[each.key].name}
     input-prefix=gs://${local.impression_scrub_fixture_bucket}/requests
-    verified-no-soft-delete-buckets=${local.impression_scrub_fixture_bucket}
     max-files-per-batch=1
     ${local.impression_scrub_fixture_provider}.private-stage=gs://${local.impression_scrub_fixture_bucket}/private-stage
     ${local.impression_scrub_fixture_provider}.raw-prefix=gs://${local.impression_scrub_fixture_bucket}/raw
     ${local.impression_scrub_fixture_provider}.event-id-columns=event_id
     ${local.impression_scrub_fixture_provider}.rank-prefix=gs://${local.impression_scrub_fixture_bucket}/ranks
-    ${local.impression_scrub_fixture_provider}.archive-prefix=gs://${local.impression_scrub_fixture_bucket}/archive
     synthetic-fixture-kms-key=gcp-kms://${google_kms_crypto_key.impression_scrub_fixture[each.key].id}
   EOT
 }
