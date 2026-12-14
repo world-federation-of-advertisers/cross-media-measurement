@@ -29,7 +29,9 @@ import java.security.GeneralSecurityException
 import kotlin.test.assertFailsWith
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 import org.mockito.kotlin.any
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.whenever
@@ -39,6 +41,8 @@ import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionDeletion
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubParams.InputFormat
 
 class ImpressionDeletionBatchStagerTest {
+  @get:Rule val temp = TemporaryFolder()
+
   @Test
   fun `plans a request from staged plaintext beyond the sizing guidance`() =
     runBlocking<Unit> {
@@ -135,10 +139,33 @@ class ImpressionDeletionBatchStagerTest {
   fun `a match column cannot indirectly clear a protected identity column`() =
     runBlocking<Unit> {
       val fixture = Fixture()
-      fixture.protectedIdentityColumns = setOf("email_used_by_event_template")
+      fixture.scrubConfiguration = overlappingIdentityConfig()
       val error = assertFailsWith<InvalidInput> { fixture.stager.plan(fixture.deletion, 1) }
       assertThat(error).hasMessageThat().contains("also used for protected impression data")
       assertThat(fixture.manifests.getPlan()).isNull()
+      assertThat(fixture.checked).isEmpty()
+    }
+
+  @Test
+  fun `a sealed plan rechecks the identity policy on both planning retry and staging`() =
+    runBlocking<Unit> {
+      val fixture = Fixture()
+      val stager = fixture.stager
+      val plan = stager.plan(fixture.deletion, 1)
+      fixture.scrubConfiguration = overlappingIdentityConfig()
+
+      val planningError =
+        assertFailsWith<IllegalStateException> { stager.plan(fixture.deletion, 2) }
+      assertThat(planningError).hasMessageThat().contains("also used for protected impression data")
+      val stagingError =
+        assertFailsWith<IllegalStateException> { stager.stage(fixture.deletion, plan, 0, 1) }
+      assertThat(stagingError).hasMessageThat().contains("also used for protected impression data")
+      assertThat(fixture.manifests.getPlan()?.dispatch).isEqualTo(plan)
+      assertThat(fixture.checked).isEmpty()
+
+      fixture.scrubConfiguration = null
+      assertThat(stager.stage(fixture.deletion, plan, 0, 2).readyToApply).isTrue()
+      assertThat(fixture.checked).containsExactly(2L, 3L)
     }
 
   @Test
@@ -189,6 +216,52 @@ class ImpressionDeletionBatchStagerTest {
       assertThat(fixture.manifests.getPlan()).isNull()
       assertThat(fixture.checked).isEmpty()
     }
+
+  private fun overlappingIdentityConfig(): ImpressionScrubConfiguration {
+    val labelerConfig = temp.newFile()
+    labelerConfig.writeText(
+      """
+      configs {
+        data_provider: "dataProviders/sample"
+        model_line_configs {
+          key: "labeling"
+          value {
+            labeler_input_field_mapping {
+              field_path: "event_id.id"
+              scalar { column: "event_id" }
+            }
+            labeler_input_field_mapping {
+              field_path: "profile_info.email_user_info.user_id"
+              scalar { column: "bucket" }
+            }
+            labeler_input_field_mapping {
+              field_path: "profile_info.phone_user_info.user_id"
+              scalar { column: "shared" }
+            }
+          }
+        }
+        model_line_configs {
+          key: "reporting"
+          value {
+            labeler_input_field_mapping {
+              field_path: "event_id.id"
+              scalar { column: "event_id" }
+            }
+            required_entity_key_field_mapping { key: "campaign" value: "shared" }
+          }
+        }
+      }
+      """
+        .trimIndent()
+    )
+    val config = temp.newFile()
+    config.writeText(
+      "providers=sample\n" +
+        "sample.event-id-columns=event_id\n" +
+        "vid-labeling-config=${labelerConfig.path}\n"
+    )
+    return ImpressionScrubConfiguration.load(mock<Storage>(), config.path)
+  }
 
   private class Fixture(useInventoryWithoutRankStorage: Boolean = false) {
     val deletion =
@@ -244,7 +317,7 @@ class ImpressionDeletionBatchStagerTest {
       inputReader = StagedImpressionScrubIdFile(storage, "input", "requests", kms, key)::read
     }
 
-    var protectedIdentityColumns: Set<String> = emptySet()
+    var scrubConfiguration: ImpressionScrubConfiguration? = null
     val checked = mutableListOf<Long>()
     val manifests = ImpressionDeletionManifests(MemoryImpressionDeletionManifestObjects())
     val stager =
@@ -289,13 +362,17 @@ class ImpressionDeletionBatchStagerTest {
                 RegisteredImpressionFile(ScrubObjectVersion("gs://data/raw/d1.parquet", 3), 10),
               )
             }
+          val provider = request.scope.dataProvider
           ImpressionDeletionBatchStager.Context(
             manifests = manifests,
             inventory = inventory,
             stillRegistered = { it.toSet() },
-            eligibleColumns = setOf("bucket"),
-            protectedEventIdColumns = setOf("event_id"),
-            protectedIdentityColumns = protectedIdentityColumns,
+            eligibleColumns =
+              scrubConfiguration?.referenceBucketColumns?.getValue(provider) ?: setOf("bucket"),
+            protectedEventIdColumns =
+              scrubConfiguration?.eventIdColumnsByProvider?.getValue(provider) ?: setOf("event_id"),
+            protectedIdentityColumns =
+              scrubConfiguration?.protectedIdentityColumns?.getValue(provider).orEmpty(),
             canPurgeRankMaps = false,
             cleanupStaging = { error("Staging should not clean up") },
           )

@@ -84,9 +84,14 @@ class ImpressionDeletionBatchStager(
   override suspend fun plan(deletion: ImpressionDeletion, attemptNumber: Int): Plan {
     val request = deletion.toRequest()
     val context = contextFor(deletion, request)
-    context.manifests.getPlan()?.let {
-      return it.dispatch
+    val existing = context.manifests.getPlan()
+    val columnError = context.deletionColumnError(request.scope.column)
+    if (columnError != null) {
+      // A sealed plan may already have staged files. Keep the deletion active for cleanup.
+      check(existing == null) { columnError }
+      throw InvalidInput(columnError)
     }
+    if (existing != null) return existing.dispatch
     if (request.scope.purgeRankMaps) {
       check(deletion.state == ImpressionDeletion.State.RANKS_CLEANED)
     } else {
@@ -100,14 +105,7 @@ class ImpressionDeletionBatchStager(
     context: Context,
   ): Set<String> {
     val scope = request.scope
-    if (
-      scope.column !in context.eligibleColumns || scope.column in context.protectedEventIdColumns
-    ) {
-      throw InvalidInput("The selected Parquet column is not eligible for deletion")
-    }
-    if (context.protectedIdentityColumns.isNotEmpty()) {
-      throw InvalidInput("A labeler identity column is also used for protected impression data")
-    }
+    context.deletionColumnError(scope.column)?.let { throw InvalidInput(it) }
     if (scope.purgeRankMaps && !context.canPurgeRankMaps) {
       throw InvalidInput("The DataProvider has no rank map storage configured")
     }
@@ -162,6 +160,7 @@ class ImpressionDeletionBatchStager(
   ): BatchResult {
     val request = deletion.toRequest()
     val context = contextFor(deletion, request)
+    context.deletionColumnError(request.scope.column)?.let { error(it) }
     val manifests = context.manifests
     val sealed = context.requirePlan(plan)
     val batch = manifests.loadBatch(sealed, index)
@@ -246,6 +245,15 @@ class ImpressionDeletionBatchStager(
       )
     }
   }
+
+  private fun Context.deletionColumnError(column: String): String? =
+    when {
+      column !in eligibleColumns || column in protectedEventIdColumns ->
+        "The selected Parquet column is not eligible for deletion"
+      protectedIdentityColumns.isNotEmpty() ->
+        "A labeler identity column is also used for protected impression data"
+      else -> null
+    }
 
   private suspend fun Context.requirePlan(plan: Plan? = null): SealedPlan {
     val sealed = checkNotNull(manifests.getPlan()) { "The deletion plan is not sealed" }
