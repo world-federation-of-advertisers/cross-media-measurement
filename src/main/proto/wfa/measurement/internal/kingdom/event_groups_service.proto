@@ -140,6 +140,10 @@ message StreamEventGroupsRequest {
 
     // Matches the EventGroup at this path and its descendants.
     repeated EventGroup.EntityKey entity_path_starts_with = 19;
+
+    // Allows deleted EventGroups with a cleared entity key to match the type
+    // filter. This applies only when show_deleted is true.
+    bool include_deleted_without_entity_type = 20;
   }
   Filter filter = 1;
 

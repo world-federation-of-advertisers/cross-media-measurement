@@ -287,20 +287,36 @@ class StreamEventGroups(
           }
           StreamEventGroupsRequest.OrderBy.Field.DATA_AVAILABILITY_START_TIME -> {
             val operator = if (orderBy.descending) "<" else ">"
+            val afterStartTime = "@${After.DATA_AVAILABILITY_START_TIME}"
+            // NULL sorts before timestamps in ascending order and after timestamps in descending
+            // order.
+            val nullTransition =
+              if (orderBy.descending) {
+                "DataAvailabilityStartTime IS NULL AND $afterStartTime IS NOT NULL"
+              } else {
+                "DataAvailabilityStartTime IS NOT NULL AND $afterStartTime IS NULL"
+              }
             add(
               """
               (
-                DataAvailabilityStartTime $operator @${After.DATA_AVAILABILITY_START_TIME}
+                DataAvailabilityStartTime $operator $afterStartTime
+                OR ($nullTransition)
                 OR (
-                  DataAvailabilityStartTime = @${After.DATA_AVAILABILITY_START_TIME}
+                  (DataAvailabilityStartTime = $afterStartTime OR
+                    (DataAvailabilityStartTime IS NULL AND $afterStartTime IS NULL))
                   AND $tieBreaker
                 )
               )
               """
                 .trimIndent()
             )
-            bind(After.DATA_AVAILABILITY_START_TIME)
-              .to(filter.after.dataAvailabilityStartTime.toGcloudTimestamp())
+            val cursorStartTime =
+              if (filter.after.hasDataAvailabilityStartTime()) {
+                filter.after.dataAvailabilityStartTime.toGcloudTimestamp()
+              } else {
+                null
+              }
+            bind(After.DATA_AVAILABILITY_START_TIME).to(cursorStartTime)
           }
           StreamEventGroupsRequest.OrderBy.Field.UNRECOGNIZED -> error("Unrecognized field")
         }
@@ -333,7 +349,13 @@ class StreamEventGroups(
       }
 
       if (filter.entityTypeInList.isNotEmpty()) {
-        add("EntityType IN UNNEST(@$ENTITY_TYPES)")
+        val matchesEntityType = "EntityType IN UNNEST(@$ENTITY_TYPES)"
+        if (filter.showDeleted && filter.includeDeletedWithoutEntityType) {
+          add("($matchesEntityType OR (State = @$DELETED_STATE AND EntityType IS NULL))")
+          bind(DELETED_STATE).toInt64(EventGroup.State.DELETED)
+        } else {
+          add(matchesEntityType)
+        }
         bind(ENTITY_TYPES).toStringArray(filter.entityTypeInList)
       }
     }
