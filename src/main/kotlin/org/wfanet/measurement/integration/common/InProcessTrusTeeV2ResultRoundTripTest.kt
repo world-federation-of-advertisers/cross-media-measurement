@@ -127,40 +127,43 @@ abstract class InProcessTrusTeeV2ResultRoundTripTest(
   }
 
   @Test
-  fun `GetMeasurement returns the result set by SetComputationResult`() = runBlocking<Unit> {
-    val measurement: InternalMeasurement = createPendingComputationMeasurement()
+  fun `GetMeasurement returns the result set by SetComputationResult`() =
+    runBlocking<Unit> {
+      val measurement: InternalMeasurement = createPendingComputationMeasurement()
 
-    systemComputationsService.setComputationResult(
-      setComputationResultRequest {
-        name = ComputationKey(externalIdToApiId(measurement.externalComputationId)).toName()
-        result = measurementResult { multimeasurementResult = MILL_RESULT }.toByteString()
-        publicApiVersion = Version.V2_ALPHA.string
-      }
-    )
-    val measurementConsumerApiId: String =
-      externalIdToApiId(measurement.externalMeasurementConsumerId)
-    val response: Measurement =
-      withMeasurementConsumerPrincipal(MeasurementConsumerKey(measurementConsumerApiId).toName()) {
-        runBlocking {
-          publicMeasurementsService.getMeasurement(
-            getMeasurementRequest {
-              name =
-                MeasurementKey(
-                    measurementConsumerApiId,
-                    externalIdToApiId(measurement.externalMeasurementId),
-                  )
-                  .toName()
-            }
-          )
+      systemComputationsService.setComputationResult(
+        setComputationResultRequest {
+          name = ComputationKey(externalIdToApiId(measurement.externalComputationId)).toName()
+          result = measurementResult { multimeasurementResult = MILL_RESULT }.toByteString()
+          publicApiVersion = Version.V2_ALPHA.string
         }
-      }
-
-    assertThat(response.state).isEqualTo(Measurement.State.SUCCEEDED)
-    assertThat(response.resultsList)
-      .containsExactly(
-        resultOutput { result = measurementResult { multimeasurementResult = MILL_RESULT } }
       )
-  }
+      val measurementConsumerApiId: String =
+        externalIdToApiId(measurement.externalMeasurementConsumerId)
+      val response: Measurement =
+        withMeasurementConsumerPrincipal(
+          MeasurementConsumerKey(measurementConsumerApiId).toName()
+        ) {
+          runBlocking {
+            publicMeasurementsService.getMeasurement(
+              getMeasurementRequest {
+                name =
+                  MeasurementKey(
+                      measurementConsumerApiId,
+                      externalIdToApiId(measurement.externalMeasurementId),
+                    )
+                    .toName()
+              }
+            )
+          }
+        }
+
+      assertThat(response.state).isEqualTo(Measurement.State.SUCCEEDED)
+      assertThat(response.resultsList)
+        .containsExactly(
+          resultOutput { result = measurementResult { multimeasurementResult = MILL_RESULT } }
+        )
+    }
 
   /** Creates a TrusTEE v2 multimeasurement and fulfills its requisitions. */
   private suspend fun createPendingComputationMeasurement(): InternalMeasurement {
@@ -226,7 +229,7 @@ abstract class InProcessTrusTeeV2ResultRoundTripTest(
               multimeasurementVectors += multimeasurementVector {
                 externalDataProviderId = dataProvider.externalDataProviderId
                 this.index = index
-                requisitionSpec = requisitionSpec {}.toByteString()
+                requisitionSpec = requisitionSpec { nonce = index + 1L }.toByteString()
               }
             }
           }
