@@ -113,6 +113,7 @@ internal object ImpressionScrubDevFixture {
     val rawOnlyBucket = selectedBucket + 1
     val erasedUser = "erase-$runId"
     val keptUser = "keep-$runId"
+    val rawOnlyUser = "raw-only-$runId"
     fixture.setProperty("data-provider", PROVIDER)
     fixture.setProperty("reference-bucket-column", "reference_bucket")
     fixture.setProperty("event-id-column", "event_id")
@@ -141,7 +142,7 @@ internal object ImpressionScrubDevFixture {
     val liveRows =
       listOf(
         Triple("event-to-erase", erasedUser, selectedBucket),
-        Triple("event-raw-only", "raw-only-$runId", rawOnlyBucket),
+        Triple("event-raw-only", rawOnlyUser, rawOnlyBucket),
         Triple("event-to-keep", keptUser, selectedBucket + 2),
       )
     fun writeRaw(date: LocalDate, archived: Boolean): ByteArray {
@@ -245,9 +246,12 @@ internal object ImpressionScrubDevFixture {
               rankIndexMap {
                 poolOffset = 700
                 rankedSize = 100
-                fingerprints = fingerprint(erasedUser).concat(fingerprint(keptUser))
-                ranks += listOf(24, 31)
-                lastSeenDays = ByteString.copyFrom(byteArrayOf(0, 1, 0, 2))
+                fingerprints =
+                  fingerprint(erasedUser)
+                    .concat(fingerprint(keptUser))
+                    .concat(fingerprint(rawOnlyUser))
+                ranks += listOf(24, 31, 43)
+                lastSeenDays = ByteString.copyFrom(byteArrayOf(0, 1, 0, 2, 0, 3))
               }
             ),
           )

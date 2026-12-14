@@ -23,6 +23,7 @@ import com.google.crypto.tink.aead.AeadConfig
 import com.google.crypto.tink.integration.gcpkms.GcpKmsClient
 import java.io.File
 import java.nio.file.Files
+import java.security.MessageDigest
 import java.time.Duration
 import java.util.Properties
 import java.util.UUID
@@ -283,9 +284,25 @@ class ImpressionScrubCloudTest {
             assertThat(rankLocation(row, id)).isEqualTo(id)
             readRankMap(row, id)
           }
-        val rawCsv = temp.newFile().apply { writeText(csv(rawOnlyBucket)) }
-        val target = column
-        submitAndWait(emptyList(), rawCsv, target, "plaintext")
+        fun rankUserFor(bucket: String): String =
+          priorRaw.values
+            .flatMap { it.rows }
+            .filter { it.referenceBucket == bucket }
+            .map { checkNotNull(it.rankUserId) }
+            .distinct()
+            .single()
+        val rawOnlyUser = rankUserFor(rawOnlyBucket)
+        val rawOnlyFingerprint =
+          ByteString.copyFrom(
+            MessageDigest.getInstance("SHA-256").digest(rawOnlyUser.encodeToByteArray()),
+            0,
+            12,
+          )
+        for (rankMap in originalRanks) {
+          assertThat(rankMap.fingerprints.substring(24)).isEqualTo(rawOnlyFingerprint)
+        }
+        val rawCsv = temp.newFile().apply { writeText(csv(rawOnlyUser)) }
+        submitAndWait(emptyList(), rawCsv, RANK_USER_ID, "plaintext")
         checkPrivateStagingCleared()
         checkRawCatalog()
         for ((id, original) in priorRaw) {
@@ -298,13 +315,18 @@ class ImpressionScrubCloudTest {
         for (id in rankObjects + untouchedObject) {
           assertThat(live(storage, id).generation).isEqualTo(generations.getValue(id))
         }
+        for ((index, id) in rankObjects.withIndex()) {
+          val row = readRank(index)
+          assertThat(row).isEqualTo(originalRankRows[index])
+          assertThat(readRankMap(row, id)).isEqualTo(originalRanks[index])
+        }
 
         val rankCsv =
           temp.newFile().apply {
             writeBytes(
               kms
                 .getAead(setting("input-kms-key"))
-                .encrypt(csv("erase-me").encodeToByteArray(), byteArrayOf())
+                .encrypt(csv(rankUserFor(selectedBucket)).encodeToByteArray(), byteArrayOf())
             )
           }
         val rawGenerations = rawObjects.associateWith { live(storage, it).generation }
@@ -360,7 +382,7 @@ class ImpressionScrubCloudTest {
               .toBuilder()
               .setFingerprints(original.fingerprints.substring(12))
               .clearRanks()
-              .addRanks(original.getRanks(1))
+              .addAllRanks(original.ranksList.drop(1))
               .setLastSeenDays(original.lastSeenDays.substring(2))
               .build()
           assertThat(readRankMap(replacement, replacementId)).isEqualTo(expected)

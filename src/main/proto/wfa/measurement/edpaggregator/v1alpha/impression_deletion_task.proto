@@ -41,9 +41,6 @@ message ImpressionDeletionTask {
   message Apply {}
   message CleanRanks {}
 
-  reserved 5;
-  reserved "rank_scan_batch_index";
-
   oneof assignment {
     // Validate the request and seal the inventory before dispatching any
     // batches.
