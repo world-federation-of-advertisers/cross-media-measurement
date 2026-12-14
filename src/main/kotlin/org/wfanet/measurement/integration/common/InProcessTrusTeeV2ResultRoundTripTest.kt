@@ -86,7 +86,7 @@ import org.wfanet.measurement.system.v1alpha.setComputationResultRequest
  * with both backed by the same Kingdom internal services.
  */
 abstract class InProcessTrusTeeV2ResultRoundTripTest(
-  private val kingdomDataServicesRule: ProviderRule<DataServices>,
+  private val kingdomDataServicesRule: ProviderRule<DataServices>
 ) {
   private val clock: Clock = Clock.systemUTC()
   private val population = Population(clock, RandomIdGenerator(clock, Random(RANDOM_SEED)))
@@ -127,7 +127,7 @@ abstract class InProcessTrusTeeV2ResultRoundTripTest(
   }
 
   @Test
-  fun `GetMeasurement returns the result set by SetComputationResult`() = runBlocking {
+  fun `GetMeasurement returns the result set by SetComputationResult`() = runBlocking<Unit> {
     val measurement: InternalMeasurement = createPendingComputationMeasurement()
 
     systemComputationsService.setComputationResult(
