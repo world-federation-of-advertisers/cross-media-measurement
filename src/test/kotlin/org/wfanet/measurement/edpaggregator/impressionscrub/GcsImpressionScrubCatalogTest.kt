@@ -337,16 +337,11 @@ class GcsImpressionScrubCatalogTest {
       whenever(
           storage.list(
             "test",
-            Storage.BlobListOption.prefix("raw/file"),
-            Storage.BlobListOption.softDeleted(true),
+            Storage.BlobListOption.prefix("retained/raw/"),
+            Storage.BlobListOption.versions(true),
           )
         )
         .thenReturn(emptyListing)
-      for (option in
-        listOf(Storage.BlobListOption.versions(true), Storage.BlobListOption.softDeleted(true))) {
-        whenever(storage.list("test", Storage.BlobListOption.prefix("retained/raw/"), option))
-          .thenReturn(emptyListing)
-      }
       whenever(storage.get(liveId, Storage.BlobGetOption.generationMatch(current.generation)))
         .thenReturn(live)
       val stagedBlob = blob(stagedId)
@@ -385,8 +380,6 @@ class GcsImpressionScrubCatalogTest {
       val attempt = ImpressionScrubAttempt(request, 1)
       val stagingPrefix = Storage.BlobListOption.prefix("private-stage/${attempt.operationId}/")
       whenever(storage.list("staging", stagingPrefix, Storage.BlobListOption.versions(true)))
-        .thenReturn(emptyListing)
-      whenever(storage.list("staging", stagingPrefix, Storage.BlobListOption.softDeleted(true)))
         .thenReturn(emptyListing)
 
       val family =

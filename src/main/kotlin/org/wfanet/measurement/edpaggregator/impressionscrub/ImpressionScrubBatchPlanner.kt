@@ -59,11 +59,7 @@ data class ImpressionScrubFileFamily(
   val pinnedArchivedGenerations: Set<Long> = emptySet(),
 ) {
   /** [sizeBytes] is supplied by the listing for planning and omitted in sealed plans. */
-  data class Generation(
-    val number: Long,
-    val sizeBytes: Long?,
-    val isSoftDeleted: Boolean = false,
-  ) {
+  data class Generation(val number: Long, val sizeBytes: Long?) {
     init {
       require(number > 0) { "An exact object generation is required" }
       require(sizeBytes == null || sizeBytes >= 0) { "The object size cannot be negative" }
@@ -72,7 +68,6 @@ data class ImpressionScrubFileFamily(
 
   init {
     require(live != null || archived.isNotEmpty()) { "Empty raw impression file family" }
-    require(live?.isSoftDeleted != true) { "A live object cannot be soft-deleted" }
     val generations = archived.mapTo(mutableSetOf()) { it.number }
     require(generations.size == archived.size && (live == null || live.number !in generations)) {
       "A file family cannot contain duplicate generations"
@@ -83,9 +78,7 @@ data class ImpressionScrubFileFamily(
   fun stagingBytes(keepArchives: Boolean): Long {
     val liveBytes = live?.let { it.planningSizeBytes() } ?: 0L
     return if (keepArchives) {
-      archived.fold(liveBytes) { size, version ->
-        if (version.isSoftDeleted) size else Math.addExact(size, version.planningSizeBytes())
-      }
+      archived.fold(liveBytes) { size, version -> Math.addExact(size, version.planningSizeBytes()) }
     } else {
       liveBytes
     }

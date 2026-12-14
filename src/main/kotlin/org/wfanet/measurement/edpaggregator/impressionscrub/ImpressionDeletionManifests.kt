@@ -412,7 +412,7 @@ class ImpressionDeletionManifests(
         val family = checkNotNull(families[match.uri]) { "Rank match is outside the batch" }
         check(
           family.live?.number == match.generation ||
-            family.archived.any { it.number == match.generation && !it.isSoftDeleted }
+            family.archived.any { it.number == match.generation }
         ) {
           "Rank match is outside the readable batch generations"
         }
@@ -511,7 +511,7 @@ class ImpressionDeletionManifests(
       val family = checkNotNull(families[original.uri]) { "Replacement is outside the batch" }
       check(
         family.live?.number == original.generation ||
-          family.archived.any { it.number == original.generation && !it.isSoftDeleted }
+          family.archived.any { it.number == original.generation }
       ) {
         "Replacement does not match a readable source generation"
       }
@@ -556,13 +556,10 @@ class ImpressionDeletionManifests(
     )
 
   private fun Generation.toManifest(): ImpressionDeletionBatchManifest.Generation =
-    ImpressionDeletionBatchManifest.Generation.newBuilder()
-      .setNumber(number)
-      .setSoftDeleted(isSoftDeleted)
-      .build()
+    ImpressionDeletionBatchManifest.Generation.newBuilder().setNumber(number).build()
 
   private fun ImpressionDeletionBatchManifest.Generation.toGeneration() =
-    Generation(number, sizeBytes = null, isSoftDeleted = softDeleted)
+    Generation(number, sizeBytes = null)
 
   private companion object {
     val SESSION_RECORD_ID = Regex("[a-f0-9-]{36}")

@@ -60,12 +60,11 @@ class ImpressionDeletionInventory(
   enum class View {
     LIVE,
     VERSIONED,
-    SOFT_DELETED,
   }
 
   fun interface Objects {
-    /** Lists generations in name order, from [startUri] inclusive to [endUri] exclusive. */
-    fun list(view: View, startUri: String?, endUri: String?): Iterator<ListedGeneration>
+    /** Lists generations in object name order. */
+    fun list(view: View): Iterator<ListedGeneration>
   }
 
   interface Registrations {
@@ -98,7 +97,6 @@ class ImpressionDeletionInventory(
     val uri: String,
     val live: List<ListedGeneration>,
     val versioned: List<ListedGeneration>,
-    val softDeleted: List<ListedGeneration>,
   )
 
   /**
@@ -135,10 +133,7 @@ class ImpressionDeletionInventory(
               }
             }
           }
-          archived != null -> {
-            check(!archived.isSoftDeleted) { "A registered impression generation is soft-deleted" }
-            pins.getOrPut(entry.uri) { mutableSetOf() }.add(entry.generation)
-          }
+          archived != null -> pins.getOrPut(entry.uri) { mutableSetOf() }.add(entry.generation)
           entry.generation in family.newerArchiveGenerations -> Unit
           // A clean upload can register or change while the lists are being read.
           // Only use its registration timestamp when GCS did not list the exact generation.
@@ -161,8 +156,7 @@ class ImpressionDeletionInventory(
           archiveOnlyWithoutRegistration++
           for (archive in family.archivedInScope) {
             logger.info {
-              "Unregistered archive-only raw file: uri=$uri generation=${archive.number} " +
-                "soft_deleted=${archive.isSoftDeleted}"
+              "Unregistered archive-only raw file: uri=$uri generation=${archive.number}"
             }
           }
         } else {
@@ -212,17 +206,12 @@ class ImpressionDeletionInventory(
         }
         val archives = regular.filter { it.generation != active?.generation }
         val (newerArchives, inScopeArchives) = archives.partition { newer(it.createdAt) }
-        val (newerSoftDeleted, inScopeSoftDeleted) =
-          family.softDeleted.partition { newer(it.createdAt) }
-        val archived =
-          inScopeArchives.map { it.toGeneration() } +
-            inScopeSoftDeleted.map { it.toGeneration(isSoftDeleted = true) }
         pending +=
           PendingFamily(
             uri,
             active,
-            archived.sortedBy { it.number },
-            (newerArchives + newerSoftDeleted).mapTo(mutableSetOf()) { it.generation },
+            inScopeArchives.map { it.toGeneration() }.sortedBy { it.number },
+            newerArchives.mapTo(mutableSetOf()) { it.generation },
           )
         if (pending.size == LOOKUP_SIZE) flush()
       }
@@ -246,45 +235,20 @@ class ImpressionDeletionInventory(
   }
 
   private fun listGenerationFamilies(): Flow<ListedFamily> = flow {
-    val live = Cursor(objects.list(View.LIVE, null, null))
-    val versioned = Cursor(objects.list(View.VERSIONED, null, null))
-    var startUri: String? = null
-    do {
-      val versionedRange = ArrayDeque<List<ListedGeneration>>()
-      while (versionedRange.size < VERSIONED_RANGE_SIZE) {
-        currentCoroutineContext().ensureActive()
-        val uri = versioned.uri ?: break
-        versionedRange.addLast(versioned.consume(uri))
-      }
-      val endUri = versioned.uri
-      // Read the whole versioned range first. A generation removed by lifecycle management
-      // during this scan is either seen there or in the subsequent soft-deleted listing.
-      val softDeleted = Cursor(objects.list(View.SOFT_DELETED, startUri, endUri))
-      while (true) {
-        currentCoroutineContext().ensureActive()
-        val versionedUri = versionedRange.firstOrNull()?.first()?.uri
-        val liveUri = live.uri?.takeIf { endUri == null || compareUri(it, endUri) < 0 }
-        val uri =
-          listOfNotNull(liveUri, versionedUri, softDeleted.uri).minWithOrNull(::compareUri) ?: break
-        check(startUri == null || compareUri(uri, startUri) >= 0) { "Object preceding range" }
-        check(endUri == null || compareUri(uri, endUri) < 0) { "Object beyond range" }
-
-        val soft = softDeleted.consume(uri)
-        val regular = if (uri == versionedUri) versionedRange.removeFirst() else emptyList()
-        // Lifecycle can move a generation after the versioned listing saw it. Its newer storage
-        // state is the soft-deleted one.
-        val softGenerations = soft.mapTo(mutableSetOf()) { it.generation }
-        emit(
-          ListedFamily(
-            uri,
-            live.consume(uri),
-            regular.filterNot { it.generation in softGenerations },
-            soft,
-          )
-        )
-      }
-      startUri = endUri
-    } while (startUri != null)
+    val live = Cursor(objects.list(View.LIVE))
+    val versioned = Cursor(objects.list(View.VERSIONED))
+    while (true) {
+      currentCoroutineContext().ensureActive()
+      val liveUri = live.uri
+      val versionedUri = versioned.uri
+      val uri =
+        when {
+          liveUri == null -> versionedUri ?: break
+          versionedUri == null || compareUri(liveUri, versionedUri) <= 0 -> liveUri
+          else -> versionedUri
+        }
+      emit(ListedFamily(uri, live.consume(uri), versioned.consume(uri)))
+    }
   }
 
   private class Cursor(private val entries: Iterator<ListedGeneration>) {
@@ -311,11 +275,9 @@ class ImpressionDeletionInventory(
 
   companion object {
     private const val LOOKUP_SIZE = 500
-    private const val VERSIONED_RANGE_SIZE = 1_000
     private val logger = Logger.getLogger(ImpressionDeletionInventory::class.java.name)
 
-    private fun ListedGeneration.toGeneration(isSoftDeleted: Boolean = false) =
-      Generation(generation, sizeBytes, isSoftDeleted)
+    private fun ListedGeneration.toGeneration() = Generation(generation, sizeBytes)
 
     internal fun compareUri(left: String, right: String): Int =
       if (left === right) 0
@@ -324,11 +286,7 @@ class ImpressionDeletionInventory(
 }
 
 /** A generation added or promoted to live after the plan was staged. */
-data class UnstagedImpressionGeneration(
-  val original: ScrubObjectVersion,
-  val archived: Boolean,
-  val softDeleted: Boolean,
-)
+data class UnstagedImpressionGeneration(val original: ScrubObjectVersion, val archived: Boolean)
 
 /**
  * Compares two ordered inventories in bounded memory. Entries that disappeared are not emitted;
@@ -347,18 +305,19 @@ fun Flow<ImpressionScrubFileFamily>.unstagedImpressionGenerations(
       val stagedLive = before?.live
       // A sealed inventory may omit the sizes used for planning.
       if (live != null && live.number != stagedLive?.number) {
-        emit(UnstagedImpressionGeneration(ScrubObjectVersion(now.uri, live.number), false, false))
+        emit(
+          UnstagedImpressionGeneration(ScrubObjectVersion(now.uri, live.number), archived = false)
+        )
       }
       val stagedArchives = before?.archived.orEmpty().associateBy { it.number }
       for (archived in now.archived) {
         val staged =
           stagedArchives[archived.number] ?: stagedLive?.takeIf { it.number == archived.number }
-        if (staged?.isSoftDeleted != archived.isSoftDeleted) {
+        if (staged == null) {
           emit(
             UnstagedImpressionGeneration(
               ScrubObjectVersion(now.uri, archived.number),
-              true,
-              archived.isSoftDeleted,
+              archived = true,
             )
           )
         }
