@@ -38,9 +38,6 @@ message ImpressionDeletionKey {
 
 // Immutable options stored with the deletion.
 message ImpressionDeletionDetails {
-  reserved 5;
-  reserved "archived_files_action";
-
   enum InputFormat {
     INPUT_FORMAT_UNSPECIFIED = 0;
     PLAINTEXT = 1;
@@ -51,7 +48,7 @@ message ImpressionDeletionDetails {
   string request_file_uri = 2;
   int64 request_file_generation = 3;
   InputFormat input_format = 4;
-  bool purge_rank_maps = 6;
+  bool purge_rank_maps = 5;
 }
 
 message ImpressionDeletion {

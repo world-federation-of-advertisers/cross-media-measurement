@@ -288,7 +288,9 @@ class ImpressionDeletionManifests(
         .setPlannerAttempt(attempt)
         .setBatchCount(batchCount)
         .setMaxConcurrentBatches(config.maxConcurrentBatches)
-        .setUsesRegisteredInventory(true)
+        .setRegisteredInventory(
+          ImpressionDeletionPlanManifest.RegisteredInventory.getDefaultInstance()
+        )
         .build()
     return storage.create(PLAN, plan.toByteArray()).toPlan()
   }
@@ -495,7 +497,7 @@ class ImpressionDeletionManifests(
 
   private fun ByteArray.toPlan(): SealedPlan {
     val plan = ImpressionDeletionPlanManifest.parseFrom(this)
-    check(plan.usesRegisteredInventory) {
+    check(plan.hasRegisteredInventory()) {
       "Deletion plan was written before registered-file planning"
     }
     return SealedPlan(
