@@ -3,7 +3,8 @@
   "dashboardFilters": [
     {
       "filterType": "METRIC_LABEL",
-      "labelKey": "edpa_data_provider_name"
+      "labelKey": "edpa_data_provider_name",
+      "templateVariable": "fulfilment_provider"
     }
   ],
   "mosaicLayout": {
@@ -471,7 +472,7 @@
                 "plotType": "LINE",
                 "timeSeriesQuery": {
                   "timeSeriesFilter": {
-                    "filter": "metric.type = \"workload.googleapis.com/edpa.results_fulfiller.requisitions_processed_by_provider\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"gce_instance\"",
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.results_fulfiller.requisitions_processed_by_provider\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"gce_instance\" $${fulfilment_provider}",
                     "aggregation": {
                       "alignmentPeriod": "300s",
                       "perSeriesAligner": "ALIGN_DELTA",
@@ -499,6 +500,108 @@
         "width": 24,
         "height": 14,
         "widget": {
+          "title": "Requisition failure rate by EDP (past hour)",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "minAlignmentPeriod": "60s",
+                "timeSeriesQuery": {
+                  "prometheusQuery": ${fulfilment_dashboard_queries.ratio}
+                }
+              }
+            ],
+            "yAxis": {
+              "label": "failures (%)",
+              "scale": "LINEAR"
+            },
+            "thresholds": [
+              {
+                "value": 5,
+                "label": "5% threshold"
+              }
+            ]
+          }
+        }
+      },
+      {
+        "xPos": 24,
+        "yPos": 89,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Persistent requisition failures by EDP (last three 5-minute windows)",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "minAlignmentPeriod": "60s",
+                "timeSeriesQuery": {
+                  "prometheusQuery": ${fulfilment_dashboard_queries.persistent}
+                }
+              }
+            ],
+            "yAxis": {
+              "label": "1 = condition met; 0 = not met",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 0,
+        "yPos": 103,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Failed requisitions by EDP (past hour)",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "minAlignmentPeriod": "60s",
+                "timeSeriesQuery": {
+                  "prometheusQuery": ${fulfilment_dashboard_queries.failed}
+                }
+              }
+            ],
+            "yAxis": {
+              "label": "requisitions",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 24,
+        "yPos": 103,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Total requisition outcomes by EDP (past hour)",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "minAlignmentPeriod": "60s",
+                "timeSeriesQuery": {
+                  "prometheusQuery": ${fulfilment_dashboard_queries.total}
+                }
+              }
+            ],
+            "yAxis": {
+              "label": "requisitions",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 0,
+        "yPos": 117,
+        "width": 24,
+        "height": 14,
+        "widget": {
           "title": "Report p95 by data provider",
           "xyChart": {
             "dataSets": [
@@ -506,7 +609,7 @@
                 "plotType": "LINE",
                 "timeSeriesQuery": {
                   "timeSeriesFilter": {
-                    "filter": "metric.type = \"workload.googleapis.com/edpa.results_fulfiller.report_fulfillment_latency_by_provider\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"gce_instance\"",
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.results_fulfiller.report_fulfillment_latency_by_provider\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"gce_instance\" $${fulfilment_provider}",
                     "aggregation": {
                       "alignmentPeriod": "300s",
                       "perSeriesAligner": "ALIGN_DELTA",
@@ -529,7 +632,7 @@
       },
       {
         "xPos": 24,
-        "yPos": 89,
+        "yPos": 117,
         "width": 24,
         "height": 14,
         "widget": {
@@ -540,7 +643,7 @@
                 "plotType": "LINE",
                 "timeSeriesQuery": {
                   "timeSeriesFilter": {
-                    "filter": "metric.type = \"workload.googleapis.com/edpa.results_fulfiller.requisition_fulfillment_latency_by_provider\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"gce_instance\"",
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.results_fulfiller.requisition_fulfillment_latency_by_provider\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"gce_instance\" $${fulfilment_provider}",
                     "aggregation": {
                       "alignmentPeriod": "300s",
                       "perSeriesAligner": "ALIGN_DELTA",
@@ -563,7 +666,7 @@
       },
       {
         "xPos": 0,
-        "yPos": 103,
+        "yPos": 131,
         "width": 24,
         "height": 14,
         "widget": {
@@ -587,7 +690,7 @@
       },
       {
         "xPos": 24,
-        "yPos": 103,
+        "yPos": 131,
         "width": 24,
         "height": 14,
         "widget": {
@@ -611,7 +714,7 @@
       },
       {
         "xPos": 0,
-        "yPos": 117,
+        "yPos": 145,
         "width": 24,
         "height": 14,
         "widget": {
