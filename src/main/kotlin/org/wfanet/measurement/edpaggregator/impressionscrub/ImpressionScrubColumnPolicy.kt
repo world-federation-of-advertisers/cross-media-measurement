@@ -37,7 +37,18 @@ private val identityFieldPath = Regex("""profile_info\.[^.]+\.(user_id|user_id_f
 fun referenceBucketColumnsByProvider(
   config: VidLabelingConfigs,
   eventIdColumnsByProvider: Map<String, Set<String>>,
-): Map<String, Set<String>> {
+): Map<String, Set<String>> =
+  identityColumnPoliciesByProvider(config, eventIdColumnsByProvider).mapValues { it.value.eligible }
+
+private data class IdentityColumnPolicy(
+  val eligible: Set<String>,
+  val protectedIdentities: Set<String>,
+)
+
+private fun identityColumnPoliciesByProvider(
+  config: VidLabelingConfigs,
+  eventIdColumnsByProvider: Map<String, Set<String>>,
+): Map<String, IdentityColumnPolicy> {
   val configsByProvider = config.configsList.groupBy { it.dataProvider }
   return eventIdColumnsByProvider.mapValues { (provider, eventIdColumns) ->
     val edpConfig =
@@ -60,7 +71,10 @@ fun referenceBucketColumnsByProvider(
       protectedColumns += model.requiredEntityKeyFieldMappingMap.values
       protectedColumns += model.optionalEntityKeyFieldMappingMap.values
     }
-    identityColumns.filterTo(mutableSetOf()) { it.isNotBlank() && it !in protectedColumns }
+    IdentityColumnPolicy(
+      identityColumns.filterTo(mutableSetOf()) { it.isNotBlank() && it !in protectedColumns },
+      identityColumns.intersect(protectedColumns),
+    )
   }
 }
 
@@ -84,6 +98,7 @@ private constructor(
   val properties: Properties,
   val eventIdColumnsByProvider: Map<String, Set<String>>,
   val referenceBucketColumns: Map<String, Set<String>>,
+  val protectedIdentityColumns: Map<String, Set<String>>,
   val rankUserIdColumns: Map<String, Map<String, String>>,
   val maxFilesInParallel: Int,
   val metadataInventoryRequestsPerSecond: Int,
@@ -132,10 +147,12 @@ private constructor(
         TextFormat.getParser().merge(it, labelerConfig)
       }
       val config = labelerConfig.build()
+      val policy = identityColumnPoliciesByProvider(config, eventIdColumnsByProvider)
       return ImpressionScrubConfiguration(
         properties,
         eventIdColumnsByProvider,
-        referenceBucketColumnsByProvider(config, eventIdColumnsByProvider),
+        policy.mapValues { it.value.eligible },
+        policy.mapValues { it.value.protectedIdentities },
         rankUserIdColumnsByProvider(config),
         properties.positiveInt("max-files-in-parallel", 10),
         properties.positiveInt(

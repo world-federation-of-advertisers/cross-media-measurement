@@ -33,6 +33,10 @@ message ImpressionDeletionPlanManifest {
 
   // Number of immutable inventory chunks in the sealed plan.
   int32 inventory_chunk_count = 4;
+
+  // Whether the plan requires clearing every configured identity on a matching
+  // row.
+  bool clears_all_identities = 5;
 }
 
 // Private immutable inventory for one batch, containing no impression values.
@@ -111,4 +115,8 @@ message ImpressionDeletionBatchReceipt {
 
   // Includes only generations for which a verified replacement was staged.
   repeated StagedReplacement replacements = 2;
+
+  // Whether staged replacements cleared every configured identity on matching
+  // rows.
+  bool clears_all_identities = 4;
 }
