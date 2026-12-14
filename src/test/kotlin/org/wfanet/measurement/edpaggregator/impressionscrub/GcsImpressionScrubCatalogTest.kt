@@ -38,6 +38,7 @@ import org.mockito.kotlin.verify
 import org.mockito.kotlin.verifyBlocking
 import org.mockito.kotlin.verifyNoInteractions
 import org.mockito.kotlin.whenever
+import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionDeletionCoordinator.PublicationProgress
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubPublicationStore.Publication
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubPublicationStore.RankArchiveFamily
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubPublicationStore.RetainedFile
@@ -155,6 +156,8 @@ class GcsImpressionScrubCatalogTest {
           firstUnmappedRankModelLine = { error("This fixture does not use rank storage") },
         )
 
+      val progress: PublicationProgress = mock()
+
       for (pending in
         listOf(
           Publication(original, staged),
@@ -168,15 +171,13 @@ class GcsImpressionScrubCatalogTest {
         store.prepared = pending
         val refusal =
           assertFailsWith<IllegalStateException> {
-            finalizer.apply(request, plan, context, ImpressionScrubAttempt(request, 2)) {
-              error("Must not start applying a deletion while an old replacement is pending")
-            }
+            finalizer.apply(request, plan, context, ImpressionScrubAttempt(request, 2), progress)
           }
         assertThat(refusal).hasMessageThat().contains("without clearing all configured identities")
         assertThat(store.prepared).isEqualTo(pending)
         assertThat(store.active).isEqualTo(original)
       }
-      verifyNoInteractions(versions)
+      verifyNoInteractions(versions, progress)
     }
 
   @Test
