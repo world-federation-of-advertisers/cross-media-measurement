@@ -77,10 +77,14 @@ data class RawScrubArchiveFamily(
 
 /** The authoritative catalog and fencing boundary for a scrub scope. */
 interface ImpressionScrubCatalog {
-  /** Holds the scope fence until [block] returns or throws. */
+  /**
+   * After [block] and staging cleanup succeed, runs [onVerified] with the fence still held. A
+   * successful [onVerified] must release the fence.
+   */
   suspend fun withScope(
     request: ImpressionScrubRequest,
     attempt: ImpressionScrubAttempt,
+    onVerified: (suspend () -> Unit)? = null,
     block: suspend (Session) -> Unit,
   )
 
@@ -174,6 +178,13 @@ interface ImpressionScrubFiles {
     scope: ImpressionScrubScope.ReferenceBuckets,
     attempt: ImpressionScrubAttempt,
   ): ScrubObjectVersion = error("Managed raw publication is not configured")
+
+  /** Checks the deletion column in an exact file generation without writing a replacement. */
+  suspend fun hasMatchingBucket(
+    original: RawFingerprintSource,
+    scope: ImpressionScrubScope.ReferenceBuckets,
+    buckets: Set<String>,
+  ): Boolean = error("Rank-match scans are not configured")
 
   /** Finds the fingerprints used by rankers without changing the raw impression. */
   suspend fun collectRankFingerprints(

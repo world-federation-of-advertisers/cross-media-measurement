@@ -22,10 +22,12 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.flatMapMerge
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.toList
 import org.wfanet.measurement.edpaggregator.ImpressionDeletionIdentity.deletionPublicationOperationId
+import org.wfanet.measurement.edpaggregator.ImpressionDeletionIdentity.deletionRankCleanupOperationId
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionDeletionCoordinator.InvalidInput
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionDeletionCoordinator.Plan
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionDeletionManifests.SealedPlan
@@ -66,6 +68,16 @@ class ImpressionDeletionBatchStager(
       attempt: ImpressionScrubAttempt,
       progress: ImpressionDeletionCoordinator.PublicationProgress,
     )
+
+    suspend fun cleanRanks(
+      request: ImpressionScrubRequest,
+      plan: SealedPlan,
+      context: Context,
+      attempt: ImpressionScrubAttempt,
+      progress: ImpressionDeletionCoordinator.RankCleanupProgress,
+    ) {
+      error("Rank cleanup is not configured")
+    }
   }
 
   init {
@@ -106,12 +118,68 @@ class ImpressionDeletionBatchStager(
       }
     }
     return context.manifests
-      .seal(attemptNumber, config, context.inventory, scope.archiveAction == PURGE_ARCHIVED_FILES)
+      .seal(
+        attemptNumber,
+        config,
+        context.inventory,
+        scope.purgeRankMaps || scope.archiveAction == PURGE_ARCHIVED_FILES,
+      )
       .dispatch
   }
 
   override suspend fun getPlan(deletion: ImpressionDeletion): Plan =
     contextFor(deletion, deletion.toRequest()).requirePlan().dispatch
+
+  @OptIn(ExperimentalCoroutinesApi::class)
+  override suspend fun scanForRanks(deletion: ImpressionDeletion, plan: Plan, index: Int): Boolean {
+    val request = deletion.toRequest()
+    val context = contextFor(deletion, request)
+    val manifests = context.manifests
+    val sealed = context.requirePlan(plan)
+    val batch = manifests.loadBatch(sealed, index)
+    if (manifests.loadRankMatches(sealed, batch) == null) {
+      manifests.assertPredecessorRankScanned(sealed, index)
+      val buckets = readIds(request)
+      val matches =
+        sources(batch, keepArchives = true)
+          .flatMapMerge(concurrency = maxFilesInParallel) { (original, archived) ->
+            flow {
+              val version = RawFingerprintSource(original, archived)
+              if (files.hasMatchingBucket(version, request.scope, buckets)) emit(original)
+            }
+          }
+          .toList()
+      manifests.recordRankMatches(sealed, batch, matches.toSet())
+    }
+    return index.toLong() + plan.maxConcurrentBatches >= plan.batchCount &&
+      manifests.allRankScansComplete(sealed)
+  }
+
+  override suspend fun allRankScansComplete(deletion: ImpressionDeletion, plan: Plan): Boolean {
+    val context = contextFor(deletion, deletion.toRequest())
+    return context.manifests.allRankScansComplete(context.requirePlan(plan))
+  }
+
+  override suspend fun cleanRanks(
+    deletion: ImpressionDeletion,
+    plan: Plan,
+    attemptNumber: Int,
+    progress: ImpressionDeletionCoordinator.RankCleanupProgress,
+  ) {
+    val request = deletion.toRequest(rankCleanup = true)
+    val context = contextFor(deletion, request)
+    val sealed = context.requirePlan(plan)
+    context.manifests.withStagingAttempt(sealed, null, attemptNumber, rankCleanup = true) { uploads
+      ->
+      publisher.cleanRanks(
+        request,
+        sealed,
+        context,
+        ImpressionScrubAttempt(request, attemptNumber, stagingUploads = uploads),
+        progress,
+      )
+    }
+  }
 
   @OptIn(ExperimentalCoroutinesApi::class)
   override suspend fun stage(
@@ -128,6 +196,8 @@ class ImpressionDeletionBatchStager(
     val batch = manifests.loadBatch(sealed, index)
     if (manifests.loadReceipt(sealed, batch) == null) {
       manifests.assertPredecessorStaged(sealed, index)
+      val rankMatches =
+        if (deletion.purgeRankMaps) checkNotNull(manifests.loadRankMatches(sealed, batch)) else null
       val planId = ImpressionDeletionTasks.id(ImpressionDeletionTasks.plan(deletion.name))
       val replacements =
         manifests.withStagingAttempt(sealed, index, attemptNumber) { uploads ->
@@ -140,6 +210,7 @@ class ImpressionDeletionBatchStager(
             )
           var inputIds: Set<String>? = null
           sources(batch, keepArchives = request.scope.archiveAction == PURGE_ARCHIVED_FILES)
+            .filter { rankMatches == null || it.first in rankMatches }
             .flatMapMerge(concurrency = maxFilesInParallel) { (original, archived) ->
               val buckets = inputIds ?: readIds(request).also { inputIds = it }
               flow {
@@ -220,12 +291,15 @@ class ImpressionDeletionBatchStager(
   private suspend fun readIds(request: ImpressionScrubRequest): Set<String> =
     ImpressionScrubIdList.read(files.readIdFile(request), "reference_bucket")
 
-  private fun ImpressionDeletion.toRequest(): ImpressionScrubRequest {
+  private fun ImpressionDeletion.toRequest(rankCleanup: Boolean = false): ImpressionScrubRequest {
     check(hasCreateTime()) { "The deletion request has no admission time" }
+    val provider = name.substringBefore("/impressionDeletions/")
+    val providerId = provider.substringAfterLast('/')
+    val deletionId = name.substringAfterLast('/')
     return ImpressionScrubRequest(
       scope =
         ImpressionScrubScope.ReferenceBuckets(
-          dataProvider = name.substringBefore("/impressionDeletions/"),
+          dataProvider = provider,
           column = referenceBucketColumn,
           purgeRankMaps = purgeRankMaps,
           archiveAction = archivedFilesAction,
@@ -233,10 +307,8 @@ class ImpressionDeletionBatchStager(
       idFile = ScrubObjectVersion(inputFile.uri, inputFile.generation),
       inputFormat = inputFile.format,
       publicationOperationId =
-        deletionPublicationOperationId(
-          name.substringBefore("/impressionDeletions/").substringAfterLast('/'),
-          name.substringAfterLast('/'),
-        ),
+        if (rankCleanup) deletionRankCleanupOperationId(providerId, deletionId)
+        else deletionPublicationOperationId(providerId, deletionId),
       rawVersionCutoff = Instant.ofEpochSecond(createTime.seconds, createTime.nanos.toLong()),
     )
   }

@@ -20,8 +20,14 @@ import java.util.UUID
 
 object ImpressionDeletionIdentity {
   /** Stable provider-scoped UUID for the accepted request's publication journal and fence. */
-  fun deletionPublicationOperationId(dataProviderId: String, deletionId: String): String {
-    val material = "dataProviders/$dataProviderId/impressionDeletions/$deletionId"
+  fun deletionPublicationOperationId(dataProviderId: String, deletionId: String): String =
+    operationId("dataProviders/$dataProviderId/impressionDeletions/$deletionId")
+
+  /** Rank cleanup and raw publication have independent WorkItem attempt counters. */
+  fun deletionRankCleanupOperationId(dataProviderId: String, deletionId: String): String =
+    operationId("dataProviders/$dataProviderId/impressionDeletions/$deletionId/ranks")
+
+  private fun operationId(material: String): String {
     val digest = MessageDigest.getInstance("SHA-256").digest(material.encodeToByteArray())
     // The existing fence accepts UUID4-format operation IDs.
     digest[6] = ((digest[6].toInt() and 0x0f) or 0x40).toByte()

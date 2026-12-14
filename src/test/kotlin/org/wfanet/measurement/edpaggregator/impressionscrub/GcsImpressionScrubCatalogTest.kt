@@ -455,8 +455,12 @@ class GcsImpressionScrubCatalogTest {
     override suspend fun withFencedScope(
       request: ImpressionScrubRequest,
       attempt: ImpressionScrubAttempt,
+      releaseOnSuccess: (suspend () -> Unit)?,
       block: suspend (ImpressionScrubPublicationStore.Scope) -> Unit,
-    ) = block(this)
+    ) {
+      block(this)
+      releaseOnSuccess?.invoke()
+    }
 
     override fun activeFiles() = listOf(active).asFlow()
 

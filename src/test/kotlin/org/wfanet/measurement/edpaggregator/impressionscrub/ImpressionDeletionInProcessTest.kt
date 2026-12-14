@@ -77,8 +77,8 @@ class ImpressionDeletionInProcessTest {
       fixture.coordinator.run(plan, 2)
       assertThat(fixture.tasks)
         .containsExactly(
-          ImpressionDeletionTasks.batch(NAME, 0),
-          ImpressionDeletionTasks.batch(NAME, 1),
+          ImpressionDeletionTasks.rankScan(NAME, 0),
+          ImpressionDeletionTasks.rankScan(NAME, 1),
         )
     }
 
@@ -233,20 +233,28 @@ class ImpressionDeletionInProcessTest {
     runBlocking<Unit> {
       val fixture = Fixture(PURGE_ARCHIVED_FILES, purgeRanks = true)
       fixture.archivesRecoverable = false
-      fixture.coordinator.run(ImpressionDeletionTasks.plan(NAME), 1)
-      fixture.coordinator.run(ImpressionDeletionTasks.batch(NAME, 0), 1)
-      fixture.coordinator.run(ImpressionDeletionTasks.batch(NAME, 1), 1)
+      fixture.scanRanks()
 
-      val apply = ImpressionDeletionTasks.apply(NAME)
+      val cleanRanks = ImpressionDeletionTasks.cleanRanks(NAME)
+      fixture.failRankStagingCleanup = true
+      val cleanupError =
+        assertFailsWith<IllegalStateException> { fixture.coordinator.run(cleanRanks, 1) }
+      assertThat(cleanupError).hasMessageThat().contains("Rank staging cleanup failed")
+      assertThat(fixture.current.state).isEqualTo(State.APPLYING)
+      assertThat(fixture.tasks).doesNotContain(ImpressionDeletionTasks.batch(NAME, 0))
+
+      fixture.failRankStagingCleanup = false
       fixture.failRankCheckpoint = true
-      val error = assertFailsWith<IllegalStateException> { fixture.coordinator.run(apply, 1) }
+      val error = assertFailsWith<IllegalStateException> { fixture.coordinator.run(cleanRanks, 2) }
       assertThat(error).hasMessageThat().contains("Rank checkpoint is unavailable")
       assertThat(fixture.current.state).isEqualTo(State.APPLYING)
       val completedLookups = fixture.rankLookups.toList()
       assertThat(completedLookups).isNotEmpty()
 
       fixture.failRankCheckpoint = false
-      fixture.coordinator.run(apply, 2)
+      fixture.coordinator.run(cleanRanks, 3)
+      fixture.stageRaw()
+      fixture.coordinator.run(ImpressionDeletionTasks.apply(NAME), 1)
 
       assertThat(fixture.rankLookups).containsExactlyElementsIn(completedLookups).inOrder()
       assertThat(fixture.current.state).isEqualTo(State.SUCCEEDED)
@@ -259,12 +267,14 @@ class ImpressionDeletionInProcessTest {
       fixture.archivesRecoverable = false
       fixture.live[B] = 102
       fixture.archived[A] = mutableSetOf(10L, 110L)
-      fixture.coordinator.run(ImpressionDeletionTasks.plan(NAME), 1)
-      fixture.coordinator.run(ImpressionDeletionTasks.batch(NAME, 0), 1)
-      fixture.coordinator.run(ImpressionDeletionTasks.batch(NAME, 1), 1)
+      fixture.scanRanks()
       fixture.live[C] = 3
       fixture.archived.getValue(A).add(20L)
 
+      fixture.coordinator.run(ImpressionDeletionTasks.cleanRanks(NAME), 1)
+      assertThat(fixture.current.state).isEqualTo(State.RANKS_CLEANED)
+      assertThat(fixture.readDuringStaging).isEmpty()
+      fixture.stageRaw()
       fixture.coordinator.run(ImpressionDeletionTasks.apply(NAME), 1)
 
       assertThat(fixture.current.state).isEqualTo(State.SUCCEEDED)
@@ -280,23 +290,26 @@ class ImpressionDeletionInProcessTest {
     }
 
   @Test
-  fun rankCleanupChecksUnscannedArchivesAndNewLiveGenerationsInDeleteMode() =
+  fun rankCleanupScansRetiredAndNewLiveGenerationsInDeleteMode() =
     runBlocking<Unit> {
       val fixture = Fixture(purgeRanks = true)
       fixture.archivesRecoverable = false
       fixture.live[A] = 101
       fixture.live[B] = 102
       fixture.archived[A] = mutableSetOf(10L)
-      fixture.coordinator.run(ImpressionDeletionTasks.plan(NAME), 1)
-      fixture.coordinator.run(ImpressionDeletionTasks.batch(NAME, 0), 1)
-      fixture.coordinator.run(ImpressionDeletionTasks.batch(NAME, 1), 1)
+      fixture.scanRanks()
       // The live object now has a matching generation at the same URI as the staged miss.
       fixture.live[B] = 3L
       fixture.archived[B] = mutableSetOf(102L)
 
+      fixture.coordinator.run(ImpressionDeletionTasks.cleanRanks(NAME), 1)
+      assertThat(fixture.current.state).isEqualTo(State.RANKS_CLEANED)
+      assertThat(fixture.readDuringStaging).isEmpty()
+      fixture.stageRaw()
       fixture.coordinator.run(ImpressionDeletionTasks.apply(NAME), 1)
 
-      assertThat(fixture.readDuringStaging).containsExactly(A to 101L, B to 102L)
+      assertThat(fixture.readDuringRankScan).containsExactly(A to 101L, A to 10L, B to 102L)
+      assertThat(fixture.readDuringStaging).isEmpty()
       assertThat(fixture.rankLookups)
         .containsExactly(
           RawFingerprintSource(ScrubObjectVersion(A, 10), archived = true),
@@ -374,6 +387,24 @@ class ImpressionDeletionInProcessTest {
       assertThat(fixture.archived[A]).isEmpty()
     }
 
+  @Test
+  fun `a lost raw batch dispatch response resumes at the durable rank checkpoint`() =
+    runBlocking<Unit> {
+      val fixture = Fixture(purgeRanks = true)
+      val cleanRanks = ImpressionDeletionTasks.cleanRanks(NAME)
+      fixture.scanRanks()
+      assertThat(fixture.tasks).doesNotContain(ImpressionDeletionTasks.batch(NAME, 0))
+      fixture.loseRawBatchDispatch = true
+
+      assertFailsWith<IllegalStateException> { fixture.coordinator.run(cleanRanks, 1) }
+      assertThat(fixture.current.state).isEqualTo(State.RANKS_CLEANED)
+      val lookups = fixture.rankLookups.toList()
+
+      fixture.coordinator.run(cleanRanks, 2)
+      assertThat(fixture.tasks).contains(ImpressionDeletionTasks.batch(NAME, 1))
+      assertThat(fixture.rankLookups).containsExactlyElementsIn(lookups).inOrder()
+    }
+
   private class Fixture(
     private val action: ArchivedFilesAction = DELETE_ARCHIVED_FILES,
     private val purgeRanks: Boolean = false,
@@ -409,6 +440,7 @@ class ImpressionDeletionInProcessTest {
     val managedPublications = mutableListOf<ScrubObjectVersion>()
     val copiedUnchanged = mutableListOf<ScrubObjectVersion>()
     val preservedArchives = mutableListOf<Pair<ScrubObjectVersion, ScrubObjectVersion>>()
+    val readDuringRankScan = mutableListOf<Pair<String, Long>>()
     val readDuringStaging = mutableListOf<Pair<String, Long>>()
     val readDuringCutover = mutableListOf<Pair<String, Long>>()
     val publications = mutableListOf<Pair<String, Long>>()
@@ -422,10 +454,12 @@ class ImpressionDeletionInProcessTest {
     val pendingStagingObjects = mutableSetOf<String>()
     var stagingCleaned = false
     var failRankCheckpoint = false
+    var failRankStagingCleanup = false
     var archivesRecoverable = true
     private var fenced = false
 
     var movingArchive = false
+    var loseRawBatchDispatch = false
 
     private val inventory = flow {
       if (fenced && movingArchive) {
@@ -518,6 +552,17 @@ class ImpressionDeletionInProcessTest {
       )
     val coordinator = ImpressionDeletionCoordinator(this, this, stager)
 
+    suspend fun scanRanks() {
+      coordinator.run(ImpressionDeletionTasks.plan(NAME), 1)
+      coordinator.run(ImpressionDeletionTasks.rankScan(NAME, 0), 1)
+      coordinator.run(ImpressionDeletionTasks.rankScan(NAME, 1), 1)
+    }
+
+    suspend fun stageRaw() {
+      coordinator.run(ImpressionDeletionTasks.batch(NAME, 0), 1)
+      coordinator.run(ImpressionDeletionTasks.batch(NAME, 1), 1)
+    }
+
     override suspend fun get(name: String): ImpressionDeletion {
       check(name == NAME)
       return current
@@ -530,7 +575,8 @@ class ImpressionDeletionInProcessTest {
     ): ImpressionDeletion {
       check((workItemAttemptNumber != null) == (state != State.REJECTED))
       check(current == this.current)
-      check(state !in setOf(State.APPLYING, State.RANKS_CLEANED) || fenced)
+      check(state != State.APPLYING || fenced)
+      check(state != State.RANKS_CLEANED || fenced)
       check(!failRankCheckpoint || state != State.RANKS_CLEANED) {
         "Rank checkpoint is unavailable"
       }
@@ -541,6 +587,10 @@ class ImpressionDeletionInProcessTest {
 
     override suspend fun ensure(task: ImpressionDeletionTask) {
       tasks += task
+      if (loseRawBatchDispatch && task == ImpressionDeletionTasks.batch(NAME, 0)) {
+        loseRawBatchDispatch = false
+        error("Lost raw batch dispatch response")
+      }
     }
 
     override val eventIdColumns = setOf("event_id")
@@ -548,12 +598,15 @@ class ImpressionDeletionInProcessTest {
     override suspend fun withScope(
       request: ImpressionScrubRequest,
       attempt: ImpressionScrubAttempt,
+      onVerified: (suspend () -> Unit)?,
       block: suspend (ImpressionScrubCatalog.Session) -> Unit,
     ) {
       check(!fenced)
       fenced = true
       try {
         block(this)
+        check(onVerified == null || !failRankStagingCleanup) { "Rank staging cleanup failed" }
+        onVerified?.invoke()
       } finally {
         fenced = false
       }
@@ -654,6 +707,17 @@ class ImpressionDeletionInProcessTest {
         )
       )
 
+    override suspend fun hasMatchingBucket(
+      original: RawFingerprintSource,
+      scope: ImpressionScrubScope.ReferenceBuckets,
+      buckets: Set<String>,
+    ): Boolean {
+      check(!fenced && current.state == State.PREPARING)
+      check(buckets == setOf("example"))
+      readDuringRankScan += original.version.uri to original.version.generation
+      return original.version.generation < 100
+    }
+
     override suspend fun collectRankFingerprints(
       original: RawFingerprintSource,
       scope: ImpressionScrubScope.ReferenceBuckets,
@@ -701,7 +765,10 @@ class ImpressionDeletionInProcessTest {
     ): ScrubObjectVersion? {
       check(buckets == setOf("example"))
       if (fenced) readDuringCutover += original.uri to original.generation
-      else readDuringStaging += original.uri to original.generation
+      else {
+        check(!purgeRanks || current.state == State.RANKS_CLEANED)
+        readDuringStaging += original.uri to original.generation
+      }
       if (original.generation >= 100) return null
       beforeParquetUpload(attempt)
       return ScrubObjectVersion(

@@ -24,7 +24,7 @@ import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionDeletionMa
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubRequestParams.ArchivedFilesAction.DELETE_ARCHIVED_FILES
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubRequestParams.ArchivedFilesAction.PURGE_ARCHIVED_FILES
 
-/** Keeps archive and rank cleanup inside the same publication fence as the live cutover. */
+/** Publishes rank and raw replacements under their respective publication fences. */
 class ImpressionDeletionFinalizer(
   private val catalog: ImpressionScrubCatalog,
   private val files: ImpressionScrubFiles,
@@ -32,6 +32,52 @@ class ImpressionDeletionFinalizer(
   private val rankUserIdColumnsByProvider: Map<String, Map<String, String>>,
   private val maxFilesInParallel: Int,
 ) : ImpressionDeletionBatchStager.Publisher {
+  override suspend fun cleanRanks(
+    request: ImpressionScrubRequest,
+    plan: SealedPlan,
+    context: Context,
+    attempt: ImpressionScrubAttempt,
+    progress: ImpressionDeletionCoordinator.RankCleanupProgress,
+  ) {
+    val scope = request.scope
+    catalog.withScope(request, attempt, onVerified = progress::markRanksCleaned) { session ->
+      validate(request, context, session)
+      progress.beginApplying()
+      if (!context.manifests.rankCleanupComplete()) {
+        session.clearRankAssignments(
+          scope,
+          ImpressionScrubIdList.read(files.readIdFile(request), "reference_bucket"),
+          attempt,
+          files,
+          rankUserIdColumnsByProvider[scope.dataProvider].orEmpty(),
+          maxFilesInParallel,
+          rankFingerprintSources(plan, context),
+        )
+        check(attempt.stagingUploads?.isSettled != false) {
+          "Deletion pending: rank staging writes are not settled"
+        }
+        // A retry can reuse verified rank writes if recording the phase failed.
+        context.manifests.recordRankCleanupComplete()
+      }
+    }
+  }
+
+  private fun validate(
+    request: ImpressionScrubRequest,
+    context: Context,
+    session: ImpressionScrubCatalog.Session,
+  ) {
+    val scope = request.scope
+    require(
+      scope.column in context.eligibleColumns &&
+        scope.column !in context.protectedEventIdColumns &&
+        scope.column !in session.eventIdColumns &&
+        context.protectedIdentityColumns.isEmpty()
+    ) {
+      "The selected Parquet column is no longer eligible for deletion"
+    }
+  }
+
   override suspend fun apply(
     request: ImpressionScrubRequest,
     plan: SealedPlan,
@@ -41,14 +87,7 @@ class ImpressionDeletionFinalizer(
   ) {
     val scope = request.scope
     catalog.withScope(request, attempt) { session ->
-      require(
-        scope.column in context.eligibleColumns &&
-          scope.column !in context.protectedEventIdColumns &&
-          scope.column !in session.eventIdColumns &&
-          context.protectedIdentityColumns.isEmpty()
-      ) {
-        "The selected Parquet column is no longer eligible for deletion"
-      }
+      validate(request, context, session)
       var cachedBuckets: Set<String>? = null
       suspend fun buckets(): Set<String> =
         cachedBuckets
@@ -58,31 +97,6 @@ class ImpressionDeletionFinalizer(
 
       val receipts = BatchReceipts(plan, context.manifests)
       progress.beginApplying()
-      if (
-        scope.purgeRankMaps && !progress.ranksCleaned && !context.manifests.rankCleanupComplete()
-      ) {
-        session.clearRankAssignments(
-          scope,
-          buckets(),
-          attempt,
-          files,
-          rankUserIdColumnsByProvider[scope.dataProvider].orEmpty(),
-          maxFilesInParallel,
-          rankFingerprintSources(
-            plan,
-            context,
-            receipts,
-            checkedArchived = scope.archiveAction == PURGE_ARCHIVED_FILES,
-          ),
-        )
-        check(attempt.stagingUploads?.isSettled != false) {
-          "Deletion pending: rank staging writes are not settled"
-        }
-        context.manifests.recordRankCleanupComplete()
-      }
-      if (scope.purgeRankMaps && !progress.ranksCleaned) {
-        progress.recordRanksCleaned()
-      }
       live.publish(request, attempt, plan, context.manifests, context.inventory, session)
       val archives =
         archiveFamilies(
@@ -113,56 +127,103 @@ class ImpressionDeletionFinalizer(
     context.cleanupStaging()
   }
 
-  /**
-   * A receipt proves that an exact generation without a replacement did not match. Keep looking at
-   * unchecked generations, including private archives and versions that arrived during staging.
-   */
+  /** Uses only exact, proven misses to omit reads under the rank publication fence. */
   private fun rankFingerprintSources(
     plan: SealedPlan,
     context: Context,
-    receipts: BatchReceipts,
-    checkedArchived: Boolean,
   ): Flow<RawFingerprintSource> = flow {
-    joinDeletionInventory(context.manifests.indexedBaseline(plan), context.inventory) {
+    val receipts = RankScanReceipts(plan, context.manifests)
+    suspend fun validateBaseline(before: IndexedFamily, current: ImpressionScrubFileFamily?) {
+      val old = before.family
+      val visible = buildSet {
+        current?.live?.let { add(it.number) }
+        current?.archived?.forEach { add(it.number) }
+      }
+      val missing = (listOfNotNull(old.live) + old.archived).filter { it.number !in visible }
+      if (missing.isEmpty()) return
+      val matches = receipts.forFamily(before)
+      for (generation in missing) {
+        check(
+          !generation.isSoftDeleted && ScrubObjectVersion(old.uri, generation.number) !in matches
+        ) {
+          "Cannot identify rank entries: a required raw Parquet generation is unreadable"
+        }
+      }
+    }
+    joinDeletionInventory(
+        context.manifests.indexedBaseline(plan),
+        context.inventory,
+        onMissing = { validateBaseline(it, null) },
+      ) {
         it.family.uri
       }
       .collect { (baseline, family) ->
-        check(family.archived.none { it.isSoftDeleted }) {
-          "Cannot identify rank entries while raw Parquet generations are soft-deleted"
-        }
-        val checked =
+        if (baseline != null) validateBaseline(baseline, family)
+        val matches = baseline?.let { receipts.forFamily(it) }
+        val checkedArchives =
           baseline
             ?.family
-            ?.let {
-              buildSet {
-                it.live?.let { live -> add(live.number) }
-                if (checkedArchived) {
-                  it.archived
-                    .filterNot { version -> version.isSoftDeleted }
-                    .mapTo(this) { version -> version.number }
-                }
-              }
-            }
+            ?.archived
             .orEmpty()
-        val replacements =
-          if (baseline != null && checked.isNotEmpty()) receipts.forFamily(baseline) else emptyMap()
-
-        suspend fun emitCandidate(generation: Long, archived: Boolean) {
-          val version = ScrubObjectVersion(family.uri, generation)
-          // A historical file may have lacked the column. Revalidate it if it becomes live.
-          val previouslyChecked =
-            if (archived) generation in checked else generation == baseline?.family?.live?.number
-          if (!previouslyChecked || version in replacements) {
-            emit(RawFingerprintSource(version, archived))
+            .filterNot { it.isSoftDeleted }
+            .mapTo(mutableSetOf()) { it.number }
+        val checkedLive = baseline?.family?.live?.number
+        family.live?.let { live ->
+          val version = ScrubObjectVersion(family.uri, live.number)
+          // An archive that becomes live must pass live-column validation.
+          if (live.number != checkedLive || version in checkNotNull(matches)) {
+            emit(RawFingerprintSource(version, archived = false))
           }
         }
-        family.live?.let { emitCandidate(it.number, archived = false) }
-        for (version in family.archived) {
-          emitCandidate(version.number, archived = true)
+        for (archive in family.archived) {
+          val version = ScrubObjectVersion(family.uri, archive.number)
+          if (
+            (archive.number != checkedLive && archive.number !in checkedArchives) ||
+              version in checkNotNull(matches)
+          ) {
+            check(!archive.isSoftDeleted) {
+              "Cannot identify rank entries: a required raw Parquet generation is soft-deleted"
+            }
+            emit(RawFingerprintSource(version, archived = true))
+          }
         }
       }
     emitAll(context.savedRawFingerprintSources)
   }
+
+  private class RankScanReceipts(
+    private val plan: SealedPlan,
+    private val manifests: ImpressionDeletionManifests,
+  ) {
+    private val recent = LinkedHashMap<Int, RankScanReceipt>(16, 0.75f, true)
+
+    suspend fun forFamily(baseline: IndexedFamily): Set<ScrubObjectVersion> {
+      val receipt =
+        recent[baseline.batchIndex]
+          ?: run {
+            val batch = manifests.loadBatch(plan, baseline.batchIndex)
+            RankScanReceipt(
+                batch.families.associateBy { it.uri },
+                checkNotNull(manifests.loadRankMatches(plan, batch)) {
+                  "A required rank scan receipt is missing"
+                },
+              )
+              .also {
+                recent[baseline.batchIndex] = it
+                if (recent.size > BATCH_RECEIPT_CACHE_SIZE) recent.remove(recent.keys.first())
+              }
+          }
+      check(receipt.families[baseline.family.uri] == baseline.family) {
+        "The inventory does not match its rank scan batch"
+      }
+      return receipt.matches
+    }
+  }
+
+  private data class RankScanReceipt(
+    val families: Map<String, ImpressionScrubFileFamily>,
+    val matches: Set<ScrubObjectVersion>,
+  )
 
   /**
    * Enumerates archives once under the fence. Batch receipts apply to exact generations only. When
