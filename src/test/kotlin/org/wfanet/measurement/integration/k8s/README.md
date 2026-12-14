@@ -65,5 +65,5 @@ in EDPA Spanner. Run only one test at a time.
 The deployment and test use the committed `edpa_deletion_test_client` TLS
 fixture. The public APIs trust it only when the environment enables synthetic
 deletion. Metadata Storage limits deletion to the synthetic provider. The dev,
-Head, and QA CMMS environment configurations each enable the fixture in their
-own project.
+Head, and QA CMMS environment configurations each set
+`IMPRESSION_DELETION_FIXTURE_ENABLED` for their own project.
