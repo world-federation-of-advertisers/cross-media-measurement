@@ -270,7 +270,13 @@ class ImpressionDeletionBatchStagerTest {
         }
         model_line_configs {
           key: "reporting"
-          value { required_entity_key_field_mapping { key: "campaign" value: "shared" } }
+          value {
+            labeler_input_field_mapping {
+              field_path: "event_id.id"
+              scalar { column: "event_id" }
+            }
+            required_entity_key_field_mapping { key: "campaign" value: "shared" }
+          }
         }
       }
       """
