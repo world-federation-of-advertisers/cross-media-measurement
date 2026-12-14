@@ -14,12 +14,18 @@
 
 package org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner
 
+import com.google.cloud.ByteArray as CloudByteArray
 import com.google.cloud.Date
+import com.google.cloud.Timestamp
 import com.google.cloud.spanner.Key
 import com.google.cloud.spanner.Value
 import com.google.common.truth.Truth.assertThat
+import com.google.protobuf.ByteString
 import io.grpc.Status
 import io.grpc.StatusRuntimeException
+import io.grpc.inprocess.InProcessChannelBuilder
+import io.grpc.inprocess.InProcessServerBuilder
+import io.grpc.testing.GrpcCleanupRule
 import java.util.UUID
 import kotlin.test.assertFailsWith
 import kotlinx.coroutines.runBlocking
@@ -31,12 +37,29 @@ import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.ImpressionS
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.ImpressionScrubPublicationJournal.ObjectVersion
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.ImpressionScrubPublicationJournal.Publication
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.ImpressionScrubPublicationJournal.PublicationFailure
+import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.ImpressionScrubPublicationJournal.Rank
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.ImpressionScrubPublicationJournal.Raw
+import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.ImpressionScrubPublicationJournal.RelocatedRaw
+import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getRawImpressionUploadFileByResourceId
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getVidLabelingEvictionFence
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.testing.Schemata
+import org.wfanet.measurement.edpaggregator.impressionscrub.GrpcImpressionScrubPublicationStore
+import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubAttempt
+import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubRequest
+import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubScope
+import org.wfanet.measurement.edpaggregator.impressionscrub.ScrubObjectVersion
+import org.wfanet.measurement.edpaggregator.service.v1alpha.Services
+import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubParams.InputFormat
+import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubPublicationServiceGrpcKt.ImpressionScrubPublicationServiceCoroutineStub
+import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubRequestParams.ArchivedFilesAction
+import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadServiceGrpcKt.RawImpressionUploadServiceCoroutineStub
 import org.wfanet.measurement.gcloud.spanner.insertMutation
 import org.wfanet.measurement.gcloud.spanner.testing.SpannerEmulatorDatabaseRule
 import org.wfanet.measurement.gcloud.spanner.testing.SpannerEmulatorRule
+import org.wfanet.measurement.internal.edpaggregator.BlobType
+import org.wfanet.measurement.internal.edpaggregator.ImpressionScrubOperation
+import org.wfanet.measurement.internal.edpaggregator.ImpressionScrubPublication as PublicationProto
+import org.wfanet.measurement.internal.edpaggregator.ImpressionScrubPublicationKt.rank
 import org.wfanet.measurement.internal.edpaggregator.RawImpressionUploadState
 import org.wfanet.measurement.internal.edpaggregator.VidLabelingEvictionFenceState
 import org.wfanet.measurement.internal.edpaggregator.acquireRawImpressionUploadEvictionFenceRequest
@@ -44,6 +67,8 @@ import org.wfanet.measurement.internal.edpaggregator.advanceRawImpressionUploadE
 import org.wfanet.measurement.internal.edpaggregator.batchCreateRawImpressionUploadFilesRequest
 import org.wfanet.measurement.internal.edpaggregator.copy
 import org.wfanet.measurement.internal.edpaggregator.createRawImpressionUploadFileRequest
+import org.wfanet.measurement.internal.edpaggregator.encryptedDek
+import org.wfanet.measurement.internal.edpaggregator.prepareImpressionScrubPublicationRequest
 import org.wfanet.measurement.internal.edpaggregator.rawImpressionUploadFile
 import org.wfanet.measurement.internal.edpaggregator.releaseRawImpressionUploadEvictionFenceRequest
 
@@ -52,10 +77,75 @@ class ImpressionScrubPublicationJournalTest {
   val spannerDatabase =
     SpannerEmulatorDatabaseRule(emulator, Schemata.EDP_AGGREGATOR_CHANGELOG_PATH)
 
+  @get:Rule val grpcCleanup = GrpcCleanupRule()
+
   private val database
     get() = spannerDatabase.databaseClient
 
   private val operation = UUID.randomUUID().toString()
+
+  @Test
+  fun `worker enters and releases the provider fence through the real service`() = runBlocking {
+    val serverName = InProcessServerBuilder.generateName()
+    grpcCleanup.register(
+      InProcessServerBuilder.forName(serverName)
+        .directExecutor()
+        .addService(SpannerRawImpressionUploadService(database))
+        .build()
+        .start()
+    )
+    val channel =
+      grpcCleanup.register(InProcessChannelBuilder.forName(serverName).directExecutor().build())
+    val publicServerName = InProcessServerBuilder.generateName()
+    grpcCleanup.register(
+      InProcessServerBuilder.forName(publicServerName)
+        .directExecutor()
+        .addService(Services.build(channel).rawImpressionUpload)
+        .build()
+        .start()
+    )
+    val publicChannel =
+      grpcCleanup.register(
+        InProcessChannelBuilder.forName(publicServerName).directExecutor().build()
+      )
+    val store =
+      GrpcImpressionScrubPublicationStore(
+        ImpressionScrubPublicationServiceCoroutineStub(publicChannel),
+        RawImpressionUploadServiceCoroutineStub(publicChannel),
+      ) {
+        object : GrpcImpressionScrubPublicationStore.Inventory {
+          override val eventIdColumns = setOf("event_id")
+
+          override fun admitsPublication(original: ScrubObjectVersion, staged: ScrubObjectVersion) =
+            error("No publications expected")
+
+          override suspend fun plannedFiles() = error("No files expected")
+
+          override suspend fun retiredOnlyFiles() = error("No files expected")
+
+          override suspend fun exactSizeBytes(published: ScrubObjectVersion) =
+            error("No files expected")
+        }
+      }
+    suspend fun readFence() =
+      database.readOnlyTransaction().use { it.getVidLabelingEvictionFence(PROVIDER) }
+    val request =
+      ImpressionScrubRequest(
+        ImpressionScrubScope.ReferenceBuckets(
+          "dataProviders/$PROVIDER",
+          "reference_bucket",
+          false,
+          ArchivedFilesAction.DELETE_ARCHIVED_FILES,
+        ),
+        ScrubObjectVersion("gs://test/ids.csv", 1L),
+        InputFormat.PLAINTEXT,
+      )
+    store.withFencedScope(request, ImpressionScrubAttempt(request, 1)) {
+      assertThat(readFence()?.state)
+        .isEqualTo(VidLabelingEvictionFenceState.VID_LABELING_EVICTION_FENCE_STATE_EVICTING)
+    }
+    assertThat(readFence()).isNull()
+  }
 
   @Test
   fun `retry takes over a pending publication and rejects delayed calls from the old owner`() =
@@ -252,6 +342,268 @@ class ImpressionScrubPublicationJournalTest {
       }
     }
 
+  @Test
+  fun `rank publish swaps immutable registrations atomically and survives retries`() =
+    assertRankPublicationSwap(BlobType.BLOB_TYPE_SNAPSHOT)
+
+  @Test
+  fun `rank publish transfers the day-only map slot to its replacement`() =
+    assertRankPublicationSwap(BlobType.BLOB_TYPE_DAY_ONLY)
+
+  private fun assertRankPublicationSwap(blobType: BlobType): Unit = runBlocking {
+    seedFence()
+    val selected = "rank/selected"
+    val other = "rank/untouched"
+    val destination = "rank/scrubbed-rank-" + UUID.randomUUID()
+    val oldChecksum = ByteString.copyFrom(ByteArray(32) { 1 })
+    val newChecksum = ByteString.copyFrom(ByteArray(32) { 2 })
+    database.write(
+      listOf(
+        rawUpload(),
+        rankMap(1L, selected, oldChecksum, blobType),
+        rankMap(2L, other, oldChecksum, blobType),
+      )
+    )
+    val original = ObjectVersion("gs://data/$selected", 11L)
+    val target = rank {
+      rawImpressionUploadResourceId = "upload"
+      rankIndexBlobResourceId = "rank-1"
+      this.oldChecksum = oldChecksum
+      this.newChecksum = newChecksum
+      replacementBlobUri = "gs://data/$destination"
+    }
+    val journal = ImpressionScrubPublicationJournal(database, mapOf(PROVIDER to "gs://data/rank"))
+    val publication = Publication(original, STAGED, Rank(target))
+    assertFailsWith<IllegalArgumentException> {
+      publication.copy(
+        target = Rank(target.toBuilder().setReplacementBlobUri(original.uri).build())
+      )
+    }
+    assertFailsWith<IllegalArgumentException> {
+      publication.copy(
+        target =
+          Rank(target.toBuilder().setReplacementBlobUri("gs://wrong-bucket/$destination").build())
+      )
+    }
+    assertFailsWith<IllegalStateException> {
+      journal.prepare(
+        PROVIDER,
+        operation,
+        ETAG,
+        publication.copy(
+          target =
+            Rank(
+              target.toBuilder().setOldChecksum(ByteString.copyFrom(ByteArray(32) { 3 })).build()
+            )
+        ),
+      )
+    }
+
+    journal.prepare(PROVIDER, operation, ETAG, publication)
+    val resumed = ImpressionScrubPublicationJournal(database, mapOf(PROVIDER to "gs://data/rank"))
+    assertThat(resumed.pending(PROVIDER, operation, ETAG)).containsExactly(publication)
+    assertFailsWith<IllegalArgumentException> {
+      resumed.commit(PROVIDER, operation, ETAG, publication.token, 14L, 67L)
+    }
+    resumed.commit(PROVIDER, operation, ETAG, publication.token, 14L, null)
+    resumed.commit(PROVIDER, operation, ETAG, publication.token, 14L, null)
+    assertThat(resumed.pending(PROVIDER, operation, ETAG)).isEmpty()
+
+    database.readOnlyTransaction().use { txn ->
+      val cols =
+        listOf(
+          "BlobUri",
+          "BlobChecksum",
+          "RankIndexBlobResourceId",
+          "ReplacementRankIndexBlobId",
+          "DeleteTime",
+          "CreateTime",
+          "SnapshotTime",
+          "SnapshotOrderKey",
+          "PoolOffset",
+          "UnreplacedDayOnlyPoolOffset",
+        )
+      val old = checkNotNull(txn.readRow("RankIndexBlob", Key.of(PROVIDER, 1L, 1L), cols))
+      assertThat(old.getString("BlobUri")).isEqualTo(selected)
+      assertThat(old.getBytes("BlobChecksum").toByteArray()).isEqualTo(oldChecksum.toByteArray())
+      assertThat(old.isNull("DeleteTime")).isFalse()
+      val replacementId = old.getLong("ReplacementRankIndexBlobId")
+      val cleaned =
+        checkNotNull(txn.readRow("RankIndexBlob", Key.of(PROVIDER, 1L, replacementId), cols))
+      assertThat(cleaned.getString("RankIndexBlobResourceId")).isNotEqualTo("rank-1")
+      assertThat(cleaned.getString("BlobUri")).isEqualTo(destination)
+      assertThat(cleaned.getBytes("BlobChecksum").toByteArray())
+        .isEqualTo(newChecksum.toByteArray())
+      assertThat(cleaned.isNull("DeleteTime")).isTrue()
+      assertThat(cleaned.getLong("PoolOffset")).isEqualTo(old.getLong("PoolOffset"))
+      assertThat(old.isNull("UnreplacedDayOnlyPoolOffset")).isTrue()
+      when (blobType) {
+        BlobType.BLOB_TYPE_SNAPSHOT -> {
+          assertThat(cleaned.getTimestamp("SnapshotTime")).isEqualTo(old.getTimestamp("CreateTime"))
+          assertThat(cleaned.getString("SnapshotOrderKey")).isEqualTo("rank-1")
+          assertThat(cleaned.isNull("UnreplacedDayOnlyPoolOffset")).isTrue()
+        }
+        BlobType.BLOB_TYPE_DAY_ONLY -> {
+          assertThat(cleaned.isNull("SnapshotTime")).isTrue()
+          assertThat(cleaned.isNull("SnapshotOrderKey")).isTrue()
+          assertThat(cleaned.getLong("UnreplacedDayOnlyPoolOffset"))
+            .isEqualTo(cleaned.getLong("PoolOffset"))
+        }
+        else -> error("Unexpected rank map type: $blobType")
+      }
+      val untouched = checkNotNull(txn.readRow("RankIndexBlob", Key.of(PROVIDER, 1L, 2L), cols))
+      assertThat(untouched.getBytes("BlobChecksum").toByteArray())
+        .isEqualTo(oldChecksum.toByteArray())
+    }
+  }
+
+  @Test
+  fun `an in-place preparation can recover at a managed URI and preserves the original create identity`() =
+    runBlocking {
+      val prefix = "gs://private/managed"
+      val sourceTime = Timestamp.ofTimeSecondsAndNanos(42L, 0)
+      var originalReadable = true
+      val journal =
+        ImpressionScrubPublicationJournal(
+          database,
+          managedRawStoragePrefixes = mapOf(PROVIDER to prefix),
+          originalBlobCreateTimeLookup = { uri, generation ->
+            assertThat(uri).isEqualTo(RAW_URI)
+            assertThat(generation).isEqualTo(7L)
+            sourceTime.takeIf { originalReadable }
+          },
+        )
+      database.write(listOf(rawUpload(), rawFile(4L, RAW_URI, 7L)))
+      seedFence()
+      val prepared =
+        Publication(ObjectVersion(RAW_URI, 7L), ObjectVersion("gs://private/staged", 6L), Raw)
+      val token = journal.prepare(PROVIDER, operation, ETAG, prepared)
+      originalReadable = false
+      val destination = "$prefix/impression-$token.parquet"
+      val relocated = prepared.copy(target = RelocatedRaw(destination))
+      assertFailsWith<IllegalArgumentException> {
+        journal.prepare(
+          PROVIDER,
+          operation,
+          ETAG,
+          prepared.copy(target = RelocatedRaw("gs://wrong/file.parquet")),
+        )
+      }
+      val publicationService = SpannerImpressionScrubPublicationService(journal)
+      val request = prepareImpressionScrubPublicationRequest {
+        operation =
+          ImpressionScrubOperation.newBuilder()
+            .setDataProviderResourceId(PROVIDER)
+            .setOperationId(this@ImpressionScrubPublicationJournalTest.operation)
+            .setEtag(ETAG)
+            .build()
+        publication =
+          PublicationProto.newBuilder()
+            .setOriginal(
+              PublicationProto.ObjectVersion.newBuilder().setUri(RAW_URI).setGeneration(7L)
+            )
+            .setStaged(
+              PublicationProto.ObjectVersion.newBuilder()
+                .setUri("gs://private/staged")
+                .setGeneration(6L)
+            )
+            .setRelocatedRaw(PublicationProto.RelocatedRaw.getDefaultInstance())
+            .build()
+      }
+      val response = publicationService.prepareImpressionScrubPublication(request)
+      assertThat(response.publicationToken).isEqualTo(token)
+      assertThat(response.replacementBlobUri).isEqualTo(destination)
+      assertThat(publicationService.prepareImpressionScrubPublication(request)).isEqualTo(response)
+      assertThat(journal.pending(PROVIDER, operation, ETAG)).containsExactly(relocated)
+      assertFailsWith<PublicationFailure> { journal.prepare(PROVIDER, operation, ETAG, prepared) }
+      journal.commit(PROVIDER, operation, ETAG, token, 14L, 49L)
+      journal.commit(PROVIDER, operation, ETAG, token, 14L, 49L)
+      assertThat(journal.pending(PROVIDER, operation, ETAG)).isEmpty()
+
+      val file =
+        database.singleUse().use {
+          it.getRawImpressionUploadFileByResourceId(PROVIDER, "upload", "file-4")
+        }
+      assertThat(file.rawImpressionUploadFile.blobUri).isEqualTo(destination)
+      assertThat(file.rawImpressionUploadFile.blobGeneration).isEqualTo(14L)
+      assertThat(file.createBlobUri).isEqualTo(RAW_URI)
+      assertThat(file.createBlobGeneration).isEqualTo(7L)
+      assertThat(file.createSizeBytes).isEqualTo(50L)
+      val replacement = file.rawImpressionUploadFile
+      assertThat(replacement.replacementSource.blobUri).isEqualTo(RAW_URI)
+      assertThat(replacement.replacementSource.blobGeneration).isEqualTo(7L)
+      assertThat(replacement.sourceBlobCreateTime.seconds).isEqualTo(sourceTime.seconds)
+
+      // A later healing registration uses the exact managed generation. It inherits proof from
+      // Metadata Storage while keeping the managed URI as its own idempotent create identity.
+      database.write(listOf(recoveryUpload(2L, "healed", "gs://data/raw/done")))
+      val service = SpannerRawImpressionUploadFileService(database)
+      val registerRetained = batchCreateRawImpressionUploadFilesRequest {
+        dataProviderResourceId = PROVIDER
+        rawImpressionUploadResourceId = "healed"
+        requests += createRawImpressionUploadFileRequest {
+          requestId = UUID.randomUUID().toString()
+          rawImpressionUploadFile = rawImpressionUploadFile {
+            blobUri = destination
+            blobGeneration = 14L
+            sizeBytes = 49L
+            eventDate = replacement.eventDate
+          }
+        }
+      }
+      val healed =
+        service
+          .batchCreateRawImpressionUploadFiles(registerRetained)
+          .rawImpressionUploadFilesList
+          .single()
+      assertThat(healed.replacementSource).isEqualTo(replacement.replacementSource)
+      assertThat(healed.sourceBlobCreateTime).isEqualTo(replacement.sourceBlobCreateTime)
+      assertThat(
+          service
+            .batchCreateRawImpressionUploadFiles(registerRetained)
+            .rawImpressionUploadFilesList
+            .single()
+        )
+        .isEqualTo(healed)
+
+      database.write(listOf(recoveryUpload(3L, "other", "gs://data/other/done")))
+      val unrelated =
+        service
+          .batchCreateRawImpressionUploadFiles(
+            registerRetained.copy { rawImpressionUploadResourceId = "other" }
+          )
+          .rawImpressionUploadFilesList
+          .single()
+      assertThat(unrelated.hasReplacementSource()).isFalse()
+      assertThat(unrelated.hasSourceBlobCreateTime()).isFalse()
+    }
+
+  private fun recoveryUpload(id: Long, resourceId: String, doneUri: String) =
+    insertMutation("RawImpressionUpload") {
+      set("DataProviderResourceId").to(PROVIDER)
+      set("RawImpressionUploadId").to(id)
+      set("RawImpressionUploadResourceId").to(resourceId)
+      set("DoneBlobUri").to(doneUri)
+      set("RegistrationComplete").to(false)
+      set("ReplacesRawImpressionUploadResourceId").to("upload")
+      set("EvictionOperationId").to(operation)
+      set("State").to(Value.protoEnum(RawImpressionUploadState.RAW_IMPRESSION_UPLOAD_STATE_CREATED))
+      set("CreateTime").to(Value.COMMIT_TIMESTAMP)
+      set("UpdateTime").to(Value.COMMIT_TIMESTAMP)
+    }
+
+  private fun rawUpload() =
+    insertMutation("RawImpressionUpload") {
+      set("DataProviderResourceId").to(PROVIDER)
+      set("RawImpressionUploadId").to(1L)
+      set("RawImpressionUploadResourceId").to("upload")
+      set("DoneBlobUri").to("gs://data/raw/done")
+      set("RegistrationComplete").to(true)
+      set("State").to(Value.protoEnum(RawImpressionUploadState.RAW_IMPRESSION_UPLOAD_STATE_ACTIVE))
+      set("CreateTime").to(Value.COMMIT_TIMESTAMP)
+      set("UpdateTime").to(Value.COMMIT_TIMESTAMP)
+    }
+
   private suspend fun seedFence() {
     database.write(
       listOf(
@@ -271,18 +623,6 @@ class ImpressionScrubPublicationJournalTest {
     )
   }
 
-  private fun rawUpload() =
-    insertMutation("RawImpressionUpload") {
-      set("DataProviderResourceId").to(PROVIDER)
-      set("RawImpressionUploadId").to(1L)
-      set("RawImpressionUploadResourceId").to("upload")
-      set("DoneBlobUri").to("gs://data/raw/done")
-      set("RegistrationComplete").to(true)
-      set("State").to(Value.protoEnum(RawImpressionUploadState.RAW_IMPRESSION_UPLOAD_STATE_ACTIVE))
-      set("CreateTime").to(Value.COMMIT_TIMESTAMP)
-      set("UpdateTime").to(Value.COMMIT_TIMESTAMP)
-    }
-
   private fun rawFile(id: Long, uri: String, generation: Long) =
     insertMutation("RawImpressionUploadFile") {
       set("DataProviderResourceId").to(PROVIDER)
@@ -294,6 +634,23 @@ class ImpressionScrubPublicationJournalTest {
       set("BlobGeneration").to(generation)
       set("SizeBytes").to(50L)
       set("EventDate").to(Date.fromYearMonthDay(2026, 1, 1))
+      set("CreateTime").to(Value.COMMIT_TIMESTAMP)
+      set("UpdateTime").to(Value.COMMIT_TIMESTAMP)
+    }
+
+  private fun rankMap(id: Long, uri: String, checksum: ByteString, blobType: BlobType) =
+    insertMutation("RankIndexBlob") {
+      set("DataProviderResourceId").to(PROVIDER)
+      set("RawImpressionUploadId").to(1L)
+      set("RankIndexBlobId").to(id)
+      set("RankIndexBlobResourceId").to("rank-$id")
+      set("BlobUri").to(uri)
+      set("CmmsModelLine").to("modelProviders/testing/modelSuites/test/modelLines/line")
+      set("BlobType").to(Value.protoEnum(blobType))
+      set("PoolOffset").to(id)
+      set("EncryptedDek").to(Value.protoMessage(encryptedDek { kekUri = "gcp-kms://test" }))
+      set("MaxEventDate").to(Date.fromYearMonthDay(2026, 1, 1))
+      set("BlobChecksum").to(CloudByteArray.copyFrom(checksum.toByteArray()))
       set("CreateTime").to(Value.COMMIT_TIMESTAMP)
       set("UpdateTime").to(Value.COMMIT_TIMESTAMP)
     }

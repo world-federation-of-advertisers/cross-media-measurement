@@ -27,6 +27,7 @@ import org.wfanet.measurement.api.v2alpha.DataProviderKey
 import org.wfanet.measurement.common.grpc.asRuntimeException
 import org.wfanet.measurement.common.grpc.errorInfo
 import org.wfanet.measurement.edpaggregator.service.InvalidFieldValueException
+import org.wfanet.measurement.edpaggregator.service.RankIndexBlobKey
 import org.wfanet.measurement.edpaggregator.v1alpha.FinalizeImpressionScrubPublicationRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.FinalizeImpressionScrubPublicationResponse
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubPublication
@@ -47,14 +48,13 @@ import org.wfanet.measurement.internal.edpaggregator.prepareImpressionScrubPubli
 /** Public Metadata Storage boundary for generation-pinned impression deletion publications. */
 class ImpressionScrubPublicationService(
   private val internalStub: InternalStub,
-  private val authorizeProvider: (String) -> Unit,
   coroutineContext: CoroutineContext = EmptyCoroutineContext,
 ) : ImpressionScrubPublicationServiceCoroutineImplBase(coroutineContext) {
   override suspend fun prepareImpressionScrubPublication(
     request: PrepareImpressionScrubPublicationRequest
   ): PrepareImpressionScrubPublicationResponse {
-    val operation = authorizeOperation(request.parent, request.evictionOperationId, request.etag)
-    val publication = request.publication.toInternal()
+    val operation = validateOperation(request.parent, request.evictionOperationId, request.etag)
+    val publication = request.publication.toInternal(operation.dataProviderResourceId)
     val response = backend {
       internalStub.prepareImpressionScrubPublication(
         internalPrepareRequest {
@@ -65,51 +65,54 @@ class ImpressionScrubPublicationService(
     }
     return PrepareImpressionScrubPublicationResponse.newBuilder()
       .setPublicationToken(response.publicationToken)
+      .setReplacementBlobUri(response.replacementBlobUri)
       .build()
   }
 
   override suspend fun lookupPendingImpressionScrubPublication(
     request: LookupPendingImpressionScrubPublicationRequest
   ): LookupPendingImpressionScrubPublicationResponse {
-    val operation = authorizeOperation(request.parent, request.evictionOperationId, request.etag)
+    val operation = validateOperation(request.parent, request.evictionOperationId, request.etag)
     val response = backend {
       internalStub.lookupPendingImpressionScrubPublication(
         internalLookupRequest { this.operation = operation }
       )
     }
     val result = LookupPendingImpressionScrubPublicationResponse.newBuilder()
-    if (response.hasPublication())
+    if (response.hasPublication()) {
       result.setPublication(response.publication.toPrepared(response.publicationToken))
+    }
     return result.build()
   }
 
   override suspend fun finalizeImpressionScrubPublication(
     request: FinalizeImpressionScrubPublicationRequest
   ): FinalizeImpressionScrubPublicationResponse {
-    val operation = authorizeOperation(request.parent, request.evictionOperationId, request.etag)
+    val operation = validateOperation(request.parent, request.evictionOperationId, request.etag)
     if (!PUBLICATION_TOKEN.matches(request.publicationToken)) invalidField("publication_token")
     if (request.publishedGeneration <= 0) invalidField("published_generation")
-    if (request.publishedSizeBytes <= 0) invalidField("published_size_bytes")
+    if (request.hasPublishedSizeBytes() && request.publishedSizeBytes <= 0) {
+      invalidField("published_size_bytes")
+    }
     backend {
       internalStub.commitImpressionScrubPublication(
         internalCommitRequest {
           this.operation = operation
           publicationToken = request.publicationToken
           publishedGeneration = request.publishedGeneration
-          publishedSizeBytes = request.publishedSizeBytes
+          if (request.hasPublishedSizeBytes()) publishedSizeBytes = request.publishedSizeBytes
         }
       )
     }
     return FinalizeImpressionScrubPublicationResponse.getDefaultInstance()
   }
 
-  private fun authorizeOperation(
+  private fun validateOperation(
     parent: String,
     operationId: String,
     etag: String,
   ): ImpressionScrubOperation {
     val provider = DataProviderKey.fromName(parent) ?: invalidField("parent")
-    authorizeProvider(provider.dataProviderId)
     val id =
       try {
         UUID.fromString(operationId)
@@ -127,7 +130,7 @@ class ImpressionScrubPublicationService(
       .build()
   }
 
-  private fun ImpressionScrubPublication.toInternal(): InternalPublication {
+  private fun ImpressionScrubPublication.toInternal(providerId: String): InternalPublication {
     if (!hasOriginal()) invalidField("publication.original")
     if (!hasStaged() || original.uri == staged.uri) invalidField("publication.staged")
     val builder =
@@ -137,6 +140,29 @@ class ImpressionScrubPublicationService(
     when (targetCase) {
       ImpressionScrubPublication.TargetCase.RAW ->
         builder.setRaw(InternalPublication.Raw.getDefaultInstance())
+      ImpressionScrubPublication.TargetCase.RELOCATED_RAW ->
+        builder.setRelocatedRaw(InternalPublication.RelocatedRaw.getDefaultInstance())
+      ImpressionScrubPublication.TargetCase.RANK -> {
+        val key = RankIndexBlobKey.fromName(rank.rankIndexBlob)
+        if (key == null || key.dataProviderId != providerId) {
+          invalidField("publication.rank.rank_index_blob")
+        }
+        if (!rank.oldChecksum.isEmpty && rank.oldChecksum.size() != SHA256_BYTES) {
+          invalidField("publication.rank.old_checksum")
+        }
+        if (rank.newChecksum.size() != SHA256_BYTES || rank.oldChecksum == rank.newChecksum) {
+          invalidField("publication.rank.new_checksum")
+        }
+        validateGcsObjectUri(rank.replacementBlobUri, "publication.rank.replacement_blob_uri")
+        builder.setRank(
+          InternalPublication.Rank.newBuilder()
+            .setRawImpressionUploadResourceId(key.rawImpressionUploadId)
+            .setRankIndexBlobResourceId(key.rankIndexBlobId)
+            .setOldChecksum(rank.oldChecksum)
+            .setNewChecksum(rank.newChecksum)
+            .setReplacementBlobUri(rank.replacementBlobUri)
+        )
+      }
       else -> invalidField("publication.target")
     }
     return builder.build()
@@ -146,27 +172,33 @@ class ImpressionScrubPublicationService(
     fieldName: String
   ): InternalPublication.ObjectVersion {
     if (generation <= 0) invalidField("$fieldName.generation")
-    if (uri.encodeToByteArray().size > MAX_URI_BYTES || !uri.startsWith(GCS_URI_PREFIX)) {
-      invalidField("$fieldName.uri")
-    }
-    val objectSeparator = uri.indexOf('/', startIndex = GCS_URI_PREFIX.length)
-    if (objectSeparator == -1 || objectSeparator == uri.lastIndex) {
-      invalidField("$fieldName.uri")
-    }
-    val bucket = uri.substring(GCS_URI_PREFIX.length, objectSeparator)
-    if (!GCS_BUCKET_NAME.matches(bucket) || bucket.split('.').any { it.length > 63 }) {
-      invalidField("$fieldName.uri")
-    }
+    validateGcsObjectUri(uri, "$fieldName.uri")
     return InternalPublication.ObjectVersion.newBuilder()
       .setUri(uri)
       .setGeneration(generation)
       .build()
   }
 
+  private fun validateGcsObjectUri(uri: String, fieldName: String) {
+    if (uri.encodeToByteArray().size > MAX_URI_BYTES || !uri.startsWith(GCS_URI_PREFIX)) {
+      invalidField(fieldName)
+    }
+    val objectSeparator = uri.indexOf('/', startIndex = GCS_URI_PREFIX.length)
+    if (objectSeparator == -1 || objectSeparator == uri.lastIndex) {
+      invalidField(fieldName)
+    }
+    val bucket = uri.substring(GCS_URI_PREFIX.length, objectSeparator)
+    if (!GCS_BUCKET_NAME.matches(bucket) || bucket.split('.').any { it.length > 63 }) {
+      invalidField(fieldName)
+    }
+  }
+
   private fun InternalPublication.toPrepared(token: String): PreparedImpressionScrubPublication {
     val target =
       when (targetCase) {
         InternalPublication.TargetCase.RAW -> Target.RAW_IMPRESSION_FILE
+        InternalPublication.TargetCase.RELOCATED_RAW -> Target.RELOCATED_RAW_IMPRESSION_FILE
+        InternalPublication.TargetCase.RANK -> Target.RANK_INDEX_MAP
         else ->
           throw Status.INTERNAL.withDescription("Invalid stored publication").asRuntimeException()
       }
@@ -175,6 +207,14 @@ class ImpressionScrubPublicationService(
       .setOriginal(original.toPublic())
       .setStaged(staged.toPublic())
       .setTarget(target)
+      .apply {
+        when (target) {
+          Target.RANK_INDEX_MAP -> replacementBlobUri = rank.replacementBlobUri
+          Target.RELOCATED_RAW_IMPRESSION_FILE ->
+            replacementBlobUri = relocatedRaw.replacementBlobUri
+          else -> {}
+        }
+      }
       .build()
   }
 
@@ -255,6 +295,8 @@ class ImpressionScrubPublicationService(
     private val PUBLIC_ERRORS =
       mapOf(
         "FENCE_ETAG_MISMATCH" to (Status.ABORTED to "The deletion fence changed ownership"),
+        "DELETION_NOT_ACTIVE" to
+          (Status.FAILED_PRECONDITION to "The impression deletion is not active"),
         "FENCE_NOT_READY" to (Status.FAILED_PRECONDITION to "The data provider fence is not ready"),
         "HEALING_PINS_PRESENT" to
           (Status.FAILED_PRECONDITION to "A correction still needs retained files"),
@@ -270,5 +312,6 @@ class ImpressionScrubPublicationService(
     private const val GCS_URI_PREFIX = "gs://"
     private val GCS_BUCKET_NAME = Regex("[a-z0-9][a-z0-9._-]{1,220}[a-z0-9]")
     private const val MAX_URI_BYTES = 2_048
+    private const val SHA256_BYTES = 32
   }
 }

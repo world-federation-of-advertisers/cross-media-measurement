@@ -21,12 +21,13 @@ import java.util.UUID
 import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.EmptyCoroutineContext
 import org.wfanet.measurement.common.grpc.asRuntimeException
-import org.wfanet.measurement.edpaggregator.deploy.common.server.ScrubPublicationPeerInterceptor
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.ImpressionScrubPublicationJournal
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.ImpressionScrubPublicationJournal.ObjectVersion
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.ImpressionScrubPublicationJournal.Publication
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.ImpressionScrubPublicationJournal.PublicationFailure
+import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.ImpressionScrubPublicationJournal.Rank
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.ImpressionScrubPublicationJournal.Raw
+import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.ImpressionScrubPublicationJournal.RelocatedRaw
 import org.wfanet.measurement.internal.edpaggregator.CommitImpressionScrubPublicationRequest
 import org.wfanet.measurement.internal.edpaggregator.ImpressionScrubOperation
 import org.wfanet.measurement.internal.edpaggregator.ImpressionScrubPublication
@@ -36,7 +37,7 @@ import org.wfanet.measurement.internal.edpaggregator.LookupPendingImpressionScru
 import org.wfanet.measurement.internal.edpaggregator.PrepareImpressionScrubPublicationRequest
 import org.wfanet.measurement.internal.edpaggregator.PrepareImpressionScrubPublicationResponse
 
-/** Expose only with [ScrubPublicationPeerInterceptor] on an authenticated TLS listener. */
+/** Internal publication journal, called by the Metadata Storage public API server. */
 class SpannerImpressionScrubPublicationService(
   private val journal: ImpressionScrubPublicationJournal,
   coroutineContext: CoroutineContext = EmptyCoroutineContext,
@@ -45,21 +46,19 @@ class SpannerImpressionScrubPublicationService(
   override suspend fun prepareImpressionScrubPublication(
     request: PrepareImpressionScrubPublicationRequest
   ): PrepareImpressionScrubPublicationResponse =
-    request.operation.authorized {
-      val token =
-        journal.prepare(
-          dataProviderResourceId,
-          operationId,
-          etag,
-          request.publication.toPublication(),
-        )
-      PrepareImpressionScrubPublicationResponse.newBuilder().setPublicationToken(token).build()
+    request.operation.withValidatedOperation {
+      val publication = request.publication.toPublication(dataProviderResourceId)
+      val token = journal.prepare(dataProviderResourceId, operationId, etag, publication)
+      PrepareImpressionScrubPublicationResponse.newBuilder()
+        .setPublicationToken(token)
+        .apply { (publication.target as? RelocatedRaw)?.let { replacementBlobUri = it.uri } }
+        .build()
     }
 
   override suspend fun lookupPendingImpressionScrubPublication(
     request: LookupPendingImpressionScrubPublicationRequest
   ): LookupPendingImpressionScrubPublicationResponse =
-    request.operation.authorized {
+    request.operation.withValidatedOperation {
       val builder = LookupPendingImpressionScrubPublicationResponse.newBuilder()
       journal.pending(dataProviderResourceId, operationId, etag).singleOrNull()?.let {
         builder.setPublication(it.toProto()).setPublicationToken(it.token)
@@ -70,7 +69,7 @@ class SpannerImpressionScrubPublicationService(
   override suspend fun commitImpressionScrubPublication(
     request: CommitImpressionScrubPublicationRequest
   ): Empty =
-    request.operation.authorized {
+    request.operation.withValidatedOperation {
       journal.commit(
         dataProviderResourceId,
         operationId,
@@ -82,12 +81,15 @@ class SpannerImpressionScrubPublicationService(
       Empty.getDefaultInstance()
     }
 
-  private suspend fun <T> ImpressionScrubOperation.authorized(
+  private suspend fun <T> ImpressionScrubOperation.withValidatedOperation(
     block: suspend ImpressionScrubOperation.() -> T
   ): T {
-    ScrubPublicationPeerInterceptor.requireProvider(dataProviderResourceId)
     try {
-      require(UUID.fromString(operationId).toString() == operationId && etag.isNotBlank())
+      require(
+        dataProviderResourceId.isNotBlank() &&
+          UUID.fromString(operationId).toString() == operationId &&
+          etag.isNotBlank()
+      )
       return block()
     } catch (e: IllegalArgumentException) {
       throw Status.INVALID_ARGUMENT.withDescription("Invalid scrub publication request")
@@ -111,15 +113,17 @@ class SpannerImpressionScrubPublicationService(
     }
   }
 
-  private fun ImpressionScrubPublication.toPublication(): Publication =
-    Publication(
-      original.toVersion(),
-      staged.toVersion(),
-      when (targetCase) {
-        ImpressionScrubPublication.TargetCase.RAW -> Raw
-        else -> throw IllegalArgumentException("A scrub target is required")
-      },
-    )
+  private fun ImpressionScrubPublication.toPublication(provider: String): Publication {
+    val original = original.toVersion()
+    val staged = staged.toVersion()
+    return when (targetCase) {
+      ImpressionScrubPublication.TargetCase.RAW -> Publication(original, staged, Raw)
+      ImpressionScrubPublication.TargetCase.RELOCATED_RAW ->
+        journal.relocatedRawPublication(provider, original, staged)
+      ImpressionScrubPublication.TargetCase.RANK -> Publication(original, staged, Rank(rank))
+      else -> throw IllegalArgumentException("A scrub target is required")
+    }
+  }
 
   private fun ImpressionScrubPublication.ObjectVersion.toVersion() = ObjectVersion(uri, generation)
 
@@ -136,6 +140,11 @@ class SpannerImpressionScrubPublicationService(
         .setStaged(staged.toProto())
     when (val value = target) {
       Raw -> builder.setRaw(ImpressionScrubPublication.Raw.getDefaultInstance())
+      is RelocatedRaw ->
+        builder.setRelocatedRaw(
+          ImpressionScrubPublication.RelocatedRaw.newBuilder().setReplacementBlobUri(value.uri)
+        )
+      is Rank -> builder.setRank(value.details)
     }
     return builder.build()
   }

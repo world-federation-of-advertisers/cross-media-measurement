@@ -1210,10 +1210,16 @@ data "google_cloud_run_v2_service" "vid_labeling_reader" {
 }
 
 module "vid_labeling_tee_app" {
-  source   = "../mig"
+  source   = "../mig/vid-labeling"
   for_each = var.vid_labeling_workers
 
-  depends_on = [module.secrets, data.google_cloud_run_v2_service.vid_labeling_reader]
+  depends_on = [module.secrets]
+
+  # Only starting or updating the instance group needs to wait for the readers.
+  required_reader_revisions = {
+    for role, reader in data.google_cloud_run_v2_service.vid_labeling_reader :
+    role => reader.latest_ready_revision
+  }
 
   enabled                       = var.tee_consumers_enabled
   work_item_consumption_enabled = var.tee_consumers_enabled
@@ -1699,9 +1705,7 @@ module "meta_impression_query_cloud_function" {
 }
 
 resource "google_cloud_run_service_iam_member" "meta_impression_query_invoker" {
-  count = local.deploy_meta_impression_query ? 1 : 0
-  # Depending on the whole module orders teardown: this binding is removed before the module's
-  # lifecycle resource deletes the function.
+  count      = local.deploy_meta_impression_query ? 1 : 0
   depends_on = [module.meta_impression_query_cloud_function]
   service    = local.meta_impression_query_function_name
   role       = "roles/run.invoker"

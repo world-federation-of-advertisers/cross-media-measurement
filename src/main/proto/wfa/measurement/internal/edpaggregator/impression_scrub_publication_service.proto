@@ -35,7 +35,8 @@ service ImpressionScrubPublicationService {
       LookupPendingImpressionScrubPublicationRequest)
       returns (LookupPendingImpressionScrubPublicationResponse);
 
-  // Verifies the prepared publication and advances its registered generations.
+  // Verifies the prepared publication and advances the registered generation
+  // or rank checksum.
   rpc CommitImpressionScrubPublication(CommitImpressionScrubPublicationRequest)
       returns (google.protobuf.Empty);
 }
@@ -52,10 +53,25 @@ message ImpressionScrubPublication {
     int64 generation = 2;
   }
   message Raw {}
+  message RelocatedRaw {
+    // Set by Metadata Storage in LookupPending, unused by Prepare.
+    string replacement_blob_uri = 1;
+  }
+  message Rank {
+    string raw_impression_upload_resource_id = 1;
+    string rank_index_blob_resource_id = 2;
+    bytes old_checksum = 4;
+    bytes new_checksum = 5;
+    string replacement_blob_uri = 6;
+  }
+
   ObjectVersion original = 1;
   ObjectVersion staged = 2;
   oneof target {
     Raw raw = 3;
+    // Separate tag from the legacy in-place publication target.
+    Rank rank = 6;
+    RelocatedRaw relocated_raw = 7;
   }
 }
 
@@ -66,6 +82,7 @@ message PrepareImpressionScrubPublicationRequest {
 
 message PrepareImpressionScrubPublicationResponse {
   string publication_token = 1;
+  string replacement_blob_uri = 2;
 }
 
 message LookupPendingImpressionScrubPublicationRequest {
