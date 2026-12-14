@@ -194,7 +194,7 @@ private constructor(
     ): InMemoryVidIndexMap {
       VidIndexMap.validatePopulationSpec(populationSpec)
       val vids: IntArray = VidIndexMap.collectVids(populationSpec)
-      VidHashing.sortByRank(vids, hashFunction)
+      VidHashing.sortByRank(vids, parallelism = 1, hashFunction = hashFunction)
       val indexMap = hashMapOf<Int, Int>()
       for ((index, vid) in vids.withIndex()) {
         indexMap[vid] = index
