@@ -66,7 +66,7 @@ class ImpressionScrubCloudFixtureBindingTest {
     for (name in overrides) {
       assertFailsWith<IllegalArgumentException>(name) {
         ImpressionScrubCloudFixtureBinding.DEV.seedSettings(
-          credentials().apply { setProperty(name, "override") },
+          credentials().apply { setProperty(name, "override") }
         )
       }
     }
@@ -102,7 +102,7 @@ class ImpressionScrubCloudFixtureBindingTest {
           Properties().apply {
             putAll(provisioned)
             setProperty(name, "wrong")
-          },
+          }
         )
       }
     }

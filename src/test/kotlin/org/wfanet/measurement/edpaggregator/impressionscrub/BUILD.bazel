@@ -192,8 +192,8 @@ kt_jvm_test(
     size = "large",
     timeout = "eternal",
     srcs = [
-        "ImpressionScrubCloudFixtureBinding.kt",
         "ImpressionScrubCloudFixture.kt",
+        "ImpressionScrubCloudFixtureBinding.kt",
         "ImpressionScrubCloudTest.kt",
         "ImpressionScrubFixtureRawSeeds.kt",
     ],

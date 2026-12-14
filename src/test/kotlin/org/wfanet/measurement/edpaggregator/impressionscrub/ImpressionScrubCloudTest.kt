@@ -86,7 +86,7 @@ class ImpressionScrubCloudTest {
       val settings = Properties().apply { File(fixtureFile).inputStream().use { load(it) } }
       val binding =
         ImpressionScrubCloudFixtureBinding.forEnvironment(
-          System.getenv("IMPRESSION_SCRUB_CLOUD_ENVIRONMENT") ?: "dev",
+          System.getenv("IMPRESSION_SCRUB_CLOUD_ENVIRONMENT") ?: "dev"
         )
       val fixture = binding.seedSettings(settings)
       val storage = StorageOptions.getDefaultInstance().service
@@ -133,7 +133,7 @@ class ImpressionScrubCloudTest {
             storage
               .list(privateStaging.bucket, prefix, Storage.BlobListOption.versions(true))
               .iterateAll()
-              .filter(::isReplacement),
+              .filter(::isReplacement)
           )
           .isEmpty()
       }
@@ -178,7 +178,7 @@ class ImpressionScrubCloudTest {
         check(
           original.rows.any {
             it.referenceBucket != null && it.referenceBucket !in allDeletedBuckets
-          },
+          }
         ) {
           "The live fixture must have a row unaffected by both deletions"
         }
@@ -198,7 +198,7 @@ class ImpressionScrubCloudTest {
               } else {
                 row
               }
-            },
+            }
           )
       }
       fun checkLiveGenerations(expected: Map<BlobId, Long>) {
@@ -242,7 +242,7 @@ class ImpressionScrubCloudTest {
         for ((name, id) in registrations.zip(rawObjects)) {
           val registered =
             rawCatalog.getRawImpressionUploadFile(
-              getRawImpressionUploadFileRequest { this.name = name },
+              getRawImpressionUploadFileRequest { this.name = name }
             )
           val current = live(storage, id)
           assertThat(blobId(registered.blobUri)).isEqualTo(id)
@@ -332,7 +332,7 @@ class ImpressionScrubCloudTest {
             writeBytes(
               kms
                 .getAead(setting("input-kms-key"))
-                .encrypt(csv(rankUserFor(selectedBucket)).encodeToByteArray(), byteArrayOf()),
+                .encrypt(csv(rankUserFor(selectedBucket)).encodeToByteArray(), byteArrayOf())
             )
           }
         val rawGenerations = rawObjects.associateWith { live(storage, it).generation }
@@ -346,7 +346,7 @@ class ImpressionScrubCloudTest {
           assertThat(current.generation).isNotEqualTo(rawGenerations.getValue(id))
           assertThat(versions(storage, id))
             .containsExactlyElementsIn(
-              seededRawVersions.getValue(id) + rawGenerations.getValue(id) + current.generation,
+              seededRawVersions.getValue(id) + rawGenerations.getValue(id) + current.generation
             )
         }
 
@@ -360,19 +360,20 @@ class ImpressionScrubCloudTest {
                 listRankIndexBlobsRequest {
                   parent = originalRow.name.substringBeforeLast("/rankIndexBlobs/")
                   showDeleted = true
-                },
+                }
               )
               .rankIndexBlobsList
           val retired = rows.single { it.name == originalRow.name }
           assertThat(retired.hasDeleteTime()).isTrue()
           assertThat(retired.blobUri).isEqualTo(originalRow.blobUri)
           assertThat(retired.blobChecksum).isEqualTo(originalRow.blobChecksum)
-          val replacement = rows.single {
-            !it.hasDeleteTime() &&
-              it.cmmsModelLine == originalRow.cmmsModelLine &&
-              it.poolOffset == originalRow.poolOffset &&
-              it.blobType == originalRow.blobType
-          }
+          val replacement =
+            rows.single {
+              !it.hasDeleteTime() &&
+                it.cmmsModelLine == originalRow.cmmsModelLine &&
+                it.poolOffset == originalRow.poolOffset &&
+                it.blobType == originalRow.blobType
+            }
           assertThat(replacement.name).isNotEqualTo(retired.name)
           assertThat(replacement.blobChecksum).isNotEqualTo(retired.blobChecksum)
           assertThat(replacement.maxEventDate).isEqualTo(retired.maxEventDate)

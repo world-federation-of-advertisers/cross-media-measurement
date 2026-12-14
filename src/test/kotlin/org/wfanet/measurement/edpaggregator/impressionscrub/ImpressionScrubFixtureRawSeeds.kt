@@ -123,7 +123,7 @@ internal class ImpressionScrubFixtureRawSeeds(
       marker.bucket == bucket &&
         marker.name == "$PLAN_PREFIX$suffix" &&
         SEED_SUFFIX.matches(suffix) &&
-        (marker.generation ?: 0L) > 0,
+        (marker.generation ?: 0L) > 0
     ) {
       "Unrecognized synthetic seed record"
     }

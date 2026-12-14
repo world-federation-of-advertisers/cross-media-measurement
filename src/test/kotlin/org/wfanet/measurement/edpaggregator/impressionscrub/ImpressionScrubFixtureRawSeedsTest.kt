@@ -64,7 +64,7 @@ class ImpressionScrubFixtureRawSeedsTest {
           bucket,
           Storage.BlobListOption.prefix(rawName),
           Storage.BlobListOption.versions(true),
-        ),
+        )
       )
       .thenReturn(before, after)
     recovery.apply(recovery.inspect(listOf(plan), emptyMap()))
@@ -93,7 +93,7 @@ class ImpressionScrubFixtureRawSeedsTest {
           bucket,
           Storage.BlobListOption.prefix(rawName),
           Storage.BlobListOption.versions(true),
-        ),
+        )
       )
       .thenReturn(versions)
     assertFailsWith<IllegalStateException> {
@@ -137,7 +137,7 @@ class ImpressionScrubFixtureRawSeedsTest {
           bucket,
           Storage.BlobListOption.prefix(rawName),
           Storage.BlobListOption.versions(true),
-        ),
+        )
       )
       .thenReturn(listing)
     assertFailsWith<IllegalStateException> {
