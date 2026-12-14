@@ -98,7 +98,9 @@ def check_function_policies(plan, project):
         'queue_function_http_errors': ('30m', 'response_code_class', '0.05'),
         'function_memory': ('container/memory/utilizations_bucket', '0.99', '0.85'),
         'function_capacity': ('container/instance_count', 'service_name'),
-        'event_group_run_failures': ('le="+Inf"', 'le="0.05"', 'data_provider_name'),
+        'event_group_run_failures': (
+            'sync_run_operation_failure_ratio_bucket', 'le="+Inf"', 'le="0.05"'
+        ),
         'upload_overdue': ('data_availability.upload_overdue',),
         'no_completed_upload': ('data_availability.no_completed_upload',),
         'availability_rpc_persistent': ('edpa_data_availability_sync_status_code', 'PERMISSION_DENIED', 'UNAUTHENTICATED', 'FAILED_PRECONDITION'),
@@ -178,6 +180,9 @@ def check_function_policies(plan, project):
         eligible = kind is None or bool(jobs)
         assert alert["enabled"] is (route is not None and eligible and (telemetry_enabled or name not in telemetry_dependent)), name
         assert resource["address"] == prefix + json.dumps(name) + "]", name
+        if name == "event_group_run_failures":
+            assert rule["query"].count("sum by (data_provider_name, operation)") == 2, name
+            assert rule["query"].endswith(" > 0"), name
         if name == "monitor_gap_dates":
             # The diagnostic gap count can be positive before the delivery deadline.
             assert rule["query"] == (
