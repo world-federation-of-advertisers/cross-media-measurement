@@ -73,7 +73,10 @@ data class RawScrubArchiveFamily(
 
 /** The authoritative catalog and fencing boundary for a scrub scope. */
 interface ImpressionScrubCatalog {
-  /** Runs [onVerified] under the fence after [block] and staging cleanup succeed. */
+  /**
+   * After [block] and staging cleanup succeed, runs [onVerified] with the fence still held. A
+   * successful [onVerified] must release the fence.
+   */
   suspend fun withScope(
     request: ImpressionScrubRequest,
     attempt: ImpressionScrubAttempt,

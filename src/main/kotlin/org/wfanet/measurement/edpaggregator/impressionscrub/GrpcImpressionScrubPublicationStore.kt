@@ -80,6 +80,7 @@ class GrpcImpressionScrubPublicationStore(
   override suspend fun withFencedScope(
     request: ImpressionScrubRequest,
     attempt: ImpressionScrubAttempt,
+    releaseOnSuccess: (suspend () -> Unit)?,
     block: suspend (ImpressionScrubPublicationStore.Scope) -> Unit,
   ) {
     val inventory = inventoryFor(request.scope)
@@ -102,6 +103,7 @@ class GrpcImpressionScrubPublicationStore(
         )
     var etag = fence.etag
     var earlierFailure: Throwable? = null
+    var releasedByCompletion = false
     try {
       if (fence.state == RESERVED) {
         etag = advanceFence(provider, operationId, etag, DRAINING)
@@ -110,29 +112,35 @@ class GrpcImpressionScrubPublicationStore(
         etag = awaitDrained(provider, operationId, etag)
       }
       block(Session(provider, operationId, etag, request.scope, inventory))
+      if (releaseOnSuccess != null) {
+        releaseOnSuccess()
+        releasedByCompletion = true
+      }
     } catch (failure: Throwable) {
       earlierFailure = failure
       throw failure
     } finally {
-      withContext(NonCancellable) {
-        try {
-          val guardedEtag = etag
-          uploads
-            .withDeadlineAfter(RPC_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-            .releaseRawImpressionUploadEvictionFence(
-              releaseRawImpressionUploadEvictionFenceRequest {
-                parent = provider
-                evictionOperationId = operationId
-                requestId = UUID.randomUUID().toString()
-                this.etag = guardedEtag
-              }
-            )
-        } catch (failure: Exception) {
-          // The metadata API refuses release while a prepared publication needs
-          // reconciliation.
-          val earlier = earlierFailure
-          if (earlier == null) throw failure
-          earlier.addSuppressed(failure)
+      if (!releasedByCompletion) {
+        withContext(NonCancellable) {
+          try {
+            val guardedEtag = etag
+            uploads
+              .withDeadlineAfter(RPC_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+              .releaseRawImpressionUploadEvictionFence(
+                releaseRawImpressionUploadEvictionFenceRequest {
+                  parent = provider
+                  evictionOperationId = operationId
+                  requestId = UUID.randomUUID().toString()
+                  this.etag = guardedEtag
+                }
+              )
+          } catch (failure: Exception) {
+            // The metadata API refuses release while a prepared publication needs
+            // reconciliation.
+            val earlier = earlierFailure
+            if (earlier == null) throw failure
+            earlier.addSuppressed(failure)
+          }
         }
       }
     }

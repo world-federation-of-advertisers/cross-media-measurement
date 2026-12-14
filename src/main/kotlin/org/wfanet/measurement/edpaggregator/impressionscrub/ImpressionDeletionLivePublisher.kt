@@ -51,8 +51,9 @@ class ImpressionDeletionLivePublisher(
       .baseline(plan)
       .unstagedImpressionGenerations(currentInventory)
       .filter { !it.archived }
-      .flatMapMerge(concurrency = maxFilesInParallel) { (original, _, _) ->
+      .flatMapMerge(concurrency = maxFilesInParallel) { generation ->
         flow {
+          val original = generation.original
           val ids = buckets.get(request)
           val staged = files.stageParquet(original, request.scope, ids, attempt)
           if (staged != null) emit(original to staged)

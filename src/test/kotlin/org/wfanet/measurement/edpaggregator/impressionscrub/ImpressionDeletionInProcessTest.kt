@@ -74,11 +74,7 @@ class ImpressionDeletionInProcessTest {
 
       fixture.firstUnmappedRankModelLine = { null }
       fixture.coordinator.run(plan, 2)
-      assertThat(fixture.tasks)
-        .containsExactly(
-          ImpressionDeletionTasks.batch(NAME, 0),
-          ImpressionDeletionTasks.batch(NAME, 1),
-        )
+      assertThat(fixture.tasks).containsExactly(ImpressionDeletionTasks.cleanRanks(NAME))
     }
 
   @Test
