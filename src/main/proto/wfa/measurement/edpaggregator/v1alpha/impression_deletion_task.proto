@@ -39,10 +39,11 @@ message ImpressionDeletionTask {
 
   // Assignment to publish the replacements and verify cleanup.
   message Apply {}
+  // Assignment to clean and verify rank maps before raw replacement staging.
   message CleanRanks {}
 
   reserved 5;
-  reserved "validate_schema";
+  reserved "rank_scan_batch_index";
 
   oneof assignment {
     // Start rank cleanup if requested. Otherwise, validate and seal the raw
