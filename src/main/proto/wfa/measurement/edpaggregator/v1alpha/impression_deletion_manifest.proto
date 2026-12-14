@@ -38,14 +38,21 @@ message ImpressionDeletionPlanManifest {
 
 // Private immutable inventory for one batch, containing no impression values.
 message ImpressionDeletionBatchManifest {
+  // Exact Cloud Storage version recorded by Metadata Storage.
   message RegisteredFile {
+    // Cloud Storage URI without a generation suffix.
     string uri = 1;
+
+    // Generation recorded for this file.
     int64 generation = 2;
   }
 
   // Zero-based batch index in the sealed plan.
   int32 index = 1;
-  reserved 3;
+
+  reserved 2, 3;
+
+  // Registered file versions assigned to this batch.
   repeated RegisteredFile files = 4;
 }
 
