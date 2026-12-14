@@ -26,8 +26,6 @@ option java_outer_classname = "ImpressionScrubParamsProto";
 // Parameters for an EDPA impression scrub. DataPathParams identifies the exact
 // ID file.
 message ImpressionScrubParams {
-  reserved 4;
-
   // DataProvider whose retained impression data the worker may scrub.
   string data_provider = 1 [
     (google.api.field_behavior) = REQUIRED,
@@ -54,5 +52,5 @@ message ImpressionScrubParams {
 
   // Whether to remove matching event fingerprints from the provider's rank maps
   // before clearing the reference buckets.
-  bool purge_rank_maps = 5 [(google.api.field_behavior) = OPTIONAL];
+  bool purge_rank_maps = 4 [(google.api.field_behavior) = OPTIONAL];
 }
