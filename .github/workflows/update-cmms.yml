@@ -144,7 +144,7 @@ jobs:
           exit 1
         fi
         if [[ "$APPLY" == true && ( "$RUN_TESTS" == true || "$RUN_DEV_DELETION_TEST" == true ) ]]; then
-          if jq -e '.IMPRESSION_SCRUB_DEV_FIXTURE_ENABLED == "true" and .EDPA_DELETION_SUBMITTER_ENABLED == "true"' "$config" >/dev/null; then
+          if jq -e '.IMPRESSION_DELETION_FIXTURE_ENABLED == "true"' "$config" >/dev/null; then
             enabled=true
           elif [[ "$RUN_DEV_DELETION_TEST" == true ]]; then
             echo "::error::The synthetic impression deletion fixture is disabled in this revision."
@@ -270,7 +270,7 @@ jobs:
         service_account: ${{ fromJSON(steps.cmms-config.outputs.config).TF_SERVICE_ACCOUNT }}
 
     - name: Verify deletion preview is drained before upgrade
-      if: inputs.apply && (inputs.environment == 'dev' || env.IMPRESSION_SCRUB_DEV_FIXTURE_ENABLED == 'true')
+      if: inputs.apply && (inputs.environment == 'dev' || env.IMPRESSION_DELETION_FIXTURE_ENABLED == 'true')
       run: |
         python3 .github/workflows/scripts/update-cmms/check_impression_scrub_upgrade.py \
           --project "$GCLOUD_PROJECT" --instance "$SPANNER_INSTANCE"

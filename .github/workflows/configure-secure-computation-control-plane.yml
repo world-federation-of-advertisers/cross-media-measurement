@@ -82,7 +82,6 @@ jobs:
     - name: Write ~/.bazelrc
       env:
         IMAGE_TAG: ${{ inputs.image-tag }}
-        IMPRESSION_DELETION_ENABLED: ${{ fromJSON(steps.cmms-config.outputs.config).IMPRESSION_SCRUB_DEV_FIXTURE_ENABLED == 'true' && fromJSON(steps.cmms-config.outputs.config).EDPA_DELETION_SUBMITTER_ENABLED == 'true' }}
       run: |
         cat << EOF > ~/.bazelrc
         common --config=ci
@@ -91,8 +90,7 @@ jobs:
         build --define "image_tag=$IMAGE_TAG"
         build --define "google_cloud_project=$GCLOUD_PROJECT"
         build --define "spanner_instance=$SPANNER_INSTANCE"
-        build --define "impression_scrub_enabled=$IMPRESSION_SCRUB_DEV_FIXTURE_ENABLED"
-        build --define "impression_deletion_enabled=$IMPRESSION_DELETION_ENABLED"
+        build --define "impression_deletion_fixture_enabled=$IMPRESSION_DELETION_FIXTURE_ENABLED"
         build --define "dead_letter_processing_enabled=${{ inputs.dead-letter-processing-enabled }}"
         build --define "work_item_publication_enabled=${{ inputs.work-item-publication-enabled }}"
         EOF
@@ -131,15 +129,13 @@ jobs:
         "$KUSTOMIZATION_PATH/src/main/k8s/dev/secure_computation_secrets/kustomization.yaml"
 
     - name: Configure the synthetic impression deletion queue
-      if: fromJSON(steps.cmms-config.outputs.config).IMPRESSION_SCRUB_DEV_FIXTURE_ENABLED == 'true'
+      if: fromJSON(steps.cmms-config.outputs.config).IMPRESSION_DELETION_FIXTURE_ENABLED == 'true'
       run: |
         cat src/main/k8s/dev/impression_deletion_queue.textproto >> \
           "$KUSTOMIZATION_PATH/src/main/k8s/dev/secure_computation_config_files/queues_config.textproto"
 
     - name: Trust the dedicated deletion submitter on the public Control Plane
-      if: >-
-        ${{ fromJSON(steps.cmms-config.outputs.config).IMPRESSION_SCRUB_DEV_FIXTURE_ENABLED == 'true'
-        && fromJSON(steps.cmms-config.outputs.config).EDPA_DELETION_SUBMITTER_ENABLED == 'true' }}
+      if: fromJSON(steps.cmms-config.outputs.config).IMPRESSION_DELETION_FIXTURE_ENABLED == 'true'
       run: |
         set -euo pipefail
         secrets="$KUSTOMIZATION_PATH/src/main/k8s/dev/secure_computation_secrets"

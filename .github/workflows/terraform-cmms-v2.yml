@@ -394,7 +394,7 @@ jobs:
         -var="dashboard_compliance_uber_jar_path=${{ steps.download-uber-jars.outputs.dashboard_compliance_check_source_path }}"
         -var="meta_impression_query_uber_jar_path=${{ steps.download-meta-impression-query.outputs.jar_path }}"
         -var="image_tag=$IMAGE_TAG"
-        -var="impression_scrub_dev_fixture_enabled=$IMPRESSION_SCRUB_DEV_FIXTURE_ENABLED"
+        -var="impression_deletion_fixture_enabled=$IMPRESSION_DELETION_FIXTURE_ENABLED"
         -var="impression_deletion_scale_test=${{ inputs.impression-deletion-scale-test }}"
         -var="tee_consumers_enabled=${{ inputs.tee-consumers-enabled }}"
         -var="requisition_fetcher_enabled=${{ inputs.requisition-fetcher-enabled }}"

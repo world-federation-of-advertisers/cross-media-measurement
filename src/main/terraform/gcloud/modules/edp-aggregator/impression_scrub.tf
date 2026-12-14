@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-variable "impression_scrub_dev_fixture" {
+variable "impression_deletion_fixture" {
   description = "Enable the isolated synthetic impression deletion fixture."
   type = object({
     metadata_target           = string
@@ -23,7 +23,7 @@ variable "impression_scrub_dev_fixture" {
 }
 
 locals {
-  impression_scrub_fixture_enabled  = var.impression_scrub_dev_fixture == null ? {} : { fixture = var.impression_scrub_dev_fixture }
+  impression_scrub_fixture_enabled  = var.impression_deletion_fixture == null ? {} : { fixture = var.impression_deletion_fixture }
   impression_scrub_fixture_provider = "edpa-scrub-cloud-fixture"
   impression_scrub_fixture_bucket   = "${data.google_project.project.project_id}-edpa-scrub-fixture"
   impression_scrub_image            = "ghcr.io/world-federation-of-advertisers/edp-aggregator/impression_scrub"
