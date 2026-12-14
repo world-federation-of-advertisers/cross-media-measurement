@@ -85,12 +85,13 @@ class ImpressionScrubPublicationJournalTest {
   private val operation = UUID.randomUUID().toString()
 
   @Test
-  fun `worker enters and releases the provider fence through the real service`() = runBlocking {
+  fun `worker releases the provider fence once through the real service`() = runBlocking {
+    val uploadService = SpannerRawImpressionUploadService(database)
     val serverName = InProcessServerBuilder.generateName()
     grpcCleanup.register(
       InProcessServerBuilder.forName(serverName)
         .directExecutor()
-        .addService(SpannerRawImpressionUploadService(database))
+        .addService(uploadService)
         .build()
         .start()
     )
@@ -145,6 +146,40 @@ class ImpressionScrubPublicationJournalTest {
         .isEqualTo(VidLabelingEvictionFenceState.VID_LABELING_EVICTION_FENCE_STATE_EVICTING)
     }
     assertThat(readFence()).isNull()
+
+    assertFailsWith<IllegalStateException> {
+      store.withFencedScope(
+        request,
+        ImpressionScrubAttempt(request, 2),
+        releaseOnSuccess = { error("Checkpoint failed") },
+      ) {}
+    }
+    assertThat(readFence()).isNull()
+
+    store.withFencedScope(
+      request,
+      ImpressionScrubAttempt(request, 3),
+      releaseOnSuccess = {
+        val fence = checkNotNull(readFence())
+        uploadService.releaseRawImpressionUploadEvictionFence(
+          releaseRawImpressionUploadEvictionFenceRequest {
+            dataProviderResourceId = PROVIDER
+            evictionOperationId = fence.evictionOperationId
+            requestId = UUID.randomUUID().toString()
+            etag = fence.etag
+          }
+        )
+        uploadService.acquireRawImpressionUploadEvictionFence(
+          acquireRawImpressionUploadEvictionFenceRequest {
+            dataProviderResourceId = PROVIDER
+            evictionOperationId = operation
+            requestId = UUID.randomUUID().toString()
+            state = VidLabelingEvictionFenceState.VID_LABELING_EVICTION_FENCE_STATE_EVICTING
+          }
+        )
+      },
+    ) {}
+    assertThat(readFence()?.evictionOperationId).isEqualTo(operation)
   }
 
   @Test

@@ -44,7 +44,9 @@ Every request must choose exactly one way to handle archived copies:
 
 Either option also includes archived rank maps if you pass `--purge-rank-maps`.
 Retention policies and object holds can delay completion. The worker verifies
-that the affected GCS generations are gone before reporting success.
+that affected generations are absent from the live and noncurrent listings.
+If soft delete is enabled, GCS can still retain those copies after the request
+succeeds.
 
 Deletion requests do not apply to future uploads. Make sure the upstream
 provider has removed the identifiers from its exports, including any later
