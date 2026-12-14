@@ -49,8 +49,27 @@ resource "google_monitoring_dashboard" "edpa" {
     vid_dlq_subscriptions     = replace(join(", ", [for queue in module.vid_labeling_queue : jsonencode(queue.dead_letter_subscription.name)]), "\"", "\\\"")
     fulfiller_subscription    = module.result_fulfiller_queue.pubsub_subscription.name
     fulfiller_queue           = var.requisition_fulfiller_config.queue.topic_name
-    fetcher_service           = var.cloud_function_configs.requisition_fetcher.function_name
-    scheduled_job_count       = length(local.edpa_scheduled_job_overdue)
+    fetcher_freshness = jsonencode(
+      length(local.edpa_fetcher_last_observation) == 0 ? "vector(0) > 0" : format(
+        # Filter the returned EDP labels, including the fallback for a configured
+        # provider that has never emitted. A selector on raw samples alone is insufficient.
+        "max by (edpa_data_provider_name) (label_replace((%s),\"fetcher_provider_selected\",\"true\",\"edpa_data_provider_name\",\"$${fetcher_provider.value}\") and on (fetcher_provider_selected) label_replace(vector(1),\"fetcher_provider_selected\",\"true\",\"__name__\",\".*\"))",
+        join(" or ", [
+          for id, last_observation in local.edpa_fetcher_last_observation : format(
+            "label_replace(((time() - %s) or ((vector(time() - %d) > %d) * 0 + %d)) / 60,\"edpa_data_provider_name\",%s,\"__name__\",\".*\")",
+            replace(last_observation,
+              format("project_id=%s", jsonencode(local.google_project_id)),
+              format("project_id=%s", jsonencode(local.edpa_dashboard_project)),
+            ),
+            local.edpa_enabled_scheduled_jobs[id].enabled_since_seconds,
+            local.edpa_enabled_scheduled_jobs[id].max_age_seconds,
+            local.edpa_fetcher_freshness_lookback_seconds,
+            jsonencode(replace(local.edpa_enabled_scheduled_jobs[id].labels.edpa_data_provider_name, "$", "$$")),
+          )
+        ]),
+      )
+    )
+    scheduled_job_count = length(local.edpa_scheduled_job_overdue)
     scheduled_job_overdue = jsonencode(
       length(local.edpa_scheduled_job_overdue) == 0
       ? "vector(0) > 0"

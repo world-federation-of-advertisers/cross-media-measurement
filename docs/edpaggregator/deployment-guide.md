@@ -2712,8 +2712,9 @@ Oldest unacknowledged delivery is the initial stuck-work signal. End-to-end
 fulfilment latency only measures completed work. Confidential Space and Cloud Run
 do not expose a comparable application restart counter; the Infrastructure view
 shows actual Kubernetes container restarts. Overview shows how long it has been
-since a successful Fetcher invocation and Dashboard Compliance response. Use the
-Fetcher provider filter for latency, volume, and errors.
+since each configured EDP completed a Fetcher pass and since the last Dashboard
+Compliance response. Use the Fetcher provider filter for freshness, report
+failures, latency, and volume.
 
 Fulfilment and VID labelling show the same per-VM heap chart because the
 deployed worker templates share a telemetry service name.
@@ -2727,8 +2728,9 @@ appear after those producers export data.
 
 Before deploying the completed monitoring panels or enabling metric alerts in an
 environment, verify the metrics and identity labels in that project. For Event
-Group Activities, verify the registered descriptor and configured CronJob
-identity before the first sample; for the other panels, verify emitted metrics.
+Group Activities and Requisition Fetcher freshness, verify the registered
+histograms and the configured CronJob and Fetcher EDP identities before the
+first sample. For the other panels, verify emitted metrics.
 WorkItem polling also requires a representative query cost check and a canary
 that verifies snapshot freshness.
 
@@ -2742,9 +2744,20 @@ For an availability monitor reading the bucket root, use an empty string for
 the impression path label. Recovery entries use the CronJob container name
 and the relative impression path; separate jobs may use the same path.
 
-The Fetcher inventory uses the Cloud Run service name. The 200 response means
-every configured provider completed the invocation. Fetcher latency samples do
-not establish completion per provider.
+For Requisition Fetcher, add one inventory entry for each EDP in the deployed
+`requisition-fetcher-config.textproto`. Set `job = "fetcher_provider"`,
+`labels.edpa_data_provider_name` to the full `dataProviders/<id>` resource name,
+and `max_age_seconds = 1200` (20 minutes). Set `enabled_since_seconds` when the
+provider is added or re-enabled. The Fetcher Scheduler pause suppresses these
+entries until it is enabled again.
+
+Each new observation in the registered Fetcher latency histogram marks a
+completed provider pass, even when it finds no requisitions. A provider with no
+completions becomes overdue after its grace period. Overview plots age in
+minutes, up to 60; a value of 60 means no completion was observed in the last
+hour. The adjacent chart counts report failures per EDP because a pass can
+complete with individual report failures. The service-wide HTTP alert remains
+separate.
 
 For Event Group Activities, add one inventory entry per enabled data provider.
 Use the Kubernetes CronJob name as the entry ID (for example,

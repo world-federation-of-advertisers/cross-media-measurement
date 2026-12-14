@@ -510,28 +510,63 @@
         "width": 24,
         "height": 14,
         "widget": {
-          "title": "Minutes since last successful Requisition Fetcher invocation",
+          "title": "Requisition Fetcher freshness by EDP",
           "xyChart": {
             "dataSets": [
               {
                 "plotType": "LINE",
                 "timeSeriesQuery": {
-                  "prometheusQuery": "(time() - max by (service_name) (max_over_time((timestamp({\"run.googleapis.com/request_count\",project_id=\"${project}\",monitored_resource=\"cloud_run_revision\",service_name=\"${fetcher_service}\",response_code=\"200\"}) and ({\"run.googleapis.com/request_count\",project_id=\"${project}\",monitored_resource=\"cloud_run_revision\",service_name=\"${fetcher_service}\",response_code=\"200\"} > 0))[7d:1m]))) / 60"
+                  "prometheusQuery": ${fetcher_freshness}
                 },
-                "minAlignmentPeriod": "300s"
+                "minAlignmentPeriod": "60s"
               }
             ],
             "yAxis": {
-              "label": "minutes",
+              "label": "minutes (60 = no completion in the last hour)",
               "scale": "LINEAR"
-            }
+            },
+            "thresholds": [
+              { "value": 20, "label": "Overdue" }
+            ]
           }
         }
       },
       {
         "xPos": 24,
         "yPos": 117,
-        "width": 16,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Requisition Fetcher report failures by EDP",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "minAlignmentPeriod": "300s",
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.requisition_fetcher.report_failures\" AND resource.type = \"generic_task\" AND resource.labels.project_id = \"${project}\" $${fetcher_provider}",
+                    "aggregation": {
+                      "alignmentPeriod": "300s",
+                      "perSeriesAligner": "ALIGN_DELTA",
+                      "crossSeriesReducer": "REDUCE_SUM",
+                      "groupByFields": ["metric.labels.edpa_data_provider_name"]
+                    }
+                  }
+                }
+              }
+            ],
+            "yAxis": {
+              "label": "report failures / 5 min",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 0,
+        "yPos": 131,
+        "width": 36,
         "height": 14,
         "widget": {
           "title": "Missed scheduled runs (hours since enabled)",
@@ -553,9 +588,9 @@
         }
       },
       {
-        "xPos": 40,
-        "yPos": 117,
-        "width": 8,
+        "xPos": 36,
+        "yPos": 131,
+        "width": 12,
         "height": 14,
         "widget": {
           "title": "Schedule inventory",
