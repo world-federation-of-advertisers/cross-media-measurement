@@ -45,6 +45,7 @@ import java.time.Duration
 import kotlin.test.assertFailsWith
 import kotlinx.coroutines.flow.asFlow
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -96,6 +97,7 @@ import org.wfanet.measurement.common.Instrumentation
 import org.wfanet.measurement.common.grpc.testing.GrpcTestServerRule
 import org.wfanet.measurement.common.grpc.testing.mockService
 import org.wfanet.measurement.common.throttler.MinimumIntervalThrottler
+import org.wfanet.measurement.common.throttler.Throttler
 import org.wfanet.measurement.edpaggregator.EventGroupReferenceIdEntityKeyMapping
 import org.wfanet.measurement.edpaggregator.eventgroups.v1alpha.EventGroup as EdpaEventGroup
 import org.wfanet.measurement.edpaggregator.eventgroups.v1alpha.EventGroup
@@ -4053,6 +4055,77 @@ class EventGroupSyncTest {
       assertThat(ratio.attributes.get(AttributeKey.stringKey("data_provider_name")))
         .isEqualTo(provider)
     }
+
+  @Test
+  fun `sync does not count writes rejected by the guard before the RPC`() = runBlocking {
+    val provider = "dataProviders/test-edp-write-guard"
+    val consumer = "measurementConsumers/measurement-consumer-1"
+    wheneverBlocking { eventGroupsServiceMock.listEventGroups(any<ListEventGroupsRequest>()) }
+      .thenReturn(
+        listEventGroupsResponse {
+          eventGroups += cmmsEventGroup {
+            name = "$provider/eventGroups/existing"
+            measurementConsumer = consumer
+            eventGroupReferenceId = "existing"
+            entityKey = cmmsEntityKey {
+              entityType = "campaign"
+              entityId = "existing"
+            }
+          }
+        }
+      )
+
+    fun input(id: String) = eventGroup {
+      eventGroupReferenceId = id
+      measurementConsumer = consumer
+      entityKey = entityKey {
+        entityType = "campaign"
+        entityId = id
+      }
+      eventGroupMetadata = validEventGroupMetadata()
+      dataAvailabilityInterval = interval {
+        startTime = timestamp { seconds = 200 }
+        endTime = timestamp { seconds = 300 }
+      }
+      mediaTypes += MediaType.VIDEO
+    }
+
+    val guardError = IllegalArgumentException("Source generation changed before publishing")
+    for (item in
+      listOf(input("new"), input("existing"), input("existing").copy { state = State.DELETED })) {
+      var sourceGenerationChanged = false
+      val guardedThrottler =
+        object : Throttler {
+          override suspend fun <T> onReady(block: suspend () -> T): T {
+            if (sourceGenerationChanged) throw guardError
+            return block()
+          }
+        }
+      val source = flow {
+        sourceGenerationChanged = true
+        emit(item)
+      }
+      val eventGroupSync =
+        EventGroupSync(
+          provider,
+          eventGroupsStub,
+          clientAccountsStub,
+          unlinkedClientAccountsStub,
+          source,
+          guardedThrottler,
+          100,
+          entityKeyTypes = emptyList(),
+          eventGroupReferenceIdEntityKeyMapping = null,
+        )
+
+      val error = assertFailsWith<RuntimeException> { eventGroupSync.sync().collect() }
+      assertThat(error.cause ?: error).isSameInstanceAs(guardError)
+      assertThat(operationRatios()).isEmpty()
+    }
+    verifyBlocking(eventGroupsServiceMock, times(0)) { batchCreateEventGroups(any()) }
+    verifyBlocking(eventGroupsServiceMock, times(0)) { batchUpdateEventGroups(any()) }
+    verifyBlocking(eventGroupsServiceMock, times(0)) { deleteEventGroup(any()) }
+  }
 
   @Test
   fun `sync preserves the strict failure boundary for each run independently`() = runBlocking {
