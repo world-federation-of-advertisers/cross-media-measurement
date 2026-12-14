@@ -124,7 +124,7 @@ message ImpressionDeletionBatchReceipt {
 // Private match receipt for one batch of exact source generations. Contains
 // file locations only. An omitted readable generation had no matching rows.
 message ImpressionDeletionRankScanReceipt {
-  // A scanned file generation containing at least one requested reference bucket.
+  // A scanned file generation that contains a requested reference bucket.
   message Match {
     // Cloud Storage URI of the source file.
     string uri = 1;
