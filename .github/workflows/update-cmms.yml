@@ -120,10 +120,6 @@ jobs:
           echo "::error::The impression scrub fixture is disabled in this revision."
           exit 1
         fi
-        if ! jq -e '.EDPA_DELETION_SUBMITTER_ENABLED == "true"' .github/env-configs/dev/cmms.json > /dev/null; then
-          echo "::error::Set EDPA_DELETION_SUBMITTER_ENABLED to true in the dev CMMS config before running the impression deletion acceptance test."
-          exit 1
-        fi
 
   publish-images:
     uses: ./.github/workflows/maybe-push-images.yml
@@ -242,7 +238,7 @@ jobs:
         service_account: ${{ fromJSON(steps.cmms-config.outputs.config).TF_SERVICE_ACCOUNT }}
 
     - name: Verify deletion preview is drained before upgrade
-      if: inputs.environment == 'dev' && inputs.apply
+      if: inputs.apply && (inputs.environment == 'dev' || env.IMPRESSION_SCRUB_DEV_FIXTURE_ENABLED == 'true')
       run: |
         python3 .github/workflows/scripts/update-cmms/check_impression_scrub_upgrade.py \
           --project "$GCLOUD_PROJECT" --instance "$SPANNER_INSTANCE"
@@ -490,6 +486,7 @@ jobs:
       image-tag: ${{ needs.publish-images.outputs.image-tag }}
       environment: ${{ inputs.environment }}
       apply: ${{ inputs.apply }}
+      run-dev-deletion-test: ${{ inputs.run-impression-scrub-test }}
 
   terraform:
     if: >-
@@ -512,22 +509,29 @@ jobs:
       requisition-fetcher-enabled: true
 
   run-impression-scrub-test:
-    name: Test the synthetic impression scrub lane
-    if: inputs.environment == 'dev' && inputs.apply && inputs.run-impression-scrub-test
+    name: Test synthetic impression deletion
+    if: >-
+      ${{ !cancelled() && inputs.apply
+      && needs.terraform.result == 'success'
+      && needs.update-edp-aggregator-service.result == 'success'
+      && needs.update-secure-computation.result == 'success'
+      && ((inputs.environment == 'dev' && inputs.run-impression-scrub-test)
+          || (inputs.environment == 'head' && inputs.run-tests)) }}
     needs: [terraform, update-edp-aggregator-service, update-secure-computation]
     runs-on: ubuntu-24.04
-    environment: dev
+    environment: ${{ inputs.environment }}
+    timeout-minutes: 45
     permissions:
       contents: read
       id-token: write
     steps:
     - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
 
-    - name: Load dev settings
+    - name: Load CMMS environment configuration
       id: cmms-config
       uses: ./.github/actions/load-cmms-environment
       with:
-        environment: dev
+        environment: ${{ inputs.environment }}
 
     - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
       with:
@@ -545,8 +549,10 @@ jobs:
         printf 'build --remote_header=x-buildbuddy-api-key=%s\n' "$BUILDBUDDY_API_KEY" > auth.bazelrc
         printf 'common --config=ci\n' > ~/.bazelrc
 
-    - name: Seed the fixture and verify the archive options
-      run: tools/edpa-impression-scrub-dev test
+    - name: Seed and verify the synthetic deletion fixture
+      env:
+        FIXTURE_ENVIRONMENT: ${{ inputs.environment }}
+      run: tools/edpa-impression-scrub-dev test "$FIXTURE_ENVIRONMENT"
 
   update-aggregator-duchy:
     if: >-
@@ -908,12 +914,12 @@ jobs:
 
   send-slack-notification:
     uses: ./.github/workflows/slack-nightly-build-notification.yml
-    needs: [ publish-images, run-tests, run-meta-impression-query-test, run-edpa-cloud-test, run-event-group-sync-scale-test, run-edpa-reporting-integration-test, run-dashboard-isolation-test, run-dashboard-compliance-check, update-secure-computation, scan-images ]
+    needs: [ publish-images, run-tests, run-meta-impression-query-test, run-edpa-cloud-test, run-impression-scrub-test, run-event-group-sync-scale-test, run-edpa-reporting-integration-test, run-dashboard-isolation-test, run-dashboard-compliance-check, update-secure-computation, scan-images ]
     secrets: inherit
     if: ${{ !cancelled() && startsWith(github.ref, 'refs/tags/nightly/') && github.actor == 'github-actions[bot]' }}
     with:
       nightly-build-tag: ${{ github.ref_name }}
-      successfully-deployed: ${{ needs.publish-images.result == 'success' && needs.run-tests.result == 'success' && needs.run-edpa-cloud-test.result == 'success' && (inputs.environment == 'dev' || needs.run-event-group-sync-scale-test.result == 'success') && needs.run-edpa-reporting-integration-test.result == 'success' && needs.run-dashboard-isolation-test.result == 'success' && needs.run-dashboard-compliance-check.result == 'success' && needs.run-meta-impression-query-test.result == 'success' && needs.update-secure-computation.result == 'success' && needs.scan-images.result == 'success' }}
+      successfully-deployed: ${{ needs.publish-images.result == 'success' && needs.run-tests.result == 'success' && needs.run-edpa-cloud-test.result == 'success' && (inputs.environment != 'head' || needs.run-impression-scrub-test.result == 'success') && (inputs.environment == 'dev' || needs.run-event-group-sync-scale-test.result == 'success') && needs.run-edpa-reporting-integration-test.result == 'success' && needs.run-dashboard-isolation-test.result == 'success' && needs.run-dashboard-compliance-check.result == 'success' && needs.run-meta-impression-query-test.result == 'success' && needs.update-secure-computation.result == 'success' && needs.scan-images.result == 'success' }}
 
   report-incomplete-rollout:
     if: ${{ always() && inputs.apply && inputs.drain-workers && needs.prepare-rollout.outputs.paused-at != '' && needs.terraform.result != 'success' }}

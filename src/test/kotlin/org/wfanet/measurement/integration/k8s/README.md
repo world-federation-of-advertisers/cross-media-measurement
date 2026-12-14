@@ -29,58 +29,41 @@ Read-only polling retries temporary `INTERNAL`, `UNAVAILABLE`,
 setup and retain the last RPC failure and pipeline state. Each RPC has a
 30-second deadline; the overall pipeline wait remains limited to 60 minutes.
 
-## Impression scrub acceptance test
+## Impression deletion acceptance test
 
-Deploy the worker, its public Metadata Storage API, and the deletion queue as described in the
-[impression deletion operations guide](/docs/edpaggregator/impression-deletion-operations.md#deploying-the-impression-scrub-worker).
+The nightly Head deployment runs the small deletion test against
+`dataProviders/edpa-scrub-cloud-fixture`. The test writes two dates of
+KMS-encrypted Parquet, registers the exact file generations, and seeds two
+rank maps with fixed entries. It does not run VID labeling. Before writing
+anything, it checks that the worker, bucket, and key belong to the selected
+synthetic environment.
 
-The acceptance test seeds its own data in the provisioned synthetic dev
-deployment. It can delete every archive under the fixture's EDP. The test
-pins the EDP, API addresses, bucket, and KMS key, and checks the deployed
-worker's storage configuration before seeding. The launcher supplies only
-TLS credential file paths.
+The test uses the operator CLI to submit a plaintext request, an encrypted
+request that also removes matching ranks, and a repeat request. It verifies
+the remaining rows, rank entries, catalog generations and sizes, preservation
+of archived versions and a control object, and removal of staging files. Head
+removes only the verified run's synthetic registrations and exact object
+versions afterward. Run data from a failed test is available for debugging.
+A cleanup interrupted after verification resumes before the next Head seed.
 
-The test submits through the CLI and waits for each WorkItem. It checks the
-removed identifiers, preserved fields, exact catalog generations, GCS
-archives, and the absence of recoverable temporary replacements. The unrelated
-object must keep its original bytes and generations.
+### Run in dev
 
-### Running the synthetic dev lane
+When dev is idle, run **Update CMMS** on the branch with **dev**, **Apply**,
+and **Run the synthetic EDPA scrub acceptance test in dev** selected. The
+workflow holds the dev deployment slot until the test completes. This opt-in
+enables the synthetic provider's deletion endpoint for the deployment.
 
-The dev stack provisions a Pub/Sub queue, a Confidential Space worker that scales
-to zero, and a dedicated versioned bucket and Cloud KMS key. The worker is
-configured only for `dataProviders/edpa-scrub-cloud-fixture`. It uses the
-standard EDPA operator certificate for Secure Computation and for the public
-Metadata Storage API. Publication RPCs on that API require the operator
-certificate, and only the public API server calls the internal publication
-journal. The worker's Google Cloud service account can use the fixture key
-and list the fixture bucket. Object access is limited to the request, raw,
-rank, archive, and private staging prefixes. It cannot access the control
-objects or shared impression and rank buckets.
-Ordinary providers keep their existing EDP key authentication.
+You can rerun the test on an idle, already deployed dev environment with
+`tools/edpa-impression-scrub-dev test`. Use Google Cloud Application Default
+Credentials with access to the fixture bucket and key, and a gcloud identity
+that can fetch the dev test TLS credentials. Run only one test at a time.
 
-With dev free, deploy the branch through **Update CMMS** for **dev** with **Apply**
-enabled and select **Run the synthetic EDPA scrub acceptance test in dev**.
-The workflow publishes and signs the worker image, sets up the queue and
-metadata services, and holds the dev deployment slot through the acceptance
-test. To rerun the test on an idle, already deployed dev environment, use
-`tools/edpa-impression-scrub-dev test` from the dev box with Google Cloud
-Application Default Credentials that can access the fixture bucket and test key,
-and a gcloud identity that can fetch the existing dev operator TLS secrets.
+### Provision the test identity
 
-Run only one acceptance job at a time; the dev workflow holds the deployment
-slot throughout the test. A new run recovers a prior interrupted raw seed
-before starting. It checks actual catalog registrations and finishes only a
-verified incomplete fixture upload. It keeps registered objects and removes
-only exact unregistered generations that carry the matching seed record.
-It stops if it finds a raw file or incomplete upload it cannot attribute.
-
-The test generates fresh synthetic identifiers, writes two days of encrypted
-impression files and their archived generations, and registers them through
-EDPA. Both requests use the fixed CSV header `reference_bucket`; the CLI selects
-the Parquet column separately. The plaintext request preserves rank maps, the
-encrypted request clears matching rank assignments, and the final request
-deletes the remaining archives. The test verifies that an unrelated object and
-its archived generations are unchanged. Runs reuse the synthetic EDP, so later
-requests may delete private archives from earlier runs. Use the test output for
-debugging.
+Before enabling the fixture in an environment, provision a dedicated TLS
+client certificate trusted by that environment's EDPA server. Store the
+certificate and private key as `edpa-deletion-submitter-tls-pem` and
+`edpa-deletion-submitter-tls-key` in the environment's Secret Manager. Give
+the deployment configuration service account access to the certificate only.
+Give the test runner access to both. The server pins the certificate and
+restricts deletion to the synthetic provider.

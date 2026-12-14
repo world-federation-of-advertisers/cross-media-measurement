@@ -13,7 +13,7 @@
 # limitations under the License.
 
 variable "impression_scrub_dev_fixture" {
-  description = "Enable the isolated synthetic scrub WorkItem lane in dev."
+  description = "Enable the isolated synthetic impression deletion fixture."
   type        = object({ metadata_target = string, secure_computation_target = string })
   default     = null
 }

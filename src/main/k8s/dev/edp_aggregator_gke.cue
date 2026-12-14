@@ -69,7 +69,7 @@ edpAggregator: #EdpAggregator & {
 
 	if #ImpressionScrubEnabled == "true" {
 		_enableScrubRelay: true
-		_scrubRankStoragePrefixes: ["edpa-scrub-cloud-fixture=gs://halo-cmm-dev-edpa-scrub-fixture/ranks"]
+		_scrubRankStoragePrefixes: ["edpa-scrub-cloud-fixture=gs://\(#GCloudProject)-edpa-scrub-fixture/ranks"]
 		_scrubOperatorCertFile: "edpa_tee_app_tls.pem"
 	}
 

@@ -22,7 +22,7 @@ import org.junit.Test
 class ImpressionScrubCloudFixtureBindingTest {
   @Test
   fun `credentials only can target the provisioned dev deployment`() {
-    val settings = ImpressionScrubCloudFixtureBinding.seedSettings(credentials())
+    val settings = ImpressionScrubCloudFixtureBinding.DEV.seedSettings(credentials())
     assertThat(settings.getProperty("deletion-submitter-cert-file")).isEqualTo("test.pem")
     assertThat(settings.getProperty("deletion-submitter-key-file")).isEqualTo("test.pem")
     assertThat(settings.getProperty("metadata-target"))
@@ -31,6 +31,22 @@ class ImpressionScrubCloudFixtureBindingTest {
       .isEqualTo("v1alpha.secure-computation.dev.halo-cmm.org:8443")
     assertThat(settings.getProperty("scrub-storage-config"))
       .isEqualTo("gs://edpa-configs-storage-dev-bucket/impression-scrub-fixture.properties")
+  }
+
+  @Test
+  fun `head fixture binds catalog control plane and storage to head`() {
+    val binding = ImpressionScrubCloudFixtureBinding.forEnvironment("head")
+    val settings = binding.seedSettings(credentials())
+    assertThat(binding.bucket).isEqualTo("halo-cmm-head-edpa-scrub-fixture")
+    assertThat(settings.getProperty("metadata-target"))
+      .isEqualTo("system.edp-aggregator.head.halo-cmm.org:8443")
+    assertThat(settings.getProperty("secure-computation-target"))
+      .isEqualTo("v1alpha.secure-computation.head.halo-cmm.org:8443")
+    assertThat(settings.getProperty("scrub-storage-config"))
+      .isEqualTo("gs://edpa-configs-storage-head-bucket/impression-scrub-fixture.properties")
+    assertFailsWith<IllegalArgumentException> {
+      ImpressionScrubCloudFixtureBinding.forEnvironment("qa")
+    }
   }
 
   @Test
@@ -49,8 +65,8 @@ class ImpressionScrubCloudFixtureBindingTest {
       )
     for (name in overrides) {
       assertFailsWith<IllegalArgumentException>(name) {
-        ImpressionScrubCloudFixtureBinding.seedSettings(
-          credentials().apply { setProperty(name, "override") }
+        ImpressionScrubCloudFixtureBinding.DEV.seedSettings(
+          credentials().apply { setProperty(name, "override") },
         )
       }
     }
@@ -79,14 +95,14 @@ class ImpressionScrubCloudFixtureBindingTest {
           "gs://halo-cmm-dev-edpa-scrub-fixture/ranks",
         )
       }
-    ImpressionScrubCloudFixtureBinding.verifyWorkerStorageBinding(provisioned)
+    ImpressionScrubCloudFixtureBinding.DEV.verifyWorkerStorageBinding(provisioned)
     for (name in provisioned.stringPropertyNames()) {
       assertFailsWith<IllegalStateException>(name) {
-        ImpressionScrubCloudFixtureBinding.verifyWorkerStorageBinding(
+        ImpressionScrubCloudFixtureBinding.DEV.verifyWorkerStorageBinding(
           Properties().apply {
             putAll(provisioned)
             setProperty(name, "wrong")
-          }
+          },
         )
       }
     }

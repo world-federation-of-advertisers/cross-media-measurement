@@ -33,6 +33,10 @@ on:
         description: "Apply the new configuration"
         type: boolean
         required: true
+      run-dev-deletion-test:
+        description: "Enable deletion submission for the synthetic dev fixture"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -74,7 +78,7 @@ jobs:
     - name: Write ~/.bazelrc
       env:
         IMAGE_TAG: ${{ inputs.image-tag }}
-        IMPRESSION_DELETION_ENABLED: ${{ inputs.environment == 'dev' && fromJSON(steps.cmms-config.outputs.config).IMPRESSION_SCRUB_DEV_FIXTURE_ENABLED == 'true' && fromJSON(steps.cmms-config.outputs.config).EDPA_DELETION_SUBMITTER_ENABLED == 'true' }}
+        IMPRESSION_DELETION_ENABLED: ${{ fromJSON(steps.cmms-config.outputs.config).IMPRESSION_SCRUB_DEV_FIXTURE_ENABLED == 'true' && (fromJSON(steps.cmms-config.outputs.config).EDPA_DELETION_SUBMITTER_ENABLED == 'true' || (inputs.environment == 'dev' && inputs.run-dev-deletion-test)) }}
       run: |
         cat << EOF > ~/.bazelrc
         common --config=ci
@@ -142,12 +146,15 @@ jobs:
       run: |
         set -euo pipefail
         config="$KUSTOMIZATION_PATH/src/main/k8s/dev/edp_aggregator_config"
-        # Use the shared client certificate provisioned for dev EDPA workers.
+        # Use the shared client certificate provisioned for Halo EDPA workers.
         cp src/main/k8s/testing/secretfiles/edpa_tee_app_tls.pem "$config/"
         printf '    - edpa_tee_app_tls.pem\n' >> "$config/kustomization.yaml"
 
     - name: Configure the dedicated deletion submitter certificate
-      if: env.IMPRESSION_SCRUB_DEV_FIXTURE_ENABLED == 'true' && inputs.environment == 'dev' && fromJSON(steps.cmms-config.outputs.config).EDPA_DELETION_SUBMITTER_ENABLED == 'true'
+      if: >-
+        ${{ fromJSON(steps.cmms-config.outputs.config).IMPRESSION_SCRUB_DEV_FIXTURE_ENABLED == 'true'
+        && (fromJSON(steps.cmms-config.outputs.config).EDPA_DELETION_SUBMITTER_ENABLED == 'true'
+            || (inputs.environment == 'dev' && inputs.run-dev-deletion-test)) }}
       run: |
         set -euo pipefail
         config="$KUSTOMIZATION_PATH/src/main/k8s/dev/edp_aggregator_config"

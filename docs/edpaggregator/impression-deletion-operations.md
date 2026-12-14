@@ -789,25 +789,8 @@ time fits within 48 hours before setting that expectation for production.
 
 ## Run the repository cloud acceptance test
 
-For operators maintaining the repository dev fixture, see the
-[cloud acceptance test](../../src/test/kotlin/org/wfanet/measurement/integration/k8s/README.md#impression-scrub-acceptance-test).
-Markets verifying their own deployment should use the [synthetic smoke test](#verify-deletion-with-synthetic-impressions).
-
-For an isolated synthetic cloud run, register the queue and its dead-letter
-queue in the existing Secure Computation queue configuration. Use
-`type.googleapis.com/wfa.measurement.securecomputation.controlplane.v1alpha.WorkItem.WorkItemParams`
-as the parameter type, as for the single-worker deletion queue. Give the
-fixture worker the batched subscription. The test does not provision or
-reconfigure a shared environment.
-
-The dev fixture runner expects the dedicated operator credentials in Secret Manager as
-`edpa-deletion-submitter-tls-pem` and `edpa-deletion-submitter-tls-key`. Grant
-the test runner access only when it is approved to submit synthetic deletions.
-Grant the GKE configuration job access to the public certificate secret only,
-and set `EDPA_DELETION_SUBMITTER_ENABLED` to `"true"` in
-`.github/env-configs/dev/cmms.json` before deploying the approved synthetic test
-environment. This pins the certificate on the dev Metadata Storage API. The
-setting defaults to disabled. The test uses the shared EDPA identity for
-seeding and checking the fixture catalog. The dev fixture expires synthetic
-CSVs in its `requests/` prefix after 14 days. Complete synthetic runs and any
-retries before the original CSV generation expires.
+The Halo nightly Head deployment runs a small, self-seeding test against an
+isolated synthetic provider. See the
+[cloud acceptance test](../../src/test/kotlin/org/wfanet/measurement/integration/k8s/README.md#impression-deletion-acceptance-test)
+for the test scope, dev reruns, and test credential setup. Markets verifying
+their own deployment can use the [synthetic smoke test](#verify-deletion-with-synthetic-impressions).
