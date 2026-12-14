@@ -3,11 +3,13 @@
   "dashboardFilters": [
     {
       "filterType": "METRIC_LABEL",
-      "labelKey": "edpa_vid_labeler_data_provider"
+      "labelKey": "edpa_vid_labeler_data_provider",
+      "templateVariable": "vid_app_provider"
     },
     {
       "filterType": "METRIC_LABEL",
-      "labelKey": "edpa_vid_labeler_model_line"
+      "labelKey": "edpa_vid_labeler_model_line",
+      "templateVariable": "vid_app_model_line"
     },
     {
       "filterType": "METRIC_LABEL",
@@ -249,6 +251,37 @@
         "width": 24,
         "height": 14,
         "widget": {
+          "title": "Phase 2 labelling errors across all EDPs",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "minAlignmentPeriod": "300s",
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.vid_labeler.labeling_errors\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"gce_instance\"",
+                    "aggregation": {
+                      "alignmentPeriod": "300s",
+                      "perSeriesAligner": "ALIGN_DELTA",
+                      "crossSeriesReducer": "REDUCE_SUM"
+                    }
+                  }
+                }
+              }
+            ],
+            "yAxis": {
+              "label": "errors / 5 min",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 0,
+        "yPos": 61,
+        "width": 24,
+        "height": 14,
+        "widget": {
           "title": "Phase 2 impressions labelled",
           "xyChart": {
             "dataSets": [
@@ -257,7 +290,7 @@
                 "minAlignmentPeriod": "300s",
                 "timeSeriesQuery": {
                   "timeSeriesFilter": {
-                    "filter": "metric.type = \"workload.googleapis.com/edpa.vid_labeler.impressions_labeled\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"gce_instance\"",
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.vid_labeler.impressions_labeled\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"gce_instance\" $${vid_app_provider} $${vid_app_model_line}",
                     "aggregation": {
                       "alignmentPeriod": "300s",
                       "perSeriesAligner": "ALIGN_DELTA",
@@ -280,7 +313,7 @@
       },
       {
         "xPos": 24,
-        "yPos": 47,
+        "yPos": 61,
         "width": 24,
         "height": 14,
         "widget": {
@@ -292,7 +325,7 @@
                 "minAlignmentPeriod": "300s",
                 "timeSeriesQuery": {
                   "timeSeriesFilter": {
-                    "filter": "metric.type = \"workload.googleapis.com/edpa.vid_labeler.labeling_errors\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"gce_instance\"",
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.vid_labeler.labeling_errors\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"gce_instance\" $${vid_app_provider} $${vid_app_model_line}",
                     "aggregation": {
                       "alignmentPeriod": "300s",
                       "perSeriesAligner": "ALIGN_DELTA",
@@ -316,7 +349,7 @@
 %{ if vid_subscriptions != "" ~},
       {
         "xPos": 0,
-        "yPos": 61,
+        "yPos": 75,
         "width": 24,
         "height": 14,
         "widget": {
@@ -352,7 +385,7 @@
 %{ if vid_subscriptions != "" ~},
       {
         "xPos": 24,
-        "yPos": 61,
+        "yPos": 75,
         "width": 24,
         "height": 14,
         "widget": {
@@ -388,7 +421,7 @@
 %{ if vid_dlq_subscriptions != "" ~},
       {
         "xPos": 0,
-        "yPos": 75,
+        "yPos": 89,
         "width": 24,
         "height": 14,
         "widget": {
@@ -423,7 +456,7 @@
 %{ endif ~},
       {
         "xPos": 24,
-        "yPos": 75,
+        "yPos": 89,
         "width": 24,
         "height": 14,
         "widget": {
@@ -457,7 +490,7 @@
       },
       {
         "xPos": 0,
-        "yPos": 89,
+        "yPos": 103,
         "width": 24,
         "height": 14,
         "widget": {
@@ -491,7 +524,7 @@
       },
       {
         "xPos": 24,
-        "yPos": 89,
+        "yPos": 103,
         "width": 24,
         "height": 14,
         "widget": {
@@ -525,7 +558,7 @@
       },
       {
         "xPos": 0,
-        "yPos": 103,
+        "yPos": 117,
         "width": 24,
         "height": 14,
         "widget": {
@@ -559,7 +592,7 @@
       },
       {
         "xPos": 24,
-        "yPos": 103,
+        "yPos": 117,
         "width": 24,
         "height": 14,
         "widget": {
@@ -593,7 +626,7 @@
       },
       {
         "xPos": 0,
-        "yPos": 117,
+        "yPos": 131,
         "width": 24,
         "height": 14,
         "widget": {
@@ -627,7 +660,7 @@
       },
       {
         "xPos": 24,
-        "yPos": 117,
+        "yPos": 131,
         "width": 24,
         "height": 14,
         "widget": {
@@ -661,7 +694,7 @@
       },
       {
         "xPos": 0,
-        "yPos": 131,
+        "yPos": 145,
         "width": 24,
         "height": 14,
         "widget": {
@@ -695,7 +728,7 @@
       },
       {
         "xPos": 24,
-        "yPos": 131,
+        "yPos": 145,
         "width": 24,
         "height": 14,
         "widget": {
@@ -729,7 +762,7 @@
       },
       {
         "xPos": 0,
-        "yPos": 145,
+        "yPos": 159,
         "width": 24,
         "height": 14,
         "widget": {
@@ -763,7 +796,7 @@
       },
       {
         "xPos": 24,
-        "yPos": 145,
+        "yPos": 159,
         "width": 24,
         "height": 14,
         "widget": {
@@ -797,7 +830,7 @@
       },
       {
         "xPos": 0,
-        "yPos": 159,
+        "yPos": 173,
         "width": 24,
         "height": 14,
         "widget": {
@@ -831,7 +864,7 @@
       },
       {
         "xPos": 24,
-        "yPos": 159,
+        "yPos": 173,
         "width": 24,
         "height": 14,
         "widget": {
@@ -865,7 +898,7 @@
       },
       {
         "xPos": 0,
-        "yPos": 173,
+        "yPos": 187,
         "width": 24,
         "height": 14,
         "widget": {
@@ -899,7 +932,7 @@
       },
       {
         "xPos": 24,
-        "yPos": 173,
+        "yPos": 187,
         "width": 24,
         "height": 14,
         "widget": {
@@ -933,7 +966,7 @@
       },
       {
         "xPos": 0,
-        "yPos": 187,
+        "yPos": 201,
         "width": 24,
         "height": 14,
         "widget": {
@@ -967,7 +1000,7 @@
       },
       {
         "xPos": 24,
-        "yPos": 187,
+        "yPos": 201,
         "width": 24,
         "height": 14,
         "widget": {
@@ -1001,7 +1034,7 @@
       },
       {
         "xPos": 0,
-        "yPos": 201,
+        "yPos": 215,
         "width": 24,
         "height": 14,
         "widget": {
@@ -1035,7 +1068,7 @@
       },
       {
         "xPos": 24,
-        "yPos": 201,
+        "yPos": 215,
         "width": 24,
         "height": 14,
         "widget": {
@@ -1069,7 +1102,7 @@
       },
       {
         "xPos": 0,
-        "yPos": 215,
+        "yPos": 229,
         "width": 24,
         "height": 14,
         "widget": {
@@ -1125,7 +1158,7 @@
 %{ if vid_subscriptions != "" ~},
       {
         "xPos": 24,
-        "yPos": 215,
+        "yPos": 229,
         "width": 24,
         "height": 14,
         "widget": {
@@ -1160,7 +1193,7 @@
 %{ endif ~},
       {
         "xPos": 0,
-        "yPos": 229,
+        "yPos": 243,
         "width": 24,
         "height": 14,
         "widget": {
@@ -1191,7 +1224,7 @@
       },
       {
         "xPos": 24,
-        "yPos": 229,
+        "yPos": 243,
         "width": 24,
         "height": 14,
         "widget": {
@@ -1222,7 +1255,7 @@
       },
       {
         "xPos": 0,
-        "yPos": 243,
+        "yPos": 257,
         "width": 24,
         "height": 14,
         "widget": {
@@ -1253,7 +1286,7 @@
       },
       {
         "xPos": 24,
-        "yPos": 243,
+        "yPos": 257,
         "width": 24,
         "height": 14,
         "widget": {
@@ -1288,7 +1321,7 @@
       },
       {
         "xPos": 0,
-        "yPos": 257,
+        "yPos": 271,
         "width": 24,
         "height": 14,
         "widget": {
@@ -1324,7 +1357,7 @@
       },
       {
         "xPos": 24,
-        "yPos": 257,
+        "yPos": 271,
         "width": 24,
         "height": 14,
         "widget": {
@@ -1348,7 +1381,7 @@
       },
       {
         "xPos": 0,
-        "yPos": 271,
+        "yPos": 285,
         "width": 24,
         "height": 14,
         "widget": {
@@ -1372,7 +1405,7 @@
       },
       {
         "xPos": 24,
-        "yPos": 271,
+        "yPos": 285,
         "width": 24,
         "height": 14,
         "widget": {
@@ -1396,7 +1429,7 @@
       },
       {
         "xPos": 0,
-        "yPos": 285,
+        "yPos": 299,
         "width": 24,
         "height": 14,
         "widget": {
@@ -1432,7 +1465,7 @@
       },
       {
         "xPos": 24,
-        "yPos": 285,
+        "yPos": 299,
         "width": 24,
         "height": 14,
         "widget": {

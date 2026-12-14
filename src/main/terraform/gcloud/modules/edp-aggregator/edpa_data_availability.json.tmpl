@@ -736,6 +736,30 @@
         "width": 24,
         "height": 14,
         "widget": {
+          "title": "Model lines with overdue uploads across EDPs",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "minAlignmentPeriod": "60s",
+                "timeSeriesQuery": {
+                  "prometheusQuery": "sum(max by (data_provider_name, edpa_data_availability_monitor_model_line) ({\"workload.googleapis.com/edpa.data_availability.upload_overdue\",project_id=\"${project}\",monitored_resource=\"generic_task\",data_provider_name!=\"\"} > bool 0))"
+                }
+              }
+            ],
+            "yAxis": {
+              "label": "EDP and model-line pairs",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 0,
+        "yPos": 159,
+        "width": 24,
+        "height": 14,
+        "widget": {
           "title": "Active model lines with no completed upload",
           "xyChart": {
             "dataSets": [
@@ -769,7 +793,7 @@
       },
       {
         "xPos": 24,
-        "yPos": 145,
+        "yPos": 159,
         "width": 24,
         "height": 14,
         "widget": {
@@ -806,7 +830,7 @@
       },
       {
         "xPos": 0,
-        "yPos": 159,
+        "yPos": 173,
         "width": 24,
         "height": 14,
         "widget": {
