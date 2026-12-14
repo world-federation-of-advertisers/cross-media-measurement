@@ -262,6 +262,27 @@ class ImpressionDeletionInProcessTest {
     }
 
   @Test
+  fun `rank cleanup preserves ranks keyed by another identity column`() =
+    runBlocking<Unit> {
+      val fixture = Fixture(purgeRanks = true)
+      val extractor = UserIdDigestExtractor()
+      val selected = extractor.extract(ByteString.copyFromUtf8("example"))
+      val kept = extractor.extract(ByteString.copyFromUtf8("keep"))
+      val original = setOf(selected, kept)
+      fixture.rankAssignments[MODEL_LINE] = original
+      fixture.rankAssignments[OTHER_MODEL_LINE] = original
+
+      fixture.planDeletion()
+      fixture.coordinator.run(ImpressionDeletionTasks.cleanRanks(NAME), 1)
+
+      assertThat(fixture.current.state).isEqualTo(State.RANKS_CLEANED)
+      assertThat(fixture.rankPublications).containsExactly(MODEL_LINE)
+      assertThat(fixture.rankAssignments.getValue(MODEL_LINE)).containsExactly(kept)
+      assertThat(fixture.rankAssignments.getValue(OTHER_MODEL_LINE))
+        .containsExactlyElementsIn(original)
+    }
+
+  @Test
   fun `a retained rank map with an unknown mapping rejects the request during planning`() =
     runBlocking<Unit> {
       val fixture = Fixture(purgeRanks = true)
@@ -433,6 +454,10 @@ class ImpressionDeletionInProcessTest {
     val readDuringCutover = mutableListOf<Pair<String, Long>>()
     val publications = mutableListOf<Pair<String, Long>>()
     val rankRemovals = mutableListOf<UserIdDigest>()
+    val rankPublications = mutableListOf<String>()
+    val rankAssignments =
+      mutableMapOf(MODEL_LINE to emptySet<UserIdDigest>(), OTHER_MODEL_LINE to emptySet())
+    private val stagedRankAssignments = mutableMapOf<StagedRankMap, Set<UserIdDigest>>()
     var beforeParquetUpload: suspend (ImpressionScrubAttempt) -> Unit = {}
     var firstUnmappedRankModelLine: suspend () -> String? = {
       check(purgeRanks) { "Raw-only deletions must not check rank metadata" }
@@ -480,7 +505,7 @@ class ImpressionDeletionInProcessTest {
         this,
         this,
         ImpressionDeletionLivePublisher(this, 2),
-        mapOf("dataProviders/edp" to mapOf(MODEL_LINE to "bucket")),
+        mapOf("dataProviders/edp" to mapOf(MODEL_LINE to "bucket", OTHER_MODEL_LINE to "other_id")),
         2,
       )
     private val stager =
@@ -591,15 +616,16 @@ class ImpressionDeletionInProcessTest {
     }
 
     override fun rankMaps(modelLines: Set<String>): Flow<ScrubRankMap> = flow {
-      assertThat(modelLines).containsExactly(MODEL_LINE)
-      emit(
-        ScrubRankMap(
-          ScrubObjectVersion("gs://rank/map", 1),
-          ByteString.EMPTY,
-          EncryptedDek.getDefaultInstance(),
-          MODEL_LINE,
+      for (modelLine in rankAssignments.keys.intersect(modelLines)) {
+        emit(
+          ScrubRankMap(
+            ScrubObjectVersion("gs://rank/${modelLine.substringAfterLast('/')}", 1),
+            ByteString.EMPTY,
+            EncryptedDek.getDefaultInstance(),
+            modelLine,
+          )
         )
-      )
+      }
     }
 
     override suspend fun stageRankMap(
@@ -610,7 +636,23 @@ class ImpressionDeletionInProcessTest {
     ): StagedRankMap? {
       check(fenced)
       rankRemovals += fingerprints
-      return null
+      val entries = rankAssignments.getValue(original.modelLine)
+      val retained = entries - fingerprints
+      if (retained == entries) return null
+      val replacement =
+        StagedRankMap(
+          ScrubObjectVersion("${original.version.uri}-staged", 2),
+          ByteString.EMPTY,
+          "${original.version.uri}-cleaned",
+        )
+      stagedRankAssignments[replacement] = retained
+      return replacement
+    }
+
+    override suspend fun publishRankMap(original: ScrubRankMap, replacement: StagedRankMap) {
+      check(fenced)
+      rankAssignments[original.modelLine] = checkNotNull(stagedRankAssignments.remove(replacement))
+      rankPublications += original.modelLine
     }
 
     override suspend fun readIdFile(request: ImpressionScrubRequest): ByteArray =
@@ -650,5 +692,6 @@ class ImpressionDeletionInProcessTest {
     private const val B = "gs://raw/impressions/b.parquet"
     private const val C = "gs://raw/impressions/c.parquet"
     private const val MODEL_LINE = "modelProviders/mp/modelSuites/ms/modelLines/ml"
+    private const val OTHER_MODEL_LINE = "modelProviders/mp/modelSuites/ms/modelLines/other"
   }
 }
