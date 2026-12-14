@@ -779,20 +779,28 @@ class ImpressionDeletionServiceTest {
         .isEqualTo(Status.Code.ABORTED)
       release(applying, fence)
 
-      // A retry still has to clean the rank maps. Releasing the fence must not reopen rank writes.
+      // Releasing the fence after an unsuccessful attempt does not reopen rank writes.
+      assertThat(
+          assertFailsWith<StatusException> { advance(applying, State.RANKS_CLEANED, 1) }.status.code
+        )
+        .isEqualTo(Status.Code.FAILED_PRECONDITION)
+      assertThat(get(deletion).state).isEqualTo(State.APPLYING)
       assertThat(assertFailsWith<StatusException> { start(cleanRankQueued) }.status.code)
         .isEqualTo(Status.Code.FAILED_PRECONDITION)
       assertThat(
           assertFailsWith<StatusException> { advance(applying, State.SUCCEEDED, 1) }.status.code
         )
         .isEqualTo(Status.Code.FAILED_PRECONDITION)
-      val retryFence = acquire(applying, 2)
+      val retryFence = acquire(applying, 2, drain = false)
       assertThat(
           assertFailsWith<StatusException> { advance(applying, State.RANKS_CLEANED, 2) }.status.code
         )
         .isEqualTo(Status.Code.FAILED_PRECONDITION)
-      release(applying, retryFence)
+      val retryDraining =
+        advanceFence(applying, retryFence, VID_LABELING_EVICTION_FENCE_STATE_DRAINING)
+      advanceFence(applying, retryDraining, VID_LABELING_EVICTION_FENCE_STATE_EVICTING)
       val ranksCleaned = advance(applying, State.RANKS_CLEANED, 2)
+      assertThat(advance(applying, State.RANKS_CLEANED, 2)).isEqualTo(ranksCleaned)
       assertThat(assertFailsWith<StatusException> { acquire(applying, 3) }.status.code)
         .isEqualTo(Status.Code.FAILED_PRECONDITION)
       assertThat(get(deletion).state).isEqualTo(State.RANKS_CLEANED)

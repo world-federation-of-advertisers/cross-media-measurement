@@ -37,10 +37,10 @@ class ImpressionDeletionFinalizer(
     plan: SealedPlan,
     context: Context,
     attempt: ImpressionScrubAttempt,
-    progress: ImpressionDeletionCoordinator.PublicationProgress,
+    progress: ImpressionDeletionCoordinator.RankCleanupProgress,
   ) {
     val scope = request.scope
-    catalog.withScope(request, attempt) { session ->
+    catalog.withScope(request, attempt, onVerified = progress::markRanksCleaned) { session ->
       validate(request, context, session)
       progress.beginApplying()
       if (!context.manifests.rankCleanupComplete()) {
@@ -56,7 +56,7 @@ class ImpressionDeletionFinalizer(
         check(attempt.stagingUploads?.isSettled != false) {
           "Deletion pending: rank staging writes are not settled"
         }
-        // If a retry follows cleanup but precedes fence release, it only has to release the fence.
+        // A retry can reuse verified rank writes if recording the phase failed.
         context.manifests.recordRankCleanupComplete()
       }
     }
