@@ -65,11 +65,7 @@ internal object ImpressionScrubCloudFixtureBinding {
         "$PROVIDER_ID.private-stage" to "gs://$BUCKET/private-stage",
         "synthetic-fixture-kms-key" to KEK,
       )
-    val optional =
-      mapOf(
-        "$PROVIDER_ID.rank-prefix" to "gs://$BUCKET/ranks",
-        "$PROVIDER_ID.archive-prefix" to "gs://$BUCKET/archive",
-      )
+    val optional = mapOf("$PROVIDER_ID.rank-prefix" to "gs://$BUCKET/ranks")
     for ((name, expected) in required + optional.filterKeys(config::containsKey)) {
       check(config.getProperty(name) == expected) {
         "Worker storage configuration has an unexpected $name for the synthetic fixture"

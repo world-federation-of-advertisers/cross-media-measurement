@@ -16,16 +16,17 @@ package org.wfanet.measurement.edpaggregator.impressionscrub
 
 import com.google.cloud.storage.BlobId
 import com.google.cloud.storage.Storage
+import com.google.protobuf.Timestamp
+import com.google.type.Interval
 import java.time.Instant
-import java.time.LocalDate
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.firstOrNull
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.flow
-import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.withContext
 import org.wfanet.measurement.common.throttler.MaximumRateThrottler
@@ -33,9 +34,7 @@ import org.wfanet.measurement.common.throttler.Throttler
 import org.wfanet.measurement.edpaggregator.impressionscrub.GcsImpressionScrubFiles.ObjectPrefix
 import org.wfanet.measurement.edpaggregator.impressionscrub.GrpcImpressionScrubPublicationStore.PlannedFile
 import org.wfanet.measurement.edpaggregator.impressionscrub.GrpcImpressionScrubPublicationStore.Target
-import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionDeletionInventory.ListedGeneration
-import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionDeletionInventory.Registration
-import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionDeletionInventory.View
+import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionDeletionCoordinator.InvalidInput
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubPublicationStore.RankArchiveFamily
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubPublicationStore.RetiredOnlyFile
 import org.wfanet.measurement.edpaggregator.service.RankIndexBlobKey
@@ -43,6 +42,7 @@ import org.wfanet.measurement.edpaggregator.v1alpha.EncryptedDek
 import org.wfanet.measurement.edpaggregator.v1alpha.ListRawImpressionUploadFilesRequestKt
 import org.wfanet.measurement.edpaggregator.v1alpha.RankIndexBlob
 import org.wfanet.measurement.edpaggregator.v1alpha.RankIndexBlobServiceGrpcKt.RankIndexBlobServiceCoroutineStub
+import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadFile
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadFileServiceGrpcKt.RawImpressionUploadFileServiceCoroutineStub
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadServiceGrpcKt.RawImpressionUploadServiceCoroutineStub
 import org.wfanet.measurement.edpaggregator.v1alpha.listRankIndexBlobsRequest
@@ -66,9 +66,9 @@ class GcsImpressionScrubInventory(
   private val ranks: RankIndexBlobServiceCoroutineStub,
   private val rankSource: ObjectPrefix?,
   override val eventIdColumns: Set<String>,
-  private val archives: ObjectPrefix? = null,
-  private val metadataReadThrottler: Throttler = defaultMetadataReadThrottler,
   private val managedRaw: ObjectPrefix? = null,
+  private val metadataReadThrottler: Throttler = defaultMetadataReadThrottler,
+  private val configuredRankModelLines: Set<String> = emptySet(),
 ) : GrpcImpressionScrubPublicationStore.Inventory {
   private val provider = scope.dataProvider
   private val rawPrefixes = listOfNotNull(source, managedRaw).sortedBy { it.toUri() + "/" }
@@ -91,46 +91,49 @@ class GcsImpressionScrubInventory(
     staging.contains(id(staged.uri)) &&
       (isRaw(id(original.uri)) || (rankPrefix?.contains(id(original.uri)) == true))
 
-  /** Streams generation families in object order for the deletion batch planner. */
-  fun streamRawFileFamilies(
-    cutoff: Instant? = null,
-    alreadyMatched: (ScrubObjectVersion) -> Boolean = { false },
-  ): Flow<ImpressionScrubFileFamily> =
-    ImpressionDeletionInventory(
-        objects = ImpressionDeletionInventory.Objects(::listRaw),
-        registrations =
-          object : ImpressionDeletionInventory.Registrations {
-            override fun list(uris: List<String>): Flow<Registration> = rawRegistrations(uris)
-          },
-      )
-      .list(cutoff, alreadyMatched)
-      .flowOn(Dispatchers.IO)
-
-  private fun listRaw(view: View): Iterator<ListedGeneration> =
-    rawPrefixes.asSequence().flatMap { listRawPrefix(it, view).asSequence() }.iterator()
-
-  private fun listRawPrefix(prefix: ObjectPrefix, view: View): Iterator<ListedGeneration> {
-    val options = buildList {
-      add(Storage.BlobListOption.prefix(prefix.key + "/"))
-      if (view == View.VERSIONED) add(Storage.BlobListOption.versions(true))
+  /** Metadata Storage records the exact generation and size, including displaced files. */
+  fun registeredBefore(cutoff: Instant): Flow<RegisteredImpressionFile> =
+    rawFiles(interval = Interval.newBuilder().setEndTime(cutoff.toTimestamp()).build()).map {
+      RegisteredImpressionFile(it.toVersion(), it.sizeBytes)
     }
-    val page = storage.list(prefix.bucket, *options.toTypedArray())
-    return page
-      .iterateAll()
-      .asSequence()
-      .filter { isDataFile(it.name) }
-      .map {
-        ListedGeneration(
-          "gs://" + it.bucket + "/" + it.name,
-          it.generation,
-          it.size,
-          it.createTimeOffsetDateTime?.toInstant(),
-        )
+
+  /** Only older files that registered after admission can be missing from the sealed plan. */
+  fun registeredDuringDeletion(cutoff: Instant): Flow<ScrubObjectVersion> =
+    rawFiles(interval = Interval.newBuilder().setStartTime(cutoff.toTimestamp()).build())
+      .filter { file ->
+        val time =
+          if (file.hasSourceBlobCreateTime()) {
+            file.sourceBlobCreateTime.let { Instant.ofEpochSecond(it.seconds, it.nanos.toLong()) }
+          } else {
+            // Treat an unverifiable generation as in scope. The worker will record a
+            // per-file failure if the exact generation is missing when it opens the file.
+            withContext(Dispatchers.IO) {
+              val blob = storage.get(id(file.blobUri, file.blobGeneration))
+              check(blob == null || blob.generation == file.blobGeneration)
+              blob?.createTimeOffsetDateTime?.toInstant()
+            }
+          }
+        time == null || !time.isAfter(cutoff)
       }
-      .iterator()
+      .map { it.toVersion() }
+
+  /** Match exact registrations for replacements, including on retry after publication. */
+  suspend fun stillRegistered(versions: List<ScrubObjectVersion>): Set<ScrubObjectVersion> {
+    val wanted = versions.toSet()
+    val present = mutableSetOf<ScrubObjectVersion>()
+    for (uris in wanted.map { it.uri }.distinct().chunked(PAGE_SIZE)) {
+      rawFiles(uris = uris).collect { file ->
+        val version = file.toVersion()
+        if (version in wanted) present += version
+      }
+    }
+    return present
   }
 
-  private fun rawRegistrations(uris: List<String>): Flow<Registration> = flow {
+  private fun rawFiles(
+    uris: List<String> = emptyList(),
+    interval: Interval? = null,
+  ): Flow<RawImpressionUploadFile> = flow {
     var token = ""
     do {
       val page =
@@ -140,10 +143,14 @@ class GcsImpressionScrubInventory(
             .listRawImpressionUploadFiles(
               listRawImpressionUploadFilesRequest {
                 parent = "$provider/rawImpressionUploads/-"
-                pageSize = 1000
+                pageSize = PAGE_SIZE
                 pageToken = token
-                if (uris.isNotEmpty()) {
-                  filter = ListRawImpressionUploadFilesRequestKt.filter { blobUriIn += uris }
+                if (uris.isNotEmpty() || interval != null) {
+                  filter =
+                    ListRawImpressionUploadFilesRequestKt.filter {
+                      blobUriIn += uris
+                      interval?.let { createTimeIn = it }
+                    }
                 }
               }
             )
@@ -152,24 +159,20 @@ class GcsImpressionScrubInventory(
         check(isRaw(id(file.blobUri))) {
           "A raw registration is outside the configured impression namespace"
         }
-        val date = file.eventDate
-        check(date.year > 0) { "A registered impression needs an event date" }
-        emit(
-          Registration(
-            file.blobUri,
-            file.blobGeneration,
-            LocalDate.of(date.year, date.month, date.day),
-            file.createTime
-              .takeIf { file.hasCreateTime() }
-              ?.let { Instant.ofEpochSecond(it.seconds, it.nanos.toLong()) },
-            file.sourceBlobCreateTime
-              .takeIf { file.hasSourceBlobCreateTime() }
-              ?.let { Instant.ofEpochSecond(it.seconds, it.nanos.toLong()) },
-          )
-        )
+        emit(file)
       }
       token = page.nextPageToken
     } while (token.isNotEmpty())
+  }
+
+  private fun RawImpressionUploadFile.toVersion() = ScrubObjectVersion(blobUri, blobGeneration)
+
+  private fun Instant.toTimestamp() =
+    Timestamp.newBuilder().setSeconds(epochSecond).setNanos(nano).build()
+
+  private companion object {
+    // An entry may carry both a managed URI and the original URI in its provenance.
+    const val PAGE_SIZE = 250
   }
 
   override suspend fun plannedFiles(): List<PlannedFile> {
@@ -197,40 +200,20 @@ class GcsImpressionScrubInventory(
     return live
   }
 
-  /** Checks mappings from Metadata Storage and GCS metadata without opening rank maps. */
-  suspend fun firstUnmappedRankModelLine(
-    configuredModelLines: Set<String>,
-    versions: GcsImpressionScrubVersions,
-  ): String? {
-    val retired = mutableMapOf<String, String>()
-    val unmapped =
-      streamRankRegistrations().firstOrNull { blob ->
-        if (blob.cmmsModelLine in configuredModelLines) return@firstOrNull false
-        if (!blob.hasDeleteTime()) return@firstOrNull true
-        retired[rankUri(checkNotNull(rankPrefix), blob)] = blob.cmmsModelLine
-        false
-      }
-    if (unmapped != null) return unmapped.cmmsModelLine
-    if (retired.isEmpty()) return null
-    for ((uri, modelLine) in retired) {
-      if (versions.hasRetiredRankVersions(uri, active = null)) return modelLine
-    }
-    val savedRanks = archives?.child("ranks")?.toUri() ?: return null
-    var missing: String? = null
-    versions.archiveUris(savedRanks).firstOrNull { uri ->
-      val archive = versions.currentArchive(uri) ?: versions.noncurrentArchive(uri)
-      missing = archive?.rankArchiveOriginUri()?.let { retired[it] }
-      missing != null
-    }
-    return missing
-  }
-
   override suspend fun rankMaps(modelLines: Set<String>): List<PlannedFile> {
     val prefix = checkNotNull(rankPrefix)
     val active =
       streamRankRegistrations()
         .toList()
-        .filter { !it.hasDeleteTime() && it.cmmsModelLine in modelLines }
+        .filter { !it.hasDeleteTime() }
+        .onEach {
+          if (it.cmmsModelLine !in configuredRankModelLines) {
+            throw InvalidInput(
+              "No scalar rank user ID column configured for model line ${it.cmmsModelLine}"
+            )
+          }
+        }
+        .filter { it.cmmsModelLine in modelLines }
         .groupBy { rankUri(prefix, it) }
     return active.map { (uri, entries) ->
       val entry = entries.single()
@@ -248,7 +231,7 @@ class GcsImpressionScrubInventory(
 
   override suspend fun archivedRankMaps(modelLines: Set<String>): List<RankArchiveFamily> {
     val prefix = checkNotNull(rankPrefix)
-    return streamRankRegistrations()
+    return streamRankRegistrations(includeDeleted = true)
       .toList()
       .groupBy { rankUri(prefix, it) }
       .map { (uri, entries) ->
@@ -277,7 +260,7 @@ class GcsImpressionScrubInventory(
     return uri
   }
 
-  private fun streamRankRegistrations(): Flow<RankIndexBlob> = flow {
+  private fun streamRankRegistrations(includeDeleted: Boolean = false): Flow<RankIndexBlob> = flow {
     var token = ""
     do {
       val page =
@@ -288,7 +271,7 @@ class GcsImpressionScrubInventory(
               listRankIndexBlobsRequest {
                 parent = "$provider/rawImpressionUploads/-"
                 pageSize = 100
-                showDeleted = true
+                showDeleted = includeDeleted
                 pageToken = token
               }
             )

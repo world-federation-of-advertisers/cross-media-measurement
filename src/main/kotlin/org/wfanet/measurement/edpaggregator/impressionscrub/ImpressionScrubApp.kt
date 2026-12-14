@@ -16,13 +16,17 @@ package org.wfanet.measurement.edpaggregator.impressionscrub
 
 import com.google.protobuf.Any
 import com.google.protobuf.ByteString
+import java.util.logging.Logger
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.asFlow
 import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.flatMapMerge
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.toList
+import org.wfanet.measurement.common.Instrumentation
 import org.wfanet.measurement.edpaggregator.rawimpressions.UserIdDigest
 import org.wfanet.measurement.edpaggregator.rawimpressions.UserIdDigestExtractor
 import org.wfanet.measurement.edpaggregator.v1alpha.EncryptedDek
@@ -142,6 +146,9 @@ interface ImpressionScrubCatalog {
 
 /** Enclave-only access to exact input generations and encrypted staging writes. */
 interface ImpressionScrubFiles {
+  class InvalidParquetSchema(message: String, cause: Throwable? = null) :
+    IllegalArgumentException(message, cause)
+
   /**
    * Reads and optionally decrypts the staged request using only this DataProvider's credentials.
    */
@@ -305,6 +312,34 @@ class ImpressionScrubApp(
   }
 }
 
+private val parquetFailureLogger = Logger.getLogger(ImpressionScrubFiles::class.java.name)
+private val parquetFileProcessingFailures =
+  Instrumentation.meter
+    .counterBuilder("edpa.impression_deletion.parquet_file_processing_failures")
+    .setDescription("Failed attempts to process a registered Parquet file version")
+    .setUnit("{file}")
+    .build()
+
+/** Records per-file failures without canceling other reads or writes in the batch. */
+suspend fun ImpressionScrubFiles.tryStageParquet(
+  original: ScrubObjectVersion,
+  scope: ImpressionScrubScope.ReferenceBuckets,
+  buckets: Set<String>,
+  attempt: ImpressionScrubAttempt,
+): Result<ScrubObjectVersion?> =
+  try {
+    Result.success(stageParquet(original, scope, buckets, attempt))
+  } catch (e: Exception) {
+    if (e is CancellationException || e is InterruptedException) throw e
+    // Exception messages may include impression data. Log only the location and error type.
+    parquetFailureLogger.warning(
+      "Unable to process registered impression file ${original.uri}#${original.generation} " +
+        "(${e.javaClass.simpleName})"
+    )
+    parquetFileProcessingFailures.add(1)
+    Result.failure(e)
+  }
+
 @OptIn(ExperimentalCoroutinesApi::class)
 suspend fun ImpressionScrubCatalog.Session.clearRankAssignments(
   scope: ImpressionScrubScope.ReferenceBuckets,
@@ -313,13 +348,17 @@ suspend fun ImpressionScrubCatalog.Session.clearRankAssignments(
   files: ImpressionScrubFiles,
   columnsByModelLine: Map<String, String>,
   maxFilesInParallel: Int,
+  beforeWriting: suspend () -> Unit = {},
 ) {
   val modelLines = columnsByModelLine.filterValues { it == scope.column }.keys
   if (modelLines.isEmpty()) return
 
   val extractor = UserIdDigestExtractor()
   val fingerprints = buckets.mapTo(HashSet()) { extractor.extract(ByteString.copyFromUtf8(it)) }
-  rankMaps(modelLines)
+  val maps = rankMaps(modelLines).toList()
+  beforeWriting()
+  maps
+    .asFlow()
     .flatMapMerge(concurrency = maxFilesInParallel) { original ->
       flow {
         val prepared =
@@ -345,6 +384,7 @@ suspend fun ImpressionScrubCatalog.Session.clearRankAssignments(
           files.stageArchivedRankMap(original, destination, scope, fingerprints, attempt)
         }
       DELETE_ARCHIVED_FILES -> purgeRetiredRankMaps(modelLines)
+      null -> 0L
       else -> error("Unexpected archived files action")
     }
   check(remainingRankArchives == 0L) {

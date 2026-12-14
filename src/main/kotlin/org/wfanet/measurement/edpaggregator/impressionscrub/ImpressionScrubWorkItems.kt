@@ -53,7 +53,7 @@ sealed interface ImpressionScrubScope {
     override val dataProvider: String,
     val column: String,
     val purgeRankMaps: Boolean,
-    val archiveAction: ArchivedFilesAction,
+    val archiveAction: ArchivedFilesAction? = null,
   ) : ImpressionScrubScope
 }
 

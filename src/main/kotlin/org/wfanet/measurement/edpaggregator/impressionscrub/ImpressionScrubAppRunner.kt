@@ -98,10 +98,6 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
           properties.getProperty("$providerId.rank-prefix")?.let {
             properties.prefix("$providerId.rank-prefix").also { namespaces += it }
           }
-        val archives =
-          properties.getProperty("$providerId.archive-prefix")?.let {
-            properties.prefix("$providerId.archive-prefix").also { namespaces += it }
-          }
         val managedRaw =
           properties.getProperty("$providerId.managed-raw-prefix")?.let {
             properties.prefix("$providerId.managed-raw-prefix").also { namespaces += it }
@@ -117,9 +113,9 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
             ranks,
             rankSource,
             columns,
-            archives,
-            metadataReadThrottler = metadataReadThrottler,
-            managedRaw = managedRaw,
+            managedRaw,
+            metadataReadThrottler,
+            configuredRankModelLines = config.rankUserIdColumns[name].orEmpty().keys,
           )
         }
         val raw =
@@ -137,9 +133,8 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
             staging,
             raw,
             rankStorage,
-            archives,
-            managedRaw,
-            config.referenceBucketColumns.getValue(name),
+            managedRaw = managedRaw,
+            identityColumns = config.referenceBucketColumns.getValue(name),
           )
       }
     for ((index, first) in namespaces.withIndex()) {
@@ -177,7 +172,6 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
         store,
         versions,
         stagingPrefixFor = { name -> byProvider.getValue(name).privateStagingPrefix.toUri() },
-        archivePrefixFor = { name -> byProvider[name]?.archives?.toUri() },
         managedRawPrefixFor = { name -> byProvider[name]?.managedRaw?.toUri() },
         maxFilesInParallel = config.maxFilesInParallel,
       )
@@ -211,24 +205,17 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
               ) { session ->
                 stagingUploads.settle(session, staging)
               },
-            inventory = inventory.streamRawFileFamilies(request.rawVersionCutoff),
+            inventory = inventory.registeredBefore(checkNotNull(request.rawVersionCutoff)),
+            lateRegistrations =
+              inventory.registeredDuringDeletion(checkNotNull(request.rawVersionCutoff)),
+            stillRegistered = inventory::stillRegistered,
             eligibleColumns = config.referenceBucketColumns.getValue(provider),
             protectedIdentityColumns = config.protectedIdentityColumns.getValue(provider),
             protectedEventIdColumns = config.eventIdColumnsByProvider.getValue(provider),
-            canPreserveArchives = providerStorage.archives != null,
             canPurgeRankMaps = providerStorage.ranks != null,
             rankKeyColumns = config.rankUserIdColumns[provider].orEmpty().values.toSet(),
             cleanupStaging = {
               versions.purgeBatchedStaging(staging.child("batched").child(planId).toUri())
-            },
-            firstUnmappedRankModelLine = {
-              inventory.firstUnmappedRankModelLine(
-                config.rankUserIdColumns[provider].orEmpty().keys,
-                versions,
-              )
-            },
-            archiveInventory = { alreadyMatched ->
-              inventory.streamRawFileFamilies(request.rawVersionCutoff, alreadyMatched)
             },
           )
         },

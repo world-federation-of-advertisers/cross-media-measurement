@@ -143,7 +143,7 @@ kt_jvm_library(
         ":gcs_impression_scrub_files",
         ":gcs_impression_scrub_versions",
         ":grpc_impression_scrub_publication_store",
-        ":impression_deletion_inventory",
+        ":impression_deletion_coordinator",
         ":impression_scrub_app",
         ":impression_scrub_batch_planner",
         ":impression_scrub_column_policy",
@@ -159,7 +159,9 @@ kt_jvm_library(
         "//src/main/proto/wfa/measurement/edpaggregator/v1alpha:raw_impression_upload_service_kt_jvm_grpc_proto",
         "@wfa_common_jvm//imports/java/com/google/api/gax",
         "@wfa_common_jvm//imports/java/com/google/cloud/storage",
+        "@wfa_common_jvm//imports/java/com/google/protobuf",
         "@wfa_common_jvm//imports/java/io/grpc:api",
+        "@wfa_common_jvm//imports/kotlin/com/google/type:interval_kt_jvm_proto",
         "@wfa_common_jvm//imports/kotlin/kotlinx/coroutines:core",
         "@wfa_common_jvm//src/main/kotlin/org/wfanet/measurement/common/throttler",
         "@wfa_common_jvm//src/main/kotlin/org/wfanet/measurement/storage:selected_storage_client",
@@ -267,18 +269,6 @@ kt_jvm_library(
 )
 
 kt_jvm_library(
-    name = "impression_deletion_inventory",
-    srcs = ["ImpressionDeletionInventory.kt"],
-    deps = [
-        ":impression_scrub_app",
-        ":impression_scrub_batch_planner",
-        "@wfa_common_jvm//imports/java/io/opentelemetry/api",
-        "@wfa_common_jvm//imports/kotlin/kotlinx/coroutines:core",
-        "@wfa_common_jvm//src/main/kotlin/org/wfanet/measurement/common",
-    ],
-)
-
-kt_jvm_library(
     name = "impression_deletion_manifests",
     srcs = ["ImpressionDeletionManifests.kt"],
     deps = [
@@ -314,7 +304,6 @@ kt_jvm_library(
     srcs = ["ImpressionDeletionLivePublisher.kt"],
     deps = [
         ":impression_deletion_coordinator",
-        ":impression_deletion_inventory",
         ":impression_deletion_manifests",
         ":impression_scrub_app",
         ":impression_scrub_batch_planner",
@@ -328,7 +317,6 @@ kt_jvm_library(
     deps = [
         ":impression_deletion_batch_stager",
         ":impression_deletion_coordinator",
-        ":impression_deletion_inventory",
         ":impression_deletion_live_publisher",
         ":impression_deletion_manifests",
         ":impression_scrub_app",

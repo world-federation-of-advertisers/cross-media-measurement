@@ -121,7 +121,6 @@ internal object ImpressionScrubDevFixture {
     fixture.setProperty("raw-only-bucket", rawOnlyBucket.toString())
     fixture.setProperty("input-kms-key", KEK)
     fixture.setProperty("staging-prefix", uri("requests"))
-    fixture.setProperty("archive-prefix", uri("archive"))
     fixture.setProperty("private-staging-prefix", uri("private-stage"))
 
     val kms = GcpKmsClient().withDefaultCredentials()

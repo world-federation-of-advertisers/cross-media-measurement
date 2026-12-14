@@ -148,12 +148,11 @@ class GcsImpressionScrubCatalogTest {
         ImpressionDeletionBatchStager.Context(
           manifests = manifests,
           inventory = flowOf(),
+          stillRegistered = { it.toSet() },
           eligibleColumns = setOf("bucket"),
           protectedEventIdColumns = setOf("event_id"),
-          canPreserveArchives = false,
           canPurgeRankMaps = false,
           cleanupStaging = { error("Must not clean up an unfinished request") },
-          firstUnmappedRankModelLine = { error("This fixture does not use rank storage") },
         )
 
       val progress: PublicationProgress = mock()

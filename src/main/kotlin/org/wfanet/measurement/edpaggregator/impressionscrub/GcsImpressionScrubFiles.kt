@@ -159,7 +159,7 @@ class GcsImpressionScrubFiles(
         ImpressionScrubAttempt.RAW_REPLACEMENT_NAME_PREFIX,
       )
     val uri = uri(staged)
-    val pinnedPath = Path(generationMatchedBlobUri(original.uri, original.generation))
+    val pinnedPath = pinnedParquetPath(original)
     val uploads = attempt.stagingUploads
     if (
       !raw.scrubber.stage(
@@ -174,6 +174,7 @@ class GcsImpressionScrubFiles(
             { write -> checkNotNull(staging).writeParquet(staged, uploads, write) }
           } else null,
         identityColumns = provider.identityColumns,
+        allowMissingColumn = { isNoncurrent(original) },
       )
     ) {
       return null
@@ -374,6 +375,14 @@ class GcsImpressionScrubFiles(
     namePrefix: String = "",
   ): BlobId =
     BlobId.of(prefix.bucket, prefix.key + "/" + namePrefix + UUID.randomUUID() + "." + extension)
+
+  private fun pinnedParquetPath(version: ScrubObjectVersion): Path =
+    Path(generationMatchedBlobUri(version.uri, version.generation))
+
+  // The caller has already opened the exact generation's footer. A missing live
+  // object also establishes that this generation is noncurrent.
+  private suspend fun isNoncurrent(version: ScrubObjectVersion): Boolean =
+    withContext(Dispatchers.IO) { storage.get(objectId(version))?.generation != version.generation }
 
   private fun objectId(version: ScrubObjectVersion): BlobId = objectId(version.uri)
 

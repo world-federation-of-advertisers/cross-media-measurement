@@ -18,7 +18,6 @@ import com.google.api.gax.paging.Page
 import com.google.cloud.ReadChannel
 import com.google.cloud.storage.Blob
 import com.google.cloud.storage.BlobId
-import com.google.cloud.storage.Bucket
 import com.google.cloud.storage.CopyWriter
 import com.google.cloud.storage.Storage
 import com.google.cloud.storage.StorageException
@@ -55,30 +54,16 @@ class GcsImpressionScrubVersionsTest {
   }
 
   @Test
-  fun `does not overwrite when the destination bucket is unversioned`() {
-    val bucket: Bucket = mock()
-    whenever(storage.get(activeId.bucket)).thenReturn(bucket)
-    whenever(bucket.versioningEnabled()).thenReturn(false)
-
-    assertFailsWith<IllegalStateException> {
-      runBlocking { versions.publish(active, ScrubObjectVersion("gs://staging/verified", 81L)) }
-    }
-    verify(storage, never()).copy(any<Storage.CopyRequest>())
-  }
-
-  @Test
-  fun `copy compares both source and destination generations`() = runBlocking {
+  fun `copy compares both generations regardless of the bucket policy`() = runBlocking {
     val staged = ScrubObjectVersion("gs://staging/verified", 81L)
     val copy: CopyWriter = mock()
     val published = blob(generation = 15L)
     whenever(copy.result).thenReturn(published)
-    val bucket: Bucket = mock()
-    whenever(storage.get(activeId.bucket)).thenReturn(bucket)
-    whenever(bucket.versioningEnabled()).thenReturn(true)
     whenever(storage.copy(any<Storage.CopyRequest>())).thenReturn(copy)
 
     assertThat(versions.publish(active, staged)).isEqualTo(active.copy(generation = 15L))
 
+    verify(storage, never()).get(activeId.bucket)
     val requests = argumentCaptor<Storage.CopyRequest>()
     verify(storage).copy(requests.capture())
     val request = requests.firstValue

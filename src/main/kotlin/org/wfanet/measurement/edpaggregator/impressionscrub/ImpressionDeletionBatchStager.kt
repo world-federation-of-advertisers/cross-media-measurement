@@ -21,17 +21,19 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.asFlow
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flatMapMerge
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.toList
 import org.wfanet.measurement.edpaggregator.ImpressionDeletionIdentity.deletionPublicationOperationId
 import org.wfanet.measurement.edpaggregator.ImpressionDeletionIdentity.deletionRankCleanupOperationId
+import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionDeletionCoordinator.BatchResult
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionDeletionCoordinator.InvalidInput
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionDeletionCoordinator.Plan
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionDeletionManifests.SealedPlan
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionDeletionManifests.StagedReplacement
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionDeletion
-import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubRequestParams.ArchivedFilesAction.PURGE_ARCHIVED_FILES
 
 /** Validates, plans and stages exact raw generations without acquiring the publication fence. */
 class ImpressionDeletionBatchStager(
@@ -43,18 +45,15 @@ class ImpressionDeletionBatchStager(
 ) : ImpressionDeletionCoordinator.Batches {
   data class Context(
     val manifests: ImpressionDeletionManifests,
-    val inventory: Flow<ImpressionScrubFileFamily>,
+    val inventory: Flow<RegisteredImpressionFile>,
     val eligibleColumns: Set<String>,
     val protectedEventIdColumns: Set<String>,
-    val canPreserveArchives: Boolean,
     val canPurgeRankMaps: Boolean,
     val cleanupStaging: suspend () -> Unit,
     val protectedIdentityColumns: Set<String> = emptySet(),
-    val archiveInventory: ((ScrubObjectVersion) -> Boolean) -> Flow<ImpressionScrubFileFamily> = {
-      inventory
-    },
-    val firstUnmappedRankModelLine: suspend () -> String? = { null },
     val rankKeyColumns: Set<String> = emptySet(),
+    val lateRegistrations: Flow<ScrubObjectVersion> = emptyFlow(),
+    val stillRegistered: suspend (List<ScrubObjectVersion>) -> Set<ScrubObjectVersion>,
   )
 
   fun interface Publisher {
@@ -70,6 +69,7 @@ class ImpressionDeletionBatchStager(
     suspend fun cleanRanks(
       request: ImpressionScrubRequest,
       context: Context,
+      buckets: Set<String>,
       attempt: ImpressionScrubAttempt,
       progress: ImpressionDeletionCoordinator.RankCleanupProgress,
     ) {
@@ -85,29 +85,29 @@ class ImpressionDeletionBatchStager(
     val request = deletion.toRequest()
     val context = contextFor(deletion, request)
     val existing = context.manifests.getPlan()
-    val scope = request.scope
-    val columnError = context.deletionColumnError(scope.column)
+    val columnError = context.deletionColumnError(request.scope.column)
     if (columnError != null) {
       // A sealed plan may already have staged files. Keep the deletion active for cleanup.
       check(existing == null) { columnError }
       throw InvalidInput(columnError)
     }
     if (existing != null) return existing.dispatch
-    if (scope.archiveAction == PURGE_ARCHIVED_FILES && !context.canPreserveArchives) {
-      throw InvalidInput("The DataProvider has no archive storage configured")
+    if (request.scope.purgeRankMaps) {
+      check(deletion.state == ImpressionDeletion.State.RANKS_CLEANED)
+    } else {
+      validateInput(request, context)
     }
+    return context.manifests.seal(attemptNumber, config, context.inventory).dispatch
+  }
+
+  private suspend fun validateInput(
+    request: ImpressionScrubRequest,
+    context: Context,
+  ): Set<String> {
+    val scope = request.scope
+    context.deletionColumnError(scope.column)?.let { throw InvalidInput(it) }
     if (scope.purgeRankMaps && !context.canPurgeRankMaps) {
       throw InvalidInput("The DataProvider has no rank map storage configured")
-    }
-    // A permanent input error may release the reservation only before sealing the plan.
-    try {
-      readIds(request)
-    } catch (_: StagedImpressionScrubIdFile.MissingGeneration) {
-      throw InvalidInput("The staged ID file generation was not found")
-    } catch (_: CharacterCodingException) {
-      throw InvalidInput("The input file is not valid UTF-8")
-    } catch (e: IllegalArgumentException) {
-      throw InvalidInput(e.message ?: "The input file is invalid")
     }
     if (scope.purgeRankMaps) {
       if (scope.column !in context.rankKeyColumns) {
@@ -116,13 +116,17 @@ class ImpressionDeletionBatchStager(
           "Column '${scope.column}' is not a configured rank key. Rank key columns: $configured"
         )
       }
-      context.firstUnmappedRankModelLine()?.let { modelLine ->
-        throw InvalidInput("No scalar rank user ID column configured for model line $modelLine")
-      }
     }
-    return context.manifests
-      .seal(attemptNumber, config, context.inventory, scope.archiveAction == PURGE_ARCHIVED_FILES)
-      .dispatch
+    // The coordinator can reject invalid input before changing any files.
+    return try {
+      readIds(request)
+    } catch (_: StagedImpressionScrubIdFile.MissingGeneration) {
+      throw InvalidInput("The staged ID file generation was not found")
+    } catch (_: CharacterCodingException) {
+      throw InvalidInput("The input file is not valid UTF-8")
+    } catch (e: IllegalArgumentException) {
+      throw InvalidInput(e.message ?: "The input file is invalid")
+    }
   }
 
   override suspend fun getPlan(deletion: ImpressionDeletion): Plan =
@@ -130,18 +134,17 @@ class ImpressionDeletionBatchStager(
 
   override suspend fun cleanRanks(
     deletion: ImpressionDeletion,
-    plan: Plan,
     attemptNumber: Int,
     progress: ImpressionDeletionCoordinator.RankCleanupProgress,
   ) {
     val request = deletion.toRequest(rankCleanup = true)
     val context = contextFor(deletion, request)
-    val sealed = context.requirePlan(plan)
-    context.manifests.withStagingAttempt(sealed, null, attemptNumber, rankCleanup = true) { uploads
-      ->
+    val buckets = validateInput(request, context)
+    context.manifests.withRankStagingAttempt(attemptNumber) { uploads ->
       publisher.cleanRanks(
         request,
         context,
+        buckets,
         ImpressionScrubAttempt(request, attemptNumber, stagingUploads = uploads),
         progress,
       )
@@ -154,7 +157,7 @@ class ImpressionDeletionBatchStager(
     plan: Plan,
     index: Int,
     attemptNumber: Int,
-  ): Boolean {
+  ): BatchResult {
     val request = deletion.toRequest()
     val context = contextFor(deletion, request)
     context.deletionColumnError(request.scope.column)?.let { error(it) }
@@ -162,10 +165,17 @@ class ImpressionDeletionBatchStager(
     val sealed = context.requirePlan(plan)
     val batch = manifests.loadBatch(sealed, index)
     if (manifests.loadReceipt(sealed, batch) == null) {
-      manifests.assertPredecessorStaged(sealed, index)
+      manifests.assertPredecessorRecorded(sealed, index)
       val planId = ImpressionDeletionTasks.id(ImpressionDeletionTasks.plan(deletion.name))
-      val replacements =
-        manifests.withStagingAttempt(sealed, index, attemptNumber) { uploads ->
+      val failedFiles =
+        manifests.withStagingAttempt(
+          sealed,
+          index,
+          attemptNumber,
+          allowUnsettledResult = { it > 0 },
+        ) { uploads ->
+          val prior = manifests.loadProgress(sealed, batch, attemptNumber - 1)
+          val versions = prior?.failedFiles ?: batch.files.toSet()
           val attempt =
             ImpressionScrubAttempt(
               request,
@@ -173,24 +183,35 @@ class ImpressionDeletionBatchStager(
               ImpressionScrubAttempt.Batch(planId, index),
               uploads,
             )
-          var inputIds: Set<String>? = null
-          sources(batch, keepArchives = request.scope.archiveAction == PURGE_ARCHIVED_FILES)
-            .flatMapMerge(concurrency = maxFilesInParallel) { (original, archived) ->
-              val buckets = inputIds ?: readIds(request).also { inputIds = it }
-              flow {
-                val staged =
-                  if (archived)
-                    files.stageArchivedParquet(original, request.scope, buckets, attempt)
-                  else files.stageParquet(original, request.scope, buckets, attempt)
-                if (staged != null) emit(StagedReplacement(original, staged))
+          val buckets = readIds(request)
+          val outcomes =
+            versions
+              .asFlow()
+              .flatMapMerge(concurrency = maxFilesInParallel) { original ->
+                flow {
+                  emit(original to files.tryStageParquet(original, request.scope, buckets, attempt))
+                }
               }
-            }
-            .toList()
+              .toList()
+          val failed = outcomes.filter { (_, result) -> result.isFailure }.map { it.first }.toSet()
+          val replacements =
+            prior?.replacements.orEmpty() +
+              outcomes.mapNotNull { (original, result) ->
+                result.getOrNull()?.let { StagedReplacement(original, it) }
+              }
+          if (failed.isNotEmpty()) {
+            manifests.recordProgress(sealed, batch, attemptNumber, replacements, failed)
+          } else {
+            check(uploads.isSettled) { "The batch still has unsettled staging writes" }
+            manifests.recordReceipt(sealed, batch, replacements)
+          }
+          failed.size
         }
-      manifests.recordReceipt(sealed, batch, replacements)
+      if (failedFiles > 0) return BatchResult(failedFiles = failedFiles)
     }
-    return index.toLong() + plan.maxConcurrentBatches >= plan.batchCount &&
-      manifests.allStaged(sealed)
+    val canFinish =
+      index.toLong() + plan.maxConcurrentBatches >= plan.batchCount || attemptNumber > 1
+    return BatchResult(readyToApply = canFinish && manifests.allStaged(sealed))
   }
 
   override suspend fun allStaged(deletion: ImpressionDeletion, plan: Plan): Boolean {
@@ -222,18 +243,6 @@ class ImpressionDeletionBatchStager(
         ImpressionScrubAttempt(request, attemptNumber, stagingUploads = uploads),
         progress,
       )
-    }
-  }
-
-  private fun sources(batch: ImpressionScrubBatch, keepArchives: Boolean) = flow {
-    for (family in batch.families) {
-      val live = family.live
-      if (live != null) emit(ScrubObjectVersion(family.uri, live.number) to false)
-      if (keepArchives) {
-        for (archived in family.archived) {
-          emit(ScrubObjectVersion(family.uri, archived.number) to true)
-        }
-      }
     }
   }
 
@@ -270,7 +279,6 @@ class ImpressionDeletionBatchStager(
           dataProvider = provider,
           column = referenceBucketColumn,
           purgeRankMaps = purgeRankMaps,
-          archiveAction = archivedFilesAction,
         ),
       idFile = ScrubObjectVersion(inputFile.uri, inputFile.generation),
       inputFormat = inputFile.format,

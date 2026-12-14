@@ -531,6 +531,36 @@ class ParquetReferenceBucketScrubberTest {
   }
 
   @Test
+  fun `a missing column is a no-match only if the exact file version is noncurrent`() =
+    runBlocking<Unit> {
+      val source = source(conf)
+      val destination = path("noncurrent-output.pq")
+      var lookups = 0
+      assertThat(
+          scrubber.stage(
+            source,
+            destination,
+            "added_later",
+            setOf("22"),
+            allowMissingColumn = {
+              lookups++
+              true
+            },
+          )
+        )
+        .isFalse()
+      assertThat(Files.exists(temp.root.toPath().resolve("noncurrent-output.pq"))).isFalse()
+      assertThat(lookups).isEqualTo(1)
+      assertThat(
+          assertFailsWith<ImpressionScrubFiles.InvalidParquetSchema> {
+            scrubber.stage(source, destination, "added_later", setOf("22"))
+          }
+        )
+        .hasMessageThat()
+        .contains("column is absent")
+    }
+
+  @Test
   fun `historical files without the column remain unchanged`() = runBlocking {
     val parquet = ParquetReferenceBucketScrubber(conf, encryptedConf)
     val source = source(conf)
