@@ -222,7 +222,7 @@ module "impression_scrub_tee" {
 }
 
 variable "impression_scrub_image_tag" {
-  description = "Signed image tag for the dev scrub TEE."
+  description = "Signed image tag for the impression deletion worker."
   type        = string
   default     = null
 }
