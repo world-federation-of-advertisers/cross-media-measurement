@@ -48,7 +48,6 @@ message ImpressionDeletionDetails {
   string request_file_uri = 2;
   int64 request_file_generation = 3;
   InputFormat input_format = 4;
-  reserved 5;
   bool purge_rank_maps = 6;
 }
 
