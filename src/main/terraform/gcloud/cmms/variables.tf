@@ -429,7 +429,12 @@ variable "report_trace_operator_members" {
   default     = {}
   nullable    = false
   sensitive   = true
-  description = "Human IAM principals allowed to impersonate the read-only report-trace operator service account"
+  description = "Human IAM principals allowed to impersonate the read-only report-trace operator service account, keyed by opaque aliases visible in plan output"
+
+  validation {
+    condition     = alltrue([for alias in keys(var.report_trace_operator_members) : can(regex("^operator-[1-9][0-9]*$", alias))])
+    error_message = "Use opaque aliases such as operator-1 for private report-trace operators. Terraform shows these keys in plan output."
+  }
 }
 
 variable "cmms_operator_members" {
