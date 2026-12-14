@@ -41,10 +41,10 @@ synthetic environment.
 The test uses the operator CLI to submit a plaintext request, an encrypted
 request that also removes matching ranks, and a repeat request. It verifies
 the remaining rows, rank entries, catalog generations and sizes, preservation
-of archived versions and a control object, and removal of staging files. Head
+of archived versions and a control object, and removal of staging files. The test
 removes only the verified run's synthetic registrations and exact object
 versions afterward. Run data from a failed test is available for debugging.
-A cleanup interrupted after verification resumes before the next Head seed.
+A cleanup interrupted after verification resumes before the next seed.
 
 ### Run in dev
 
@@ -55,8 +55,8 @@ enables the synthetic provider's deletion endpoint for the deployment.
 
 You can rerun the test on an idle, already deployed dev environment with
 `tools/edpa-impression-scrub-dev test`. Use Google Cloud Application Default
-Credentials with access to the fixture bucket and key, and a gcloud identity
-that can fetch the dev test TLS credentials. Run only one test at a time.
+Credentials with access to the fixture bucket, key, and synthetic upload rows
+in EDPA Spanner. Use a gcloud identity that can fetch the dev test TLS credentials. Run only one test at a time.
 
 ### Provision the test identity
 

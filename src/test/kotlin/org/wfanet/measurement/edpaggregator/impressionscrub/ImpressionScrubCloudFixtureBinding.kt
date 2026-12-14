@@ -17,9 +17,12 @@ package org.wfanet.measurement.edpaggregator.impressionscrub
 import java.util.Properties
 
 /** Restricts destructive cloud tests to the provisioned synthetic Halo fixtures. */
-internal enum class ImpressionScrubCloudFixtureBinding(val environment: String) {
-  DEV("dev"),
-  HEAD("head");
+internal enum class ImpressionScrubCloudFixtureBinding(
+  val environment: String,
+  val spannerInstance: String,
+) {
+  DEV("dev", "dev-instance"),
+  HEAD("head", "halo-cmms");
 
   val project = "halo-cmm-$environment"
   val bucket = "$project-edpa-scrub-fixture"

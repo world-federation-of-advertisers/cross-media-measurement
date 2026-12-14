@@ -93,9 +93,7 @@ internal class ImpressionScrubCloudFixture(
     check(bucket.labels?.get("edpa-scrub-fixture") == "true")
     check(bucket.versioningEnabled() == true) { "The synthetic fixture requires Object Versioning" }
 
-    if (binding == ImpressionScrubCloudFixtureBinding.HEAD) {
-      retryVerifiedRunCleanup(storage)
-    }
+    retryVerifiedRunCleanup(storage)
 
     fun file(key: String) = File(requireNotNull(fixture.getProperty(key)))
     val channel =
@@ -306,7 +304,6 @@ internal class ImpressionScrubCloudFixture(
 
   /** Retire this run only after every deletion and assertion succeeded. */
   fun cleanupVerifiedRun(storage: Storage, runId: String) {
-    if (binding != ImpressionScrubCloudFixtureBinding.HEAD) return
     val marker =
       storage.create(
         BlobInfo.newBuilder(binding.bucket, "$CLEANUP_PREFIX$runId").build(),
@@ -331,7 +328,9 @@ internal class ImpressionScrubCloudFixture(
     // remove only the test's parent uploads, cascading to their file and rank registrations.
     SpannerOptions.newBuilder().setProjectId(binding.project).build().service.use { spanner ->
       val database =
-        spanner.getDatabaseClient(DatabaseId.of(binding.project, "halo-cmms", "edp-aggregator"))
+        spanner.getDatabaseClient(
+          DatabaseId.of(binding.project, binding.spannerInstance, "edp-aggregator"),
+        )
       database.readWriteTransaction().run { transaction ->
         transaction.executeUpdate(
           Statement.newBuilder(
