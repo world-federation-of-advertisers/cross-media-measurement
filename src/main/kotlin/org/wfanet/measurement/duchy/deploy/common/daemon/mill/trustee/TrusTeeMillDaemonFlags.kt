@@ -82,7 +82,7 @@ class TrusTeeV2MillFlags {
     description =
       [
         "Most VIDs, summed over PopulationSpecs, whose hash rank orders are kept between " +
-          "computations. Each VID takes 4 bytes."
+          "computations. Each VID takes 1 byte for up to 256 subpopulations."
       ],
     defaultValue = "400000000",
   )

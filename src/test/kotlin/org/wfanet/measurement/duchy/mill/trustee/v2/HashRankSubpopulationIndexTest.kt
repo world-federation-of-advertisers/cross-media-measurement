@@ -31,6 +31,7 @@ import org.wfanet.measurement.api.v2alpha.event_templates.testing.TestEvent
 import org.wfanet.measurement.api.v2alpha.event_templates.testing.person
 import org.wfanet.measurement.api.v2alpha.measurementSpec
 import org.wfanet.measurement.api.v2alpha.populationSpec
+import org.wfanet.measurement.computation.VidHashing
 import org.wfanet.measurement.eventdataprovider.requisition.v2alpha.common.FrequencyVectorBuilder
 import org.wfanet.measurement.eventdataprovider.requisition.v2alpha.common.InMemoryVidIndexMap
 import org.wfanet.measurement.internal.duchy.PopulationSpec as InternalPopulationSpec
@@ -59,23 +60,22 @@ class HashRankSubpopulationIndexTest {
 
   @Test
   fun `subpopulationOf matches the DataProvider VID index map under hash collisions`() {
-    val order = HashRankOrder.build(POPULATION_SPEC.toInternal(), COLLIDING_HASH)
-    val index =
-      HashRankSubpopulationIndex.build(
-        order,
-        attributesOf(POPULATION_SPEC),
-        samplingStart = 0.0f,
-        samplingWidth = 1.0f,
-      )
-    val vidIndexMap = InMemoryVidIndexMap.buildInternal(POPULATION_SPEC, COLLIDING_HASH)
+    assertMatchesVidIndexMap(COLLIDING_HASH, maxGroupVidCount = 100)
+  }
 
-    for ((subpopulation, spec) in POPULATION_SPEC.subpopulationsList.withIndex()) {
-      for (range in spec.vidRangesList) {
-        for (vid in range.startVid..range.endVidInclusive) {
-          assertThat(index.subpopulationOf(vidIndexMap[vid])).isEqualTo(subpopulation)
-        }
-      }
-    }
+  @Test
+  fun `subpopulationOf matches the DataProvider VID index map when ranked in small groups`() {
+    assertMatchesVidIndexMap(VidHashing::hash, maxGroupVidCount = 7)
+  }
+
+  @Test
+  fun `subpopulationOf matches the DataProvider VID index map when one group per bucket`() {
+    assertMatchesVidIndexMap(VidHashing::hash, maxGroupVidCount = 1)
+  }
+
+  @Test
+  fun `subpopulationOf matches the VID index map for colliding hashes in small groups`() {
+    assertMatchesVidIndexMap(COLLIDING_HASH, maxGroupVidCount = 1)
   }
 
   @Test
@@ -176,6 +176,33 @@ class HashRankSubpopulationIndexTest {
             }
         }
       }
+
+    /**
+     * Asserts that an index built under [hashFunction], ranking at most [maxGroupVidCount] VIDs at
+     * once, assigns every VID's DataProvider vector index to that VID's subpopulation.
+     */
+    private fun assertMatchesVidIndexMap(
+      hashFunction: (Long, ByteString) -> Long,
+      maxGroupVidCount: Int,
+    ) {
+      val order = HashRankOrder.build(POPULATION_SPEC.toInternal(), hashFunction, maxGroupVidCount)
+      val index =
+        HashRankSubpopulationIndex.build(
+          order,
+          attributesOf(POPULATION_SPEC),
+          samplingStart = 0.0f,
+          samplingWidth = 1.0f,
+        )
+      val vidIndexMap = InMemoryVidIndexMap.buildInternal(POPULATION_SPEC, hashFunction)
+
+      for ((subpopulation, spec) in POPULATION_SPEC.subpopulationsList.withIndex()) {
+        for (range in spec.vidRangesList) {
+          for (vid in range.startVid..range.endVidInclusive) {
+            assertThat(index.subpopulationOf(vidIndexMap[vid])).isEqualTo(subpopulation)
+          }
+        }
+      }
+    }
 
     private fun PopulationSpec.toInternal(): InternalPopulationSpec =
       InternalPopulationSpec.parseFrom(toByteString())
