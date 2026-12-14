@@ -48,6 +48,27 @@ class ImpressionDeletionSmokeFixtureTest {
     }
 
   @Test
+  fun `an archive must preserve its own rows`() =
+    runBlocking<Unit> {
+      val live = temp.root.toPath().resolve("live.parquet")
+      val archived = temp.root.toPath().resolve("archived.parquet")
+      val liveOutput = temp.root.toPath().resolve("live-cleaned.parquet")
+      val archivedOutput = temp.root.toPath().resolve("archived-cleaned.parquet")
+      val identities = setOf("reference_bucket", "secondary_user_id")
+      fixture.write(live, date, key, kms)
+      fixture.write(archived, date, key, kms, archived = true)
+      rewrite(live, liveOutput, identities)
+      rewrite(archived, archivedOutput, identities)
+
+      fixture.verify(liveOutput, date, kms)
+      fixture.verify(archivedOutput, date, kms, archived = true)
+      assertFailsWith<IllegalStateException> {
+        fixture.verify(liveOutput, date, kms, archived = true)
+      }
+      assertFailsWith<IllegalStateException> { fixture.verify(archivedOutput, date, kms) }
+    }
+
+  @Test
   fun `a successful rewrite of only the matching reference bucket is insufficient`() =
     runBlocking<Unit> {
       val input = temp.root.toPath().resolve("input.parquet")
