@@ -56,17 +56,14 @@ enables the synthetic provider's deletion endpoint for the deployment.
 You can rerun the test on an idle, already deployed dev environment with
 `tools/edpa-impression-scrub-dev test`. Use Google Cloud Application Default
 Credentials with access to the fixture bucket, key, and synthetic upload rows
-in EDPA Spanner. Use a gcloud identity that can fetch the dev test TLS credentials. Run only one test at a time.
+in EDPA Spanner. Run only one test at a time.
 
-### Provision the test identity
+### Synthetic test identity
 
-The workflow creates and renews a dedicated test identity in each environment.
-It stores the certificate and private key in Secret Manager under
-`edpa-deletion-submitter-tls-pem` and `edpa-deletion-submitter-tls-key`.
-The deployment configuration service account reads the certificate. The test
-runner reads both. The public Control Plane and Metadata Storage accept this
-specific certificate, and Metadata Storage limits deletion to the synthetic
-provider.
+The deployment and test use the committed `edpa_deletion_test_client` TLS
+fixture. It is trusted by the public APIs only when synthetic deletion is
+enabled in dev or Head. Metadata Storage limits deletion to the synthetic
+provider. The fixture is for testing only.
 
 ### Run the dev benchmark
 
