@@ -181,12 +181,12 @@ class GcsImpressionScrubInventoryTest {
   }
 
   @Test
-  fun `rank preflight validates all active model lines using paged metadata alone`() =
+  fun `rank preflight validates known model lines using paged metadata alone`() =
     runBlocking<Unit> {
       rankPages =
         listOf(
           listOf(rank("a", MODEL_LINE_A)),
-          listOf(rank("b", MODEL_LINE_B), rank("c", "retired", retired = true)),
+          listOf(rank("b", MODEL_LINE_B), rank("c", MODEL_LINE_A, retired = true)),
         )
       val inventory = inventory(purgeRankMaps = true)
       val versions: GcsImpressionScrubVersions = mock()
