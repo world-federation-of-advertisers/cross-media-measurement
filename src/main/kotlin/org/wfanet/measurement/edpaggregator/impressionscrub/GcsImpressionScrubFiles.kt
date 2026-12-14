@@ -232,6 +232,8 @@ class GcsImpressionScrubFiles(
     val provider = provider(scope)
     val raw = requireNotNull(provider.raw)
     val version = original.version
+    // Noncurrent generations keep their raw object URI. Saved copies under the separate archive
+    // prefix are read by collectRankFingerprints instead.
     require(provider.admitsRaw(objectId(version))) {
       "Raw impressions are outside the provider scope"
     }
