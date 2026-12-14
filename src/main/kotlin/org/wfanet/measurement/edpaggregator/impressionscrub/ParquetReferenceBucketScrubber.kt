@@ -94,7 +94,6 @@ class ParquetReferenceBucketScrubber(
     destination: Path,
     column: String,
     values: Set<String>,
-    archived: Boolean = false,
     stagingUploads: ImpressionScrubAttempt.StagingUploads? = null,
     withRecoverableOutput: (suspend ((OutputFile) -> Unit) -> Unit)? = null,
     identityColumns: Set<String> = setOf(column),
@@ -109,18 +108,9 @@ class ParquetReferenceBucketScrubber(
           val metadata = file.footer.fileMetaData
           val schema = metadata.schema
           val field =
-            referenceBucketField(schema, column) { archived || allowMissingColumn() }
-              ?: return@withContext false
+            referenceBucketField(schema, column, allowMissingColumn) ?: return@withContext false
           val matched = hasMatchingBucket(file, schema, field, values)
-          filesScanned.add(
-            1,
-            Attributes.of(
-              SCAN_RESULT_ATTR,
-              if (matched) "match" else "no_match",
-              FILE_VERSION_ATTR,
-              if (archived) "archived" else "live",
-            ),
-          )
+          filesScanned.add(1, Attributes.of(SCAN_RESULT_ATTR, if (matched) "match" else "no_match"))
           if (!matched) {
             return@withContext false
           }
@@ -424,7 +414,6 @@ class ParquetReferenceBucketScrubber(
 
   companion object {
     private val SCAN_RESULT_ATTR: AttributeKey<String> = AttributeKey.stringKey("result")
-    private val FILE_VERSION_ATTR: AttributeKey<String> = AttributeKey.stringKey("file_version")
   }
 }
 
