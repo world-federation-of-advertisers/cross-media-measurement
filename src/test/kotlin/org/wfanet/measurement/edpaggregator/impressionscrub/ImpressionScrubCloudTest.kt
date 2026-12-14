@@ -333,13 +333,14 @@ class ImpressionScrubCloudTest {
             assertThat(rankLocation(row, id)).isEqualTo(id)
             readRankMap(row, id)
           }
-        val rawOnlyUser =
+        fun rankUserFor(bucket: String): String =
           priorRaw.values
             .flatMap { it.rows }
-            .filter { it.referenceBucket == rawOnlyBucket }
+            .filter { it.referenceBucket == bucket }
             .map { checkNotNull(it.rankUserId) }
             .distinct()
             .single()
+        val rawOnlyUser = rankUserFor(rawOnlyBucket)
         val rawOnlyFingerprint =
           ByteString.copyFrom(
             MessageDigest.getInstance("SHA-256").digest(rawOnlyUser.encodeToByteArray()),
@@ -374,7 +375,7 @@ class ImpressionScrubCloudTest {
             writeBytes(
               kms
                 .getAead(setting("input-kms-key"))
-                .encrypt(csv("erase-me").encodeToByteArray(), byteArrayOf())
+                .encrypt(csv(rankUserFor(selectedBucket)).encodeToByteArray(), byteArrayOf())
             )
           }
         val rawGenerations = rawObjects.associateWith { live(storage, it).generation }
