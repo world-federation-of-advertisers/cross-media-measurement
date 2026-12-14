@@ -49,16 +49,6 @@ CREATE TABLE EventGroupHierarchies (
 CREATE UNIQUE INDEX EventGroupHierarchiesByExternalId
   ON EventGroupHierarchies(DataProviderId, ExternalEventGroupHierarchyId);
 
--- Deletion clears EntityType. Its non-null-filtered index must be rebuilt
--- when the column becomes nullable.
-DROP INDEX EventGroupsByEntityType;
-
-ALTER TABLE EventGroups
-  ALTER COLUMN EntityType STRING(MAX) DEFAULT ("campaign");
-
-CREATE INDEX EventGroupsByEntityType
-  ON EventGroups(DataProviderId, MeasurementConsumerId, EntityType);
-
 -- An EventGroup outside a hierarchy is always a leaf. Within a hierarchy,
 -- an EventGroup is a leaf when it has no live children.
 ALTER TABLE EventGroups
@@ -66,9 +56,9 @@ ALTER TABLE EventGroups
 
 -- Path from the root of the EventGroup's hierarchy to the EventGroup,
 -- inclusive, as alternating entity type and ID segments with a trailing
--- delimiter, e.g. "dv360-campaign/X/dv360-line-item/L1/". Cleared on
--- deletion. For live pre-activation rows without a stored path, it can be
--- derived from the configured metadata ID keys.
+-- delimiter, e.g. "dv360-campaign/X/dv360-line-item/L1/". Retained on
+-- deletion. For pre-activation rows without a stored path, it can be derived
+-- from the configured metadata ID keys.
 --
 -- The trailing delimiter is required: without it, "dv360-campaign/X" is also a
 -- string prefix of "dv360-campaign/X2/...". EntityType and the value of a
