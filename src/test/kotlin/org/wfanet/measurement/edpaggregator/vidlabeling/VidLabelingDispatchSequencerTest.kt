@@ -997,6 +997,25 @@ class VidLabelingDispatchSequencerTest {
   }
 
   @Test
+  fun `dispatchNext bypasses the oldest upload when held for impression deletion`() = runBlocking {
+    val held =
+      upload("old", RawImpressionUpload.State.CREATED, FIXED_NOW).copy {
+        impressionDeletionHold = true
+      }
+    val clean = upload("clean", RawImpressionUpload.State.CREATED, FIXED_NOW.plusSeconds(1))
+    stubUploads(created = listOf(held, clean))
+    stubModelLines(createdModelLine())
+    stubShardResolution(memoized = false)
+    stubModelLine()
+    stubNonMemoizedFilesAndJobs()
+    whenever(workItemsService.createWorkItem(any())).thenReturn(workItem {})
+    stubMarkTransitions()
+
+    assertThat(createSequencer().dispatchNext().dispatchedUpload).isEqualTo(clean.name)
+    verifyBlocking(workItemsService, times(NUMBER_OF_SHARDS)) { createWorkItem(any()) }
+  }
+
+  @Test
   fun `dispatchNext skips upload while registration is incomplete`() = runBlocking {
     stubUploads(
       created =

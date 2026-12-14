@@ -44,10 +44,13 @@ import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.findUploadB
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.findUploadByMarkRegistrationCompleteRequestId
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.findUploadHealingOperation
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.findVidLabelingEvictionFenceMutation
+import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getActiveImpressionDeletionId
+import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getImpressionDeletionCutoff
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getImpressionScrubFenceAttempt
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getRawImpressionUploadByResourceId
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getVidLabelingEvictionFence
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.hasActiveDataAvailabilitySyncLease
+import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.hasActiveImpressionDeletion
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.hasActiveRawImpressionUploadModelLine
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.hasIncompleteRawImpressionUploadRegistration
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.hasPendingImpressionScrubPublication
@@ -69,6 +72,7 @@ import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.updateRawIm
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.updateRawImpressionUploadRegistrationComplete
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.updateRawImpressionUploadState
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.updateVidLabelingEvictionFenceState
+import org.wfanet.measurement.edpaggregator.service.internal.Errors
 import org.wfanet.measurement.edpaggregator.service.internal.EtagMismatchException
 import org.wfanet.measurement.edpaggregator.service.internal.InvalidFieldValueException
 import org.wfanet.measurement.edpaggregator.service.internal.RawImpressionUploadAlreadyExistsException
@@ -108,6 +112,7 @@ class SpannerRawImpressionUploadService(
   coroutineContext: CoroutineContext = EmptyCoroutineContext,
   private val idGenerator: IdGenerator = IdGenerator.Default,
   private val clock: Clock = Clock.systemUTC(),
+  private val requireActiveDeletionForWorkItemFence: Boolean = false,
 ) : RawImpressionUploadServiceCoroutineImplBase(coroutineContext) {
 
   override suspend fun createRawImpressionUpload(
@@ -202,6 +207,12 @@ class SpannerRawImpressionUploadService(
             return@run existing.rawImpressionUpload
           }
 
+          val deletionActive =
+            txn.getActiveImpressionDeletionId(request.dataProviderResourceId) != null
+          if (deletionActive && request.correctionCandidateId.isNotEmpty()) {
+            throw Errors.impressionDeletionInProgress(Status.FAILED_PRECONDITION)
+          }
+
           val latest =
             txn.findLatestUploadByDoneBlobUri(
               request.dataProviderResourceId,
@@ -256,7 +267,8 @@ class SpannerRawImpressionUploadService(
           val replacesResourceId = previous?.rawImpressionUpload?.rawImpressionUploadResourceId
           val activeEvictionFence = txn.getVidLabelingEvictionFence(request.dataProviderResourceId)
           val availabilityHandoffGateActive =
-            activeEvictionFence == null &&
+            !deletionActive &&
+              activeEvictionFence == null &&
               txn.hasAvailabilityHandoffOrCandidateGate(request.dataProviderResourceId)
           val processingDeferred =
             if (request.correctionCandidateId.isNotEmpty()) {
@@ -468,6 +480,24 @@ class SpannerRawImpressionUploadService(
         .run { txn ->
           val provider = request.dataProviderResourceId
           val operation = request.evictionOperationId
+          // Read the reservation in the same transaction that records the attempt. If
+          // completion commits first, a finalizer that read the old state cannot reacquire.
+          if (
+            requireActiveDeletionForWorkItemFence &&
+              attempt != null &&
+              !txn.hasActiveImpressionDeletion(provider, operation, allowPreparing = true)
+          ) {
+            throw Status.FAILED_PRECONDITION.withDescription(
+                "Impression deletion is no longer active"
+              )
+              .asRuntimeException()
+          }
+          if (attempt == null && txn.getActiveImpressionDeletionId(provider) != null) {
+            throw Status.FAILED_PRECONDITION.withDescription(
+                "Wait for impression deletion to finish before starting eviction"
+              )
+              .asRuntimeException()
+          }
           val currentFence = txn.getVidLabelingEvictionFence(provider)
           val highest = txn.getImpressionScrubFenceAttempt(provider, operation)
           if (
@@ -1107,13 +1137,14 @@ class SpannerRawImpressionUploadService(
     }
 
     return try {
-      databaseClient.singleUse().use { txn ->
+      databaseClient.readOnlyTransaction().use { txn ->
+        val cutoff = txn.getImpressionDeletionCutoff(request.dataProviderResourceId)
         txn
           .getRawImpressionUploadByResourceId(
             request.dataProviderResourceId,
             request.rawImpressionUploadResourceId,
           )
-          .rawImpressionUpload
+          .withImpressionDeletionHold(cutoff)
       }
     } catch (e: RawImpressionUploadNotFoundException) {
       throw e.asStatusRuntimeException(Status.Code.NOT_FOUND)
@@ -1145,7 +1176,8 @@ class SpannerRawImpressionUploadService(
     val after: ListRawImpressionUploadsPageToken.After? =
       if (request.hasPageToken()) request.pageToken.after else null
 
-    databaseClient.singleUse().use { txn ->
+    databaseClient.readOnlyTransaction().use { txn ->
+      val cutoff = txn.getImpressionDeletionCutoff(request.dataProviderResourceId)
       val uploadFlow: Flow<RawImpressionUpload> =
         txn
           .readRawImpressionUploads(
@@ -1154,7 +1186,7 @@ class SpannerRawImpressionUploadService(
             pageSize + 1,
             after,
           )
-          .map { it.rawImpressionUpload }
+          .map { it.withImpressionDeletionHold(cutoff) }
       return listRawImpressionUploadsResponse {
         uploadFlow.collectIndexed { index, upload ->
           if (index == pageSize) {

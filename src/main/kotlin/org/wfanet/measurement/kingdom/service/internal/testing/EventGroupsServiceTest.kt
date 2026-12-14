@@ -2095,46 +2095,49 @@ abstract class EventGroupsServiceTest<T : EventGroupsCoroutineImplBase> {
   }
 
   @Test
-  fun `deleteEventGroup transitions EventGroup to DELETED state`() = runBlocking {
+  fun `deleteEventGroup clears the resource fields and reserves its ID`() = runBlocking {
     val measurementConsumer =
       population.createMeasurementConsumer(measurementConsumersService, accountsService)
-    val externalDataProviderId =
-      population.createDataProvider(dataProvidersService).externalDataProviderId
-    val eventGroup =
+    val dataProvider = population.createDataProvider(dataProvidersService)
+    val created =
       eventGroupsService.createEventGroup(
         createEventGroupRequest {
           eventGroup = eventGroup {
-            this.externalDataProviderId = externalDataProviderId
-            this.externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
+            externalDataProviderId = dataProvider.externalDataProviderId
+            externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
+            providedEventGroupId = PROVIDED_EVENT_GROUP_ID
+            mediaTypes += MediaType.VIDEO
+            dataAvailabilityInterval = interval {
+              startTime = Instant.ofEpochSecond(100).toProtoTime()
+              endTime = Instant.ofEpochSecond(200).toProtoTime()
+            }
+            details = DETAILS
+            entityKey = ENTITY_KEY
+            entityMetadata = ENTITY_METADATA
           }
         }
       )
 
-    val response: EventGroup =
+    val deleted =
       eventGroupsService.deleteEventGroup(
         deleteEventGroupRequest {
-          this.externalDataProviderId = externalDataProviderId
-          this.externalEventGroupId = eventGroup.externalEventGroupId
+          externalDataProviderId = created.externalDataProviderId
+          externalEventGroupId = created.externalEventGroupId
         }
       )
 
-    assertThat(response)
+    assertThat(deleted)
       .isEqualTo(
-        eventGroup.copy {
-          this.updateTime = response.updateTime
-          this.state = EventGroup.State.DELETED
-          clearDetails()
+        eventGroup {
+          externalDataProviderId = created.externalDataProviderId
+          externalEventGroupId = created.externalEventGroupId
+          externalMeasurementConsumerId = created.externalMeasurementConsumerId
+          createTime = created.createTime
+          updateTime = deleted.updateTime
+          state = EventGroup.State.DELETED
         }
       )
-    assertThat(response)
-      .isEqualTo(
-        eventGroupsService.getEventGroup(
-          getEventGroupRequest {
-            this.externalDataProviderId = externalDataProviderId
-            externalEventGroupId = eventGroup.externalEventGroupId
-          }
-        )
-      )
+    assertThat(fetchEventGroup(created)).isEqualTo(deleted)
   }
 
   @Test
@@ -2757,7 +2760,7 @@ abstract class EventGroupsServiceTest<T : EventGroupsCoroutineImplBase> {
     }
 
   @Test
-  fun `flat EventGroup preserves effective metadata presence across mutations`() =
+  fun `flat EventGroup preserves effective metadata presence until deletion`() =
     runBlocking<Unit> {
       val measurementConsumer =
         population.createMeasurementConsumer(measurementConsumersService, accountsService)
@@ -2788,9 +2791,7 @@ abstract class EventGroupsServiceTest<T : EventGroupsCoroutineImplBase> {
 
       val updated =
         eventGroupsService.updateEventGroup(
-          updateEventGroupRequest {
-            eventGroup = cleared.copy { entityMetadata = ENTITY_METADATA }
-          }
+          updateEventGroupRequest { eventGroup = cleared.copy { entityMetadata = ENTITY_METADATA } }
         )
       val deleted =
         eventGroupsService.deleteEventGroup(
@@ -2799,8 +2800,9 @@ abstract class EventGroupsServiceTest<T : EventGroupsCoroutineImplBase> {
             externalEventGroupId = updated.externalEventGroupId
           }
         )
-      for (result in listOf(updated, deleted, fetchEventGroup(deleted))) {
-        assertThat(result.effectiveEntityMetadata).isEqualTo(ENTITY_METADATA)
+      assertThat(updated.effectiveEntityMetadata).isEqualTo(ENTITY_METADATA)
+      for (result in listOf(deleted, fetchEventGroup(deleted))) {
+        assertThat(result.hasEffectiveEntityMetadata()).isFalse()
       }
     }
 
@@ -4387,7 +4389,7 @@ abstract class EventGroupsServiceTest<T : EventGroupsCoroutineImplBase> {
   }
 
   @Test
-  fun `deleted EventGroup retains its entity key and path after key reuse`() = runBlocking {
+  fun `deleteEventGroup clears its hierarchy identity and allows key reuse`() = runBlocking {
     val childRequest = newHierarchicalCreateRequest()
     val (rootRequest, parentRequest) = childRequest.hierarchyParents()
     eventGroupsService.createEventGroup(rootRequest)
@@ -4407,10 +4409,11 @@ abstract class EventGroupsServiceTest<T : EventGroupsCoroutineImplBase> {
       .isEqualTo(replacement.externalEventGroupId)
     for (result in listOf(deleted, fetchEventGroup(original))) {
       assertThat(result.state).isEqualTo(EventGroup.State.DELETED)
-      assertThat(result.entityKey).isEqualTo(parentRequest.eventGroup.entityKey)
-      assertThat(result.entityPathList)
-        .containsExactlyElementsIn(parentRequest.eventGroup.entityPathList)
-        .inOrder()
+      assertThat(result.externalEventGroupId).isEqualTo(original.externalEventGroupId)
+      assertThat(result.hasEntityKey()).isFalse()
+      assertThat(result.entityPathList).isEmpty()
+      assertThat(result.externalParentEventGroupId).isEqualTo(0L)
+      assertThat(result.hasChildren).isFalse()
     }
   }
 

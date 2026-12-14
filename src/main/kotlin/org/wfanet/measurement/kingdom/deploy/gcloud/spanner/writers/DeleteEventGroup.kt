@@ -17,6 +17,7 @@
 package org.wfanet.measurement.kingdom.deploy.gcloud.spanner.writers
 
 import com.google.cloud.spanner.Value
+import com.google.protobuf.Struct
 import org.wfanet.measurement.common.identity.ExternalId
 import org.wfanet.measurement.gcloud.spanner.bufferUpdateMutation
 import org.wfanet.measurement.gcloud.spanner.set
@@ -65,14 +66,34 @@ class DeleteEventGroup(private val request: DeleteEventGroupRequest) :
       set("DataProviderId" to result.internalDataProviderId.value)
       set("EventGroupId" to result.internalEventGroupId.value)
       set("MeasurementConsumerCertificateId" to null as Long?)
-      set("UpdateTime" to Value.COMMIT_TIMESTAMP)
+      set("ProvidedEventGroupId" to null as String?)
+      set("DataAvailabilityStartTime").to(Value.timestamp(null))
+      set("DataAvailabilityEndTime").to(Value.timestamp(null))
       set("EventGroupDetails").to(null, EventGroupDetails.getDescriptor())
+      set("EntityType" to null as String?)
+      set("EntityId" to null as String?)
+      set("EntityPath" to null as String?)
+      set("EntityMetadata").to(null, Struct.getDescriptor())
+      set("IsLeaf" to true)
+      set("UpdateTime" to Value.COMMIT_TIMESTAMP)
       set("State").toInt64(EventGroup.State.DELETED)
     }
+    transactionContext.syncMediaTypes(
+      result.internalDataProviderId,
+      result.internalEventGroupId,
+      existingMediaTypes = result.eventGroup.mediaTypesList.toSet(),
+      replacementMediaTypes = emptySet(),
+    )
 
     return result.eventGroup.copy {
       this.state = EventGroup.State.DELETED
+      clearProvidedEventGroupId()
+      mediaTypes.clear()
+      clearDataAvailabilityInterval()
       clearDetails()
+      clearEntityKey()
+      entityPath.clear()
+      clearEntityMetadata()
     }
   }
 

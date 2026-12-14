@@ -14,25 +14,309 @@
 
 package org.wfanet.measurement.edpaggregator.impressionscrub
 
+import com.google.cloud.storage.Blob
+import com.google.cloud.storage.BlobId
+import com.google.cloud.storage.BlobInfo
+import com.google.cloud.storage.Storage
+import com.google.cloud.storage.StorageException
 import com.google.common.truth.Truth.assertThat
 import java.time.LocalDate
 import java.util.Properties
 import kotlin.test.assertFailsWith
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import org.junit.Test
+import org.mockito.kotlin.any
+import org.mockito.kotlin.argumentCaptor
+import org.mockito.kotlin.eq
+import org.mockito.kotlin.mock
+import org.mockito.kotlin.verify
+import org.mockito.kotlin.whenever
+import org.wfanet.measurement.edpaggregator.impressionscrub.GcsImpressionScrubFiles.ObjectPrefix
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionDeletionManifests.StagedReplacement
+import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionDeletionManifests.StagingState
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubFileFamily.Generation
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionDeletionBatchReceipt
 
 class ImpressionDeletionManifestsTest {
   @Test
+  fun `writer registration retries a create race without losing the older attempt`() =
+    runBlocking<Unit> {
+      val storage: Storage = mock()
+      val existing: Blob = mock()
+      val builder: Blob.Builder = mock()
+      val updated: Blob = mock()
+      val key = "attempt-1/writers/0"
+      val prefix = ObjectPrefix("private", "deletion-manifests/request")
+      val id = BlobId.of(prefix.bucket, "${prefix.key}/$key")
+      whenever(storage.get(id)).thenReturn(null, existing)
+      whenever(
+          storage.create(
+            any<BlobInfo>(),
+            any<ByteArray>(),
+            eq(Storage.BlobTargetOption.doesNotExist()),
+          )
+        )
+        .thenThrow(StorageException(412, "Another writer created the gate"))
+      whenever(existing.metadata)
+        .thenReturn(
+          mapOf("latest-attempt" to "1", "outstanding-attempts" to "1", "closed" to "false")
+        )
+      whenever(existing.toBuilder()).thenReturn(builder)
+      whenever(builder.setMetadata(any())).thenReturn(builder)
+      whenever(builder.build()).thenReturn(updated)
+
+      val objects = GcsImpressionDeletionManifestObjects(storage, prefix)
+      val state =
+        objects.updateStagingState(key) {
+          it.copy(latestAttempt = 2, outstandingAttempts = it.outstandingAttempts + 2)
+        }
+
+      assertThat(state.outstandingAttempts).containsExactly(1, 2)
+      val metadata = argumentCaptor<Map<String, String>>()
+      verify(builder).setMetadata(metadata.capture())
+      assertThat(metadata.firstValue)
+        .containsExactly(
+          "latest-attempt",
+          "2",
+          "outstanding-attempts",
+          "1,2",
+          "closed",
+          "false",
+          "session-record-format",
+          "per-upload",
+        )
+      verify(storage)
+        .update(
+          updated,
+          Storage.BlobTargetOption.generationMatch(),
+          Storage.BlobTargetOption.metagenerationMatch(),
+        )
+    }
+
+  @Test
+  fun `recovery refuses an outstanding gate written by the previous resumable upload format`() =
+    runBlocking<Unit> {
+      val storage: Storage = mock()
+      val oldGate: Blob = mock()
+      val key = "attempt-1/writers/0"
+      val prefix = ObjectPrefix("private", "deletion-manifests/request")
+      whenever(storage.get(BlobId.of(prefix.bucket, "${prefix.key}/$key"))).thenReturn(oldGate)
+      whenever(oldGate.metadata)
+        .thenReturn(
+          mapOf(
+            "latest-attempt" to "1",
+            "outstanding-attempts" to "1",
+            "recoverable-attempts" to "1",
+            "closed" to "false",
+          )
+        )
+
+      val objects = GcsImpressionDeletionManifestObjects(storage, prefix)
+      val failure =
+        assertFailsWith<IllegalStateException> {
+          objects.updateStagingState(key) { it.copy(closed = true) }
+        }
+      assertThat(failure).hasMessageThat().contains("unsupported record format")
+    }
+
+  @Test
+  fun `new finalizer verifies a lost upload before it starts and fences enrollment by the old attempt`() =
+    runBlocking<Unit> {
+      val objects = MemoryImpressionDeletionManifestObjects()
+      val session = StagingUploadSession("gs://fixture/staging/first", "session-1")
+      val running = CompletableDeferred<Unit>()
+      val resumed = CompletableDeferred<Unit>()
+      val settled = mutableListOf<String>()
+      val manifests =
+        ImpressionDeletionManifests(objects) {
+          assertThat(it.destinationUri).isEqualTo(session.destinationUri)
+          settled += it.sessionUri
+        }
+      val plan = manifests.seal(1, configuration(lanes = 1), emptyFlow())
+      val first = async {
+        assertFailsWith<IllegalStateException> {
+          manifests.withStagingAttempt(plan, null, 1) { uploads ->
+            uploads.register(session)
+            running.complete(Unit)
+            resumed.await()
+            // This worker still has a lease locally, but its read of the writer gate is stale.
+            uploads.register(StagingUploadSession("gs://fixture/staging/late", "session-late"))
+          }
+        }
+      }
+      running.await()
+      manifests.withStagingAttempt(plan, null, 2) {
+        assertThat(settled).containsExactly(session.sessionUri)
+        resumed.complete(Unit)
+        first.await()
+      }
+      manifests.withStagingAttempt(plan, null, 3) {
+        assertThat(settled).containsExactly(session.sessionUri)
+      }
+    }
+
+  @Test
+  fun `a lost enrollment response does not prevent the next finalizer from starting`() =
+    runBlocking<Unit> {
+      val backing = MemoryImpressionDeletionManifestObjects()
+      var lastState = StagingState()
+      var loseResponse = true
+      val objects =
+        object : ImpressionDeletionManifests.Objects by backing {
+          override suspend fun updateStagingState(
+            key: String,
+            update: (StagingState) -> StagingState,
+          ): StagingState {
+            val persisted = backing.updateStagingState(key, update)
+            lastState = persisted
+            if (loseResponse && persisted.outstandingAttempts == setOf(1)) {
+              loseResponse = false
+              error("Storage saved the enrollment but its response was lost")
+            }
+            return persisted
+          }
+        }
+      val manifests =
+        ImpressionDeletionManifests(objects) {
+          error("The first attempt could not start a session")
+        }
+      val plan = manifests.seal(1, configuration(lanes = 1), emptyFlow())
+      val failure =
+        assertFailsWith<IllegalStateException> {
+          manifests.withStagingAttempt(plan, null, 1) { error("The first attempt started writing") }
+        }
+      assertThat(failure).hasMessageThat().contains("response was lost")
+      assertThat(lastState.recoverableAttempts).containsExactly(1)
+      assertThat(backing.listKeys("attempt-1/writers/apply-sessions/1/").toList()).isEmpty()
+
+      manifests.withStagingAttempt(plan, null, 2) {
+        assertThat(lastState.outstandingAttempts).containsExactly(2)
+      }
+      assertThat(lastState.outstandingAttempts).isEmpty()
+    }
+
+  @Test
+  fun `a record created after staging closes cannot authorize an upload`() =
+    runBlocking<Unit> {
+      val backing = MemoryImpressionDeletionManifestObjects()
+      val beforeCreate = CompletableDeferred<Unit>()
+      val resumeCreate = CompletableDeferred<Unit>()
+      val prefix = "attempt-1/writers/0-sessions/1/"
+      val objects =
+        object : ImpressionDeletionManifests.Objects by backing {
+          override suspend fun create(key: String, value: ByteArray): ByteArray {
+            if (key.startsWith(prefix)) {
+              beforeCreate.complete(Unit)
+              resumeCreate.await()
+            }
+            return backing.create(key, value)
+          }
+        }
+      val manifests =
+        ImpressionDeletionManifests(objects) { error("No upload was authorized before closure") }
+      val plan = manifests.seal(1, configuration(lanes = 1), flowOf(family(1)))
+      val stale = async {
+        assertFailsWith<IllegalStateException> {
+          manifests.withStagingAttempt(plan, 0, 1) { uploads ->
+            uploads.register(StagingUploadSession("gs://fixture/staging/late", "session-late"))
+            error("The old worker was authorized to send bytes")
+          }
+        }
+      }
+      beforeCreate.await()
+      manifests.closeBatchStaging(plan, 0)
+      resumeCreate.complete(Unit)
+      assertThat(stale.await()).hasMessageThat().contains("no longer belongs")
+      assertThat(backing.listKeys(prefix).toList()).hasSize(1)
+      manifests.closeBatchStaging(plan, 0)
+    }
+
+  @Test
+  fun `overlapping uploads do not update the gate and cleanup retries only unconfirmed uploads`() =
+    runBlocking<Unit> {
+      val backing = MemoryImpressionDeletionManifestObjects()
+      var gateUpdates = 0
+      val objects =
+        object : ImpressionDeletionManifests.Objects by backing {
+          override suspend fun updateStagingState(
+            key: String,
+            update: (StagingState) -> StagingState,
+          ): StagingState {
+            gateUpdates++
+            return backing.updateStagingState(key, update)
+          }
+        }
+      val lookedUp = mutableListOf<String>()
+      var storageUnavailable = true
+      val manifests =
+        ImpressionDeletionManifests(objects) {
+          lookedUp += it.sessionUri
+          check(!storageUnavailable || lookedUp.size == 1) { "Storage could not verify the upload" }
+        }
+      val plan = manifests.seal(1, configuration(lanes = 1), flowOf(family(1)))
+
+      assertFailsWith<IllegalStateException> {
+        manifests.withStagingAttempt(plan, 0, 1) { uploads ->
+          val acknowledge = coroutineScope {
+            (0 until 240)
+              .map { i ->
+                async {
+                  uploads.register(StagingUploadSession("gs://fixture/staging/$i", "session-$i"))
+                }
+              }
+              .awaitAll()
+          }
+          for (settle in acknowledge.dropLast(2)) settle()
+        }
+      }
+      assertThat(gateUpdates).isEqualTo(1)
+
+      assertFailsWith<IllegalStateException> { manifests.closeBatchStaging(plan, 0) }
+      assertThat(lookedUp).containsExactly("session-238", "session-239")
+      val unconfirmed = lookedUp.last()
+      lookedUp.clear()
+      storageUnavailable = false
+
+      manifests.closeBatchStaging(plan, 0)
+      assertThat(lookedUp).containsExactly(unconfirmed)
+    }
+
+  @Test
+  fun `batch cleanup remains blocked until storage confirms the interrupted upload ended`() =
+    runBlocking<Unit> {
+      val objects = MemoryImpressionDeletionManifestObjects()
+      val session = StagingUploadSession("gs://fixture/staging/batch", "session-2")
+      var confirmed = false
+      val manifests =
+        ImpressionDeletionManifests(objects) {
+          assertThat(it.sessionUri).isEqualTo(session.sessionUri)
+          check(confirmed) { "Storage could not verify the upload" }
+        }
+      val plan = manifests.seal(1, configuration(lanes = 1), flowOf(family(1)))
+      assertFailsWith<IllegalStateException> {
+        manifests.withStagingAttempt(plan, 0, 1) { uploads ->
+          uploads.register(session)
+          error("Attempt shut down")
+        }
+      }
+      assertFailsWith<IllegalStateException> { manifests.closeBatchStaging(plan, 0) }
+      assertFailsWith<IllegalStateException> { manifests.withStagingAttempt(plan, 0, 2) {} }
+      confirmed = true
+      manifests.closeBatchStaging(plan, 0)
+    }
+
+  @Test
   fun `interrupted planning does not expose unfinished batches`() =
     runBlocking<Unit> {
-      val storage = MemoryObjects()
+      val storage = MemoryImpressionDeletionManifestObjects()
       val manifests = ImpressionDeletionManifests(storage)
       val config = configuration(lanes = 3)
       assertFailsWith<IllegalStateException> {
@@ -62,9 +346,9 @@ class ImpressionDeletionManifestsTest {
     }
 
   @Test
-  fun `batches are stored under their emission order before inventory is indexed`() =
+  fun `mixed-date batches preserve per-file dates and inventory assignments`() =
     runBlocking<Unit> {
-      val manifests = ImpressionDeletionManifests(MemoryObjects())
+      val manifests = ImpressionDeletionManifests(MemoryImpressionDeletionManifestObjects())
       val early = family(1)
       val later = checkNotNull(early.eventDate).plusDays(1)
       val b = family(2).copy(eventDate = later)
@@ -75,16 +359,22 @@ class ImpressionDeletionManifestsTest {
       val plan = manifests.seal(1, config, flowOf(early, b, c))
 
       assertThat(manifests.loadBatch(plan, 0).families)
-        .containsExactly(b.withoutPlanningSizes(), c.withoutPlanningSizes())
+        .containsExactly(early.withoutPlanningSizes(), b.withoutPlanningSizes())
         .inOrder()
-      assertThat(manifests.loadBatch(plan, 1).families)
-        .containsExactly(early.withoutPlanningSizes())
+      assertThat(manifests.loadBatch(plan, 1).families).containsExactly(c.withoutPlanningSizes())
+      assertThat(manifests.indexedBaseline(plan).toList())
+        .containsExactly(
+          ImpressionDeletionManifests.IndexedFamily(early.withoutPlanningSizes(), 0),
+          ImpressionDeletionManifests.IndexedFamily(b.withoutPlanningSizes(), 0),
+          ImpressionDeletionManifests.IndexedFamily(c.withoutPlanningSizes(), 1),
+        )
+        .inOrder()
     }
 
   @Test
   fun `empty receipts are durable and the last receipt in each lane proves completion`() =
     runBlocking<Unit> {
-      val storage = MemoryObjects()
+      val storage = MemoryImpressionDeletionManifestObjects()
       val manifests = ImpressionDeletionManifests(storage)
       val plan =
         manifests.seal(1, configuration(lanes = 2), flowOf(family(1), family(2), family(3)))
@@ -121,7 +411,7 @@ class ImpressionDeletionManifestsTest {
   @Test
   fun `staging checks predecessor presence but receipt creation validates it`() =
     runBlocking<Unit> {
-      val storage = MemoryObjects()
+      val storage = MemoryImpressionDeletionManifestObjects()
       val manifests = ImpressionDeletionManifests(storage)
       val plan = manifests.seal(1, configuration(lanes = 1), flowOf(family(1), family(2)))
       val batch = manifests.loadBatch(plan, 1)
@@ -144,7 +434,7 @@ class ImpressionDeletionManifestsTest {
   @Test
   fun `rejects a receipt for a batch that differs from the sealed inventory`() =
     runBlocking<Unit> {
-      val manifests = ImpressionDeletionManifests(MemoryObjects())
+      val manifests = ImpressionDeletionManifests(MemoryImpressionDeletionManifestObjects())
       val plan = manifests.seal(1, configuration(lanes = 1), flowOf(family(1)))
       val batch = manifests.loadBatch(plan, 0)
       val failure =
@@ -159,7 +449,7 @@ class ImpressionDeletionManifestsTest {
   @Test
   fun `rejects a tail receipt for a different batch`() =
     runBlocking<Unit> {
-      val storage = MemoryObjects()
+      val storage = MemoryImpressionDeletionManifestObjects()
       val manifests = ImpressionDeletionManifests(storage)
       val plan = manifests.seal(1, configuration(lanes = 1), flowOf(family(1)))
       storage.create(
@@ -180,7 +470,7 @@ class ImpressionDeletionManifestsTest {
   @Test
   fun `byte limits apply before saving live and archived generations without sizes`() =
     runBlocking<Unit> {
-      val manifests = ImpressionDeletionManifests(MemoryObjects())
+      val manifests = ImpressionDeletionManifests(MemoryImpressionDeletionManifestObjects())
       val first =
         family(1)
           .copy(archived = listOf(Generation(3, 40), Generation(4, 80, isSoftDeleted = true)))
@@ -211,22 +501,6 @@ class ImpressionDeletionManifestsTest {
     assertFailsWith<IllegalArgumentException> {
       ImpressionDeletionBatchConfiguration.fromProperties(properties)
     }
-  }
-
-  private class MemoryObjects : ImpressionDeletionManifests.Objects {
-    private val objects = mutableMapOf<String, ByteArray>()
-
-    val readKeys = mutableListOf<String>()
-
-    override suspend fun read(key: String): ByteArray? {
-      readKeys.add(key)
-      return objects[key]
-    }
-
-    override suspend fun exists(key: String): Boolean = key in objects
-
-    override suspend fun create(key: String, value: ByteArray): ByteArray =
-      objects.getOrPut(key) { value }
   }
 
   private companion object {
