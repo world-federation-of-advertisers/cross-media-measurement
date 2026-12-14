@@ -49,19 +49,16 @@ secret() {
   gcloud secrets versions access latest --project="$project" --secret="$1" --out-file="$2"
 }
 
-secret edpa-tee-app-tls-pem "$scratch/client.pem"
-secret edpa-tee-app-tls-key "$scratch/client.key"
+tls="$PWD/src/main/k8s/testing/secretfiles"
 secret edpa-deletion-submitter-tls-pem "$scratch/deletion-submitter.pem"
 secret edpa-deletion-submitter-tls-key "$scratch/deletion-submitter.key"
-secret securecomputation-root-ca "$scratch/secure-computation.pem"
-secret edpaggregator-root-ca "$scratch/edpa.pem"
 cat > "$scratch/fixture.properties" <<EOF
-cert-file=$scratch/client.pem
-key-file=$scratch/client.key
+cert-file=$tls/edpa_tee_app_tls.pem
+key-file=$tls/edpa_tee_app_tls.key
 deletion-submitter-cert-file=$scratch/deletion-submitter.pem
 deletion-submitter-key-file=$scratch/deletion-submitter.key
-cert-collection-file=$scratch/secure-computation.pem
-metadata-cert-collection-file=$scratch/edpa.pem
+cert-collection-file=$tls/secure_computation_root.pem
+metadata-cert-collection-file=$tls/edp_aggregator_root.pem
 EOF
 export IMPRESSION_SCRUB_CLOUD_FIXTURE="$scratch/fixture.properties"
 export IMPRESSION_SCRUB_CLOUD_ENVIRONMENT="$environment"

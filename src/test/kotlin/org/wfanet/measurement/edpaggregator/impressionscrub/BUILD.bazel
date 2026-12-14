@@ -265,7 +265,9 @@ kt_jvm_test(
     ],
     test_class = "org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionDeletionScaleCloudTest",
     runtime_deps = ["@wfa_common_jvm//imports/java/org/apache/hadoop:hadoop_client_runtime"],
-    deps = _CLOUD_FIXTURE_DEPS,
+    deps = _CLOUD_FIXTURE_DEPS + [
+        "//src/main/proto/wfa/measurement/edpaggregator/v1alpha:impression_deletion_manifest_kt_jvm_proto",
+    ],
 )
 
 kt_jvm_test(

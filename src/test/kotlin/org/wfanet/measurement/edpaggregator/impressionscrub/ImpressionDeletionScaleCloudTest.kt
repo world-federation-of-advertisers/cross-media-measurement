@@ -43,6 +43,7 @@ import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubCloud
 import org.wfanet.measurement.edpaggregator.tools.ImpressionDeletionFileVerification
 import org.wfanet.measurement.edpaggregator.tools.ImpressionScrubCommand
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionDeletion
+import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionDeletionPlanManifest
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionDeletionServiceGrpcKt.ImpressionDeletionServiceCoroutineStub
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionDeletionTask
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadFile
@@ -149,9 +150,18 @@ class ImpressionDeletionScaleCloudTest {
       println("Deletion succeeded in ${Duration.between(submitStart, finished)}")
 
       val workItems = WorkItemsCoroutineStub(controlPlane)
-      val rawBatches =
-        List((count + 49) / 50 + 2) { ImpressionDeletionTasks.batch(deletionName, it) }
-      val staged = rawBatches.map { workItem(workItems, it) }
+      val planId = ImpressionDeletionTasks.id(ImpressionDeletionTasks.plan(deletionName))
+      val manifest =
+        ImpressionDeletionPlanManifest.parseFrom(
+          storage.readAllBytes(
+            BlobId.of(binding.bucket, "private-stage/deletion-manifests/$planId/plan.pb")
+          )
+        )
+      check(manifest.hasRegisteredInventory() && manifest.batchCount > 0)
+      val staged =
+        List(manifest.batchCount) { index ->
+          workItem(workItems, ImpressionDeletionTasks.batch(deletionName, index))
+        }
       val rank = workItem(workItems, ImpressionDeletionTasks.cleanRanks(deletionName))
       val publication = workItem(workItems, ImpressionDeletionTasks.apply(deletionName))
       val firstStage = staged.minOf { it.createTime.seconds }
