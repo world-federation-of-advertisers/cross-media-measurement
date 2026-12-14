@@ -18,7 +18,7 @@
         "widget": {
           "title": "Event Groups",
           "text": {
-            "content": "Compare item sync with activity reconciliation. Provider filters apply to provider-labelled application series; clear the filter to see errors that occurred before resolving a provider. The histogram records one ratio per completed item run; failed batches and invalid inputs keep their own signals.",
+            "content": "Compare item sync with activity reconciliation. Provider filters apply to provider-labelled application series; clear the filter to see errors that occurred before resolving a provider. The histogram records one failure ratio per attempted write operation for each provider run. Unchanged groups and deletes without a match are excluded. Invalid inputs and function failures have separate signals.",
             "format": "MARKDOWN"
           }
         }
@@ -744,20 +744,21 @@
         "width": 24,
         "height": 14,
         "widget": {
-          "title": "Event Group sync-run failure ratio p99 by provider",
+          "title": "Event Group sync-run failure ratio p99 by provider and operation",
           "xyChart": {
             "dataSets": [
               {
                 "plotType": "LINE",
                 "timeSeriesQuery": {
                   "timeSeriesFilter": {
-                    "filter": "metric.type = \"workload.googleapis.com/edpa.event_group.sync_run_failure_ratio\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"generic_task\" $${scheduled_provider}",
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.event_group.sync_run_operation_failure_ratio\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"generic_task\" $${scheduled_provider}",
                     "aggregation": {
                       "alignmentPeriod": "300s",
                       "perSeriesAligner": "ALIGN_DELTA",
                       "crossSeriesReducer": "REDUCE_PERCENTILE_99",
                       "groupByFields": [
-                        "metric.labels.data_provider_name"
+                        "metric.labels.data_provider_name",
+                        "metric.labels.operation"
                       ]
                     }
                   }
@@ -778,13 +779,13 @@
         "width": 24,
         "height": 14,
         "widget": {
-          "title": "Event Group sync runs above 5% failures",
+          "title": "Event Group sync runs above 5% failures by provider and operation",
           "xyChart": {
             "dataSets": [
               {
                 "plotType": "LINE",
                 "timeSeriesQuery": {
-                  "prometheusQuery": "sum by (data_provider_name) (increase({\"workload.googleapis.com/edpa.event_group.sync_run_failure_ratio_bucket\",project_id=\"${project}\",monitored_resource=\"generic_task\",le=\"+Inf\", $${scheduled_provider}}[5m])) - sum by (data_provider_name) (increase({\"workload.googleapis.com/edpa.event_group.sync_run_failure_ratio_bucket\",project_id=\"${project}\",monitored_resource=\"generic_task\",le=\"0.05\", $${scheduled_provider}}[5m]))"
+                  "prometheusQuery": "sum by (data_provider_name, operation) (increase({\"workload.googleapis.com/edpa.event_group.sync_run_operation_failure_ratio_bucket\",project_id=\"${project}\",monitored_resource=\"generic_task\",le=\"+Inf\", $${scheduled_provider}}[5m])) - sum by (data_provider_name, operation) (increase({\"workload.googleapis.com/edpa.event_group.sync_run_operation_failure_ratio_bucket\",project_id=\"${project}\",monitored_resource=\"generic_task\",le=\"0.05\", $${scheduled_provider}}[5m]))"
                 },
                 "minAlignmentPeriod": "300s"
               }
