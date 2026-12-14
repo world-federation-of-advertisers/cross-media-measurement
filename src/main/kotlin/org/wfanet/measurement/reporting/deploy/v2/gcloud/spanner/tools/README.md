@@ -187,35 +187,52 @@ consistent throughout that group. Different groups may use different reporting
 units. Metric keys and values are preserved; restoration does not infer which
 repeated-provider scope originally produced a metric.
 
-EventGroup membership is a set: order and repeated copies of the same ID do not
-change it. For example, `[eg1, eg1]` and `[eg1]` have the same membership, while
-`[eg1, eg2]` and `[eg1]` conflict. The backfill preserves every saved component
-and EventGroup summary in its original order, and preserves all metric values.
+EventGroup membership is a set: order and repeated copies of the same ID do
+not change it. For example, `[eg1, eg1]` and `[eg1]` have the same membership;
+`[eg1, eg2]` and `[eg1]` identify different scopes. The backfill preserves
+every saved component and EventGroup summary in its original order, and
+preserves all metric values.
 
 `--allow-partial-legacy-results` restores recorded components when nonempty
-results omit components seen in other results of the same group. For example,
-A+B and A are eligible. When every result in the group has no stacked incremental
-reach, provider order does not affect matching, and no result needs to contain
-every recorded component. A+B+C and C+B, complementary results A+B and A+C, and
-disjoint results A and B are eligible under this existing option. Each provider
-identity must be unique within a result, and its exact EventGroup membership must
-agree wherever it appears. Conflicting EventGroups for A remain blocking.
+results omit components seen in other results of the same group. When every
+result in the group has no stacked incremental reach, component order does not
+affect matching. If one saved result contains every observed exact component
+scope, each other result must use only its exact component identities.
+Repeated providers may have identical or different EventGroup scopes, and the
+number of copies of each exact scope may differ. For example, A+B and A, A+A+B
+and A+B, A₁+A₂+B and B+A₂, and A+A+B+C and A+A+A+B are eligible under this
+existing option. Each retained scope must match exactly; additional identical
+copies reuse the same ReportingSet reference. The backfill preserves every
+saved copy and fills references only for recorded components; it does not add
+the omitted components or their metrics. Full standard matching still requires
+equal occurrence counts.
 
-If any result has stacked incremental reach, one saved result must contain every
-recorded component, and all results must preserve relative component order. Each
-result with stacked values must retain a prefix of that ordered component list
-and have one stacked value per retained component, so omissions cannot shift
-indexed metric positions. Missing components and metric values are never
-reconstructed.
+Without a complete saved reference, complementary results A+B and A+C, A+A+B
+and A+C, or disjoint results A+A and B+B are eligible under the same option.
+Each provider's exact EventGroup membership must agree wherever it appears,
+including repeated copies within a result. Copy counts may differ, and every
+saved copy is preserved. Different scopes for the same provider require a
+saved result containing every exact scope; without one, conflicting
+memberships remain blocking.
 
-The summary separately counts eligible partial reports with a complete saved
-reference and complementary partial reports without one. Both categories show
-available, backfilled, and skipped counts in dry-run and applied modes. A report
-with any group lacking a complete reference counts in the complementary category;
-the two categories sum to the partial-report totals. The default run counts both
-categories and skips their repairs; enabling the option repairs both when the
-other checks pass. In dry-run, backfilled counts describe proposed repairs and
-neither database is written.
+For partial results, if any result has stacked incremental reach, provider
+identities must be unique within every result, one saved result must contain
+every recorded component, and all results must preserve relative component
+order. Each result with stacked values must retain a prefix of that ordered
+component list and have one stacked value per retained component, so omissions
+cannot shift indexed metric positions. Missing components and metric values
+are never reconstructed.
+
+Copy-count differences are counted as partial repairs even when every result
+contains the same exact scopes. The summary separately counts eligible partial
+reports with a complete saved reference and complementary partial reports
+without one. Both categories show available, backfilled, and skipped counts in
+dry-run and applied modes. A report with any group lacking a complete
+reference counts in the complementary category; the two categories sum to the
+partial-report totals. The default run counts both categories and skips their
+repairs; enabling the option repairs both when the other checks pass. In
+dry-run, backfilled counts describe proposed repairs and neither database is
+written.
 
 The option applies only to this standalone command and only to legacy reports
 without stored request specs. It does not relax normal report creation or
@@ -337,13 +354,19 @@ separate available, backfilled, and skipped counts.
 | A+A+B and A+A+B | Same ordered component summaries | Existing standard matching remains supported |
 | A+B+C and C+B | Unique providers; no stacked reach; exact memberships agree | Partial with complete reference; requires `--allow-partial-legacy-results` |
 | A+B and A | Unique providers; no stacked reach; exact memberships agree | Partial with complete reference; requires the same option |
-| A+B and A+C | Unique providers; no stacked reach; A has the same membership in both | Complementary partial; requires the same option |
-| A and B | Unique providers; no stacked reach; both memberships resolve | Complementary partial; requires the same option |
+| A+B and A+C | No stacked reach; A has the same membership in both | Complementary partial; requires the same option |
+| A and B | No stacked reach; both memberships resolve | Complementary partial; requires the same option |
 | A+B+C and A+B | Unique providers; stacked values retain their original prefix and one value per retained component | Partial with complete reference; requires the same option |
 | A+B+C and B+C | B+C carries stacked values shifted from the original prefix | Blocked in both modes |
 | A+B and B+A, or A+A+B and B+A+A | Any result carries stacked reach and component order differs | Blocked in both modes |
-| A+A+B and A+B | Partial result drops a repeated component; providers are not unique throughout | Blocked even with the option |
-| A₁+A₁+A₂+B and B+A₁+A₂+A₂ | Provider counts agree but exact component occurrence counts differ | Blocked even with the option |
+| A+A+B and A+B | No stacked reach; every retained exact scope is contained in A+A+B | Partial with complete reference; requires the same option |
+| A₁+A₂+B and B+A₂ | No stacked reach; A₂ matches its exact scope in the complete reference | Partial with complete reference; requires the same option; the two A scopes remain distinct |
+| A+B and A+A+C, or A+A+B and A+C | No stacked reach; every copy of A has the same exact membership | Complementary partial; requires the same option |
+| A+A and B+B | No stacked reach; repeated scopes resolve exactly | Complementary partial; requires the same option |
+| A₁+A₂+B and A₂+C | No complete saved scope reference; the same provider has different memberships | Blocked even with the option |
+| A+A+B and A+A | Any result carries stacked reach; providers repeat even though A+A is a prefix | Blocked even with the option |
+| A₁+A₁+A₂+B and B+A₁+A₂+A₂ | No stacked reach; exact scopes agree but copy counts differ | Partial with complete reference; requires the same option |
+| A+A+B+C and A+A+A+B | No stacked reach; A+A+B+C contains every exact scope; extra A copies match that scope | Partial with complete reference; requires the same option |
 | A+A+B and B+A₂+A₂ | A's EventGroup membership changes between results | Blocked even with the option |
 | A+B and A+C | A has different EventGroup memberships across results | Blocked even with the option |
 | Any of the above | Unknown or foreign EventGroups, conflicting metric identities, missing evidence, or unsupported Campaign Group migration | Existing blocking checks still apply |

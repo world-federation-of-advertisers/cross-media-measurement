@@ -891,45 +891,43 @@ class BasicReportReportingSetBackfiller(
         }
       val hasStackedReach =
         group.resultsList.any { it.metricSet.reportingUnit.stackedIncrementalReachCount > 0 }
+      val componentCounts = reportingUnits.map { unit -> unit.groupingBy { it }.eachCount() }
       // Full non-stacked matches compare exact component identities and occurrence counts.
       val fullReportingUnitsMatch =
         if (hasStackedReach) {
           reportingUnits.distinct().size <= 1
         } else {
-          reportingUnits.map { unit -> unit.groupingBy { it }.eachCount() }.distinct().size <= 1
+          componentCounts.distinct().size <= 1
         }
       if (fullReportingUnitsMatch) {
         continue
       }
-      val allProvidersUnique =
-        reportingUnits.all { unit -> unit.map { it.cmmsDataProviderId }.toSet().size == unit.size }
-      // Partial restoration retains unique-provider and stacked-position checks.
-      val comparableReportingUnits =
-        if (!hasStackedReach && allProvidersUnique) {
-          reportingUnits.map { unit -> unit.sortedBy { it.cmmsDataProviderId } }
-        } else {
-          reportingUnits
-        }
-      val reference = checkNotNull(comparableReportingUnits.maxByOrNull { it.size })
-      val hasUniqueProviders =
-        reference.map { it.cmmsDataProviderId }.toSet().size == reference.size
       val isRestorablePartial =
-        hasUniqueProviders &&
-          group.resultsList.zip(comparableReportingUnits).all { (result, unit) ->
-            val providerIds = unit.map { it.cmmsDataProviderId }.toSet()
-            val stackedReachCount = result.metricSet.reportingUnit.stackedIncrementalReachCount
-            // Retained components must match the reference membership. Indexed metrics
-            // require a retained prefix so missing components cannot shift positions.
-            unit.isNotEmpty() &&
-              reference.filter { it.cmmsDataProviderId in providerIds } == unit &&
-              (stackedReachCount == 0 ||
-                (stackedReachCount == unit.size && reference.take(unit.size) == unit))
-          }
+        if (!hasStackedReach) {
+          // A saved result must contain every exact scope; repeated copies reuse its reference.
+          val reference = checkNotNull(componentCounts.maxByOrNull { it.size })
+          componentCounts.all { unit -> unit.isNotEmpty() && reference.keys.containsAll(unit.keys) }
+        } else {
+          // Stacked partial restoration retains unique-provider and position checks.
+          val reference = checkNotNull(reportingUnits.maxByOrNull { it.size })
+          val hasUniqueProviders =
+            reference.map { it.cmmsDataProviderId }.toSet().size == reference.size
+          hasUniqueProviders &&
+            group.resultsList.zip(reportingUnits).all { (result, unit) ->
+              val providerIds = unit.map { it.cmmsDataProviderId }.toSet()
+              val stackedReachCount = result.metricSet.reportingUnit.stackedIncrementalReachCount
+              // Indexed metrics require a retained prefix so missing components cannot
+              // shift positions.
+              unit.isNotEmpty() &&
+                reference.filter { it.cmmsDataProviderId in providerIds } == unit &&
+                (stackedReachCount == 0 ||
+                  (stackedReachCount == unit.size && reference.take(unit.size) == unit))
+            }
+        }
       if (isRestorablePartial) {
         hasPartialResults = true
       } else if (
         !hasStackedReach &&
-          allProvidersUnique &&
           reportingUnits.all { it.isNotEmpty() } &&
           reportingUnits
             .flatten()

@@ -841,7 +841,7 @@ class BasicReportReportingSetBackfillerTest {
 
   @Test
   @Suppress("DEPRECATION")
-  fun `legacy repeated providers keep changed scope repetition counts blocking`() =
+  fun `partial repeated providers allow differing scope copy counts with opt in`() =
     runBlocking<Unit> {
       insertLegacyProviderOrderReport(listOf(listOf(0, 0, 0, 1), listOf(1, 0, 0, 0)))
       val report = readInternalBasicReport().toBuilder()
@@ -862,15 +862,742 @@ class BasicReportReportingSetBackfillerTest {
       }
       writeTestReport(report.build())
 
+      assertPartialLegacyRestoration(expectedComplementaryReports = 0)
+    }
+
+  @Test
+  fun `partial repeated providers restore identical scopes with opt in`() =
+    runBlocking<Unit> {
+      insertLegacyProviderOrderReport(listOf(listOf(0, 0, 1), listOf(0, 1)))
+
+      assertPartialLegacyRestoration(expectedComplementaryReports = 0)
+    }
+
+  @Test
+  fun `partial repeated providers count identical scopes in default dry run`() =
+    runBlocking<Unit> {
+      insertPartialRepeatedProviderReport(distinctMemberships = false)
+
+      assertPartialRepeatedProviderMode(
+        dryRun = true,
+        allowPartialLegacyResults = false,
+        expectedReportingSetCount = 2,
+        expectedComplementaryReports = 0,
+      )
+    }
+
+  @Test
+  fun `partial repeated providers count identical scopes in opt in dry run`() =
+    runBlocking<Unit> {
+      insertPartialRepeatedProviderReport(distinctMemberships = false)
+
+      assertPartialRepeatedProviderMode(
+        dryRun = true,
+        allowPartialLegacyResults = true,
+        expectedReportingSetCount = 2,
+        expectedComplementaryReports = 0,
+      )
+    }
+
+  @Test
+  fun `partial repeated providers count identical scopes in default apply`() =
+    runBlocking<Unit> {
+      insertPartialRepeatedProviderReport(distinctMemberships = false)
+
+      assertPartialRepeatedProviderMode(
+        dryRun = false,
+        allowPartialLegacyResults = false,
+        expectedReportingSetCount = 2,
+        expectedComplementaryReports = 0,
+      )
+    }
+
+  @Test
+  fun `partial repeated providers count identical scopes in opt in apply`() =
+    runBlocking<Unit> {
+      insertPartialRepeatedProviderReport(distinctMemberships = false)
+
+      assertPartialRepeatedProviderMode(
+        dryRun = false,
+        allowPartialLegacyResults = true,
+        expectedReportingSetCount = 2,
+        expectedComplementaryReports = 0,
+      )
+    }
+
+  @Test
+  fun `partial repeated providers count distinct scopes in default dry run`() =
+    runBlocking<Unit> {
+      insertPartialRepeatedProviderReport(distinctMemberships = true)
+
+      assertPartialRepeatedProviderMode(
+        dryRun = true,
+        allowPartialLegacyResults = false,
+        expectedReportingSetCount = 3,
+        expectedComplementaryReports = 0,
+      )
+    }
+
+  @Test
+  fun `partial repeated providers count distinct scopes in opt in dry run`() =
+    runBlocking<Unit> {
+      insertPartialRepeatedProviderReport(distinctMemberships = true)
+
+      assertPartialRepeatedProviderMode(
+        dryRun = true,
+        allowPartialLegacyResults = true,
+        expectedReportingSetCount = 3,
+        expectedComplementaryReports = 0,
+      )
+    }
+
+  @Test
+  fun `partial repeated providers count distinct scopes in default apply`() =
+    runBlocking<Unit> {
+      insertPartialRepeatedProviderReport(distinctMemberships = true)
+
+      assertPartialRepeatedProviderMode(
+        dryRun = false,
+        allowPartialLegacyResults = false,
+        expectedReportingSetCount = 3,
+        expectedComplementaryReports = 0,
+      )
+    }
+
+  @Test
+  fun `partial repeated providers count distinct scopes in opt in apply`() =
+    runBlocking<Unit> {
+      insertPartialRepeatedProviderReport(distinctMemberships = true)
+
+      assertPartialRepeatedProviderMode(
+        dryRun = false,
+        allowPartialLegacyResults = true,
+        expectedReportingSetCount = 3,
+        expectedComplementaryReports = 0,
+      )
+    }
+
+  @Test
+  fun `partial repeated providers restore with reference after subset`() =
+    runBlocking<Unit> {
+      insertLegacyProviderOrderReport(listOf(listOf(1, 0), listOf(0, 1, 0)))
+
+      assertPartialLegacyRestoration(expectedComplementaryReports = 0)
+    }
+
+  @Test
+  @Suppress("DEPRECATION")
+  fun `partial repeated providers restore different retained scopes across three results`() =
+    runBlocking<Unit> {
+      insertLegacyProviderOrderReport(listOf(listOf(0, 0, 1), listOf(1, 0), listOf(0)))
+      val report = readInternalBasicReport().toBuilder()
+      val group = report.resultDetailsBuilder.getResultGroupsBuilder(0)
+      for (index in listOf(0, 1)) {
+        group
+          .getResultsBuilder(index)
+          .metadataBuilder
+          .reportingUnitSummaryBuilder
+          .getReportingUnitComponentSummaryBuilder(1)
+          .removeEventGroupSummaries(0)
+      }
+      writeTestReport(report.build())
+
+      assertPartialLegacyRestoration(expectedComplementaryReports = 0)
+    }
+
+  @Test
+  @Suppress("DEPRECATION")
+  fun `partial repeated providers preserve EventGroup order and repetitions`() =
+    runBlocking<Unit> {
+      insertPartialRepeatedProviderReport(distinctMemberships = true)
+      val report = readInternalBasicReport().toBuilder()
+      val group = report.resultDetailsBuilder.getResultGroupsBuilder(0)
+      val repeated =
+        group
+          .getResultsBuilder(1)
+          .metadataBuilder
+          .reportingUnitSummaryBuilder
+          .getReportingUnitComponentSummaryBuilder(1)
+      repeated.addEventGroupSummaries(repeated.getEventGroupSummaries(0))
+      val reordered =
+        group
+          .getResultsBuilder(0)
+          .metadataBuilder
+          .reportingUnitSummaryBuilder
+          .getReportingUnitComponentSummaryBuilder(0)
+      val eventGroups = reordered.eventGroupSummariesList.reversed()
+      reordered.clearEventGroupSummaries().addAllEventGroupSummaries(eventGroups)
+      writeTestReport(report.build())
+
+      assertPartialRepeatedProviderMode(
+        dryRun = false,
+        allowPartialLegacyResults = true,
+        expectedReportingSetCount = 3,
+        expectedComplementaryReports = 0,
+      )
+    }
+
+  @Test
+  fun `partial repeated providers reuse populated references`() =
+    runBlocking<Unit> {
+      insertPartialRepeatedProviderReport(distinctMemberships = false)
+      val childId = createChildReportingSet(listOf(EVENT_GROUP_ID_1, EVENT_GROUP_ID_2))
+      val report = readInternalBasicReport().toBuilder()
+      report.externalCampaignGroupId = CAMPAIGN_GROUP_ID
+      report.resultDetailsBuilder
+        .getResultGroupsBuilder(0)
+        .getResultsBuilder(1)
+        .metadataBuilder
+        .reportingUnitSummaryBuilder
+        .getReportingUnitComponentSummaryBuilder(1)
+        .externalReportingSetId = childId
+      writeTestReport(report.build())
+
+      assertPartialLegacyRestoration(expectedComplementaryReports = 0)
+      assertThat(
+          readInternalBasicReport()
+            .resultDetails
+            .getResultGroups(0)
+            .getResults(1)
+            .metadata
+            .reportingUnitSummary
+            .getReportingUnitComponentSummary(1)
+            .externalReportingSetId
+        )
+        .isEqualTo(childId)
+    }
+
+  @Test
+  fun `partial repeated providers count reduced identical scope repetitions`() =
+    runBlocking<Unit> {
+      insertLegacyProviderOrderReport(listOf(listOf(0, 0, 0, 1), listOf(1, 0, 0)))
+
+      assertPartialLegacyRestoration(expectedComplementaryReports = 0)
+    }
+
+  @Test
+  fun `partial repeated providers do not infer omitted component metrics`() =
+    runBlocking<Unit> {
+      insertPartialRepeatedProviderReport(distinctMemberships = true)
+      val report = readInternalBasicReport().toBuilder()
+      report.resultDetailsBuilder
+        .getResultGroupsBuilder(0)
+        .getResultsBuilder(1)
+        .metricSetBuilder
+        .removeComponents(0)
+      writeTestReport(report.build())
+
+      assertPartialLegacyRestoration(expectedComplementaryReports = 0)
+    }
+
+  @Test
+  fun `partial repeated providers allow excess identical copy counts with opt in`() =
+    runBlocking<Unit> {
+      insertLegacyProviderOrderReport(listOf(listOf(0, 0, 1, 2), listOf(0, 0, 0, 1)))
+
+      assertPartialLegacyRestoration(expectedComplementaryReports = 0)
+    }
+
+  @Test
+  @Suppress("DEPRECATION")
+  fun `partial repeated providers keep absent exact scopes blocking`() =
+    runBlocking<Unit> {
+      insertPartialRepeatedProviderReport(distinctMemberships = true)
+      val report = readInternalBasicReport().toBuilder()
+      report.resultDetailsBuilder
+        .getResultGroupsBuilder(0)
+        .getResultsBuilder(1)
+        .metadataBuilder
+        .reportingUnitSummaryBuilder
+        .getReportingUnitComponentSummaryBuilder(1)
+        .getEventGroupSummariesBuilder(0)
+        .cmmsEventGroupId = EVENT_GROUP_ID_1
+      writeTestReport(report.build())
+
       assertLegacyMembershipConflict()
     }
 
   @Test
-  fun `legacy repeated providers keep partial repetitions blocking`() =
+  fun `partial repeated providers keep stacked subset blocking`() =
     runBlocking<Unit> {
-      insertLegacyProviderOrderReport(listOf(listOf(0, 0, 1), listOf(0, 1)))
+      insertLegacyProviderOrderReport(listOf(listOf(0, 0, 1), listOf(0, 0)))
+      val report = readInternalBasicReport().toBuilder()
+      report.resultDetailsBuilder
+        .getResultGroupsBuilder(0)
+        .getResultsBuilder(1)
+        .metricSetBuilder
+        .reportingUnitBuilder
+        .addAllStackedIncrementalReach(listOf(7, 3))
+      writeTestReport(report.build())
 
       assertLegacyMembershipConflict()
+    }
+
+  @Test
+  fun `partial repeated providers keep stacked reference blocking`() =
+    runBlocking<Unit> {
+      insertLegacyProviderOrderReport(listOf(listOf(0, 0, 1), listOf(0, 0)))
+      val report = readInternalBasicReport().toBuilder()
+      report.resultDetailsBuilder
+        .getResultGroupsBuilder(0)
+        .getResultsBuilder(0)
+        .metricSetBuilder
+        .reportingUnitBuilder
+        .addAllStackedIncrementalReach(listOf(7, 3, 0))
+      writeTestReport(report.build())
+
+      assertLegacyMembershipConflict()
+    }
+
+  @Test
+  @Suppress("DEPRECATION")
+  fun `partial repeated providers keep unknown membership blocking`() =
+    runBlocking<Unit> {
+      insertPartialRepeatedProviderReport(distinctMemberships = true)
+      val report = readInternalBasicReport().toBuilder()
+      val group = report.resultDetailsBuilder.getResultGroupsBuilder(0)
+      for (index in listOf(0, 1)) {
+        group
+          .getResultsBuilder(index)
+          .metadataBuilder
+          .reportingUnitSummaryBuilder
+          .getReportingUnitComponentSummaryBuilder(1)
+          .getEventGroupSummariesBuilder(0)
+          .cmmsEventGroupId = "unknown-event-group"
+      }
+      writeTestReport(report.build())
+
+      assertBlockingIdentityRuns(allowPartialLegacyResults = true)
+      assertBlockingIdentityRuns()
+    }
+
+  @Test
+  fun `partial repeated providers keep conflicting metric identity blocking`() =
+    runBlocking<Unit> {
+      insertPartialRepeatedProviderReport(distinctMemberships = true)
+      val report = readInternalBasicReport().toBuilder()
+      report.resultDetailsBuilder
+        .getResultGroupsBuilder(0)
+        .getResultsBuilder(1)
+        .metricSetBuilder
+        .getComponentsBuilder(1)
+        .key = "dp3"
+      writeTestReport(report.build())
+
+      assertBlockingIdentityRuns(allowPartialLegacyResults = true)
+      assertBlockingIdentityRuns()
+      val result = newBackfiller(dryRun = true, allowPartialLegacyResults = true).run()
+      assertThat(result.metricSetIdentityConflicts).isEqualTo(1)
+    }
+
+  @Test
+  fun `partial repeated providers count differing identical copy counts in default dry run`() =
+    runBlocking<Unit> {
+      insertLegacyProviderOrderReport(listOf(listOf(0, 0, 1, 2), listOf(0, 0, 0, 1)))
+
+      assertPartialRepeatedProviderMode(
+        dryRun = true,
+        allowPartialLegacyResults = false,
+        expectedReportingSetCount = 3,
+        expectedComplementaryReports = 0,
+      )
+    }
+
+  @Test
+  fun `partial repeated providers count differing identical copy counts in opt in dry run`() =
+    runBlocking<Unit> {
+      insertLegacyProviderOrderReport(listOf(listOf(0, 0, 1, 2), listOf(0, 0, 0, 1)))
+
+      assertPartialRepeatedProviderMode(
+        dryRun = true,
+        allowPartialLegacyResults = true,
+        expectedReportingSetCount = 3,
+        expectedComplementaryReports = 0,
+      )
+    }
+
+  @Test
+  fun `partial repeated providers count differing identical copy counts in default apply`() =
+    runBlocking<Unit> {
+      insertLegacyProviderOrderReport(listOf(listOf(0, 0, 1, 2), listOf(0, 0, 0, 1)))
+
+      assertPartialRepeatedProviderMode(
+        dryRun = false,
+        allowPartialLegacyResults = false,
+        expectedReportingSetCount = 3,
+        expectedComplementaryReports = 0,
+      )
+    }
+
+  @Test
+  fun `partial repeated providers count differing identical copy counts in opt in apply`() =
+    runBlocking<Unit> {
+      insertLegacyProviderOrderReport(listOf(listOf(0, 0, 1, 2), listOf(0, 0, 0, 1)))
+
+      assertPartialRepeatedProviderMode(
+        dryRun = false,
+        allowPartialLegacyResults = true,
+        expectedReportingSetCount = 3,
+        expectedComplementaryReports = 0,
+      )
+    }
+
+  @Test
+  @Suppress("DEPRECATION")
+  fun `partial repeated providers count differing distinct copy counts in default dry run`() =
+    runBlocking<Unit> {
+      insertLegacyProviderOrderReport(listOf(listOf(0, 0, 0, 1), listOf(1, 0, 0, 0)))
+      val report = readInternalBasicReport().toBuilder()
+      val group = report.resultDetailsBuilder.getResultGroupsBuilder(0)
+      group
+        .getResultsBuilder(0)
+        .metadataBuilder
+        .reportingUnitSummaryBuilder
+        .getReportingUnitComponentSummaryBuilder(2)
+        .removeEventGroupSummaries(0)
+      for (index in listOf(2, 3)) {
+        group
+          .getResultsBuilder(1)
+          .metadataBuilder
+          .reportingUnitSummaryBuilder
+          .getReportingUnitComponentSummaryBuilder(index)
+          .removeEventGroupSummaries(0)
+      }
+      writeTestReport(report.build())
+
+      assertPartialRepeatedProviderMode(
+        dryRun = true,
+        allowPartialLegacyResults = false,
+        expectedReportingSetCount = 3,
+        expectedComplementaryReports = 0,
+      )
+    }
+
+  @Test
+  @Suppress("DEPRECATION")
+  fun `partial repeated providers count differing distinct copy counts in opt in dry run`() =
+    runBlocking<Unit> {
+      insertLegacyProviderOrderReport(listOf(listOf(0, 0, 0, 1), listOf(1, 0, 0, 0)))
+      val report = readInternalBasicReport().toBuilder()
+      val group = report.resultDetailsBuilder.getResultGroupsBuilder(0)
+      group
+        .getResultsBuilder(0)
+        .metadataBuilder
+        .reportingUnitSummaryBuilder
+        .getReportingUnitComponentSummaryBuilder(2)
+        .removeEventGroupSummaries(0)
+      for (index in listOf(2, 3)) {
+        group
+          .getResultsBuilder(1)
+          .metadataBuilder
+          .reportingUnitSummaryBuilder
+          .getReportingUnitComponentSummaryBuilder(index)
+          .removeEventGroupSummaries(0)
+      }
+      writeTestReport(report.build())
+
+      assertPartialRepeatedProviderMode(
+        dryRun = true,
+        allowPartialLegacyResults = true,
+        expectedReportingSetCount = 3,
+        expectedComplementaryReports = 0,
+      )
+    }
+
+  @Test
+  @Suppress("DEPRECATION")
+  fun `partial repeated providers count differing distinct copy counts in default apply`() =
+    runBlocking<Unit> {
+      insertLegacyProviderOrderReport(listOf(listOf(0, 0, 0, 1), listOf(1, 0, 0, 0)))
+      val report = readInternalBasicReport().toBuilder()
+      val group = report.resultDetailsBuilder.getResultGroupsBuilder(0)
+      group
+        .getResultsBuilder(0)
+        .metadataBuilder
+        .reportingUnitSummaryBuilder
+        .getReportingUnitComponentSummaryBuilder(2)
+        .removeEventGroupSummaries(0)
+      for (index in listOf(2, 3)) {
+        group
+          .getResultsBuilder(1)
+          .metadataBuilder
+          .reportingUnitSummaryBuilder
+          .getReportingUnitComponentSummaryBuilder(index)
+          .removeEventGroupSummaries(0)
+      }
+      writeTestReport(report.build())
+
+      assertPartialRepeatedProviderMode(
+        dryRun = false,
+        allowPartialLegacyResults = false,
+        expectedReportingSetCount = 3,
+        expectedComplementaryReports = 0,
+      )
+    }
+
+  @Test
+  @Suppress("DEPRECATION")
+  fun `partial repeated providers count differing distinct copy counts in opt in apply`() =
+    runBlocking<Unit> {
+      insertLegacyProviderOrderReport(listOf(listOf(0, 0, 0, 1), listOf(1, 0, 0, 0)))
+      val report = readInternalBasicReport().toBuilder()
+      val group = report.resultDetailsBuilder.getResultGroupsBuilder(0)
+      group
+        .getResultsBuilder(0)
+        .metadataBuilder
+        .reportingUnitSummaryBuilder
+        .getReportingUnitComponentSummaryBuilder(2)
+        .removeEventGroupSummaries(0)
+      for (index in listOf(2, 3)) {
+        group
+          .getResultsBuilder(1)
+          .metadataBuilder
+          .reportingUnitSummaryBuilder
+          .getReportingUnitComponentSummaryBuilder(index)
+          .removeEventGroupSummaries(0)
+      }
+      writeTestReport(report.build())
+
+      assertPartialRepeatedProviderMode(
+        dryRun = false,
+        allowPartialLegacyResults = true,
+        expectedReportingSetCount = 3,
+        expectedComplementaryReports = 0,
+      )
+    }
+
+  @Test
+  fun `partial repeated providers use scope reference with fewer copies than subset`() =
+    runBlocking<Unit> {
+      insertLegacyProviderOrderReport(listOf(listOf(0, 0, 0, 0, 1), listOf(0, 0, 1, 2)))
+
+      assertPartialLegacyRestoration(expectedComplementaryReports = 0)
+    }
+
+  @Test
+  fun `complementary repeated providers count repairs in default dry run`() =
+    runBlocking<Unit> {
+      insertLegacyProviderOrderReport(listOf(listOf(0, 0, 1), listOf(0, 2)))
+
+      assertPartialRepeatedProviderMode(
+        dryRun = true,
+        allowPartialLegacyResults = false,
+        expectedReportingSetCount = 3,
+        expectedComplementaryReports = 1,
+      )
+    }
+
+  @Test
+  fun `complementary repeated providers count repairs in opt in dry run`() =
+    runBlocking<Unit> {
+      insertLegacyProviderOrderReport(listOf(listOf(0, 0, 1), listOf(0, 2)))
+
+      assertPartialRepeatedProviderMode(
+        dryRun = true,
+        allowPartialLegacyResults = true,
+        expectedReportingSetCount = 3,
+        expectedComplementaryReports = 1,
+      )
+    }
+
+  @Test
+  fun `complementary repeated providers count repairs in default apply`() =
+    runBlocking<Unit> {
+      insertLegacyProviderOrderReport(listOf(listOf(0, 0, 1), listOf(0, 2)))
+
+      assertPartialRepeatedProviderMode(
+        dryRun = false,
+        allowPartialLegacyResults = false,
+        expectedReportingSetCount = 3,
+        expectedComplementaryReports = 1,
+      )
+    }
+
+  @Test
+  fun `complementary repeated providers count repairs in opt in apply`() =
+    runBlocking<Unit> {
+      insertLegacyProviderOrderReport(listOf(listOf(0, 0, 1), listOf(0, 2)))
+
+      assertPartialRepeatedProviderMode(
+        dryRun = false,
+        allowPartialLegacyResults = true,
+        expectedReportingSetCount = 3,
+        expectedComplementaryReports = 1,
+      )
+    }
+
+  @Test
+  fun `complementary repeated providers restore disjoint scopes`() =
+    runBlocking<Unit> {
+      insertLegacyProviderOrderReport(listOf(listOf(0, 0), listOf(1, 1)))
+
+      assertPartialLegacyRestoration(expectedComplementaryReports = 1)
+    }
+
+  @Test
+  fun `complementary repeated providers restore three overlapping subsets`() =
+    runBlocking<Unit> {
+      insertLegacyProviderOrderReport(listOf(listOf(0, 0, 1), listOf(1, 2, 2), listOf(0, 2)))
+
+      assertPartialLegacyRestoration(expectedComplementaryReports = 1)
+    }
+
+  @Test
+  fun `complementary repeated providers restore differing copy counts`() =
+    runBlocking<Unit> {
+      insertLegacyProviderOrderReport(listOf(listOf(0, 0, 1), listOf(0, 0, 0, 2)))
+
+      assertPartialLegacyRestoration(expectedComplementaryReports = 1)
+    }
+
+  @Test
+  fun `complementary repeated providers preserve independent complete groups`() =
+    runBlocking<Unit> {
+      insertLegacyProviderOrderReport(listOf(listOf(0, 0, 1), listOf(0, 2)))
+      val report = readInternalBasicReport().toBuilder()
+      val group = report.resultDetails.getResultGroups(0)
+      report.resultDetailsBuilder.addResultGroups(
+        group.toBuilder().clearResults().addResults(group.getResults(0))
+      )
+      writeTestReport(report.build())
+
+      assertPartialLegacyRestoration(expectedComplementaryReports = 1)
+    }
+
+  @Test
+  fun `complementary repeated providers reuse populated references`() =
+    runBlocking<Unit> {
+      insertLegacyProviderOrderReport(listOf(listOf(0, 0), listOf(1, 1)))
+      val childId = createChildReportingSet(listOf(EVENT_GROUP_ID_1, EVENT_GROUP_ID_2))
+      val report = readInternalBasicReport().toBuilder()
+      report.externalCampaignGroupId = CAMPAIGN_GROUP_ID
+      report.resultDetailsBuilder
+        .getResultGroupsBuilder(0)
+        .getResultsBuilder(0)
+        .metadataBuilder
+        .reportingUnitSummaryBuilder
+        .getReportingUnitComponentSummaryBuilder(0)
+        .externalReportingSetId = childId
+      writeTestReport(report.build())
+
+      assertPartialLegacyRestoration(expectedComplementaryReports = 1)
+      val summaries =
+        readInternalBasicReport()
+          .resultDetails
+          .getResultGroups(0)
+          .getResults(0)
+          .metadata
+          .reportingUnitSummary
+          .reportingUnitComponentSummaryList
+      assertThat(summaries.map { it.externalReportingSetId }).containsExactly(childId, childId)
+    }
+
+  @Test
+  @Suppress("DEPRECATION")
+  fun `complementary repeated providers preserve EventGroup order and repetitions`() =
+    runBlocking<Unit> {
+      insertLegacyProviderOrderReport(listOf(listOf(0, 0, 1), listOf(0, 2)))
+      val report = readInternalBasicReport().toBuilder()
+      val result = report.resultDetailsBuilder.getResultGroupsBuilder(0).getResultsBuilder(0)
+      val repeated =
+        result.metadataBuilder.reportingUnitSummaryBuilder.getReportingUnitComponentSummaryBuilder(
+          0
+        )
+      repeated.addEventGroupSummaries(repeated.getEventGroupSummaries(0))
+      val reordered =
+        result.metadataBuilder.reportingUnitSummaryBuilder.getReportingUnitComponentSummaryBuilder(
+          1
+        )
+      val eventGroups = reordered.eventGroupSummariesList.reversed()
+      reordered.clearEventGroupSummaries().addAllEventGroupSummaries(eventGroups)
+      writeTestReport(report.build())
+
+      assertPartialRepeatedProviderMode(
+        dryRun = false,
+        allowPartialLegacyResults = true,
+        expectedReportingSetCount = 3,
+        expectedComplementaryReports = 1,
+      )
+    }
+
+  @Test
+  @Suppress("DEPRECATION")
+  fun `complementary repeated providers keep conflicting scopes blocking`() =
+    runBlocking<Unit> {
+      insertLegacyProviderOrderReport(listOf(listOf(0, 0, 1), listOf(0, 2)))
+      val report = readInternalBasicReport().toBuilder()
+      val group = report.resultDetailsBuilder.getResultGroupsBuilder(0)
+      for ((resultIndex, componentIndex) in listOf(1, 0).withIndex()) {
+        group
+          .getResultsBuilder(resultIndex)
+          .metadataBuilder
+          .reportingUnitSummaryBuilder
+          .getReportingUnitComponentSummaryBuilder(componentIndex)
+          .removeEventGroupSummaries(0)
+      }
+      writeTestReport(report.build())
+
+      assertLegacyMembershipConflict()
+    }
+
+  @Test
+  fun `complementary repeated providers keep stacked reach blocking`() =
+    runBlocking<Unit> {
+      insertLegacyProviderOrderReport(listOf(listOf(0, 0, 1), listOf(0, 2)))
+      val report = readInternalBasicReport().toBuilder()
+      report.resultDetailsBuilder
+        .getResultGroupsBuilder(0)
+        .getResultsBuilder(1)
+        .metricSetBuilder
+        .reportingUnitBuilder
+        .addAllStackedIncrementalReach(listOf(7, 3))
+      writeTestReport(report.build())
+
+      assertLegacyMembershipConflict()
+    }
+
+  @Test
+  @Suppress("DEPRECATION")
+  fun `complementary repeated providers keep unknown membership blocking`() =
+    runBlocking<Unit> {
+      insertLegacyProviderOrderReport(listOf(listOf(0, 0, 1), listOf(0, 2)))
+      val report = readInternalBasicReport().toBuilder()
+      val group = report.resultDetailsBuilder.getResultGroupsBuilder(0)
+      for ((resultIndex, indexes) in listOf(listOf(0, 1), listOf(0)).withIndex()) {
+        for (index in indexes) {
+          group
+            .getResultsBuilder(resultIndex)
+            .metadataBuilder
+            .reportingUnitSummaryBuilder
+            .getReportingUnitComponentSummaryBuilder(index)
+            .getEventGroupSummariesBuilder(0)
+            .cmmsEventGroupId = "unknown-event-group"
+        }
+      }
+      writeTestReport(report.build())
+
+      assertBlockingIdentityRuns(allowPartialLegacyResults = true)
+      assertBlockingIdentityRuns()
+    }
+
+  @Test
+  @Suppress("DEPRECATION")
+  fun `complementary repeated providers keep foreign membership blocking`() =
+    runBlocking<Unit> {
+      insertLegacyProviderOrderReport(listOf(listOf(0, 0, 1), listOf(0, 2)))
+      val report = readInternalBasicReport().toBuilder()
+      report.resultDetailsBuilder
+        .getResultGroupsBuilder(0)
+        .getResultsBuilder(0)
+        .metadataBuilder
+        .reportingUnitSummaryBuilder
+        .getReportingUnitComponentSummaryBuilder(2)
+        .getEventGroupSummariesBuilder(0)
+        .cmmsEventGroupId = EVENT_GROUP_ID_4
+      writeTestReport(report.build())
+
+      assertBlockingIdentityRuns(allowPartialLegacyResults = true)
+      assertBlockingIdentityRuns()
     }
 
   @Test
@@ -1007,11 +1734,11 @@ class BasicReportReportingSetBackfillerTest {
     }
 
   @Test
-  fun `complementary partial results keep duplicate providers blocking`() =
+  fun `complementary repeated providers restore identical scopes with opt in`() =
     runBlocking<Unit> {
       insertLegacyProviderOrderReport(listOf(listOf(0, 1), listOf(0, 0, 2)))
 
-      assertLegacyMembershipConflict()
+      assertPartialLegacyRestoration(expectedComplementaryReports = 1)
     }
 
   @Test
@@ -6704,6 +7431,99 @@ class BasicReportReportingSetBackfillerTest {
       assertThat(result.partialLegacyReportsBackfilled).isEqualTo(0)
       assertThat(result.partialLegacyReportsSkipped).isEqualTo(0)
       assertThat(result.otherReportsSkipped).isEqualTo(1)
+    }
+  }
+
+  @Suppress("DEPRECATION")
+  private suspend fun insertPartialRepeatedProviderReport(distinctMemberships: Boolean) {
+    insertLegacyProviderOrderReport(listOf(listOf(0, 0, 1), listOf(1, 0)))
+    if (distinctMemberships) {
+      val report = readInternalBasicReport().toBuilder()
+      val group = report.resultDetailsBuilder.getResultGroupsBuilder(0)
+      for (index in listOf(0, 1)) {
+        group
+          .getResultsBuilder(index)
+          .metadataBuilder
+          .reportingUnitSummaryBuilder
+          .getReportingUnitComponentSummaryBuilder(1)
+          .removeEventGroupSummaries(0)
+      }
+      writeTestReport(report.build())
+    }
+  }
+
+  @Suppress("DEPRECATION")
+  private suspend fun assertPartialRepeatedProviderMode(
+    dryRun: Boolean,
+    allowPartialLegacyResults: Boolean,
+    expectedReportingSetCount: Int,
+    expectedComplementaryReports: Int,
+  ) {
+    val before = readInternalBasicReport()
+    val reportingSetsBefore = readAllReportingSets()
+    val result = newBackfiller(dryRun, allowPartialLegacyResults).run()
+    assertThat(result.partialLegacyReports).isEqualTo(1)
+    assertThat(result.referencedPartialLegacyReports).isEqualTo(1 - expectedComplementaryReports)
+    assertThat(result.complementaryPartialLegacyReports).isEqualTo(expectedComplementaryReports)
+    assertThat(result.partialLegacyReportsBackfilled)
+      .isEqualTo(if (allowPartialLegacyResults) 1 else 0)
+    assertThat(result.referencedPartialLegacyReportsBackfilled)
+      .isEqualTo(if (allowPartialLegacyResults) 1 - expectedComplementaryReports else 0)
+    assertThat(result.partialLegacyReportsSkipped)
+      .isEqualTo(if (allowPartialLegacyResults) 0 else 1)
+    assertThat(result.referencedPartialLegacyReportsSkipped)
+      .isEqualTo(if (!allowPartialLegacyResults) 1 - expectedComplementaryReports else 0)
+    assertThat(result.complementaryPartialLegacyReportsBackfilled)
+      .isEqualTo(if (allowPartialLegacyResults) expectedComplementaryReports else 0)
+    assertThat(result.complementaryPartialLegacyReportsSkipped)
+      .isEqualTo(if (!allowPartialLegacyResults) expectedComplementaryReports else 0)
+    assertThat(result.standardReportsBackfilled).isEqualTo(0)
+    assertThat(result.otherReportsSkipped).isEqualTo(0)
+    assertThat(result.updated).isEqualTo(if (allowPartialLegacyResults) 1 else 0)
+    assertThat(result.skipped).isEqualTo(if (allowPartialLegacyResults) 0 else 1)
+    assertThat(result.reportingSetsCreated)
+      .isEqualTo(if (allowPartialLegacyResults) expectedReportingSetCount else 0)
+    assertThat(result.reportWritesSuppressedByDryRun)
+      .isEqualTo(if (dryRun && allowPartialLegacyResults) 1 else 0)
+    assertThat(result.readyToRemoveReadPathFallback).isEqualTo(!dryRun && allowPartialLegacyResults)
+    if (dryRun || !allowPartialLegacyResults) {
+      assertThat(readInternalBasicReport()).isEqualTo(before)
+      assertThat(readAllReportingSets()).containsExactlyElementsIn(reportingSetsBefore)
+      return
+    }
+
+    val after = readInternalBasicReport()
+    assertOnlyCampaignGroupAndComponentIdsChanged(before, after)
+    val idsByMembership = mutableMapOf<Set<ReportingSet.Primitive.EventGroupKey>, String>()
+    for (recorded in after.resultDetails.resultGroupsList.single().resultsList) {
+      for (summary in recorded.metadata.reportingUnitSummary.reportingUnitComponentSummaryList) {
+        val membership =
+          summary.eventGroupSummariesList
+            .map { eventGroupKey(it.cmmsEventGroupId, summary.cmmsDataProviderId) }
+            .toSet()
+        val previous = idsByMembership.putIfAbsent(membership, summary.externalReportingSetId)
+        if (previous != null) {
+          assertThat(summary.externalReportingSetId).isEqualTo(previous)
+        }
+        val reportingSet = readReportingSet(summary.externalReportingSetId)
+        assertThat(reportingSet.externalCampaignGroupId).isEqualTo(after.externalCampaignGroupId)
+        assertThat(reportingSet.primitive.eventGroupKeysList).containsExactlyElementsIn(membership)
+      }
+    }
+    assertThat(idsByMembership).hasSize(expectedReportingSetCount)
+    assertThat(idsByMembership.values).containsNoDuplicates()
+    val reportingSetsAfter = readAllReportingSets()
+    assertThat(reportingSetsAfter).containsAtLeastElementsIn(reportingSetsBefore)
+    for (verificationDryRun in listOf(true, false)) {
+      val rerun = newBackfiller(verificationDryRun).run()
+      assertThat(rerun.alreadyValid).isEqualTo(1)
+      assertThat(rerun.updated).isEqualTo(0)
+      assertThat(rerun.skipped).isEqualTo(0)
+      assertThat(rerun.partialLegacyReports).isEqualTo(0)
+      assertThat(rerun.reportingSetsCreated).isEqualTo(0)
+      assertThat(rerun.readyToRemoveReadPathFallback).isTrue()
+      assertThat(readInternalBasicReport()).isEqualTo(after)
+      assertThat(readAllReportingSets()).containsExactlyElementsIn(reportingSetsAfter)
     }
   }
 
