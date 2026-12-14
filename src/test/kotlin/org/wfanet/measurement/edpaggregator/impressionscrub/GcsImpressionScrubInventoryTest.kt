@@ -20,7 +20,6 @@ import com.google.protobuf.Timestamp
 import java.time.Instant
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
-import org.junit.Assert.assertThrows
 import org.junit.Rule
 import org.junit.Test
 import org.mockito.kotlin.mock
