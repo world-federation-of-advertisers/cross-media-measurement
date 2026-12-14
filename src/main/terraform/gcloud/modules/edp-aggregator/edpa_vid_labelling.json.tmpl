@@ -11,11 +11,13 @@
     },
     {
       "filterType": "METRIC_LABEL",
-      "labelKey": "edpa_vid_labeler_app_data_provider"
+      "labelKey": "edpa_vid_labeler_app_data_provider",
+      "templateVariable": "vid_work_item_provider"
     },
     {
       "filterType": "METRIC_LABEL",
-      "labelKey": "edpa_vid_labeler_app_model_line"
+      "labelKey": "edpa_vid_labeler_app_model_line",
+      "templateVariable": "vid_work_item_model_line"
     },
     {
       "filterType": "METRIC_LABEL",
@@ -193,7 +195,7 @@
                 "minAlignmentPeriod": "300s",
                 "timeSeriesQuery": {
                   "timeSeriesFilter": {
-                    "filter": "metric.type = \"workload.googleapis.com/edpa.vid_labeler_app.work_items_processed\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"gce_instance\"",
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.vid_labeler_app.work_items_processed\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"gce_instance\" $${vid_work_item_provider} $${vid_work_item_model_line}",
                     "aggregation": {
                       "alignmentPeriod": "300s",
                       "perSeriesAligner": "ALIGN_DELTA",
@@ -220,32 +222,24 @@
         "width": 24,
         "height": 14,
         "widget": {
-          "title": "Phase 2 WorkItem duration p95",
+          "title": "Phase 2 WorkItem duration p95 (past hour)",
           "xyChart": {
             "dataSets": [
               {
                 "plotType": "LINE",
-                "minAlignmentPeriod": "300s",
+                "minAlignmentPeriod": "60s",
                 "timeSeriesQuery": {
-                  "timeSeriesFilter": {
-                    "filter": "metric.type = \"workload.googleapis.com/edpa.vid_labeler_app.work_item_duration\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"gce_instance\"",
-                    "aggregation": {
-                      "alignmentPeriod": "300s",
-                      "perSeriesAligner": "ALIGN_DELTA",
-                      "crossSeriesReducer": "REDUCE_PERCENTILE_95",
-                      "groupByFields": [
-                        "metric.labels.edpa_vid_labeler_app_data_provider",
-                        "metric.labels.edpa_vid_labeler_app_model_line"
-                      ]
-                    }
-                  }
+                  "prometheusQuery": "histogram_quantile(0.95, sum by (le,edpa_vid_labeler_app_data_provider,edpa_vid_labeler_app_model_line) (rate({\"workload.googleapis.com/edpa.vid_labeler_app.work_item_duration_v2_bucket\",project_id=\"${project}\",monitored_resource=\"gce_instance\", $${vid_work_item_provider}, $${vid_work_item_model_line}}[1h])))"
                 }
               }
             ],
             "yAxis": {
               "label": "seconds",
               "scale": "LINEAR"
-            }
+            },
+            "thresholds": [
+              { "value": 14400, "label": "4 hours" }
+            ]
           }
         }
       },
