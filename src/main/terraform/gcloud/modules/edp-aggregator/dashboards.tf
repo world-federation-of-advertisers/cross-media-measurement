@@ -36,6 +36,16 @@ locals {
   edpa_dashboard_services = sort(concat([
     for config in var.cloud_function_configs : config.function_name
   ], ["dashboard-compliance-check"]))
+  # Keep the windows and outcome selector in step with the Fulfilment alert.
+  edpa_fulfilment_dashboard_outcomes = "\"workload.googleapis.com/edpa.results_fulfiller.requisitions_processed_by_provider\",project_id=${jsonencode(local.edpa_dashboard_project)},monitored_resource=\"gce_instance\",edpa_data_provider_name!=\"\", $${fulfilment_provider}"
+  edpa_fulfilment_dashboard_failures = "${local.edpa_fulfilment_dashboard_outcomes},edpa_results_fulfiller_status=\"failure\""
+  edpa_fulfilment_dashboard_total    = "sum by (edpa_data_provider_name) (increase({${local.edpa_fulfilment_dashboard_outcomes}}[1h]))"
+  # No failure series can mean success. Use zero only for providers with an observed total.
+  edpa_fulfilment_dashboard_failed = "(sum by (edpa_data_provider_name) (increase({${local.edpa_fulfilment_dashboard_failures}}[1h])) or on (edpa_data_provider_name) (0 * ${local.edpa_fulfilment_dashboard_total}))"
+  edpa_fulfilment_dashboard_persistent = join(" and on (edpa_data_provider_name) ", [
+    for offset in ["", " offset 5m", " offset 10m"] :
+    "(sum by (edpa_data_provider_name) (increase({${local.edpa_fulfilment_dashboard_failures}}[5m]${offset})) > 0)"
+  ])
 }
 
 resource "google_monitoring_dashboard" "edpa" {
@@ -69,6 +79,23 @@ resource "google_monitoring_dashboard" "edpa" {
         ]),
       )
     )
+    fetcher_fleet_overdue = jsonencode(
+      length(local.edpa_fetcher_last_observation) == 0 ? "vector(0) > 0" : format(
+        "count(%s) or vector(0)", join(" or ", [
+          for id in keys(local.edpa_fetcher_last_observation) : replace(
+            local.edpa_scheduled_job_overdue[id],
+            format("project_id=%s", jsonencode(local.google_project_id)),
+            format("project_id=%s", jsonencode(local.edpa_dashboard_project)),
+          )
+        ]),
+      )
+    )
+    fulfilment_dashboard_queries = {
+      ratio      = jsonencode("100 * ${local.edpa_fulfilment_dashboard_failed} / (${local.edpa_fulfilment_dashboard_total} > 0)")
+      failed     = jsonencode(local.edpa_fulfilment_dashboard_failed)
+      total      = jsonencode(local.edpa_fulfilment_dashboard_total)
+      persistent = jsonencode("((${local.edpa_fulfilment_dashboard_persistent}) > bool 0) or on (edpa_data_provider_name) (0 * ${local.edpa_fulfilment_dashboard_total})")
+    }
     scheduled_job_count = length(local.edpa_scheduled_job_overdue)
     scheduled_job_overdue = jsonencode(
       length(local.edpa_scheduled_job_overdue) == 0
