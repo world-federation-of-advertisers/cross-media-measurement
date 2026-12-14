@@ -14,8 +14,6 @@
 
 package org.wfanet.measurement.edpaggregator.impressionscrub
 
-import com.google.cloud.storage.BucketInfo
-import java.time.Duration
 import java.util.Properties
 
 /** The only deployment where this test is allowed to remove stored archives. */
@@ -55,13 +53,6 @@ internal object ImpressionScrubCloudFixtureBinding {
       setProperty("metadata-target", CATALOG)
       setProperty("secure-computation-target", CONTROL_PLANE)
       setProperty("scrub-storage-config", CONFIG_URI)
-    }
-  }
-
-  fun requireSoftDeleteDisabled(bucket: BucketInfo) {
-    val policy = bucket.softDeletePolicy
-    check(policy == null || policy.retentionDuration == Duration.ZERO) {
-      "The synthetic fixture bucket must have soft delete disabled"
     }
   }
 

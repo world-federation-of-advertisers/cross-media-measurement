@@ -513,9 +513,7 @@ class ImpressionDeletionManifestsTest {
   fun `byte limits apply before saving live and archived generations without sizes`() =
     runBlocking<Unit> {
       val manifests = ImpressionDeletionManifests(MemoryImpressionDeletionManifestObjects())
-      val first =
-        family(1)
-          .copy(archived = listOf(Generation(3, 40), Generation(4, 80, isSoftDeleted = true)))
+      val first = family(1).copy(archived = listOf(Generation(3, 40), Generation(4, 80)))
       val second = family(2)
       val config =
         ImpressionDeletionBatchConfiguration(ImpressionScrubBatchLimits(maxBytesPerBatch = 200))

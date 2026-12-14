@@ -17,9 +17,7 @@ package org.wfanet.measurement.edpaggregator.impressionscrub
 import com.google.api.gax.paging.Page
 import com.google.cloud.storage.Blob
 import com.google.cloud.storage.BlobId
-import com.google.cloud.storage.Bucket
 import com.google.cloud.storage.Storage
-import com.google.cloud.storage.StorageException
 import com.google.common.truth.Truth.assertThat
 import com.google.protobuf.Timestamp
 import java.util.concurrent.CopyOnWriteArrayList
@@ -125,13 +123,9 @@ class GcsImpressionScrubInventoryTest {
     val live = blob(9L)
     val versions: Page<Blob> = mock()
     whenever(versions.iterateAll()).thenReturn(listOf(live))
-    val softDeleted: Page<Blob> = mock()
-    whenever(softDeleted.iterateAll()).thenReturn(emptyList())
     val prefix = Storage.BlobListOption.prefix("raw/")
     whenever(storage.list("fixture", prefix, Storage.BlobListOption.versions(true)))
       .thenReturn(versions)
-    whenever(storage.list("fixture", prefix, Storage.BlobListOption.softDeleted(true)))
-      .thenReturn(softDeleted)
     whenever(storage.get(BlobId.of("fixture", "raw/file.parquet"))).thenReturn(live)
     val inventory = inventory()
 
@@ -171,34 +165,12 @@ class GcsImpressionScrubInventoryTest {
   }
 
   @Test
-  fun `inventory accepts an absent soft delete policy on an independently verified bucket`() =
-    runBlocking<Unit> {
-      val live = blob(9L)
-      val archived = blob(5L)
-      val versions: Page<Blob> = mock()
-      whenever(versions.iterateAll()).thenReturn(listOf(live, archived))
-      val prefix = Storage.BlobListOption.prefix("raw/")
-      whenever(storage.list("fixture", prefix, Storage.BlobListOption.versions(true)))
-        .thenReturn(versions)
-      whenever(storage.list("fixture", prefix, Storage.BlobListOption.softDeleted(true)))
-        .thenThrow(StorageException(400, "No soft delete policy"))
-      val bucket: Bucket = mock()
-      whenever(storage.get("fixture")).thenReturn(bucket)
-      whenever(storage.get(BlobId.of("fixture", "raw/file.parquet"))).thenReturn(live)
-      whenever(storage.get(BlobId.of("fixture", "raw/file.parquet", 5L))).thenReturn(archived)
-
-      assertThat(inventory(setOf("fixture")).plannedFiles().single().pinned).containsExactly(5L)
-    }
-
-  @Test
   fun `streaming inventory waits for a permit for every metadata page`() = runBlocking {
     val empty: Page<Blob> = mock()
     whenever(empty.iterateAll()).thenReturn(emptyList())
     val prefix = Storage.BlobListOption.prefix("raw/")
     whenever(storage.list("fixture", prefix)).thenReturn(empty)
     whenever(storage.list("fixture", prefix, Storage.BlobListOption.versions(true)))
-      .thenReturn(empty)
-    whenever(storage.list("fixture", prefix, Storage.BlobListOption.softDeleted(true)))
       .thenReturn(empty)
 
     assertThat(inventory().streamRawFileFamilies().toList()).isEmpty()
@@ -207,24 +179,6 @@ class GcsImpressionScrubInventoryTest {
       .containsExactly("permit", "files:", "permit", "files:next-file")
       .inOrder()
   }
-
-  @Test
-  fun `streaming inventory skips soft delete listing only for independently verified buckets`() =
-    runBlocking<Unit> {
-      val empty: Page<Blob> = mock()
-      whenever(empty.iterateAll()).thenReturn(emptyList())
-      val prefix = Storage.BlobListOption.prefix("raw/")
-      whenever(storage.list("fixture", prefix)).thenReturn(empty)
-      whenever(storage.list("fixture", prefix, Storage.BlobListOption.versions(true)))
-        .thenReturn(empty)
-      whenever(storage.list("fixture", prefix, Storage.BlobListOption.softDeleted(true)))
-        .thenThrow(StorageException(400, "No soft delete policy"))
-      val bucket: Bucket = mock()
-      whenever(storage.get("fixture")).thenReturn(bucket)
-
-      assertThat(inventory(setOf("fixture")).streamRawFileFamilies().toList()).isEmpty()
-      assertFailsWith<StorageException> { inventory().streamRawFileFamilies().toList() }
-    }
 
   @Test
   fun `rank preflight validates all active model lines using paged metadata alone`() =
@@ -303,7 +257,6 @@ class GcsImpressionScrubInventoryTest {
     }
 
   private fun inventory(
-    verifiedBuckets: Set<String> = emptySet(),
     purgeRankMaps: Boolean = false,
     archiveAction: ArchivedFilesAction = ArchivedFilesAction.DELETE_ARCHIVED_FILES,
   ) =
@@ -323,7 +276,6 @@ class GcsImpressionScrubInventoryTest {
       ranks = RankIndexBlobServiceCoroutineStub(metadata.channel),
       rankSource = ObjectPrefix("fixture", "ranks"),
       eventIdColumns = emptySet(),
-      verifiedNoSoftDeletedCopies = verifiedBuckets,
       archives = ObjectPrefix("fixture", "archives"),
       metadataReadThrottler = metadataReadThrottler,
     )

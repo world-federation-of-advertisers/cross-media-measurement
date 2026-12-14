@@ -45,9 +45,6 @@ message ImpressionDeletionBatchManifest {
   message Generation {
     // Cloud Storage generation number.
     int64 number = 1;
-
-    // Whether Cloud Storage has soft-deleted this generation.
-    bool soft_deleted = 3;
   }
 
   // The live and archived generations at one Cloud Storage URI.

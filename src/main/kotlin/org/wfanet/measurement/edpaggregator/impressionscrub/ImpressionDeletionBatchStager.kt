@@ -267,7 +267,7 @@ class ImpressionDeletionBatchStager(
       if (live != null) emit(ScrubObjectVersion(family.uri, live.number) to false)
       if (keepArchives) {
         for (archived in family.archived) {
-          if (!archived.isSoftDeleted) emit(ScrubObjectVersion(family.uri, archived.number) to true)
+          emit(ScrubObjectVersion(family.uri, archived.number) to true)
         }
       }
     }

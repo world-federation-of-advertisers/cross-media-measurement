@@ -17,7 +17,6 @@ package org.wfanet.measurement.edpaggregator.impressionscrub
 import com.google.cloud.storage.Blob
 import com.google.cloud.storage.BlobId
 import com.google.cloud.storage.Storage
-import com.google.cloud.storage.StorageException
 import com.google.cloud.storage.StorageOptions
 import com.google.common.truth.Truth.assertThat
 import com.google.crypto.tink.aead.AeadConfig
@@ -71,7 +70,7 @@ import picocli.CommandLine
  * Tests the deployed scrub worker against the provisioned synthetic dev DataProvider.
  *
  * The fixture has raw and rank data from two dates, archived versions, and an unrelated object. It
- * must have no retention or soft-delete holds.
+ * uses Object Versioning and has no object retention or holds.
  */
 class ImpressionScrubCloudTest {
   private val logger = Logger.getLogger(javaClass.name)
@@ -87,7 +86,7 @@ class ImpressionScrubCloudTest {
       val settings = Properties().apply { File(fixtureFile).inputStream().use { load(it) } }
       val fixture = ImpressionScrubCloudFixtureBinding.seedSettings(settings)
       val storage = StorageOptions.getDefaultInstance().service
-      val provisionedBucket = ImpressionScrubDevFixture.seed(storage, fixture, temp.newFolder())
+      ImpressionScrubDevFixture.seed(storage, fixture, temp.newFolder())
       fun setting(key: String): String =
         checkNotNull(fixture.getProperty(key)) {
           "Missing impression scrub fixture setting: " + key
@@ -138,14 +137,6 @@ class ImpressionScrubCloudTest {
               .filter(::isReplacement)
           )
           .isEmpty()
-        try {
-          val recoverable =
-            storage.list(privateStaging.bucket, prefix, Storage.BlobListOption.softDeleted(true))
-          assertThat(recoverable.iterateAll().filter(::isReplacement)).isEmpty()
-        } catch (e: StorageException) {
-          if (e.code != 400 || privateStaging.bucket != provisionedBucket) throw e
-          checkNoSoftDeletePolicy(storage, privateStaging.bucket)
-        }
       }
       val dataProvider = setting("data-provider")
       val registrations = listOf("raw-registration-first", "raw-registration-second").map(::setting)
@@ -154,7 +145,6 @@ class ImpressionScrubCloudTest {
       val dataObjects = rawObjects + rankObjects
       require(dataObjects.toSet().size == dataObjects.size && untouchedObject !in dataObjects)
 
-      dataObjects.map { it.bucket }.toSet().forEach { checkNoSoftDeletePolicy(storage, it) }
       val allObjects = dataObjects + untouchedObject
       val generations = allObjects.associateWith { live(storage, it).generation }
       for (id in dataObjects) {
@@ -349,7 +339,7 @@ class ImpressionScrubCloudTest {
         for (id in rawObjects) {
           assertThat(readRaw(id))
             .isEqualTo(priorRaw.getValue(id).map { it.withoutBuckets(plaintextBuckets) })
-          assertOnlyLive(storage, id, generations.getValue(id), provisionedBucket)
+          assertOnlyLive(storage, id, generations.getValue(id))
           assertParquetRequiresKeys(storage, live(storage, id))
         }
         checkRawArchives(
@@ -382,7 +372,7 @@ class ImpressionScrubCloudTest {
           }
         for ((id, expected) in cleanedLiveRows) {
           assertThat(readRaw(id)).isEqualTo(expected)
-          assertOnlyLive(storage, id, rawGenerations.getValue(id), provisionedBucket)
+          assertOnlyLive(storage, id, rawGenerations.getValue(id))
           assertParquetRequiresKeys(storage, live(storage, id))
           expectedRawArchives[origin(id, rawGenerations.getValue(id))] = expected
         }
@@ -558,28 +548,11 @@ class ImpressionScrubCloudTest {
     }
   }
 
-  private fun assertOnlyLive(
-    storage: Storage,
-    id: BlobId,
-    oldGeneration: Long,
-    provisionedBucket: String?,
-  ) {
+  private fun assertOnlyLive(storage: Storage, id: BlobId, oldGeneration: Long) {
     val current = live(storage, id).generation
     assertThat(current).isNotEqualTo(oldGeneration)
     assertThat(versions(storage, id, Storage.BlobListOption.versions(true)))
       .containsExactly(current)
-    try {
-      assertThat(versions(storage, id, Storage.BlobListOption.softDeleted(true))).isEmpty()
-    } catch (e: StorageException) {
-      // A current zero-retention setting does not show the history of a preseeded bucket.
-      if (e.code != 400 || id.bucket != provisionedBucket) throw e
-      checkNoSoftDeletePolicy(storage, id.bucket)
-    }
-  }
-
-  private fun checkNoSoftDeletePolicy(storage: Storage, bucket: String) {
-    val metadata = checkNotNull(storage.get(bucket)) { "The synthetic fixture bucket is missing" }
-    ImpressionScrubCloudFixtureBinding.requireSoftDeleteDisabled(metadata)
   }
 
   private fun versions(storage: Storage, id: BlobId, option: Storage.BlobListOption): Set<Long> =

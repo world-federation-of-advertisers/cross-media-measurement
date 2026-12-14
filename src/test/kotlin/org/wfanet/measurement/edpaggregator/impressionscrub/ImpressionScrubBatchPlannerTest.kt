@@ -84,28 +84,27 @@ class ImpressionScrubBatchPlannerTest {
     }
 
   @Test
-  fun `retains archive metadata but only budgets the generations staging can read`() =
+  fun `only archive purge budgets archived generations for staging`() =
     runBlocking<Unit> {
       val a = family("a", FIRST_DATE, 2)
       val largeArchive = ImpressionScrubFileFamily.Generation(3, 30)
       val b = family("b", FIRST_DATE, 1).copy(archived = listOf(largeArchive))
-      val softDeleted = largeArchive.copy(isSoftDeleted = true)
-      val c = family("c", FIRST_DATE, 1).copy(archived = listOf(softDeleted))
       val limits = ImpressionScrubBatchLimits(maxBytesPerBatch = 5)
 
       assertThat(
           ImpressionScrubBatchPlanner(limits, keepArchives = false)
-            .plan(listOf(a, b, c).asFlow())
+            .plan(listOf(a, b).asFlow())
             .toList()
             .map { it.families }
         )
-        .containsExactly(listOf(a, b, c))
+        .containsExactly(listOf(a, b))
       assertThat(
-          ImpressionScrubBatchPlanner(limits).plan(listOf(a, c).asFlow()).toList().map {
+          ImpressionScrubBatchPlanner(limits).plan(listOf(a, b).asFlow()).toList().map {
             it.families
           }
         )
-        .containsExactly(listOf(a, c))
+        .containsExactly(listOf(a), listOf(b))
+        .inOrder()
     }
 
   @Test

@@ -19,13 +19,11 @@ import com.google.cloud.ReadChannel
 import com.google.cloud.storage.Blob
 import com.google.cloud.storage.BlobId
 import com.google.cloud.storage.Bucket
-import com.google.cloud.storage.BucketInfo
 import com.google.cloud.storage.CopyWriter
 import com.google.cloud.storage.Storage
 import com.google.cloud.storage.StorageException
 import com.google.common.truth.Truth.assertThat
 import java.nio.ByteBuffer
-import java.time.Duration
 import java.time.Instant
 import java.time.ZoneOffset
 import kotlin.test.assertFailsWith
@@ -49,34 +47,12 @@ class GcsImpressionScrubVersionsTest {
   @Test
   fun `only the registered rank version does not count as an archive`() = runBlocking {
     val listing = page(blob(active.generation))
-    val none = page()
     whenever(storage.list(activeId.bucket, prefix, Storage.BlobListOption.versions(true)))
       .thenReturn(listing)
-    whenever(storage.list(activeId.bucket, prefix, Storage.BlobListOption.softDeleted(true)))
-      .thenReturn(none)
 
     assertThat(versions.hasRetiredRankVersions(active.uri, active.generation)).isFalse()
     assertThat(versions.hasRetiredRankVersions(active.uri, null)).isTrue()
   }
-
-  @Test
-  fun `finds both noncurrent and soft-deleted rank generations`() =
-    runBlocking<Unit> {
-      val live = blob(active.generation)
-      val withNoncurrent = page(live, blob(60L))
-      val liveOnly = page(live)
-      val softDeleted = page(blob(50L))
-      val softDeletedOption = Storage.BlobListOption.softDeleted(true)
-      whenever(storage.list(activeId.bucket, prefix, Storage.BlobListOption.versions(true)))
-        .thenReturn(withNoncurrent, liveOnly)
-      whenever(storage.list(activeId.bucket, prefix, softDeletedOption)).thenReturn(softDeleted)
-
-      assertThat(versions.hasRetiredRankVersions(active.uri, active.generation)).isTrue()
-      verify(storage, never()).list(activeId.bucket, prefix, softDeletedOption)
-
-      assertThat(versions.hasRetiredRankVersions(active.uri, active.generation)).isTrue()
-      verify(storage).list(activeId.bucket, prefix, softDeletedOption)
-    }
 
   @Test
   fun `does not overwrite when the destination bucket is unversioned`() {
@@ -222,11 +198,8 @@ class GcsImpressionScrubVersionsTest {
       whenever(storage.get(activeId, Storage.BlobGetOption.generationMatch(active.generation)))
         .thenReturn(current)
       val visible = page(current, matched, unmatched, protected, pinned)
-      val softDeleted = page()
       whenever(storage.list(activeId.bucket, prefix, Storage.BlobListOption.versions(true)))
         .thenReturn(visible)
-      whenever(storage.list(activeId.bucket, prefix, Storage.BlobListOption.softDeleted(true)))
-        .thenReturn(softDeleted)
 
       assertFailsWith<IllegalStateException> {
         runBlocking {
@@ -260,11 +233,9 @@ class GcsImpressionScrubVersionsTest {
       val current = blob(active.generation)
       val old = blob(90L)
       val newer = blob(10L)
-      val softDeletedNewer = blob(21L)
       val beforeCleanup = page(current, old, newer)
       val afterCleanup = page(current, newer)
-      val softDeleted = page(softDeletedNewer)
-      for (blob in listOf(current, newer, softDeletedNewer)) {
+      for (blob in listOf(current, newer)) {
         whenever(blob.createTimeOffsetDateTime)
           .thenReturn(cutoff.plusSeconds(1).atOffset(ZoneOffset.UTC))
       }
@@ -274,8 +245,6 @@ class GcsImpressionScrubVersionsTest {
         .thenReturn(current)
       whenever(storage.list(activeId.bucket, prefix, Storage.BlobListOption.versions(true)))
         .thenReturn(beforeCleanup, afterCleanup)
-      whenever(storage.list(activeId.bucket, prefix, Storage.BlobListOption.softDeleted(true)))
-        .thenReturn(softDeleted)
 
       assertThat(versions.purgeRetiredOnly(active.uri, emptySet(), cutoff)).isEqualTo(0L)
 
@@ -286,16 +255,14 @@ class GcsImpressionScrubVersionsTest {
     }
 
   @Test
-  fun `raw cutoff stages only the old archives and does not wait for newer soft deletes`() =
+  fun `raw cutoff stages only the old archives and does not touch newer versions`() =
     runBlocking<Unit> {
       val cutoff = Instant.parse("2026-12-03T17:00:00Z")
       val current = blob(active.generation)
       val old = blob(90L)
       val newer = blob(10L)
-      val softDeletedNewer = blob(21L)
       val regular = page(current, old, newer)
-      val softDeleted = page(softDeletedNewer)
-      for (blob in listOf(current, newer, softDeletedNewer)) {
+      for (blob in listOf(current, newer)) {
         whenever(blob.createTimeOffsetDateTime)
           .thenReturn(cutoff.plusSeconds(1).atOffset(ZoneOffset.UTC))
       }
@@ -305,8 +272,6 @@ class GcsImpressionScrubVersionsTest {
         .thenReturn(current)
       whenever(storage.list(activeId.bucket, prefix, Storage.BlobListOption.versions(true)))
         .thenReturn(regular)
-      whenever(storage.list(activeId.bucket, prefix, Storage.BlobListOption.softDeleted(true)))
-        .thenReturn(softDeleted)
 
       val staged = mutableListOf<Long>()
       assertThat(
@@ -323,25 +288,6 @@ class GcsImpressionScrubVersionsTest {
     }
 
   @Test
-  fun `a soft deleted original blocks archive rewrite without restoring it`() = runBlocking {
-    val current = blob(active.generation)
-    whenever(storage.get(activeId, Storage.BlobGetOption.generationMatch(active.generation)))
-      .thenReturn(current)
-    val softDeleted = page(blob(94L))
-    whenever(storage.list(activeId.bucket, prefix, Storage.BlobListOption.softDeleted(true)))
-      .thenReturn(softDeleted)
-
-    assertThat(
-        versions.transformRetired(active.uri, active.generation, emptySet()) {
-          error("Soft-deleted inputs cannot be read")
-        }
-      )
-      .isEqualTo(1L)
-    verify(storage, never()).delete(any<BlobId>(), any<Storage.BlobSourceOption>())
-    Unit
-  }
-
-  @Test
   fun `deletes only unpinned versions and reports versions still recoverable`() = runBlocking {
     val live = blob(active.generation)
     val obsolete = blob(generation = 94L)
@@ -350,17 +296,14 @@ class GcsImpressionScrubVersionsTest {
     val adjacent = blob(generation = 13L, name = "edp/object-neighbor")
     val listingBefore = page(live, obsolete, pinned, held, adjacent)
     val listingAfter = page(live, pinned, held, adjacent)
-    val softDeleted = page(obsolete)
     whenever(storage.get(activeId, Storage.BlobGetOption.generationMatch(active.generation)))
       .thenReturn(live)
     whenever(storage.list(activeId.bucket, prefix, Storage.BlobListOption.versions(true)))
       .thenReturn(listingBefore, listingAfter)
-    whenever(storage.list(activeId.bucket, prefix, Storage.BlobListOption.softDeleted(true)))
-      .thenReturn(softDeleted)
     whenever(storage.delete(obsolete.blobId, Storage.BlobSourceOption.generationMatch(94L)))
       .thenReturn(true)
 
-    assertThat(versions.purgeRetired(active, setOf(49L))).isEqualTo(3L)
+    assertThat(versions.purgeRetired(active, setOf(49L))).isEqualTo(2L)
 
     verify(storage).delete(obsolete.blobId, Storage.BlobSourceOption.generationMatch(94L))
     for (version in listOf(live, pinned, held, adjacent)) {
@@ -370,18 +313,15 @@ class GcsImpressionScrubVersionsTest {
   }
 
   @Test
-  fun `reports complete after verifying no archived or soft deleted copies remain`() = runBlocking {
+  fun `reports complete after verifying no older versions remain`() = runBlocking {
     val live = blob(active.generation)
     val obsolete = blob(generation = 94L)
     val listingBefore = page(live, obsolete)
     val listingAfter = page(live)
-    val softDeleted = page()
     whenever(storage.get(activeId, Storage.BlobGetOption.generationMatch(active.generation)))
       .thenReturn(live)
     whenever(storage.list(activeId.bucket, prefix, Storage.BlobListOption.versions(true)))
       .thenReturn(listingBefore, listingAfter)
-    whenever(storage.list(activeId.bucket, prefix, Storage.BlobListOption.softDeleted(true)))
-      .thenReturn(softDeleted)
     whenever(storage.delete(obsolete.blobId, Storage.BlobSourceOption.generationMatch(94L)))
       .thenReturn(true)
 
@@ -394,11 +334,8 @@ class GcsImpressionScrubVersionsTest {
     val pinned = blob(95L)
     val before = page(expired, pinned)
     val after = page(pinned)
-    val deleted = page()
     whenever(storage.list(activeId.bucket, prefix, Storage.BlobListOption.versions(true)))
       .thenReturn(before, after)
-    whenever(storage.list(activeId.bucket, prefix, Storage.BlobListOption.softDeleted(true)))
-      .thenReturn(deleted)
 
     assertThat(versions.purgeRetiredOnly(active.uri, setOf(95L))).isEqualTo(1L)
 
@@ -513,40 +450,6 @@ class GcsImpressionScrubVersionsTest {
   }
 
   @Test
-  fun `400 from the soft delete list requires independently verified bucket history`() {
-    val live = blob(active.generation)
-    val listing = page(live)
-    val bucket: Bucket = mock()
-    val policy =
-      BucketInfo.SoftDeletePolicy.newBuilder().setRetentionDuration(Duration.ZERO).build()
-    whenever(bucket.softDeletePolicy).thenReturn(policy)
-    whenever(storage.get(activeId.bucket)).thenReturn(bucket)
-    whenever(storage.get(activeId, Storage.BlobGetOption.generationMatch(active.generation)))
-      .thenReturn(live)
-    whenever(storage.list(activeId.bucket, prefix, Storage.BlobListOption.versions(true)))
-      .thenReturn(listing)
-    whenever(storage.list(activeId.bucket, prefix, Storage.BlobListOption.softDeleted(true)))
-      .thenThrow(StorageException(400, "No soft delete policy"))
-
-    assertFailsWith<StorageException> { runBlocking { versions.purgeRetired(active, emptySet()) } }
-    val verified =
-      GcsImpressionScrubVersions(storage, verifiedNoSoftDeletedCopies = setOf(activeId.bucket))
-    runBlocking {
-      assertThat(verified.purgeRetired(active, emptySet())).isEqualTo(0L)
-      whenever(bucket.softDeletePolicy).thenReturn(null)
-      assertThat(verified.purgeRetired(active, emptySet())).isEqualTo(0L)
-
-      val enabledPolicy =
-        BucketInfo.SoftDeletePolicy.newBuilder().setRetentionDuration(Duration.ofDays(7)).build()
-      whenever(bucket.softDeletePolicy).thenReturn(enabledPolicy)
-      assertFailsWith<StorageException> { verified.purgeRetired(active, emptySet()) }
-
-      whenever(storage.get(activeId.bucket)).thenReturn(null)
-      assertFailsWith<StorageException> { verified.purgeRetired(active, emptySet()) }
-    }
-  }
-
-  @Test
   fun `staging cleanup deletes exact generations and rejects recoverable staging copies`() {
     val stagedPrefix = "edp/private-stage/"
     val prefixOption = Storage.BlobListOption.prefix(stagedPrefix)
@@ -555,22 +458,15 @@ class GcsImpressionScrubVersionsTest {
     val held = blob(3L, stagedPrefix + "1/rank", held = true)
     val all = page(live, previous, held)
     val retained = page(held)
-    val softened = page(previous)
     val empty = page()
     whenever(storage.list(activeId.bucket, prefixOption, Storage.BlobListOption.versions(true)))
       .thenReturn(all, retained, empty)
-    whenever(storage.list(activeId.bucket, prefixOption, Storage.BlobListOption.softDeleted(true)))
-      .thenReturn(empty, softened, empty)
     val staging = "gs://bucket/edp/private-stage"
-    repeat(2) {
-      val error =
-        assertFailsWith<IllegalStateException> {
-          runBlocking { versions.purgeStagedReplacements(staging, 1) }
-        }
-      assertThat(error)
-        .hasMessageThat()
-        .contains("staged impression replacements remain recoverable")
-    }
+    val error =
+      assertFailsWith<IllegalStateException> {
+        runBlocking { versions.purgeStagedReplacements(staging, 1) }
+      }
+    assertThat(error).hasMessageThat().contains("staged impression replacements remain recoverable")
     runBlocking { versions.purgeStagedReplacements(staging, 1) }
     verify(storage).delete(live.blobId, Storage.BlobSourceOption.generationMatch(5L))
     verify(storage).delete(previous.blobId, Storage.BlobSourceOption.generationMatch(2L))
@@ -588,8 +484,6 @@ class GcsImpressionScrubVersionsTest {
     val option = Storage.BlobListOption.prefix(prefix)
     whenever(storage.list(activeId.bucket, option, Storage.BlobListOption.versions(true)))
       .thenReturn(both, onlyNext, onlyNext, empty)
-    whenever(storage.list(activeId.bucket, option, Storage.BlobListOption.softDeleted(true)))
-      .thenReturn(empty)
     val uri = "gs://bucket/" + prefix.trimEnd('/')
 
     runBlocking { versions.purgeStagedReplacements(uri, 1) }
