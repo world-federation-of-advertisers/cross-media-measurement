@@ -22,7 +22,7 @@ locals {
   edpa_schedule_alert_jobs = {
     activities_sync_overdue           = "event_group_activities"
     availability_monitor_overdue      = "availability"
-    fetcher_recent_invocation_missing = "fetcher_http"
+    fetcher_recent_invocation_missing = "fetcher_provider"
     vid_missing_dispatch              = "vid_dispatch"
     vid_missing_health                = "vid_health"
     vid_missing_healing               = "vid_healing"
@@ -178,10 +178,10 @@ locals {
       action   = "Compare fetch volume, backing RPCs, and instance pressure in EDPA Overview."
     }
     fetcher_recent_invocation_missing = {
-      name     = "Requisition Fetcher has no recent successful invocation"
+      name     = "Requisition Fetcher provider has not completed a pass in 20 minutes"
       query    = local.edpa_schedule_alert_queries.fetcher_recent_invocation_missing
       duration = "0s"
-      action   = "Check Scheduler and the Fetcher logs; one provider failure can fail the invocation. Verify that normal runtime fits the configured grace."
+      action   = "Find the affected EDP in EDPA Overview, compare report failures, and check Scheduler and Fetcher logs."
     }
     requisition_fetcher_http_failures = {
       name     = "Requisition fetcher: all recent requests fail"
