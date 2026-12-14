@@ -445,6 +445,7 @@ class InProcessImpressionScrubTest {
     override suspend fun withScope(
       request: ImpressionScrubRequest,
       attempt: ImpressionScrubAttempt,
+      onVerified: (suspend () -> Unit)?,
       block: suspend (ImpressionScrubCatalog.Session) -> Unit,
     ) {
       check(attempt.number == 1)
@@ -486,6 +487,7 @@ class InProcessImpressionScrubTest {
           }
         }
       )
+      onVerified?.invoke()
     }
   }
 
