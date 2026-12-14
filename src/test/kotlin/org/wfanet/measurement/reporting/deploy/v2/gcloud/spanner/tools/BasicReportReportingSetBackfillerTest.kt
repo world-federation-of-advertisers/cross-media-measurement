@@ -678,9 +678,197 @@ class BasicReportReportingSetBackfillerTest {
     }
 
   @Test
-  fun `legacy provider order blocks duplicate provider components`() =
+  fun `legacy repeated providers restore interleaved identities without opt in`() =
     runBlocking<Unit> {
       insertLegacyProviderOrderReport(listOf(listOf(0, 0, 1), listOf(0, 1, 0)))
+
+      assertLegacyProviderOrderRestoration(allowPartialLegacyResults = false)
+      assertRepeatedProviderReferences(expectedReportingSetCount = 2)
+    }
+
+  @Test
+  fun `legacy repeated providers restore full matches in default dry run`() =
+    runBlocking<Unit> {
+      assertRepeatedProviderMode(
+        dryRun = true,
+        allowPartialLegacyResults = false,
+        repeatEventGroups = false,
+        distinctMemberships = false,
+      )
+    }
+
+  @Test
+  fun `legacy repeated providers restore full matches in default apply`() =
+    runBlocking<Unit> {
+      assertRepeatedProviderMode(
+        dryRun = false,
+        allowPartialLegacyResults = false,
+        repeatEventGroups = false,
+        distinctMemberships = false,
+      )
+    }
+
+  @Test
+  fun `legacy repeated providers restore full matches in opt in dry run`() =
+    runBlocking<Unit> {
+      assertRepeatedProviderMode(
+        dryRun = true,
+        allowPartialLegacyResults = true,
+        repeatEventGroups = false,
+        distinctMemberships = false,
+      )
+    }
+
+  @Test
+  fun `legacy repeated providers restore full matches in opt in apply`() =
+    runBlocking<Unit> {
+      assertRepeatedProviderMode(
+        dryRun = false,
+        allowPartialLegacyResults = true,
+        repeatEventGroups = false,
+        distinctMemberships = false,
+      )
+    }
+
+  @Test
+  fun `legacy repeated providers preserve EventGroup order and repetition`() =
+    runBlocking<Unit> {
+      assertRepeatedProviderMode(
+        dryRun = false,
+        allowPartialLegacyResults = false,
+        repeatEventGroups = true,
+        distinctMemberships = false,
+      )
+    }
+
+  @Test
+  fun `legacy repeated providers restore distinct memberships in default dry run`() =
+    runBlocking<Unit> {
+      assertRepeatedProviderMode(
+        dryRun = true,
+        allowPartialLegacyResults = false,
+        repeatEventGroups = false,
+        distinctMemberships = true,
+      )
+    }
+
+  @Test
+  fun `legacy repeated providers restore distinct memberships in default apply`() =
+    runBlocking<Unit> {
+      assertRepeatedProviderMode(
+        dryRun = false,
+        allowPartialLegacyResults = false,
+        repeatEventGroups = false,
+        distinctMemberships = true,
+      )
+    }
+
+  @Test
+  fun `legacy repeated providers restore distinct memberships in opt in dry run`() =
+    runBlocking<Unit> {
+      assertRepeatedProviderMode(
+        dryRun = true,
+        allowPartialLegacyResults = true,
+        repeatEventGroups = false,
+        distinctMemberships = true,
+      )
+    }
+
+  @Test
+  fun `legacy repeated providers restore distinct memberships in opt in apply`() =
+    runBlocking<Unit> {
+      assertRepeatedProviderMode(
+        dryRun = false,
+        allowPartialLegacyResults = true,
+        repeatEventGroups = false,
+        distinctMemberships = true,
+      )
+    }
+
+  @Test
+  @Suppress("DEPRECATION")
+  fun `legacy repeated providers restore reordered distinct memberships`() =
+    runBlocking<Unit> {
+      insertLegacyProviderOrderReport(listOf(listOf(0, 0, 1), listOf(1, 0, 0)))
+      val report = readInternalBasicReport().toBuilder()
+      val group = report.resultDetailsBuilder.getResultGroupsBuilder(0)
+      for ((index, componentIndex) in listOf(1, 2).withIndex()) {
+        group
+          .getResultsBuilder(index)
+          .metadataBuilder
+          .reportingUnitSummaryBuilder
+          .getReportingUnitComponentSummaryBuilder(componentIndex)
+          .removeEventGroupSummaries(0)
+      }
+      writeTestReport(report.build())
+
+      assertLegacyProviderOrderRestoration(allowPartialLegacyResults = false)
+      assertRepeatedProviderReferences(expectedReportingSetCount = 3)
+    }
+
+  @Test
+  @Suppress("DEPRECATION")
+  fun `legacy repeated providers keep changed membership across results blocking`() =
+    runBlocking<Unit> {
+      insertLegacyProviderOrderReport(listOf(listOf(0, 0, 1), listOf(1, 0, 0)))
+      val report = readInternalBasicReport().toBuilder()
+      val result = report.resultDetailsBuilder.getResultGroupsBuilder(0).getResultsBuilder(1)
+      for (componentIndex in listOf(1, 2)) {
+        result.metadataBuilder.reportingUnitSummaryBuilder
+          .getReportingUnitComponentSummaryBuilder(componentIndex)
+          .removeEventGroupSummaries(0)
+      }
+      writeTestReport(report.build())
+
+      assertLegacyMembershipConflict()
+    }
+
+  @Test
+  fun `legacy repeated providers keep reordered stacked reach blocking`() =
+    runBlocking<Unit> {
+      insertLegacyProviderOrderReport(listOf(listOf(0, 0, 1), listOf(1, 0, 0)))
+      val report = readInternalBasicReport().toBuilder()
+      report.resultDetailsBuilder
+        .getResultGroupsBuilder(0)
+        .getResultsBuilder(1)
+        .metricSetBuilder
+        .reportingUnitBuilder
+        .addAllStackedIncrementalReach(listOf(7, 3, 0))
+      writeTestReport(report.build())
+
+      assertLegacyMembershipConflict()
+    }
+
+  @Test
+  @Suppress("DEPRECATION")
+  fun `legacy repeated providers keep changed scope repetition counts blocking`() =
+    runBlocking<Unit> {
+      insertLegacyProviderOrderReport(listOf(listOf(0, 0, 0, 1), listOf(1, 0, 0, 0)))
+      val report = readInternalBasicReport().toBuilder()
+      val group = report.resultDetailsBuilder.getResultGroupsBuilder(0)
+      group
+        .getResultsBuilder(0)
+        .metadataBuilder
+        .reportingUnitSummaryBuilder
+        .getReportingUnitComponentSummaryBuilder(2)
+        .removeEventGroupSummaries(0)
+      for (componentIndex in listOf(2, 3)) {
+        group
+          .getResultsBuilder(1)
+          .metadataBuilder
+          .reportingUnitSummaryBuilder
+          .getReportingUnitComponentSummaryBuilder(componentIndex)
+          .removeEventGroupSummaries(0)
+      }
+      writeTestReport(report.build())
+
+      assertLegacyMembershipConflict()
+    }
+
+  @Test
+  fun `legacy repeated providers keep partial repetitions blocking`() =
+    runBlocking<Unit> {
+      insertLegacyProviderOrderReport(listOf(listOf(0, 0, 1), listOf(0, 1)))
 
       assertLegacyMembershipConflict()
     }
@@ -6517,6 +6705,107 @@ class BasicReportReportingSetBackfillerTest {
       assertThat(result.partialLegacyReportsSkipped).isEqualTo(0)
       assertThat(result.otherReportsSkipped).isEqualTo(1)
     }
+  }
+
+  @Suppress("DEPRECATION")
+  private suspend fun assertRepeatedProviderMode(
+    dryRun: Boolean,
+    allowPartialLegacyResults: Boolean,
+    repeatEventGroups: Boolean,
+    distinctMemberships: Boolean,
+  ) {
+    insertLegacyProviderOrderReport(listOf(listOf(0, 0, 1), listOf(1, 0, 0)))
+    if (distinctMemberships) {
+      val report = readInternalBasicReport().toBuilder()
+      val group = report.resultDetailsBuilder.getResultGroupsBuilder(0)
+      for ((index, componentIndex) in listOf(1, 2).withIndex()) {
+        group
+          .getResultsBuilder(index)
+          .metadataBuilder
+          .reportingUnitSummaryBuilder
+          .getReportingUnitComponentSummaryBuilder(componentIndex)
+          .removeEventGroupSummaries(0)
+      }
+      writeTestReport(report.build())
+    }
+    if (repeatEventGroups) {
+      val report = readInternalBasicReport().toBuilder()
+      val result = report.resultDetailsBuilder.getResultGroupsBuilder(0).getResultsBuilder(0)
+      val repeated =
+        result.metadataBuilder.reportingUnitSummaryBuilder.getReportingUnitComponentSummaryBuilder(
+          0
+        )
+      repeated.addEventGroupSummaries(repeated.getEventGroupSummaries(0))
+      val reordered =
+        result.metadataBuilder.reportingUnitSummaryBuilder.getReportingUnitComponentSummaryBuilder(
+          1
+        )
+      val eventGroups = reordered.eventGroupSummariesList.reversed()
+      reordered.clearEventGroupSummaries().addAllEventGroupSummaries(eventGroups)
+      writeTestReport(report.build())
+    }
+    val before = readInternalBasicReport()
+    val reportingSetsBefore = readAllReportingSets()
+
+    val result = newBackfiller(dryRun, allowPartialLegacyResults).run()
+
+    assertThat(result.updated).isEqualTo(1)
+    assertThat(result.standardReportsBackfilled).isEqualTo(1)
+    assertThat(result.partialLegacyReports).isEqualTo(0)
+    assertThat(result.complementaryPartialLegacyReports).isEqualTo(0)
+    assertThat(result.partialLegacyReportsSkipped).isEqualTo(0)
+    assertThat(result.skipped).isEqualTo(0)
+    assertThat(result.reportingSetsCreated).isEqualTo(if (distinctMemberships) 3 else 2)
+    assertThat(result.reportWritesSuppressedByDryRun).isEqualTo(if (dryRun) 1 else 0)
+    assertThat(result.readyToRemoveReadPathFallback).isEqualTo(!dryRun)
+    if (dryRun) {
+      assertThat(readInternalBasicReport()).isEqualTo(before)
+      assertThat(readAllReportingSets()).containsExactlyElementsIn(reportingSetsBefore)
+      return
+    }
+
+    val after = readInternalBasicReport()
+    assertOnlyCampaignGroupAndComponentIdsChanged(before, after)
+    assertRepeatedProviderReferences(expectedReportingSetCount = if (distinctMemberships) 3 else 2)
+    val reportingSetsAfter = readAllReportingSets()
+    assertThat(reportingSetsAfter).containsAtLeastElementsIn(reportingSetsBefore)
+    for (verificationDryRun in listOf(true, false)) {
+      val verification = newBackfiller(verificationDryRun).run()
+      assertThat(verification.updated).isEqualTo(0)
+      assertThat(verification.alreadyValid).isEqualTo(1)
+      assertThat(verification.skipped).isEqualTo(0)
+      assertThat(verification.reportingSetsCreated).isEqualTo(0)
+      assertThat(verification.readyToRemoveReadPathFallback).isTrue()
+      assertThat(readInternalBasicReport()).isEqualTo(after)
+      assertThat(readAllReportingSets()).containsExactlyElementsIn(reportingSetsAfter)
+    }
+  }
+
+  @Suppress("DEPRECATION")
+  private suspend fun assertRepeatedProviderReferences(expectedReportingSetCount: Int) {
+    val report = readInternalBasicReport()
+    val idsByMembership = mutableMapOf<Set<ReportingSet.Primitive.EventGroupKey>, String>()
+    for (result in report.resultDetails.resultGroupsList.single().resultsList) {
+      val summaries = result.metadata.reportingUnitSummary.reportingUnitComponentSummaryList
+      assertThat(summaries).hasSize(3)
+      assertThat(summaries.count { it.cmmsDataProviderId == CMMS_DATA_PROVIDER_ID }).isEqualTo(2)
+      for (summary in summaries) {
+        assertThat(summary.externalReportingSetId).isNotEmpty()
+        val membership =
+          summary.eventGroupSummariesList
+            .map { eventGroupKey(it.cmmsEventGroupId, summary.cmmsDataProviderId) }
+            .toSet()
+        val previousId = idsByMembership.putIfAbsent(membership, summary.externalReportingSetId)
+        if (previousId != null) {
+          assertThat(summary.externalReportingSetId).isEqualTo(previousId)
+        }
+        val reportingSet = readReportingSet(summary.externalReportingSetId)
+        assertThat(reportingSet.externalCampaignGroupId).isEqualTo(report.externalCampaignGroupId)
+        assertThat(reportingSet.primitive.eventGroupKeysList).containsExactlyElementsIn(membership)
+      }
+    }
+    assertThat(idsByMembership).hasSize(expectedReportingSetCount)
+    assertThat(idsByMembership.values).containsNoDuplicates()
   }
 
   private suspend fun insertLegacyProviderOrderReport(providerIndexes: List<List<Int>>) {

@@ -175,11 +175,17 @@ already valid.
 
 By default, a legacy report needing repair must have the same DataProvider
 components and exact component EventGroup membership across results within each
-group. When every result in that group has no stacked incremental reach and
-each provider identity is unique, provider order does not affect matching. For
-example, A+B and B+A qualify as a standard repair without an opt-in. If any
-result has stacked incremental reach, component order must remain consistent
-throughout that group. Different groups may use different reporting units.
+group. When every result in that group has no stacked incremental reach,
+provider order does not affect full matching. Compare each component's
+DataProvider and exact EventGroup membership, including its occurrence count.
+A provider may appear more than once with identical or different memberships,
+provided the complete collection of component identities and counts agrees
+across results. For example, A+B and B+A, or A+A+B and B+A+A, qualify as standard
+repairs without an opt-in. A+A+B and A+B do not have the same component counts.
+If any result has stacked incremental reach, component order must remain
+consistent throughout that group. Different groups may use different reporting
+units. Metric keys and values are preserved; restoration does not infer which
+repeated-provider scope originally produced a metric.
 
 EventGroup membership is a set: order and repeated copies of the same ID do not
 change it. For example, `[eg1, eg1]` and `[eg1]` have the same membership, while
@@ -312,6 +318,42 @@ before any writes, including on reports whose summary IDs are complete. The
 entire report is left unchanged and counted as blocking. The summary reports
 `Unresolvable metric_set components`, `Conflicting metric_set identities`, and
 `DataProvider identities filled` separately.
+
+### Matching examples
+
+These examples apply to legacy reports without stored request specs after the
+ownership, membership, Campaign Group, and metric checks pass. Each letter names
+a DataProvider and its exact component EventGroup membership. Repeated letters
+denote identical memberships. A₁ and A₂ denote different EventGroup memberships
+for the same provider A. Full matches
+count under `Standard reports backfilled`; the two partial categories have
+separate available, backfilled, and skipped counts.
+
+| Saved components in one result group | Conditions | Repair behavior |
+| --- | --- | --- |
+| A+B and B+A | No stacked reach; exact memberships agree | Standard repair, no opt-in |
+| A+A+B and B+A+A or A+B+A | No stacked reach; both copies of A have identical membership; component counts agree | Standard repair, no opt-in |
+| A₁+A₂+B and B+A₂+A₁ | No stacked reach; each exact component membership and count agrees | Standard repair, no opt-in; the two A scopes remain distinct |
+| A+A+B and A+A+B | Same ordered component summaries | Existing standard matching remains supported |
+| A+B+C and C+B | Unique providers; no stacked reach; exact memberships agree | Partial with complete reference; requires `--allow-partial-legacy-results` |
+| A+B and A | Unique providers; no stacked reach; exact memberships agree | Partial with complete reference; requires the same option |
+| A+B and A+C | Unique providers; no stacked reach; A has the same membership in both | Complementary partial; requires the same option |
+| A and B | Unique providers; no stacked reach; both memberships resolve | Complementary partial; requires the same option |
+| A+B+C and A+B | Unique providers; stacked values retain their original prefix and one value per retained component | Partial with complete reference; requires the same option |
+| A+B+C and B+C | B+C carries stacked values shifted from the original prefix | Blocked in both modes |
+| A+B and B+A, or A+A+B and B+A+A | Any result carries stacked reach and component order differs | Blocked in both modes |
+| A+A+B and A+B | Partial result drops a repeated component; providers are not unique throughout | Blocked even with the option |
+| A₁+A₁+A₂+B and B+A₁+A₂+A₂ | Provider counts agree but exact component occurrence counts differ | Blocked even with the option |
+| A+A+B and B+A₂+A₂ | A's EventGroup membership changes between results | Blocked even with the option |
+| A+B and A+C | A has different EventGroup memberships across results | Blocked even with the option |
+| Any of the above | Unknown or foreign EventGroups, conflicting metric identities, missing evidence, or unsupported Campaign Group migration | Existing blocking checks still apply |
+
+In every case, saved component order, repeated summaries, EventGroup summaries,
+and metric values are preserved. Membership comparisons ignore EventGroup order
+and repeated copies of the same EventGroup ID. The backfill never adds a missing
+component or rewrites an existing ReportingSet. An eligible partial repair is
+counted and skipped when the option is disabled; a dry-run never writes either
+database, whether or not the option is enabled.
 
 ### Operator flow
 

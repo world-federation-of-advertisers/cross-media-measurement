@@ -891,19 +891,25 @@ class BasicReportReportingSetBackfiller(
         }
       val hasStackedReach =
         group.resultsList.any { it.metricSet.reportingUnit.stackedIncrementalReachCount > 0 }
+      // Full non-stacked matches compare exact component identities and occurrence counts.
+      val fullReportingUnitsMatch =
+        if (hasStackedReach) {
+          reportingUnits.distinct().size <= 1
+        } else {
+          reportingUnits.map { unit -> unit.groupingBy { it }.eachCount() }.distinct().size <= 1
+        }
+      if (fullReportingUnitsMatch) {
+        continue
+      }
       val allProvidersUnique =
         reportingUnits.all { unit -> unit.map { it.cmmsDataProviderId }.toSet().size == unit.size }
-      // Only stacked reach depends on provider order. Normalize comparisons without changing
-      // saved metadata, and retain order checks for groups with indexed metrics or duplicate IDs.
+      // Partial restoration retains unique-provider and stacked-position checks.
       val comparableReportingUnits =
         if (!hasStackedReach && allProvidersUnique) {
           reportingUnits.map { unit -> unit.sortedBy { it.cmmsDataProviderId } }
         } else {
           reportingUnits
         }
-      if (comparableReportingUnits.distinct().size <= 1) {
-        continue
-      }
       val reference = checkNotNull(comparableReportingUnits.maxByOrNull { it.size })
       val hasUniqueProviders =
         reference.map { it.cmmsDataProviderId }.toSet().size == reference.size
