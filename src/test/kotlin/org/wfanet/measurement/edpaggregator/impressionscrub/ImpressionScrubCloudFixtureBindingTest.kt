@@ -44,8 +44,22 @@ class ImpressionScrubCloudFixtureBindingTest {
       .isEqualTo("v1alpha.secure-computation.head.halo-cmm.org:8443")
     assertThat(settings.getProperty("scrub-storage-config"))
       .isEqualTo("gs://edpa-configs-storage-head-bucket/impression-scrub-fixture.properties")
+  }
+
+  @Test
+  fun `qa fixture binds catalog storage and database to qa`() {
+    val binding = ImpressionScrubCloudFixtureBinding.forEnvironment("qa")
+    val settings = binding.seedSettings(credentials())
+    assertThat(binding.bucket).isEqualTo("halo-cmm-qa-edpa-scrub-fixture")
+    assertThat(binding.spannerInstance).isEqualTo("halo-cmms")
+    assertThat(settings.getProperty("metadata-target"))
+      .isEqualTo("system.edp-aggregator.qa.halo-cmm.org:8443")
+    assertThat(settings.getProperty("secure-computation-target"))
+      .isEqualTo("v1alpha.secure-computation.qa.halo-cmm.org:8443")
+    assertThat(settings.getProperty("scrub-storage-config"))
+      .isEqualTo("gs://edpa-configs-storage-qa-bucket/impression-scrub-fixture.properties")
     assertFailsWith<IllegalArgumentException> {
-      ImpressionScrubCloudFixtureBinding.forEnvironment("qa")
+      ImpressionScrubCloudFixtureBinding.forEnvironment("prod")
     }
   }
 

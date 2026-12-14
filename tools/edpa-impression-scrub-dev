@@ -21,7 +21,7 @@ case "${1:-}" in
   test)
     environment=${2:-dev}
     case "$environment" in
-      dev|head) ;;
+      dev|head|qa) ;;
       *) echo "Unsupported deletion fixture environment: $environment" >&2; exit 2 ;;
     esac
     target=ImpressionScrubCloudTest
@@ -30,14 +30,14 @@ case "${1:-}" in
     environment=dev
     target=ImpressionDeletionScaleCloudTest
     scale_files=${2:-}
-    if [[ ! "$scale_files" =~ ^[0-9]+$ ]] || (( 10#$scale_files < 500 || 10#$scale_files > 20000 )); then
+    if [[ ! "$scale_files" =~ ^[0-9]{3,5}$ ]] || (( 10#$scale_files < 500 || 10#$scale_files > 20000 )); then
       echo "Choose 500–20,000 benchmark files." >&2
       exit 2
     fi
     export IMPRESSION_DELETION_SCALE_FILES="$scale_files"
     ;;
   *)
-    echo "Usage: $0 test [dev|head] | scale FILE_COUNT" >&2
+    echo "Usage: $0 test [dev|head|qa] | scale FILE_COUNT" >&2
     exit 2
     ;;
 esac

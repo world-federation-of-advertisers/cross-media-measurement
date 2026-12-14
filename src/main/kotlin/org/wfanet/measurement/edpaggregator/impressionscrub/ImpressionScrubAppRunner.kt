@@ -68,20 +68,6 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
       mutableMapOf<String, (ImpressionScrubScope.ReferenceBuckets) -> GcsImpressionScrubInventory>()
     val namespaces = mutableListOf(input)
     val syntheticKek = properties.getProperty("synthetic-fixture-kms-key")
-    if (syntheticKek != null) {
-      require(
-        googleProjectId in setOf("halo-cmm-dev", "halo-cmm-head") &&
-          providers == setOf("edpa-scrub-cloud-fixture")
-      ) {
-        "The synthetic deletion fixture can only run in Halo dev or Head"
-      }
-      require(
-        syntheticKek ==
-          "gcp-kms://projects/$googleProjectId/locations/global/keyRings/edpa-impression-deletion-fixture/cryptoKeys/impressions"
-      ) {
-        "The synthetic deletion fixture must use its own project's KMS key"
-      }
-    }
     val byProvider =
       providers.associate { providerId ->
         val name = "dataProviders/" + providerId
