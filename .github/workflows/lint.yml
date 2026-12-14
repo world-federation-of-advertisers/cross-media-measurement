@@ -22,7 +22,7 @@ jobs:
       with:
         fetch-depth: 0
 
-    - name: Check for SPDX-only license headers
+    - name: Check SPDX header completeness
       env:
         BASE_REV: ${{ github.event.pull_request.base.sha }}
       run: |

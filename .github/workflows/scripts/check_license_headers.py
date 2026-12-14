@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Reject SPDX-only Apache 2.0 headers in newly added files."""
+"""Check that SPDX headers in newly added files include all required tags."""
 
 import os
 from pathlib import Path
@@ -20,26 +20,32 @@ import subprocess
 import sys
 
 
-def has_spdx_only_header(path: Path, apache_notice: bytes) -> bool:
+SPDX_TAGS = (
+    "SPDX-License-Identifier",
+    "SPDX-FileCopyrightText",
+    "SPDX-FileContributor",
+)
+
+
+def missing_spdx_tags(path: Path) -> list[str]:
     # Limit the search to the same file prefix as addlicense.
     with path.open("rb") as source:
         header = source.read(1000)
     if b"\0" in header:
-        return False
+        return []
 
-    # Strip common comment delimiters so the same check works across languages.
-    lines = [
-        line.strip().lstrip(b"/*#-<!%;(").rstrip(b"*/->)").strip()
-        for line in header.splitlines()
-    ]
-    if not any(
-        b" ".join(line.lower().split()) == b"spdx-license-identifier: apache-2.0"
-        for line in lines
-    ):
-        return False
+    tags = {}
+    for line in header.decode("utf-8-sig", errors="replace").splitlines():
+        # Strip common comment delimiters to read tag declarations in source files.
+        field = line.strip().lstrip("/*#-<!%;(").rstrip("*/->)").strip()
+        name, separator, value = field.partition(":")
+        if separator:
+            key = name.rstrip().lower()
+            tags[key] = tags.get(key) or value.strip()
 
-    header_text = b" ".join(b" ".join(lines).replace(b"https://", b"http://").split())
-    return apache_notice not in header_text
+    if not any(tag.lower() in tags for tag in SPDX_TAGS):
+        return []
+    return [tag for tag in SPDX_TAGS if not tags.get(tag.lower())]
 
 
 def main(base_revision: str) -> int:
@@ -64,11 +70,6 @@ def main(base_revision: str) -> int:
         ]
     )
 
-    appendix = Path("LICENSE").read_bytes().split(
-        b"Copyright [yyyy] [name of copyright owner]", 1
-    )[1]
-    apache_notice = b" ".join(appendix.split())
-
     status = 0
     for name in added_files.split(b"\0"):
         if not name:
@@ -76,9 +77,10 @@ def main(base_revision: str) -> int:
         path = Path(os.fsdecode(name))
         if path.is_symlink() or not path.is_file():
             continue
-        if has_spdx_only_header(path, apache_notice):
+        missing = missing_spdx_tags(path)
+        if missing:
             print(
-                f"{path}: use the full Apache 2.0 license header from LICENSE.",
+                f"{path}: missing SPDX header tags: {', '.join(missing)}",
                 file=sys.stderr,
             )
             status = 1
