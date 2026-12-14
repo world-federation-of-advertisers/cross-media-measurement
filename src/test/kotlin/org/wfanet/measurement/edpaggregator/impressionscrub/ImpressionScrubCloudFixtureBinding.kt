@@ -22,7 +22,8 @@ internal enum class ImpressionScrubCloudFixtureBinding(
   val spannerInstance: String,
 ) {
   DEV("dev", "dev-instance"),
-  HEAD("head", "halo-cmms");
+  HEAD("head", "halo-cmms"),
+  QA("qa", "halo-cmms");
 
   val project = "halo-cmm-$environment"
   val bucket = "$project-edpa-scrub-fixture"

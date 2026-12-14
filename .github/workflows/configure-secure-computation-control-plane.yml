@@ -33,10 +33,6 @@ on:
         description: "Apply the new configuration"
         type: boolean
         required: true
-      run-dev-deletion-test:
-        description: "Trust the synthetic deletion submitter for the dev test"
-        type: boolean
-        default: false
       dead-letter-processing-enabled:
         description: "Whether Secure Computation DLQ listeners may consume messages"
         type: boolean
@@ -86,7 +82,7 @@ jobs:
     - name: Write ~/.bazelrc
       env:
         IMAGE_TAG: ${{ inputs.image-tag }}
-        IMPRESSION_DELETION_ENABLED: ${{ (inputs.environment == 'dev' || inputs.environment == 'head') && fromJSON(steps.cmms-config.outputs.config).IMPRESSION_SCRUB_DEV_FIXTURE_ENABLED == 'true' && (fromJSON(steps.cmms-config.outputs.config).EDPA_DELETION_SUBMITTER_ENABLED == 'true' || (inputs.environment == 'dev' && inputs.run-dev-deletion-test)) }}
+        IMPRESSION_DELETION_ENABLED: ${{ fromJSON(steps.cmms-config.outputs.config).IMPRESSION_SCRUB_DEV_FIXTURE_ENABLED == 'true' && fromJSON(steps.cmms-config.outputs.config).EDPA_DELETION_SUBMITTER_ENABLED == 'true' }}
       run: |
         cat << EOF > ~/.bazelrc
         common --config=ci
@@ -142,10 +138,8 @@ jobs:
 
     - name: Trust the dedicated deletion submitter on the public Control Plane
       if: >-
-        ${{ (inputs.environment == 'dev' || inputs.environment == 'head')
-        && fromJSON(steps.cmms-config.outputs.config).IMPRESSION_SCRUB_DEV_FIXTURE_ENABLED == 'true'
-        && (fromJSON(steps.cmms-config.outputs.config).EDPA_DELETION_SUBMITTER_ENABLED == 'true'
-            || (inputs.environment == 'dev' && inputs.run-dev-deletion-test)) }}
+        ${{ fromJSON(steps.cmms-config.outputs.config).IMPRESSION_SCRUB_DEV_FIXTURE_ENABLED == 'true'
+        && fromJSON(steps.cmms-config.outputs.config).EDPA_DELETION_SUBMITTER_ENABLED == 'true' }}
       run: |
         set -euo pipefail
         secrets="$KUSTOMIZATION_PATH/src/main/k8s/dev/secure_computation_secrets"

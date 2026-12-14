@@ -31,12 +31,13 @@ setup and retain the last RPC failure and pipeline state. Each RPC has a
 
 ## Impression deletion acceptance test
 
-The nightly Head deployment runs the small deletion test against
+The small deletion test runs after normal dev deployments, Head nightlies,
+and QA release deployments. It uses
 `dataProviders/edpa-scrub-cloud-fixture`. The test writes two dates of
 KMS-encrypted Parquet, registers the exact file generations, and seeds two
-rank maps with fixed entries. It does not run VID labeling. Before writing
-anything, it checks that the worker, bucket, and key belong to the selected
-synthetic environment.
+rank maps with fixed entries. The test seeds the rank maps directly. Before
+writing anything, it checks the worker configuration against the selected
+environment's dedicated provider and storage.
 
 The test uses the operator CLI to submit a plaintext request, an encrypted
 request that also removes matching ranks, and a repeat request. It verifies
@@ -48,10 +49,11 @@ A cleanup interrupted after verification resumes before the next seed.
 
 ### Run in dev
 
-When dev is idle, run **Update CMMS** on the branch with **dev**, **Apply**,
-and **Run the synthetic EDPA scrub acceptance test in dev** selected. The
-workflow holds the dev deployment slot until the test completes. This opt-in
-enables the synthetic provider's deletion endpoint for the deployment.
+When dev is idle, run **Update CMMS** on the branch with **dev** and **Apply**
+selected. Keep **Run tests** on to run the full deployment suite. For a stand-alone
+deletion test, turn **Run tests** off and select **Run synthetic impression deletion
+in dev even when Run tests is disabled**. The workflow holds the dev deployment
+slot until the test completes.
 
 You can rerun the test on an idle, already deployed dev environment with
 `tools/edpa-impression-scrub-dev test`. Use Google Cloud Application Default
@@ -61,6 +63,7 @@ in EDPA Spanner. Run only one test at a time.
 ### Synthetic test identity
 
 The deployment and test use the committed `edpa_deletion_test_client` TLS
-fixture. It is trusted by the public APIs only when synthetic deletion is
-enabled in dev or Head. Metadata Storage limits deletion to the synthetic
-provider. The fixture is for testing only.
+fixture. The public APIs trust it only when the environment enables synthetic
+deletion. Metadata Storage limits deletion to the synthetic provider. The dev,
+Head, and QA CMMS environment configurations each enable the fixture in their
+own project.

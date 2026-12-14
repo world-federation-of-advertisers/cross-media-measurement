@@ -33,10 +33,6 @@ on:
         description: "Apply the new configuration"
         type: boolean
         required: true
-      run-dev-deletion-test:
-        description: "Enable deletion submission for the synthetic dev fixture"
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -78,7 +74,7 @@ jobs:
     - name: Write ~/.bazelrc
       env:
         IMAGE_TAG: ${{ inputs.image-tag }}
-        IMPRESSION_DELETION_ENABLED: ${{ (inputs.environment == 'dev' || inputs.environment == 'head') && fromJSON(steps.cmms-config.outputs.config).IMPRESSION_SCRUB_DEV_FIXTURE_ENABLED == 'true' && (fromJSON(steps.cmms-config.outputs.config).EDPA_DELETION_SUBMITTER_ENABLED == 'true' || (inputs.environment == 'dev' && inputs.run-dev-deletion-test)) }}
+        IMPRESSION_DELETION_ENABLED: ${{ fromJSON(steps.cmms-config.outputs.config).IMPRESSION_SCRUB_DEV_FIXTURE_ENABLED == 'true' && fromJSON(steps.cmms-config.outputs.config).EDPA_DELETION_SUBMITTER_ENABLED == 'true' }}
       run: |
         cat << EOF > ~/.bazelrc
         common --config=ci
@@ -152,10 +148,8 @@ jobs:
 
     - name: Configure the dedicated deletion submitter certificate
       if: >-
-        ${{ (inputs.environment == 'dev' || inputs.environment == 'head')
-        && fromJSON(steps.cmms-config.outputs.config).IMPRESSION_SCRUB_DEV_FIXTURE_ENABLED == 'true'
-        && (fromJSON(steps.cmms-config.outputs.config).EDPA_DELETION_SUBMITTER_ENABLED == 'true'
-            || (inputs.environment == 'dev' && inputs.run-dev-deletion-test)) }}
+        ${{ fromJSON(steps.cmms-config.outputs.config).IMPRESSION_SCRUB_DEV_FIXTURE_ENABLED == 'true'
+        && fromJSON(steps.cmms-config.outputs.config).EDPA_DELETION_SUBMITTER_ENABLED == 'true' }}
       run: |
         set -euo pipefail
         config="$KUSTOMIZATION_PATH/src/main/k8s/dev/edp_aggregator_config"

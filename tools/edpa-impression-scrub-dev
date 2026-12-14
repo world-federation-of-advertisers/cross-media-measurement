@@ -19,7 +19,7 @@ cd "$(dirname "$0")/.."
 
 environment=${2:-dev}
 case "$environment" in
-  dev|head) ;;
+  dev|head|qa) ;;
   *) echo "Unsupported deletion fixture environment: $environment" >&2; exit 2 ;;
 esac
 scratch=$(mktemp -d)
@@ -46,7 +46,7 @@ EOF
       --test_env=GOOGLE_CLOUD_PROJECT --strategy=TestRunner=local --nocache_test_results --test_output=streamed
     ;;
   *)
-    echo "Usage: $0 test [dev|head]" >&2
+    echo "Usage: $0 test [dev|head|qa]" >&2
     exit 2
     ;;
 esac
