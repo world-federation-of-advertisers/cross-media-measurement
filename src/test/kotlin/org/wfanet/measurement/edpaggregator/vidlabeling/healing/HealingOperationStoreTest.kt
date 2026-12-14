@@ -40,6 +40,7 @@ import org.wfanet.measurement.edpaggregator.v1alpha.AdvanceUploadHealingOperatio
 import org.wfanet.measurement.edpaggregator.v1alpha.AdvanceUploadHealingStepRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.FinalizeUploadHealingOperationRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.LabeledOutputManifestKt
+import org.wfanet.measurement.edpaggregator.v1alpha.ListUploadHealingStepsRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadModelLine
 import org.wfanet.measurement.edpaggregator.v1alpha.ReconcileUploadHealingOperationRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.UploadHealingOperation
@@ -49,6 +50,7 @@ import org.wfanet.measurement.edpaggregator.v1alpha.getUploadHealingOperationReq
 import org.wfanet.measurement.edpaggregator.v1alpha.labeledOutputManifest
 import org.wfanet.measurement.edpaggregator.v1alpha.listUploadHealingOperationsRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.listUploadHealingOperationsResponse
+import org.wfanet.measurement.edpaggregator.v1alpha.listUploadHealingStepsResponse
 import org.wfanet.measurement.edpaggregator.v1alpha.reconcileUploadHealingOperationResponse
 import org.wfanet.measurement.edpaggregator.v1alpha.uploadHealingOperation
 import org.wfanet.measurement.edpaggregator.v1alpha.uploadHealingStep
@@ -245,6 +247,48 @@ class HealingOperationStoreTest {
       assertThat(first.uploadHealingOperationsList).containsExactly(OPERATION_RESOURCE)
       assertThat(last.uploadHealingOperationsList).isEmpty()
       assertThat(recording.metadataRead.invocationCount).isEqualTo(3)
+    }
+
+  @Test
+  fun `get keeps all step pages in order and rechecks the operation version`() =
+    runBlocking<Unit> {
+      val predecessor = STEP_RESOURCE.copy { name = "$OPERATION/uploadHealingSteps/2" }
+      whenever(service.getUploadHealingOperation(any()))
+        .thenReturn(OPERATION_RESOURCE.copy { steps.clear() })
+      whenever(service.listUploadHealingSteps(any()))
+        .thenReturn(
+          listUploadHealingStepsResponse {
+            uploadHealingSteps += STEP_RESOURCE
+            nextPageToken = "next"
+          },
+          listUploadHealingStepsResponse { uploadHealingSteps += predecessor },
+        )
+
+      val operation =
+        store.getUploadHealingOperation(getUploadHealingOperationRequest { name = OPERATION })
+      assertThat(operation.stepsList).containsExactly(STEP_RESOURCE, predecessor).inOrder()
+      verify(service, org.mockito.kotlin.times(2))
+        .getUploadHealingOperation(getUploadHealingOperationRequest { name = OPERATION })
+      val requests = argumentCaptor<ListUploadHealingStepsRequest>()
+      verify(service, org.mockito.kotlin.times(2)).listUploadHealingSteps(requests.capture())
+      assertThat(requests.allValues.map { it.parent }).containsExactly(OPERATION, OPERATION)
+      assertThat(requests.allValues.map { it.pageToken }).containsExactly("", "next").inOrder()
+    }
+
+  @Test
+  fun `get aborts if the operation changed during the step read`() =
+    runBlocking<Unit> {
+      val metadata = OPERATION_RESOURCE.copy { steps.clear() }
+      whenever(service.getUploadHealingOperation(any()))
+        .thenReturn(metadata, metadata.copy { etag = "new-version" })
+      whenever(service.listUploadHealingSteps(any()))
+        .thenReturn(listUploadHealingStepsResponse { uploadHealingSteps += STEP_RESOURCE })
+
+      val error =
+        assertFailsWith<Exception> {
+          store.getUploadHealingOperation(getUploadHealingOperationRequest { name = OPERATION })
+        }
+      assertThat(error).hasMessageThat().contains("ABORTED")
     }
 
   @Test
