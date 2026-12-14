@@ -139,11 +139,10 @@ jobs:
       run: |
         set -euo pipefail
         secrets="$KUSTOMIZATION_PATH/src/main/k8s/dev/secure_computation_secrets"
-        {
-          cat "$secrets/secure_computation_root.pem"
-          printf '\n'
-          cat src/main/k8s/testing/secretfiles/edpa_deletion_test_client.pem
-        } > "$secrets/public_api_trusted_certs.pem"
+        # Conscrypt stops loading certificates at a blank line.
+        awk 'NF' "$secrets/secure_computation_root.pem" \
+          src/main/k8s/testing/secretfiles/edpa_deletion_test_client.pem \
+          > "$secrets/public_api_trusted_certs.pem"
         printf '\n      - public_api_trusted_certs.pem\n' >> "$secrets/kustomization.yaml"
 
     - name: Export KUSTOMIZE_PATH

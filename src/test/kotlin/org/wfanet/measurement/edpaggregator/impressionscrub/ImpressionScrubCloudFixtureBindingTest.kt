@@ -15,11 +15,41 @@
 package org.wfanet.measurement.edpaggregator.impressionscrub
 
 import com.google.common.truth.Truth.assertThat
+import com.google.devtools.build.runfiles.Runfiles
+import java.io.File
+import java.nio.file.Path
 import java.util.Properties
 import kotlin.test.assertFailsWith
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import org.wfanet.measurement.common.crypto.readCertificateCollection
+import org.wfanet.measurement.common.getRuntimePath
 
 class ImpressionScrubCloudFixtureBindingTest {
+  @get:Rule val temp = TemporaryFolder()
+
+  @Test
+  fun `CLI trust bundle loads roots for both public APIs`() {
+    val controlPlaneRoot = rootCertificate("secure_computation_root.pem")
+    val metadataRoot = rootCertificate("edp_aggregator_root.pem")
+    val bundle = temp.newFile()
+    ImpressionScrubCloudFixtureBinding.writeCliTrustBundle(bundle, controlPlaneRoot, metadataRoot)
+
+    assertThat(readCertificateCollection(bundle))
+      .containsExactlyElementsIn(
+        readCertificateCollection(controlPlaneRoot) + readCertificateCollection(metadataRoot)
+      )
+  }
+
+  private fun rootCertificate(name: String): File =
+    checkNotNull(
+        Runfiles.preload()
+          .withSourceRepository("")
+          .getRuntimePath(Path.of("wfa_measurement_system/src/main/k8s/testing/secretfiles", name))
+      )
+      .toFile()
+
   @Test
   fun `credentials only can target the provisioned dev deployment`() {
     val settings = ImpressionScrubCloudFixtureBinding.DEV.seedSettings(credentials())
