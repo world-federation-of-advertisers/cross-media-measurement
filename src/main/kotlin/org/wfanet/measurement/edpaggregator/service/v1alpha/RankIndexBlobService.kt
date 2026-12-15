@@ -272,12 +272,19 @@ class RankIndexBlobService(
     return attempt.toPublicPublicationAttempt()
   }
 
-  private fun parsePublicationAttemptName(name: String): Pair<RawImpressionUploadKey, String> {
+  private fun parsePublicationAttemptName(
+    name: String,
+    field: String = "name",
+  ): Pair<RawImpressionUploadKey, String> {
     val parts = name.split("/rankIndexPublicationAttempts/", limit = 2)
-    if (parts.size != 2 || !UUID_REGEX.matches(parts[1])) invalidAttemptField("name")
-    val parent = RawImpressionUploadKey.fromName(parts[0]) ?: invalidAttemptField("name")
-    if (!OWNER_ID.matches(parent.dataProviderId) || !OWNER_ID.matches(parent.rawImpressionUploadId))
-      invalidAttemptField("name")
+    if (parts.size != 2 || !UUID_REGEX.matches(parts[1])) invalidAttemptField(field)
+    val parent = RawImpressionUploadKey.fromName(parts[0]) ?: invalidAttemptField(field)
+    if (
+      !OWNER_ID.matches(parent.dataProviderId) ||
+        !OWNER_ID.matches(parent.rawImpressionUploadId) ||
+        parent.rawImpressionUploadId == "-"
+    )
+      invalidAttemptField(field)
     return parent to parts[1]
   }
 
@@ -320,35 +327,6 @@ class RankIndexBlobService(
   private fun invalidAttemptField(field: String): Nothing =
     throw InvalidFieldValueException(field).asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
 
-  override suspend fun createRankIndexBlob(request: CreateRankIndexBlobRequest): RankIndexBlob {
-    if (request.parent.isEmpty()) {
-      throw RequiredFieldNotSetException("parent")
-        .asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
-    }
-    val uploadKey =
-      RawImpressionUploadKey.fromName(request.parent)
-        ?: throw InvalidFieldValueException("parent")
-          .asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
-
-    validateCreateRequest(request, "")
-
-    val internalResponse: InternalRankIndexBlob =
-      try {
-        internalRankIndexBlobStub.createRankIndexBlob(
-          internalCreateRequest {
-            dataProviderResourceId = uploadKey.dataProviderId
-            rawImpressionUploadResourceId = uploadKey.rawImpressionUploadId
-            rankIndexBlob = request.rankIndexBlob.toInternal()
-            requestId = request.requestId
-          }
-        )
-      } catch (e: StatusException) {
-        throw handleCreateError(e, uploadKey)
-      }
-
-    return internalResponse.toPublic()
-  }
-
   override suspend fun batchCreateRankIndexBlobs(
     request: BatchCreateRankIndexBlobsRequest
   ): BatchCreateRankIndexBlobsResponse {
@@ -365,23 +343,10 @@ class RankIndexBlobService(
       throw RequiredFieldNotSetException("requests")
         .asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
     }
-    if (request.requestsList.size > MAX_BATCH_CREATE_SIZE) {
-      throw InvalidFieldValueException("requests") {
-          "$it must contain at most $MAX_BATCH_CREATE_SIZE elements"
-        }
-        .asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
-    }
-
-    val attemptId =
-      if (request.publicationAttempt.isEmpty()) ""
-      else {
-        val prefix = "${request.parent}/rankIndexPublicationAttempts/"
-        if (!request.publicationAttempt.startsWith(prefix))
-          invalidAttemptField("publication_attempt")
-        request.publicationAttempt.removePrefix(prefix).also {
-          if (!UUID_REGEX.matches(it)) invalidAttemptField("publication_attempt")
-        }
-      }
+    if (request.requestsCount != 2) invalidAttemptField("requests")
+    val (attemptParent, attemptId) =
+      parsePublicationAttemptName(request.publicationAttempt, field = "publication_attempt")
+    if (attemptParent != uploadKey) invalidAttemptField("publication_attempt")
 
     val seenRequestIds = mutableSetOf<String>()
     request.requestsList.forEachIndexed { index, createRequest ->
@@ -696,7 +661,6 @@ class RankIndexBlobService(
     private val STORAGE_BUCKET = Regex("[a-z0-9][a-z0-9._-]{1,221}")
     private val CMMS_MODEL_LINE_NAME =
       Regex("modelProviders/[^/]+/modelSuites/[^/]+/modelLines/[^/]+")
-    private const val MAX_BATCH_CREATE_SIZE = 50
     private const val MAX_BATCH_DELETE_SIZE = 1000
     private const val DEFAULT_PAGE_SIZE = 50
     private const val MAX_PAGE_SIZE = 100

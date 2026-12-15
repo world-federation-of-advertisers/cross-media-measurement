@@ -31,12 +31,14 @@ import io.opentelemetry.sdk.metrics.SdkMeterProvider
 import io.opentelemetry.sdk.testing.exporter.InMemoryMetricReader
 import java.security.GeneralSecurityException
 import java.time.LocalDate
+import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.test.assertFailsWith
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
@@ -47,12 +49,14 @@ import org.junit.runners.JUnit4
 import org.mockito.kotlin.any
 import org.mockito.kotlin.doAnswer
 import org.mockito.kotlin.mock
+import org.mockito.kotlin.verifyNoInteractions
 import org.wfanet.measurement.common.crypto.tink.testing.FakeKmsClient
 import org.wfanet.measurement.edpaggregator.VidLabelingRpcThrottlers
 import org.wfanet.measurement.edpaggregator.rawimpressions.RankIndexStore
 import org.wfanet.measurement.edpaggregator.rawimpressions.SubpoolFingerprintsStore
 import org.wfanet.measurement.edpaggregator.testing.VidLabelingRpcThrottlersTestHelper
 import org.wfanet.measurement.edpaggregator.v1alpha.BatchCreateRankIndexBlobsRequest
+import org.wfanet.measurement.edpaggregator.v1alpha.CreateRankIndexPublicationAttemptRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.DeleteRankIndexBlobRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.EncryptedDek
 import org.wfanet.measurement.edpaggregator.v1alpha.ListRankIndexBlobsRequest
@@ -68,7 +72,9 @@ import org.wfanet.measurement.edpaggregator.v1alpha.listRankIndexBlobsResponse
 import org.wfanet.measurement.edpaggregator.v1alpha.listRawImpressionUploadModelLinesResponse
 import org.wfanet.measurement.edpaggregator.v1alpha.rankIndexBlob
 import org.wfanet.measurement.edpaggregator.v1alpha.rankIndexMap
+import org.wfanet.measurement.edpaggregator.v1alpha.rankIndexPublicationAttempt
 import org.wfanet.measurement.edpaggregator.v1alpha.rawImpressionUploadModelLine
+import org.wfanet.measurement.storage.ConditionalOperationStorageClient
 import org.wfanet.measurement.storage.testing.InMemoryStorageClient
 
 private const val DP = "dataProviders/dp"
@@ -76,7 +82,7 @@ private const val UPLOAD = "dataProviders/dp/rawImpressionUploads/up1"
 private const val UPLOAD2 = "dataProviders/dp/rawImpressionUploads/up2"
 private const val PRIOR_UPLOAD = "dataProviders/dp/rawImpressionUploads/up0"
 private const val MODEL_LINE = "modelProviders/mp/modelSuites/ms/modelLines/ml1"
-private const val PREFIX = "ranks"
+private const val RANK_ROOT = "gs://rank-test-bucket/operators/nested"
 private const val POOL = 7L
 private const val RETENTION_DAYS = 30
 private val TODAY = LocalDate.ofEpochDay(100)
@@ -131,7 +137,7 @@ class SubpoolRankerTest {
       rawImpressionUpload = upload,
       modelLine = MODEL_LINE,
       allowedPriorSnapshotRawImpressionUploads = allowedPriorSnapshotRawImpressionUploads,
-      vidRankMapBlobPrefix = PREFIX,
+      vidRankMapStorageRoot = RANK_ROOT,
       kekUri = kekUri,
       encryptedSubpoolMapsDek = subpoolDek,
       maxEventDate = maxEventDate,
@@ -261,6 +267,55 @@ class SubpoolRankerTest {
     fake.rows.any { it.blobType == blobType && it.name.startsWith("$upload/") }
 
   @Test
+  fun `failed destination allocation does not write or register rank data`() =
+    runBlocking<Unit> {
+      val key = writePhase0(listOf(1L to 0))
+      fake.beginFailure = Status.UNAVAILABLE
+      rankStore = mock()
+
+      val failure =
+        assertFailsWith<io.grpc.StatusException> { ranker().rank(POOL, key, rankedSize = 100) }
+
+      assertThat(failure.status.code).isEqualTo(Status.Code.UNAVAILABLE)
+      assertThat(fake.attempts).isEmpty()
+      assertThat(fake.rows).isEmpty()
+      verifyNoInteractions(rankStore)
+    }
+
+  @Test
+  fun lostAllocationAndAdmissionResponsesReuseTheirRequestIds() =
+    runBlocking<Unit> {
+      val key = writePhase0(listOf(1L to 0, 2L to 0))
+      val uploadEvents = mutableListOf<String>()
+      rankStore =
+        RankIndexStore(storageClient, kmsClient) { delegate, keys ->
+          assertThat(keys).hasSize(2)
+          uploadEvents += "open"
+          object : ConditionalOperationStorageClient by delegate {
+            override suspend fun writeBlobIfNotFound(blobKey: String, content: Flow<ByteString>) =
+              delegate.writeBlobIfNotFound(blobKey, content).also { uploadEvents += "write" }
+          }
+        }
+      fake.onAdmission = { uploadEvents += "admit" }
+      fake.loseCreateResponse = true
+      fake.loseAdmissionResponse = true
+
+      ranker().rank(POOL, key, rankedSize = 100)
+
+      assertThat(fake.createRequestIds).hasSize(2)
+      assertThat(fake.createRequestIds.toSet()).hasSize(1)
+      assertThat(fake.admissionRequestIds).hasSize(2)
+      assertThat(fake.admissionRequestIds.toSet()).hasSize(1)
+      assertThat(fake.destinations).hasSize(1)
+      assertThat(fake.rows).hasSize(2)
+      for (row in fake.rows) {
+        assertThat(row.blobUri).startsWith("operators/nested/")
+        assertThat(storageClient.getBlob(row.blobUri)).isNotNull()
+      }
+      assertThat(uploadEvents).containsExactly("open", "admit", "admit", "write", "write").inOrder()
+    }
+
+  @Test
   fun `competing rank attempts recover registration mismatch without another attempt`() =
     runBlocking<Unit> {
       val inputKey = writePhase0(listOf(1L to 0, 2L to 0, 3L to 0))
@@ -293,7 +348,7 @@ class SubpoolRankerTest {
       }
       val winnerUris = setOf(snapshot.blobUri, dayOnly.blobUri)
       for (uri in fake.attempts.flatten().map { it.blobUri }.filter { it !in winnerUris }) {
-        assertThat(storageClient.getBlob(uri)).isNull()
+        assertThat(storageClient.getBlob(uri)).isNotNull()
       }
       assertThat(snapshot.encryptedDek).isEqualTo(dayOnly.encryptedDek)
       assertThat(
@@ -467,7 +522,7 @@ class SubpoolRankerTest {
       val key = writePhase0(listOf(1L to 0))
       ranker().rank(POOL, key, rankedSize = 100)
       val snapshot = fake.rows.single { it.blobType == RankIndexBlob.BlobType.SNAPSHOT }
-      rankStore.deleteBlob(snapshot.blobUri)
+      rankStore.delete(snapshot.blobUri)
       assertFailsWith<IllegalStateException> { ranker().rank(POOL, key, rankedSize = 100) }
       assertThat(fake.attempts).hasSize(1)
     }
@@ -496,7 +551,8 @@ class SubpoolRankerTest {
       .isTrue()
     assertThat(recordingThrottlers.kingdom.invocationCount).isEqualTo(0)
     assertThat(recordingThrottlers.metadataRead.invocationCount).isEqualTo(2)
-    assertThat(recordingThrottlers.metadataWrite.invocationCount).isEqualTo(1)
+    // Allocate the attempt, admit the opened sessions, then register the pair.
+    assertThat(recordingThrottlers.metadataWrite.invocationCount).isEqualTo(3)
     assertThat(recordingThrottlers.controlPlane.invocationCount).isEqualTo(0)
   }
 
@@ -1228,6 +1284,14 @@ class SubpoolRankerTest {
     private var clock = 10L
     private val byRequestId = mutableMapOf<String, RankIndexBlob>()
     val attempts = mutableListOf<List<RankIndexBlob>>()
+    val destinations = mutableMapOf<String, Pair<String, String>>()
+    var beginFailure: Status? = null
+    var loseCreateResponse = false
+    var loseAdmissionResponse = false
+    var onAdmission: (() -> Unit)? = null
+    val createRequestIds = mutableListOf<String>()
+    val admissionRequestIds = mutableListOf<String>()
+    private val allocationIds = mutableMapOf<String, String>()
     var initialGate: CountDownLatch? = null
     var replayConflictStatus: Status = Status.ALREADY_EXISTS
     var onReplayConflict: (() -> Unit)? = null
@@ -1238,6 +1302,50 @@ class SubpoolRankerTest {
     }
 
     val stub: RankIndexBlobServiceCoroutineStub = mock {
+      onBlocking { createRankIndexPublicationAttempt(any(), any()) } doAnswer
+        { invocation ->
+          beginFailure?.let { throw it.asException() }
+          val request = invocation.getArgument<CreateRankIndexPublicationAttemptRequest>(0)
+          synchronized(this@FakeRankIndexBlobs) {
+            check(request.requestId.isNotEmpty())
+            val root = request.rankIndexPublicationAttempt.storageRoot
+            check(root == RANK_ROOT)
+            createRequestIds += request.requestId
+            val suffix = allocationIds.getOrPut(request.requestId) { UUID.randomUUID().toString() }
+            val snapshot = "$root/snapshot/$suffix"
+            val dayOnly = "$root/dayOnly/$suffix"
+            destinations[suffix] = snapshot to dayOnly
+            if (loseCreateResponse) {
+              loseCreateResponse = false
+              throw Status.UNAVAILABLE.asException()
+            }
+            rankIndexPublicationAttempt {
+              name = "${request.parent}/rankIndexPublicationAttempts/$suffix"
+              snapshotUri = snapshot
+              dayOnlyUri = dayOnly
+            }
+          }
+        }
+      onBlocking { admitRankIndexPublicationAttempt(any(), any()) } doAnswer
+        { invocation ->
+          val id =
+            invocation
+              .getArgument<
+                org.wfanet.measurement.edpaggregator.v1alpha.AdmitRankIndexPublicationAttemptRequest
+              >(
+                0
+              )
+              .requestId
+          synchronized(this@FakeRankIndexBlobs) {
+            admissionRequestIds += id
+            onAdmission?.invoke()
+            if (loseAdmissionResponse) {
+              loseAdmissionResponse = false
+              throw Status.UNAVAILABLE.asException()
+            }
+          }
+          rankIndexPublicationAttempt {}
+        }
       onBlocking { listRankIndexBlobs(any(), any()) } doAnswer
         { invocation ->
           val request = invocation.getArgument<ListRankIndexBlobsRequest>(0)
@@ -1271,6 +1379,15 @@ class SubpoolRankerTest {
         { invocation ->
           val request = invocation.getArgument<BatchCreateRankIndexBlobsRequest>(0)
           synchronized(this@FakeRankIndexBlobs) {
+            val keys = request.requestsList.map { it.rankIndexBlob.blobUri }
+            val ids = request.publicationAttempt.substringAfterLast('/')
+            val expected = destinations.getValue(ids)
+            check(
+              keys ==
+                listOf(expected.first, expected.second).map {
+                  it.removePrefix("gs://rank-test-bucket/")
+                }
+            )
             attempts += request.requestsList.map { it.rankIndexBlob }
             val pending = mutableMapOf<String, RankIndexBlob>()
             val commitTime = timestamp {

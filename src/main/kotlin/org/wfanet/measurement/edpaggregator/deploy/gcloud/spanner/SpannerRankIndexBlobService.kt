@@ -40,7 +40,6 @@ import kotlinx.coroutines.flow.toList
 import org.wfanet.measurement.common.IdGenerator
 import org.wfanet.measurement.common.generateNewId
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.RankIndexBlobResult
-import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.findRankIndexBlobByRequestId
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.findRankIndexBlobsByRequestIds
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getRankIndexBlobByResourceId
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getRankIndexBlobsByResourceIds
@@ -575,7 +574,9 @@ class SpannerRankIndexBlobService(
     }
     val committed = !row.isNull("CommitTime")
     if (
-      !committed && readPublicationTime(this).toCloudTimestamp() >= row.getTimestamp("ExpireTime")
+      !committed &&
+        (row.isNull("AdmissionId") ||
+          readPublicationTime(this).toCloudTimestamp() >= row.getTimestamp("ExpireTime"))
     ) {
       throw InternalErrors.rankAttemptPublicationClosed()
     }
@@ -614,84 +615,12 @@ class SpannerRankIndexBlobService(
   private fun invalidPublicationField(field: String): Nothing =
     throw InvalidFieldValueException(field).asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
 
-  override suspend fun createRankIndexBlob(request: CreateRankIndexBlobRequest): RankIndexBlob {
-    try {
-      validateCreateRequest(request)
-    } catch (e: RequiredFieldNotSetException) {
-      throw e.asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
-    } catch (e: InvalidFieldValueException) {
-      throw e.asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
-    }
-
-    val dataProviderResourceId = request.dataProviderResourceId
-    val rawImpressionUploadResourceId = request.rawImpressionUploadResourceId
-
-    val transactionRunner =
-      databaseClient.readWriteTransaction(Options.tag("action=createRankIndexBlob"))
-    val createdBlob: RankIndexBlob =
-      try {
-        transactionRunner.run { txn ->
-          val existing =
-            txn.findRankIndexBlobByRequestId(
-              dataProviderResourceId,
-              rawImpressionUploadResourceId,
-              request.requestId,
-            )
-          if (existing != null) {
-            return@run replayCreatedBlob(
-              existing.rankIndexBlob,
-              request.rankIndexBlob,
-              "request_id",
-            )
-          }
-
-          val rawImpressionUploadId =
-            txn.getRawImpressionUploadId(dataProviderResourceId, rawImpressionUploadResourceId)
-
-          insertNewRankIndexBlob(
-            txn,
-            dataProviderResourceId,
-            rawImpressionUploadResourceId,
-            rawImpressionUploadId,
-            request.requestId,
-            request.rankIndexBlob,
-          )
-        }
-      } catch (e: RawImpressionUploadNotFoundException) {
-        throw e.asStatusRuntimeException(Status.Code.NOT_FOUND)
-      } catch (e: SpannerException) {
-        if (e.errorCode == ErrorCode.ALREADY_EXISTS) {
-          throw RankIndexBlobAlreadyExistsException(
-              dataProviderResourceId,
-              rawImpressionUploadResourceId,
-              e,
-            )
-            .asStatusRuntimeException(Status.Code.ALREADY_EXISTS)
-        }
-        throw e
-      }
-
-    return if (createdBlob.hasCreateTime()) {
-      createdBlob
-    } else {
-      val commitTimestamp: Timestamp = transactionRunner.getCommitTimestamp().toProto()
-      createdBlob.copy { createTime = commitTimestamp }
-    }
-  }
-
   override suspend fun batchCreateRankIndexBlobs(
     request: BatchCreateRankIndexBlobsRequest
   ): BatchCreateRankIndexBlobsResponse {
-    if (request.requestsList.size > MAX_BATCH_CREATE_SIZE) {
-      throw InvalidFieldValueException("requests") {
-          "$it must contain at most $MAX_BATCH_CREATE_SIZE elements"
-        }
-        .asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
-    }
-    if (request.requestsList.isEmpty()) {
-      if (request.publicationAttemptId.isNotEmpty()) invalidPublicationField("requests")
-      return BatchCreateRankIndexBlobsResponse.getDefaultInstance()
-    }
+    if (request.requestsCount != 2) invalidPublicationField("requests")
+    if (!UUID_PATTERN.matches(request.publicationAttemptId))
+      invalidPublicationField("publication_attempt_id")
 
     val dataProviderResourceId = request.dataProviderResourceId
     val rawImpressionUploadResourceId = request.rawImpressionUploadResourceId
@@ -750,8 +679,7 @@ class SpannerRankIndexBlobService(
           val rawImpressionUploadId =
             txn.getRawImpressionUploadId(dataProviderResourceId, rawImpressionUploadResourceId)
 
-          val usesAttempt = request.publicationAttemptId.isNotEmpty()
-          val committed = if (usesAttempt) txn.validatePublicationPair(request) else false
+          val committed = txn.validatePublicationPair(request)
           val existingByRequestId: Map<String, RankIndexBlobResult> =
             txn.findRankIndexBlobsByRequestIds(
               dataProviderResourceId,
@@ -759,7 +687,7 @@ class SpannerRankIndexBlobService(
               request.requestsList.map { it.requestId },
             )
 
-          if (usesAttempt && !committed && existingByRequestId.isNotEmpty()) {
+          if (!committed && existingByRequestId.isNotEmpty()) {
             throw RankIndexBlobAlreadyExistsException(
                 dataProviderResourceId,
                 rawImpressionUploadResourceId,
@@ -768,7 +696,7 @@ class SpannerRankIndexBlobService(
           }
           if (committed && existingByRequestId.size != 2)
             throw InternalErrors.rankAttemptPublicationClosed()
-          if (usesAttempt && !committed) {
+          if (!committed) {
             txn.bufferUpdateMutation("RankIndexPublicationAttempt") {
               set("DataProviderResourceId").to(dataProviderResourceId)
               set("AttemptId").to(request.publicationAttemptId)
@@ -792,7 +720,6 @@ class SpannerRankIndexBlobService(
                 rawImpressionUploadId,
                 subRequest.requestId,
                 subRequest.rankIndexBlob,
-                publicationAttempt = usesAttempt,
               )
             }
           }
@@ -1044,16 +971,7 @@ class SpannerRankIndexBlobService(
     rawImpressionUploadId: Long,
     requestId: String,
     rankIndexBlob: RankIndexBlob,
-    publicationAttempt: Boolean = false,
   ): RankIndexBlob {
-    if (
-      !publicationAttempt &&
-        rankIndexBlob.blobUri.substringBeforeLast('/').substringAfterLast('/') ==
-          MANAGED_RANK_NAMESPACE &&
-        UUID_PATTERN.matches(rankIndexBlob.blobUri.substringAfterLast('/'))
-    ) {
-      invalidPublicationField("publication_attempt_id")
-    }
     val modelLineState =
       txn.getRawImpressionUploadModelLineStateByCmmsModelLine(
         dataProviderResourceId,
@@ -1240,7 +1158,6 @@ class SpannerRankIndexBlobService(
     private val UUID4_PATTERN =
       Regex("[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")
     private val UUID_PATTERN = Regex("[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}")
-    private const val MAX_BATCH_CREATE_SIZE = 50
     private const val MAX_BATCH_DELETE_SIZE = 1000
   }
 }

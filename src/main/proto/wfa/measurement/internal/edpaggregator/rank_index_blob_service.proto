@@ -42,8 +42,10 @@ service RankIndexBlobService {
       MarkRankIndexPublicationAttemptCleanedRequest)
       returns (RankIndexPublicationAttempt);
 
-  // Creates a new `RankIndexBlob`.
-  rpc CreateRankIndexBlob(CreateRankIndexBlobRequest) returns (RankIndexBlob);
+  // Deprecated: Publish an attempt-backed pair with BatchCreateRankIndexBlobs.
+  rpc CreateRankIndexBlob(CreateRankIndexBlobRequest) returns (RankIndexBlob) {
+    option deprecated = true;
+  }
 
   // Creates multiple `RankIndexBlob` resources in a single
   // request.
@@ -159,10 +161,11 @@ message BatchCreateRankIndexBlobsRequest {
   // Resource ID of the parent upload.
   string raw_impression_upload_resource_id = 2;
 
-  // Individual create requests. Maximum 50 per batch.
+  // Exactly two create requests: the allocated SNAPSHOT and DAY_ONLY blobs.
   repeated CreateRankIndexBlobRequest requests = 3;
 
-  // The attempt allocated for the pair, if any.
+  // Required. The admitted publication attempt that allocated both
+  // destinations.
   string publication_attempt_id = 4;
 }
 
