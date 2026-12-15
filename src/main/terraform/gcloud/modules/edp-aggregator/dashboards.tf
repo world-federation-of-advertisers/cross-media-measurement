@@ -51,6 +51,14 @@ locals {
 resource "google_monitoring_dashboard" "edpa" {
   for_each = var.operator_dashboard_templates
   project  = local.edpa_dashboard_project
+
+  lifecycle {
+    precondition {
+      condition     = each.key != "edpa_overview" || var.edpa_fetcher_data_providers != null
+      error_message = "Set edpa_fetcher_data_providers from the validated Requisition Fetcher config before enabling EDPA Overview."
+    }
+  }
+
   dashboard_json = templatefile("${path.module}/${each.key}.json.tmpl", {
     project                   = local.edpa_dashboard_project
     main_subscriptions        = replace(join(", ", [for name in local.edpa_dashboard_main_subscriptions : jsonencode(name)]), "\"", "\\\"")
@@ -59,6 +67,7 @@ resource "google_monitoring_dashboard" "edpa" {
     vid_dlq_subscriptions     = replace(join(", ", [for queue in module.vid_labeling_queue : jsonencode(queue.dead_letter_subscription.name)]), "\"", "\\\"")
     fulfiller_subscription    = module.result_fulfiller_queue.pubsub_subscription.name
     fulfiller_queue           = var.requisition_fulfiller_config.queue.topic_name
+    fetcher_wait_minutes      = var.edpa_fetcher_freshness_wait_minutes
     fetcher_freshness = jsonencode(
       length(local.edpa_fetcher_last_observation) == 0 ? "vector(0) > 0" : format(
         # Filter the returned EDP labels, including the fallback for a configured
