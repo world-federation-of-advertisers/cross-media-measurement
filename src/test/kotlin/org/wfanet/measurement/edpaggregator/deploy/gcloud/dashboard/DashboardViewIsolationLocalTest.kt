@@ -197,8 +197,8 @@ class DashboardViewIsolationLocalTest {
         .contains("ON br.CmmsMeasurementConsumerId = cg.CmmsMeasurementConsumerId")
       assertThat(rendered).contains("AND br.ExternalCampaignGroupId = cg.ExternalCampaignGroupId")
       // Kingdom metadata join is scoped by DataProvider.
-      assertThat(rendered).contains("ON cg.CmmsDataProvider = keg.CmmsDataProvider")
-      assertThat(rendered).contains("AND cg.CmmsEventGroupId = keg.CmmsEventGroupId")
+      assertThat(rendered).contains("ON membership.CmmsDataProvider = keg.CmmsDataProvider")
+      assertThat(rendered).contains("AND membership.CmmsEventGroupId = keg.CmmsEventGroupId")
       // The key is carried into the output and the grouping.
       assertThat(rendered).contains("base.CmmsMeasurementConsumer")
       assertThat(rendered)

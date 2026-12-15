@@ -12,113 +12,71 @@
 -- See the License for the specific language governing permissions and
 -- limitations under the License.
 
--- Event-group membership per report is derived from the report's campaign group
--- (a ReportingSet). Those associations live in the reporting Postgres database
--- (ReportingSets / ReportingSetEventGroups / EventGroups), so this query joins
--- the reporting Spanner DB (report -> campaign group), the reporting Postgres DB
--- (campaign group -> event groups + data provider), and the Kingdom Spanner DB
--- (event group -> campaign/brand/entity metadata).
--- Composite campaign groups are resolved by walking their SetExpression tree down
--- to the primitive ReportingSets that own the ReportingSetEventGroups rows. The
--- walk collects every reachable EventGroup regardless of the set Operation, so a
--- campaign group built with DIFFERENCE or INTERSECTION yields a superset of the
--- EventGroups the report actually measured.
--- Includes all terminal reports -- SUCCEEDED (4), FAILED (5), and INVALID (6);
--- the ReportState column carries the state so consumers can distinguish.
--- ExternalReportingSetId and ExternalReportId are unique only within a
--- MeasurementConsumer, and ExternalEventGroupId only within a DataProvider, so
--- every cross-database join and the final grouping are scoped by those keys.
--- ReportCreateTime is the BasicReport creation time. EdpFulfilledTime is when
--- the DataProvider fulfilled its last Requisition for the report; it is NULL
--- until every one of them is FULFILLED, and is not the report completion time.
+-- Prefer EventGroups recorded in saved result summaries. Resolve ownership against
+-- the report owner's EventGroup directory without changing the BasicReport or
+-- interpreting metrics. If no nonempty EventGroup IDs are recorded, use the
+-- Campaign Group's reachable membership instead. DIFFERENCE and INTERSECTION
+-- Campaign Groups can include more EventGroups than the report measured.
+-- MembershipSources identifies the selected evidence; UnresolvedMembershipCount
+-- counts distinct references that could not be resolved for the output provider.
+-- Unknown providers remain NULL and are visible only to platform operators.
+-- Includes terminal reports: SUCCEEDED (4), FAILED (5), and INVALID (6).
+-- Every join is scoped by MeasurementConsumer or DataProvider as appropriate.
+-- ReportCreateTime is report creation; EdpFulfilledTime is the last requisition
+-- fulfillment once every requisition for that provider and report is fulfilled.
 
 MERGE INTO `${project_id}.${dataset}.${table_name}` T
 USING (
-%{ if include_platform_columns }
-SELECT
-  * EXCEPT (
-    ReportState, CmmsMeasurementConsumer, ReportCreateTime, EdpFulfilledTime
-  ),
-  COUNT(DISTINCT CmmsDataProvider) OVER (
-    PARTITION BY CmmsMeasurementConsumer, ExternalReportId
-  ) AS EdpCount,
-  ReportState,
-  CmmsMeasurementConsumer,
-  ReportCreateTime,
-  EdpFulfilledTime
-FROM (
-%{ endif }
-SELECT
-  base.ExternalReportId,
-  base.CmmsDataProvider,
-  COUNT(DISTINCT base.CmmsEventGroupId) AS EventGroupCount,
-  ARRAY_AGG(DISTINCT base.CmmsEventGroupId) AS CmmsEventGroupIds,
-  ARRAY_AGG(DISTINCT base.CampaignName IGNORE NULLS) AS CampaignNames,
-  ARRAY_AGG(DISTINCT base.BrandName IGNORE NULLS) AS BrandNames
-%{ if !include_platform_columns }
-  ,
-  ARRAY_AGG(DISTINCT base.EntityType IGNORE NULLS) AS EntityTypes,
-  ARRAY_AGG(DISTINCT base.EntityId IGNORE NULLS) AS EntityIds
-%{ endif }
-  ,
-  CASE ANY_VALUE(base.State)
-    WHEN 1 THEN 'CREATED'
-    WHEN 2 THEN 'REPORT_CREATED'
-    WHEN 3 THEN 'UNPROCESSED_RESULTS_READY'
-    WHEN 4 THEN 'SUCCEEDED'
-    WHEN 5 THEN 'FAILED'
-    WHEN 6 THEN 'INVALID'
-    ELSE 'UNSPECIFIED'
-  END AS ReportState,
-  -- Columns added after the initial schema go last, in the order they were
-  -- added. BigQuery can only append when altering an existing table, so a
-  -- column declared earlier lands at the end on already-deployed tables while
-  -- landing in place on a fresh one. MERGE ... INSERT ROW is positional, so the
-  -- two must agree.
-  base.CmmsMeasurementConsumer,
-  -- NULL for the row that groups BasicReports with no ExternalReportId, since
-  -- it spans many reports.
-  IF(
-    base.ExternalReportId IS NULL, NULL, ANY_VALUE(base.CreateTime)
-  ) AS ReportCreateTime,
-  ANY_VALUE(base.EdpFulfilledTime) AS EdpFulfilledTime
-FROM (
-  SELECT
-    br.CmmsMeasurementConsumerId AS CmmsMeasurementConsumer,
-    br.ExternalReportId,
-    br.State,
-    br.CreateTime,
-    cg.CmmsDataProvider,
-    cg.CmmsEventGroupId,
-    keg.CampaignName,
-    keg.BrandName,
-    keg.EntityType,
-    keg.EntityId,
-    rq.EdpFulfilledTime
+WITH basic_reports AS (
+  SELECT br.*,
+    EXISTS (
+      SELECT 1 FROM UNNEST(JSON_QUERY_ARRAY(br.RecordedEventGroups)) summary
+      WHERE NULLIF(JSON_VALUE(summary, '$.CmmsEventGroupId'), '') IS NOT NULL
+    ) AS HasRecordedEventGroups
   FROM (
-    -- Reporting Spanner: report -> campaign group
     SELECT * FROM EXTERNAL_QUERY(
       'projects/${project_id}/locations/${region}/connections/reporting-conn',
       '''SELECT
         mc.CmmsMeasurementConsumerId,
+        br.ExternalBasicReportId,
         br.ExternalReportId,
         br.ExternalCampaignGroupId,
         br.State,
-        br.CreateTime
+        br.CreateTime,
+        -- Export only membership evidence. Metrics and stored requests stay in Spanner.
+        TO_JSON_STRING(ARRAY(
+          SELECT AS STRUCT
+            component.cmms_data_provider_id AS CmmsDataProvider,
+            event_group.cmms_measurement_consumer_id AS CmmsMeasurementConsumerId,
+            event_group.cmms_event_group_id AS CmmsEventGroupId
+          FROM UNNEST(br.BasicReportResultDetails.result_groups) result_group
+          CROSS JOIN UNNEST(result_group.results) result
+          CROSS JOIN UNNEST(result.metadata.reporting_unit_summary.reporting_unit_component_summary) component
+          LEFT JOIN UNNEST(component.event_group_summaries) event_group ON TRUE
+        )) AS RecordedEventGroups
       FROM BasicReports br
       JOIN MeasurementConsumers mc
         ON br.MeasurementConsumerId = mc.MeasurementConsumerId
       WHERE br.State IN (4, 5, 6)''')
   ) br
-  JOIN (
-    -- Reporting Postgres: campaign group -> event groups + data provider.
-    -- A primitive ReportingSet owns its EventGroups directly. A composite one
-    -- owns a SetExpression tree whose operands are either nested expressions
-    -- (same ReportingSet) or other ReportingSets, so both are followed before
-    -- reading ReportingSetEventGroups.
-    SELECT * FROM EXTERNAL_QUERY(
-      'projects/${project_id}/locations/${region}/connections/reporting-postgres-conn',
-      '''WITH RECURSIVE
+),
+event_groups AS (
+  SELECT * FROM EXTERNAL_QUERY(
+    'projects/${project_id}/locations/${region}/connections/reporting-postgres-conn',
+    '''SELECT DISTINCT
+      mc.cmmsmeasurementconsumerid AS CmmsMeasurementConsumerId,
+      eg.cmmsdataproviderid AS CmmsDataProvider,
+      eg.cmmseventgroupid AS CmmsEventGroupId
+    FROM eventgroups eg
+    JOIN measurementconsumers mc
+      ON mc.measurementconsumerid = eg.measurementconsumerid
+    WHERE eg.cmmsdataproviderid <> '' AND eg.cmmseventgroupid <> ''
+    ''')
+),
+campaign_group_event_groups AS (
+  SELECT * FROM EXTERNAL_QUERY(
+    'projects/${project_id}/locations/${region}/connections/reporting-postgres-conn',
+    '''WITH RECURSIVE
       -- Edges between expression nodes inside one ReportingSet tree. Split into
       -- a non-recursive CTE so the recursive term below self-references once,
       -- which is all Postgres permits.
@@ -200,9 +158,132 @@ FROM (
       JOIN eventgroups eg
         ON rseg.measurementconsumerid = eg.measurementconsumerid
         AND rseg.eventgroupid = eg.eventgroupid''')
-  ) cg
+),
+saved_memberships AS (
+  SELECT DISTINCT
+    br.CmmsMeasurementConsumerId,
+    br.ExternalBasicReportId,
+    NULLIF(JSON_VALUE(summary, '$.CmmsDataProvider'), '') AS RecordedDataProvider,
+    NULLIF(JSON_VALUE(summary, '$.CmmsMeasurementConsumerId'), '') AS RecordedMeasurementConsumer,
+    NULLIF(JSON_VALUE(summary, '$.CmmsEventGroupId'), '') AS RecordedEventGroup
+  FROM basic_reports br
+  CROSS JOIN UNNEST(JSON_QUERY_ARRAY(br.RecordedEventGroups)) summary
+  WHERE br.HasRecordedEventGroups
+),
+resolved_saved_memberships AS (
+  SELECT
+    saved.CmmsMeasurementConsumerId,
+    saved.ExternalBasicReportId,
+    COALESCE(saved.RecordedDataProvider,
+      IF(COUNT(DISTINCT eg.CmmsDataProvider) = 1, ANY_VALUE(eg.CmmsDataProvider), NULL)
+    ) AS CmmsDataProvider,
+    IF(COUNT(DISTINCT eg.CmmsDataProvider) = 1, saved.RecordedEventGroup, NULL) AS CmmsEventGroupId,
+    IF(COUNT(DISTINCT eg.CmmsDataProvider) = 1, NULL,
+      FORMAT('%T', STRUCT(saved.ExternalBasicReportId, saved.RecordedDataProvider,
+        saved.RecordedMeasurementConsumer, saved.RecordedEventGroup))
+    ) AS UnresolvedMembership
+  FROM saved_memberships saved
+  LEFT JOIN event_groups eg
+    ON saved.CmmsMeasurementConsumerId = eg.CmmsMeasurementConsumerId
+    AND saved.RecordedEventGroup = eg.CmmsEventGroupId
+    AND (saved.RecordedMeasurementConsumer IS NULL
+      OR saved.RecordedMeasurementConsumer = saved.CmmsMeasurementConsumerId)
+    AND (saved.RecordedDataProvider IS NULL
+      OR saved.RecordedDataProvider = eg.CmmsDataProvider)
+  GROUP BY saved.CmmsMeasurementConsumerId, saved.ExternalBasicReportId,
+    saved.RecordedDataProvider, saved.RecordedMeasurementConsumer, saved.RecordedEventGroup
+),
+memberships AS (
+  SELECT
+    br.CmmsMeasurementConsumerId, br.ExternalReportId, br.State, br.CreateTime,
+    saved.CmmsDataProvider, saved.CmmsEventGroupId,
+    'RECORDED_RESULTS' AS MembershipSource, saved.UnresolvedMembership
+  FROM basic_reports br
+  JOIN resolved_saved_memberships saved
+    ON br.CmmsMeasurementConsumerId = saved.CmmsMeasurementConsumerId
+    AND br.ExternalBasicReportId = saved.ExternalBasicReportId
+  UNION ALL
+  SELECT
+    br.CmmsMeasurementConsumerId, br.ExternalReportId, br.State, br.CreateTime,
+    cg.CmmsDataProvider, cg.CmmsEventGroupId,
+    'CAMPAIGN_GROUP' AS MembershipSource,
+    IF(cg.CmmsEventGroupId IS NULL,
+      FORMAT('%T', STRUCT(br.ExternalBasicReportId, br.ExternalCampaignGroupId)), NULL
+    ) AS UnresolvedMembership
+  FROM basic_reports br
+  LEFT JOIN campaign_group_event_groups cg
     ON br.CmmsMeasurementConsumerId = cg.CmmsMeasurementConsumerId
     AND br.ExternalCampaignGroupId = cg.ExternalCampaignGroupId
+  WHERE NOT br.HasRecordedEventGroups
+)
+%{ if include_platform_columns }
+SELECT
+  * EXCEPT (
+    ReportState, CmmsMeasurementConsumer, ReportCreateTime, EdpFulfilledTime,
+    MembershipSources, UnresolvedMembershipCount
+  ),
+  COUNT(DISTINCT CmmsDataProvider) OVER (
+    PARTITION BY CmmsMeasurementConsumer, ExternalReportId
+  ) AS EdpCount,
+  ReportState,
+  CmmsMeasurementConsumer,
+  ReportCreateTime,
+  EdpFulfilledTime,
+  MembershipSources,
+  UnresolvedMembershipCount
+FROM (
+%{ endif }
+SELECT
+  base.ExternalReportId,
+  base.CmmsDataProvider,
+  COUNT(DISTINCT base.CmmsEventGroupId) AS EventGroupCount,
+  ARRAY_AGG(DISTINCT base.CmmsEventGroupId IGNORE NULLS) AS CmmsEventGroupIds,
+  ARRAY_AGG(DISTINCT base.CampaignName IGNORE NULLS) AS CampaignNames,
+  ARRAY_AGG(DISTINCT base.BrandName IGNORE NULLS) AS BrandNames
+%{ if !include_platform_columns }
+  ,
+  ARRAY_AGG(DISTINCT base.EntityType IGNORE NULLS) AS EntityTypes,
+  ARRAY_AGG(DISTINCT base.EntityId IGNORE NULLS) AS EntityIds
+%{ endif }
+  ,
+  CASE ANY_VALUE(base.State)
+    WHEN 1 THEN 'CREATED'
+    WHEN 2 THEN 'REPORT_CREATED'
+    WHEN 3 THEN 'UNPROCESSED_RESULTS_READY'
+    WHEN 4 THEN 'SUCCEEDED'
+    WHEN 5 THEN 'FAILED'
+    WHEN 6 THEN 'INVALID'
+    ELSE 'UNSPECIFIED'
+  END AS ReportState,
+  -- Columns added after the initial schema go last, in the order they were
+  -- added. BigQuery can only append when altering an existing table, so a
+  -- column declared earlier lands at the end on already-deployed tables. The
+  -- explicit MERGE insert columns avoid depending on physical column order.
+  base.CmmsMeasurementConsumer,
+  -- NULL for the row that groups BasicReports with no ExternalReportId, since
+  -- it spans many reports.
+  IF(
+    base.ExternalReportId IS NULL, NULL, ANY_VALUE(base.CreateTime)
+  ) AS ReportCreateTime,
+  ANY_VALUE(base.EdpFulfilledTime) AS EdpFulfilledTime,
+  ARRAY_AGG(DISTINCT base.MembershipSource) AS MembershipSources,
+  COUNT(DISTINCT base.UnresolvedMembership) AS UnresolvedMembershipCount
+FROM (
+  SELECT
+    membership.CmmsMeasurementConsumerId AS CmmsMeasurementConsumer,
+    membership.ExternalReportId,
+    membership.State,
+    membership.CreateTime,
+    membership.CmmsDataProvider,
+    membership.CmmsEventGroupId,
+    membership.MembershipSource,
+    membership.UnresolvedMembership,
+    keg.CampaignName,
+    keg.BrandName,
+    keg.EntityType,
+    keg.EntityId,
+    rq.EdpFulfilledTime
+  FROM memberships membership
   LEFT JOIN (
     -- Kingdom Spanner: event group -> campaign/brand/entity metadata.
     -- EventGroups and DataProviders are pulled as separate EXTERNAL_QUERY
@@ -237,8 +318,8 @@ FROM (
     ) kdp
       ON keg.DataProviderId = kdp.DataProviderId
   ) keg
-    ON cg.CmmsDataProvider = keg.CmmsDataProvider
-    AND cg.CmmsEventGroupId = keg.CmmsEventGroupId
+    ON membership.CmmsDataProvider = keg.CmmsDataProvider
+    AND membership.CmmsEventGroupId = keg.CmmsEventGroupId
   LEFT JOIN (
     -- EDP Aggregator Spanner: per DataProvider and report, the latest fulfilled
     -- time, only once every Requisition is FULFILLED (4).
@@ -262,9 +343,9 @@ FROM (
         AND CAST(rma_fulfilled.CurrentState AS INT64) = 4''')
     GROUP BY DataProviderResourceId, CmmsMeasurementConsumer, ExternalReportId
   ) rq
-    ON cg.CmmsDataProvider = rq.DataProviderResourceId
-    AND br.CmmsMeasurementConsumerId = rq.CmmsMeasurementConsumer
-    AND br.ExternalReportId = rq.ExternalReportId
+    ON membership.CmmsDataProvider = rq.DataProviderResourceId
+    AND membership.CmmsMeasurementConsumerId = rq.CmmsMeasurementConsumer
+    AND membership.ExternalReportId = rq.ExternalReportId
 ) base
 GROUP BY base.CmmsMeasurementConsumer, base.ExternalReportId, base.CmmsDataProvider
 %{ if include_platform_columns }
@@ -273,5 +354,25 @@ GROUP BY base.CmmsMeasurementConsumer, base.ExternalReportId, base.CmmsDataProvi
 
 ) S
 ON FALSE
-WHEN NOT MATCHED THEN INSERT ROW
+WHEN NOT MATCHED THEN INSERT (
+  ExternalReportId, CmmsDataProvider, EventGroupCount, CmmsEventGroupIds,
+  CampaignNames, BrandNames,
+%{ if include_platform_columns }
+  EdpCount,
+%{ else }
+  EntityTypes, EntityIds,
+%{ endif }
+  ReportState, CmmsMeasurementConsumer, ReportCreateTime, EdpFulfilledTime,
+  MembershipSources, UnresolvedMembershipCount
+) VALUES (
+  S.ExternalReportId, S.CmmsDataProvider, S.EventGroupCount, S.CmmsEventGroupIds,
+  S.CampaignNames, S.BrandNames,
+%{ if include_platform_columns }
+  S.EdpCount,
+%{ else }
+  S.EntityTypes, S.EntityIds,
+%{ endif }
+  S.ReportState, S.CmmsMeasurementConsumer, S.ReportCreateTime, S.EdpFulfilledTime,
+  S.MembershipSources, S.UnresolvedMembershipCount
+)
 WHEN NOT MATCHED BY SOURCE THEN DELETE;

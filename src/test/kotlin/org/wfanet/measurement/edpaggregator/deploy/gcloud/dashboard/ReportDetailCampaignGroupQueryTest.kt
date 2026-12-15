@@ -347,7 +347,7 @@ class ReportDetailCampaignGroupQueryTest {
      */
     private val PUSHED_DOWN_QUERY: String by lazy {
       val template = readSqlFile("report_detail.sql")
-      val connectionIndex = template.indexOf("reporting-postgres-conn")
+      val connectionIndex = template.indexOf("campaign_group_event_groups AS (")
       check(connectionIndex >= 0) { "reporting-postgres-conn not found in report_detail.sql" }
       val start = template.indexOf("'''", connectionIndex)
       check(start >= 0) { "pushed-down query not found after the connection reference" }

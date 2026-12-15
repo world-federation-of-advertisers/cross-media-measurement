@@ -449,3 +449,54 @@ access policy grants visibility, no service account to authenticate).
 *   You cannot call UDFs in the dataset (requires dataset-level permissions).
 *   Data refreshes hourly via scheduled queries. If data appears stale,
     contact the operator.
+
+
+### Campaign membership in historical reports
+
+`report_detail` and `report_detail_edp` prefer EventGroups recorded in saved
+result summaries whenever a report contains any nonempty recorded EventGroup
+IDs. They resolve each reference against the report owner's EventGroup directory
+and then join Kingdom campaign/entity metadata. A missing ReportingSet ID,
+partial result, or invalid stacked-reach vector does not prevent independently
+verified campaign associations from appearing. The query does not change report
+data or interpret metric values.
+
+When no EventGroup IDs are recorded, the tables use the Campaign Group's
+reachable membership. This can be broader than the measured scope, especially
+for DIFFERENCE and INTERSECTION expressions. Neither source certifies every
+campaign in the original request or historical metric correctness.
+
+| Field | Type | Meaning |
+|-------|------|---------|
+| `MembershipSources` | ARRAY<STRING> | `RECORDED_RESULTS` or `CAMPAIGN_GROUP`; identifies the evidence used |
+| `UnresolvedMembershipCount` | INT64 | Number of distinct membership references that could not be resolved for this row's provider |
+
+Unknown EventGroups, foreign-consumer references, and empty component membership
+are counted rather than attributed to a provider. A populated provider must
+match the EventGroup's directory ownership. A blank provider is resolved only
+when exactly one provider in that MeasurementConsumer's directory owns the
+EventGroup. Another provider's unresolved components do not hide valid
+associations. Unresolved references do not trigger a broader Campaign Group
+fallback when recorded EventGroup IDs exist.
+
+EDPs see only their own provider rows. An unresolved reference whose provider
+cannot be established appears on a NULL-provider row visible only to platform
+operators. Repeated copies of the same reference across weekly results count
+once; distinct unresolved EventGroup identities count separately. An empty
+component contributes one unresolved reference for its recorded provider.
+
+For example, to inspect your own unresolved associations:
+
+```sql
+SELECT ExternalReportId, MembershipSources, EventGroupCount,
+       CmmsEventGroupIds, EntityIds, UnresolvedMembershipCount
+FROM `<DASHBOARD_PROJECT>.dashboard.report_detail_edp`
+WHERE UnresolvedMembershipCount > 0
+ORDER BY ReportCreateTime DESC
+```
+
+These are campaign associations evidenced by the selected source, not proof
+that each campaign contributed nonzero impressions. Campaign/entity metadata
+comes from the current Kingdom catalog. A resolved EventGroup with missing
+catalog metadata can appear in `CmmsEventGroupIds` without a campaign name or
+entity ID; `UnresolvedMembershipCount` measures membership resolution only.

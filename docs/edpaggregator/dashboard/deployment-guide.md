@@ -445,3 +445,37 @@ has appropriate grants in the target project:
 
 *   `roles/spanner.databaseReaderWithDataBoost` on each target Spanner database
 *   `roles/cloudsql.client` on the project containing the Postgres instance
+
+
+## Upgrade the report campaign lookup
+
+The dashboard lookup now prefers recorded result EventGroups and exports
+`MembershipSources` and `UnresolvedMembershipCount`. Historical BasicReports,
+ReportingSets, and metric values are not modified. This dashboard improvement
+does not require running `BackfillBasicReportReportingSets`.
+
+Apply the dashboard Terraform update normally. It appends both fields to
+`report_detail` and `report_detail_edp` and updates their scheduled queries after
+the corresponding table schema is updated. For independently maintained
+deployments, append a repeated STRING `MembershipSources` field and a nullable
+INT64 `UnresolvedMembershipCount` field before installing both variants of
+`src/main/terraform/gcloud/cmms/sql/report_detail.sql`. Retain the row access
+policies and table identities.
+
+Verify a successful scheduled refresh after the update. The atomic MERGE keeps
+the previous dashboard contents if a refresh fails during the schema/query
+transition. A report with recorded EventGroups should show
+`RECORDED_RESULTS`; a report without them should show `CAMPAIGN_GROUP`.
+Compare campaign/entity associations and review nonzero unresolved counts;
+platform operators should also inspect NULL-provider rows in `report_detail`.
+Existing table readers can select their established columns explicitly.
+
+The new queries name their MERGE insert columns explicitly. If reverting to an
+older lookup after the additive schema update, replace its `INSERT ROW` shorthand
+with an explicit target column list matching that older query's projection.
+Leave the additive fields in place while readers use them. The old shorthand
+depends on the target's physical column count and cannot be reused unchanged
+after new columns are appended.
+
+See [campaign membership in historical reports](onboarding-guide.md#campaign-membership-in-historical-reports)
+for source semantics, unresolved ownership, and an EDP diagnostic query.

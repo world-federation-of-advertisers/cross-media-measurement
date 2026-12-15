@@ -482,6 +482,18 @@ resource "google_bigquery_table" "report_detail" {
     "name": "EdpFulfilledTime",
     "type": "TIMESTAMP",
     "mode": "NULLABLE"
+  },
+  {
+    "name": "MembershipSources",
+    "type": "STRING",
+    "mode": "REPEATED",
+    "description": "RECORDED_RESULTS or CAMPAIGN_GROUP; recorded membership does not certify historical metrics."
+  },
+  {
+    "name": "UnresolvedMembershipCount",
+    "type": "INT64",
+    "mode": "NULLABLE",
+    "description": "Distinct saved membership references that could not be resolved for this provider. NULL-provider rows are platform-only."
   }
 ]
 EOF
@@ -554,6 +566,18 @@ resource "google_bigquery_table" "report_detail_edp" {
     "name": "EdpFulfilledTime",
     "type": "TIMESTAMP",
     "mode": "NULLABLE"
+  },
+  {
+    "name": "MembershipSources",
+    "type": "STRING",
+    "mode": "REPEATED",
+    "description": "RECORDED_RESULTS or CAMPAIGN_GROUP; recorded membership does not certify historical metrics."
+  },
+  {
+    "name": "UnresolvedMembershipCount",
+    "type": "INT64",
+    "mode": "NULLABLE",
+    "description": "Distinct saved membership references that could not be resolved for this provider. NULL-provider rows are platform-only."
   }
 ]
 EOF
@@ -684,7 +708,10 @@ resource "google_bigquery_data_transfer_config" "mc_details_edp" {
 }
 
 resource "google_bigquery_data_transfer_config" "report_detail" {
-  depends_on           = [google_service_account_iam_member.terraform_sa_act_as_self]
+  depends_on = [
+    google_service_account_iam_member.terraform_sa_act_as_self,
+    google_bigquery_table.report_detail,
+  ]
   display_name         = "Dashboard: report_detail (platform)"
   data_source_id       = "scheduled_query"
   service_account_name = var.terraform_service_account
@@ -704,7 +731,10 @@ resource "google_bigquery_data_transfer_config" "report_detail" {
 }
 
 resource "google_bigquery_data_transfer_config" "report_detail_edp" {
-  depends_on           = [google_service_account_iam_member.terraform_sa_act_as_self]
+  depends_on = [
+    google_service_account_iam_member.terraform_sa_act_as_self,
+    google_bigquery_table.report_detail_edp,
+  ]
   display_name         = "Dashboard: report_detail_edp"
   data_source_id       = "scheduled_query"
   service_account_name = var.terraform_service_account
