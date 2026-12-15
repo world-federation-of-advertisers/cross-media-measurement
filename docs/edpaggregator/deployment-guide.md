@@ -2595,8 +2595,12 @@ verify the enabled provider and job inventory independently before activation.
 Leave `edpa_function_metric_policies_enabled` off until verification passes;
 routing and legacy alert delivery are independent from this setting.
 Confirm the fallback VID schedule and observe distinct dispatch, health and
-healing series before changing the route. Use the saved plan checker with
-`--require-function-policies PROJECT` to inspect the policy catalog.
+healing series before changing the route. In the saved Terraform plan, check
+that scheduled policies select the expected schedules and that the telemetry
+switch and route produce the intended enabled state. For a paused job, confirm
+its identity is absent from the missed-run query. On the first resume apply,
+Terraform assigns the new timestamp during apply, so the query can be unknown
+at plan time.
 
 Keep the legacy cleanup and availability alerts enabled while comparing the new
 policies against live series for the same failures. Retire the old cleanup log
