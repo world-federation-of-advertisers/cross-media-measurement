@@ -464,12 +464,8 @@ class PostProcessReportResultJobTest(unittest.TestCase):
         )
 
     def _create_job_with_separate_post_processors(self):
-        report_post_processor = mock.MagicMock(
-            spec=post_process_report_result.PostProcessReportResult
-        )
-        multimeasurement_post_processor = mock.MagicMock(
-            spec=post_process_report_result.PostProcessReportResult
-        )
+        report_post_processor = mock.MagicMock()
+        multimeasurement_post_processor = mock.MagicMock()
         self.mock_post_processor_class.side_effect = [
             report_post_processor,
             multimeasurement_post_processor,
