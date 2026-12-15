@@ -132,6 +132,12 @@ class BasicReportReportingSetBackfiller(
     val dryRunReportingSet: ReportingSet?,
   )
 
+  /** Creation times of the scanned BasicReports in one anonymous blocking scenario. */
+  data class UnmatchedScenarioCreateTimeRange(
+    val earliestCreateTime: Timestamp,
+    val latestCreateTime: Timestamp,
+  )
+
   /** Outcome counts for a single [run]. */
   data class Result(
     val dryRun: Boolean,
@@ -144,6 +150,7 @@ class BasicReportReportingSetBackfiller(
     val providerInferenceReportsSkipped: Int,
     /** Aggregate blocked shapes with anonymous labels; contains no resource IDs. */
     val unmatchedScenarioHints: Map<String, Int>,
+    val unmatchedScenarioCreateTimeRanges: Map<String, UnmatchedScenarioCreateTimeRange>,
     val examined: Int,
     val alreadyValid: Int,
     val updated: Int,
@@ -238,6 +245,8 @@ class BasicReportReportingSetBackfiller(
   }
 
   private val unmatchedScenarioHints = mutableMapOf<String, Int>()
+  private val unmatchedScenarioCreateTimeRanges =
+    mutableMapOf<String, UnmatchedScenarioCreateTimeRange>()
   private var skipCategory = "other-check"
   private var optInReports = 0
   private var optInReportsBackfilled = 0
@@ -318,6 +327,7 @@ class BasicReportReportingSetBackfiller(
         providerInferenceReportsBackfilled = providerInferenceReportsBackfilled,
         providerInferenceReportsSkipped = providerInferenceReportsSkipped,
         unmatchedScenarioHints = unmatchedScenarioHints.toMap(),
+        unmatchedScenarioCreateTimeRanges = unmatchedScenarioCreateTimeRanges.toMap(),
         examined = examined,
         alreadyValid = alreadyValid,
         updated = updated,
@@ -359,7 +369,14 @@ class BasicReportReportingSetBackfiller(
         result.unmatchedScenarioHints.entries.sortedWith(
           compareByDescending<Map.Entry<String, Int>> { it.value }.thenBy { it.key }
         )
-      for ((hint, count) in hints.take(20)) println("  $count BasicReport(s): $hint")
+      for ((hint, count) in hints.take(20)) {
+        val range = result.unmatchedScenarioCreateTimeRanges.getValue(hint)
+        println(
+          "  $count BasicReport(s): $hint; " +
+            "createTimeFrom=${formatTime(range.earliestCreateTime)}; " +
+            "createTimeTo=${formatTime(range.latestCreateTime)}"
+        )
+      }
       if (hints.size > 20)
         println(
           "  ${hints.drop(20).sumOf { it.value }} BasicReport(s) in ${hints.size - 20} other scenario types"
@@ -1557,6 +1574,17 @@ class BasicReportReportingSetBackfiller(
     val key =
       "$reason: $shape; stacked=$stacked; requestSpecs=${basicReport.details.resultGroupSpecsCount > 0}"
     unmatchedScenarioHints[key] = unmatchedScenarioHints.getOrDefault(key, 0) + 1
+    val previous = unmatchedScenarioCreateTimeRanges[key]
+    val createTime = basicReport.createTime
+    unmatchedScenarioCreateTimeRanges[key] =
+      UnmatchedScenarioCreateTimeRange(
+        if (previous == null || Timestamps.compare(createTime, previous.earliestCreateTime) < 0)
+          createTime
+        else previous.earliestCreateTime,
+        if (previous == null || Timestamps.compare(createTime, previous.latestCreateTime) > 0)
+          createTime
+        else previous.latestCreateTime,
+      )
   }
 
   /**

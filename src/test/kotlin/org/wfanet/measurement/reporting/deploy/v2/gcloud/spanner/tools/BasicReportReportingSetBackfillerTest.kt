@@ -16,12 +16,15 @@
 
 package org.wfanet.measurement.reporting.deploy.v2.gcloud.spanner.tools
 
+import com.google.cloud.Timestamp as CloudTimestamp
 import com.google.cloud.spanner.Struct
 import com.google.common.truth.Truth.assertThat
 import com.google.common.truth.Truth.assertWithMessage
 import com.google.common.truth.extensions.proto.ProtoTruth.assertThat
 import com.google.type.dateTime
 import com.google.type.timeZone
+import java.io.ByteArrayOutputStream
+import java.io.PrintStream
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.single
 import kotlinx.coroutines.flow.toList
@@ -169,6 +172,169 @@ class BasicReportReportingSetBackfillerTest {
     }
 
   @Test
+  fun `scenario hint creation dates print in every mode without changing the skipped report`() =
+    runBlocking<Unit> {
+      insertLegacyProviderOrderReport(listOf(listOf(0, 1), listOf(2)))
+      addStackedReachToHintFixture()
+      val createTime = "2025-10-31T12:34:56.123456Z"
+      setTestReportCreateTime(BASIC_REPORT_ID, createTime)
+      val before = readInternalBasicReport()
+      val reportingSetsBefore = readAllReportingSets()
+      for (dryRun in listOf(true, false)) {
+        for (allowPartial in listOf(false, true)) {
+          val output = ByteArrayOutputStream()
+          val originalOut = System.out
+          val result =
+            try {
+              PrintStream(output, true, "UTF-8").use { stream ->
+                System.setOut(stream)
+                newBackfiller(dryRun, allowPartial).run()
+              }
+            } finally {
+              System.setOut(originalOut)
+            }
+          assertThat(result.unmatchedScenarioHints.values).containsExactly(1)
+          val range = result.unmatchedScenarioCreateTimeRanges.values.single()
+          assertThat(range.earliestCreateTime).isEqualTo(before.createTime)
+          assertThat(range.latestCreateTime).isEqualTo(before.createTime)
+          val text = output.toString("UTF-8")
+          assertThat(text).contains("createTimeFrom=$createTime; createTimeTo=$createTime")
+          assertThat(text).contains("A+B vs C")
+          assertThat(text).doesNotContain(EXTERNAL_BASIC_REPORT_ID)
+          assertThat(text).doesNotContain(EVENT_GROUP_ID_1)
+          assertThat(text).doesNotContain(CMMS_DATA_PROVIDER_ID)
+          assertThat(result.updated).isEqualTo(0)
+          assertThat(result.skipped).isEqualTo(1)
+          assertThat(readInternalBasicReport()).isEqualTo(before)
+          assertThat(readAllReportingSets()).containsExactlyElementsIn(reportingSetsBefore)
+        }
+      }
+    }
+
+  @Test
+  fun `scenario hint creation dates aggregate precisely and stay separate by shape`() =
+    runBlocking<Unit> {
+      createCampaignGroup()
+      val createTimes =
+        listOf(
+          "2025-01-01T00:00:00.123456Z",
+          "2024-01-01T00:00:00Z",
+          "2025-01-01T00:00:00.123457Z",
+          "2026-01-01T00:00:00Z",
+        )
+      for ((index, createTime) in createTimes.withIndex()) {
+        insertTestBasicReport(
+          basicReportId = BASIC_REPORT_ID + index,
+          externalBasicReportId = "private-date-report-$index",
+          externalCampaignGroupId = CAMPAIGN_GROUP_ID,
+          components =
+            List(if (index % 2 == 0) 1 else 2) { provider ->
+              ComponentSpec(
+                cmmsDataProviderId = "private-date-provider-$index-$provider",
+                cmmsEventGroupIds = listOf("private-date-event-group-$index-$provider"),
+              )
+            },
+        )
+        setTestReportCreateTime(BASIC_REPORT_ID + index, createTime)
+      }
+      for (dryRun in listOf(true, false)) {
+        val result = newBackfiller(dryRun).run()
+        assertThat(result.skipped).isEqualTo(4)
+        assertThat(result.unmatchedScenarioHints.values).containsExactly(2, 2)
+        assertThat(result.unmatchedScenarioCreateTimeRanges.keys)
+          .containsExactlyElementsIn(result.unmatchedScenarioHints.keys)
+        for ((hint, range) in result.unmatchedScenarioCreateTimeRanges) {
+          val indexes = if ("A+B" in hint) 1 to 3 else 0 to 2
+          assertThat(range.earliestCreateTime)
+            .isEqualTo(CloudTimestamp.parseTimestamp(createTimes[indexes.first]).toProto())
+          assertThat(range.latestCreateTime)
+            .isEqualTo(CloudTimestamp.parseTimestamp(createTimes[indexes.second]).toProto())
+          assertThat(hint).doesNotContain("private-")
+        }
+      }
+    }
+
+  @Test
+  fun `scenario hint creation dates cover only reports included by the time filter`() =
+    runBlocking<Unit> {
+      createCampaignGroup()
+      val createTimes = listOf("2024-01-01T00:00:00Z", "2026-01-01T00:00:00Z")
+      for ((index, createTime) in createTimes.withIndex()) {
+        insertTestBasicReport(
+          basicReportId = BASIC_REPORT_ID + index,
+          externalBasicReportId = "private-filtered-report-$index",
+          externalCampaignGroupId = CAMPAIGN_GROUP_ID,
+          components = listOf(ComponentSpec(cmmsEventGroupIds = listOf("private-unknown-eg"))),
+        )
+        setTestReportCreateTime(BASIC_REPORT_ID + index, createTime)
+      }
+      val result =
+        BasicReportReportingSetBackfiller(
+            spannerClient,
+            postgresClient,
+            ID_GENERATOR,
+            dryRun = true,
+            createTimeAfter = CloudTimestamp.parseTimestamp(createTimes.first()).toProto(),
+          )
+          .run()
+      assertThat(result.examined).isEqualTo(1)
+      assertThat(result.unmatchedScenarioHints.values).containsExactly(1)
+      val range = result.unmatchedScenarioCreateTimeRanges.values.single()
+      assertThat(range.earliestCreateTime)
+        .isEqualTo(CloudTimestamp.parseTimestamp(createTimes.last()).toProto())
+      assertThat(range.latestCreateTime).isEqualTo(range.earliestCreateTime)
+      assertThat(result.readyToRemoveReadPathFallback).isFalse()
+    }
+
+  @Test
+  fun `scenario hint creation dates include earlier reports from a later consumer scan`() =
+    runBlocking<Unit> {
+      insertTestBasicReport(listOf(ComponentSpec(cmmsDataProviderId = "")))
+      val laterTime = "2026-01-01T00:00:00Z"
+      val earlierTime = "2024-01-01T00:00:00Z"
+      setTestReportCreateTime(BASIC_REPORT_ID, laterTime)
+      val otherReport = readInternalBasicReport().toBuilder()
+      otherReport.cmmsMeasurementConsumerId = OTHER_CMMS_MEASUREMENT_CONSUMER_ID
+      otherReport.externalBasicReportId = "private-other-consumer-report"
+      for (summary in
+        otherReport.resultDetailsBuilder
+          .getResultGroupsBuilder(0)
+          .getResultsBuilder(0)
+          .metadataBuilder
+          .reportingUnitSummaryBuilder
+          .reportingUnitComponentSummaryBuilderList) {
+        for (eventGroup in summary.eventGroupSummariesBuilderList) {
+          eventGroup.cmmsMeasurementConsumerId = OTHER_CMMS_MEASUREMENT_CONSUMER_ID
+        }
+      }
+      spannerClient.readWriteTransaction().run { txn ->
+        txn.insertMeasurementConsumer(
+          measurementConsumerId = MEASUREMENT_CONSUMER_ID + 1,
+          measurementConsumer =
+            measurementConsumer { cmmsMeasurementConsumerId = OTHER_CMMS_MEASUREMENT_CONSUMER_ID },
+        )
+        txn.insertBasicReport(
+          basicReportId = BASIC_REPORT_ID + 1,
+          measurementConsumerId = MEASUREMENT_CONSUMER_ID + 1,
+          basicReport = otherReport.build(),
+          state = BasicReport.State.SUCCEEDED,
+          requestId = null,
+        )
+      }
+      setTestReportCreateTime(BASIC_REPORT_ID + 1, earlierTime, MEASUREMENT_CONSUMER_ID + 1)
+      val result = newBackfiller(dryRun = true).run()
+      assertThat(result.examined).isEqualTo(2)
+      assertThat(result.skipped).isEqualTo(2)
+      assertThat(result.unmatchedScenarioHints.values).containsExactly(2)
+      val range = result.unmatchedScenarioCreateTimeRanges.values.single()
+      assertThat(range.earliestCreateTime)
+        .isEqualTo(CloudTimestamp.parseTimestamp(earlierTime).toProto())
+      assertThat(range.latestCreateTime)
+        .isEqualTo(CloudTimestamp.parseTimestamp(laterTime).toProto())
+      assertAnonymousHint(result)
+    }
+
+  @Test
   fun `scenario hints retain a distinct late shape after repeated weekly results`() =
     runBlocking<Unit> {
       insertLegacyProviderOrderReport(List(7) { listOf(0, 1) } + listOf(listOf(2)))
@@ -276,6 +442,7 @@ class BasicReportReportingSetBackfillerTest {
       val result = newBackfiller(dryRun = true).run()
       assertThat(result.optInReportsSkipped).isEqualTo(1)
       assertThat(result.unmatchedScenarioHints).isEmpty()
+      assertThat(result.unmatchedScenarioCreateTimeRanges).isEmpty()
     }
 
   @Test
@@ -8684,6 +8851,20 @@ class BasicReportReportingSetBackfillerTest {
       )
     }
     writeTestReport(report.build())
+  }
+
+  private suspend fun setTestReportCreateTime(
+    basicReportId: Long,
+    createTime: String,
+    measurementConsumerId: Long = MEASUREMENT_CONSUMER_ID,
+  ) {
+    spannerClient.readWriteTransaction().run { txn ->
+      txn.bufferUpdateMutation("BasicReports") {
+        set("MeasurementConsumerId").to(measurementConsumerId)
+        set("BasicReportId").to(basicReportId)
+        set("CreateTime").to(CloudTimestamp.parseTimestamp(createTime))
+      }
+    }
   }
 
   private fun assertAnonymousHint(result: BasicReportReportingSetBackfiller.Result) {

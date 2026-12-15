@@ -393,6 +393,12 @@ denote ReportingSet references with missing provider identities. They do not
 establish component type. Hints contain no EventGroup,
 provider, ReportingSet, MeasurementConsumer, or BasicReport IDs and no metric values.
 
+Each printed scenario includes `createTimeFrom` and `createTimeTo`: the earliest
+and latest stored BasicReport creation times, in UTC, for that scenario. These
+are report creation times, not the measurement period. Date ranges cover only
+scanned reports, including any `--create-time-after` restriction. Different
+dates do not split otherwise equivalent scenarios into separate counts.
+
 Equivalent shapes and blocking reasons are counted together. Eligible repairs
 skipped only because the opt-in is off appear in the opt-in counts instead of
 the unmatched hints. Hints describe recorded metadata, not a reconstructed
