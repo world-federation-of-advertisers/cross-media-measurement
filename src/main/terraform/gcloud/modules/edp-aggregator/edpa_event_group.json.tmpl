@@ -775,41 +775,6 @@
         "width": 24,
         "height": 14,
         "widget": {
-          "title": "Event Group sync-run failure ratio p99 by provider and operation",
-          "xyChart": {
-            "dataSets": [
-              {
-                "plotType": "LINE",
-                "timeSeriesQuery": {
-                  "timeSeriesFilter": {
-                    "filter": "metric.type = \"workload.googleapis.com/edpa.event_group.sync_run_operation_failure_ratio\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"generic_task\" $${scheduled_provider}",
-                    "aggregation": {
-                      "alignmentPeriod": "300s",
-                      "perSeriesAligner": "ALIGN_DELTA",
-                      "crossSeriesReducer": "REDUCE_PERCENTILE_99",
-                      "groupByFields": [
-                        "metric.labels.data_provider_name",
-                        "metric.labels.operation"
-                      ]
-                    }
-                  }
-                },
-                "minAlignmentPeriod": "300s"
-              }
-            ],
-            "yAxis": {
-              "label": "ratio",
-              "scale": "LINEAR"
-            }
-          }
-        }
-      },
-      {
-        "xPos": 0,
-        "yPos": 173,
-        "width": 24,
-        "height": 14,
-        "widget": {
           "title": "Event Group sync runs above 5% failures by provider and operation",
           "xyChart": {
             "dataSets": [
