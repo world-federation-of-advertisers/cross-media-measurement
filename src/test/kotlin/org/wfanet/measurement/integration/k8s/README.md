@@ -75,6 +75,10 @@ After the small test succeeds and dev is idle, run **Update CMMS** again with
 `500` for the pilot and turn off **Run tests** and the standalone small-test
 checkbox. A value of `0` selects the ordinary deployment profile.
 
+For another benchmark on the deployed scale profile, set the file count and
+clear **Apply**. The workflow runs only the benchmark and verifies the VM
+profile before seeding.
+
 The scale profile allows up to 10 Confidential Space VMs, each with 64 GiB of
 RAM and up to 20 files in flight. Each WorkItem receives at most 50 files.
 The test writes 100,000 synthetic impressions per file. Sixty percent of files

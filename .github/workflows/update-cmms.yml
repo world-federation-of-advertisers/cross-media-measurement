@@ -139,11 +139,15 @@ jobs:
           fi
           RUN_DEV_DELETION_TEST=true
         fi
-        if [[ "$RUN_DEV_DELETION_TEST" == true && ( "$TARGET_ENVIRONMENT" != dev || "$APPLY" != true ) ]]; then
-          echo "::error::The standalone impression deletion test requires environment=dev and apply=true."
+        if [[ "$RUN_DEV_DELETION_TEST" == true && "$TARGET_ENVIRONMENT" != dev ]]; then
+          echo "::error::Standalone impression deletion tests require environment=dev."
           exit 1
         fi
-        if [[ "$APPLY" == true && ( "$RUN_TESTS" == true || "$RUN_DEV_DELETION_TEST" == true ) ]]; then
+        if [[ "$RUN_DEV_DELETION_TEST" == true && "$SCALE_FILES" == 0 && "$APPLY" != true ]]; then
+          echo "::error::The standalone small impression deletion test requires apply=true."
+          exit 1
+        fi
+        if [[ "$SCALE_FILES" != 0 || ( "$APPLY" == true && ( "$RUN_TESTS" == true || "$RUN_DEV_DELETION_TEST" == true ) ) ]]; then
           if jq -e '.IMPRESSION_DELETION_FIXTURE_ENABLED == "true"' "$config" >/dev/null; then
             enabled=true
           elif [[ "$RUN_DEV_DELETION_TEST" == true ]]; then
@@ -154,6 +158,7 @@ jobs:
         printf 'enabled=%s\n' "$enabled" >> "$GITHUB_OUTPUT"
 
   publish-images:
+    if: inputs.apply || inputs.impression-deletion-scale-files == 0
     uses: ./.github/workflows/maybe-push-images.yml
     needs: [validate-deployment-revision]
     secrets: inherit
@@ -178,6 +183,7 @@ jobs:
       image-tag: ${{ needs.publish-images.outputs.image-tag }}
 
   validate-direct-dispatch-config:
+    if: inputs.apply || inputs.impression-deletion-scale-files == 0
     name: Validate direct-dispatch configuration
     runs-on: ubuntu-24.04
     needs: [validate-deployment-revision]
@@ -543,11 +549,12 @@ jobs:
   run-impression-scrub-test:
     name: Test synthetic impression deletion
     if: >-
-      ${{ !cancelled() && inputs.apply
-      && needs.terraform.result == 'success'
-      && needs.update-edp-aggregator-service.result == 'success'
-      && needs.update-secure-computation.result == 'success'
-      && needs.validate-deployment-revision.outputs.run-impression-deletion-test == 'true' }}
+      ${{ !cancelled()
+      && needs.validate-deployment-revision.outputs.run-impression-deletion-test == 'true'
+      && ((!inputs.apply && inputs.impression-deletion-scale-files > 0)
+          || (inputs.apply && needs.terraform.result == 'success'
+              && needs.update-edp-aggregator-service.result == 'success'
+              && needs.update-secure-computation.result == 'success')) }}
     needs: [validate-deployment-revision, terraform, update-edp-aggregator-service, update-secure-computation]
     runs-on: ubuntu-24.04
     environment: ${{ inputs.environment }}
@@ -579,6 +586,27 @@ jobs:
       run: |
         printf 'build --remote_header=x-buildbuddy-api-key=%s\n' "$BUILDBUDDY_API_KEY" > auth.bazelrc
         printf 'common --config=ci\n' > ~/.bazelrc
+
+    - name: Verify the deployed benchmark VM profile
+      if: ${{ !inputs.apply && inputs.impression-deletion-scale-files > 0 }}
+      env:
+        PROJECT: ${{ fromJSON(steps.cmms-config.outputs.config).GCLOUD_PROJECT }}
+        REGION: ${{ fromJSON(steps.cmms-config.outputs.config).GCLOUD_REGION }}
+      run: |
+        set -euo pipefail
+        group=$(gcloud compute instance-groups managed describe impression-scrub-mig \
+          --project="$PROJECT" --region="$REGION" --format=json)
+        if ! jq -e '.autoscaler.autoscalingPolicy.maxNumReplicas == 10' <<< "$group" > /dev/null; then
+          echo "::error::Deploy the ten-VM deletion benchmark profile first."
+          exit 1
+        fi
+        template=$(jq -er '.instanceTemplate | split("/") | last' <<< "$group")
+        machine=$(gcloud compute instance-templates describe "$template" \
+          --project="$PROJECT" --format='value(properties.machineType)')
+        if [[ "$machine" != n2d-highmem-8 ]]; then
+          echo "::error::The deployed deletion benchmark profile must use n2d-highmem-8."
+          exit 1
+        fi
 
     - name: Seed and verify the synthetic deletion fixture
       env:
