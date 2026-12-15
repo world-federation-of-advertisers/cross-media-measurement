@@ -25,9 +25,7 @@ import java.time.Instant
 import java.util.Properties
 import java.util.UUID
 import java.util.concurrent.TimeUnit
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withTimeout
 import org.apache.hadoop.conf.Configuration
 import org.apache.hadoop.fs.Path
 import org.apache.parquet.hadoop.ParquetReader
@@ -194,24 +192,21 @@ class ImpressionDeletionScaleCloudTest {
     deletions: ImpressionDeletionServiceCoroutineStub,
     name: String,
   ) {
-    withTimeout(Duration.ofHours(2).toMillis()) {
-      var last = ImpressionDeletion.State.STATE_UNSPECIFIED
-      while (true) {
-        val state =
-          deletions
-            .withDeadlineAfter(30, TimeUnit.SECONDS)
-            .getImpressionDeletion(getImpressionDeletionRequest { this.name = name })
-            .state
-        if (state != last) println("${Instant.now()} $name: $state")
-        when (state) {
-          ImpressionDeletion.State.SUCCEEDED -> return@withTimeout
-          ImpressionDeletion.State.RANKS_CLEANED,
-          ImpressionDeletion.State.PREPARING,
-          ImpressionDeletion.State.APPLYING -> Unit
-          else -> error("Unexpected benchmark deletion state $state for $name")
-        }
-        last = state
-        delay(5_000)
+    var last = ImpressionDeletion.State.STATE_UNSPECIFIED
+    pollCloudFixture(Duration.ofHours(2)) {
+      val state =
+        deletions
+          .withDeadlineAfter(30, TimeUnit.SECONDS)
+          .getImpressionDeletion(getImpressionDeletionRequest { this.name = name })
+          .state
+      if (state != last) println("${Instant.now()} $name: $state")
+      last = state
+      when (state) {
+        ImpressionDeletion.State.SUCCEEDED -> Unit
+        ImpressionDeletion.State.RANKS_CLEANED,
+        ImpressionDeletion.State.PREPARING,
+        ImpressionDeletion.State.APPLYING -> null
+        else -> error("Unexpected benchmark deletion state $state for $name")
       }
     }
   }
@@ -221,17 +216,13 @@ class ImpressionDeletionScaleCloudTest {
     task: ImpressionDeletionTask,
   ): WorkItem {
     val name = "workItems/${ImpressionDeletionTasks.id(task)}"
-    return withTimeout(Duration.ofMinutes(2).toMillis()) {
-      var result: WorkItem
-      do {
-        result =
-          workItems
-            .withDeadlineAfter(30, TimeUnit.SECONDS)
-            .getWorkItem(getWorkItemRequest { this.name = name })
-        check(result.state != WorkItem.State.FAILED) { "$name failed" }
-        if (result.state != WorkItem.State.SUCCEEDED) delay(1_000)
-      } while (result.state != WorkItem.State.SUCCEEDED)
-      result
+    return pollCloudFixture(Duration.ofMinutes(2)) {
+      val result =
+        workItems
+          .withDeadlineAfter(30, TimeUnit.SECONDS)
+          .getWorkItem(getWorkItemRequest { this.name = name })
+      check(result.state != WorkItem.State.FAILED) { "$name failed" }
+      result.takeIf { it.state == WorkItem.State.SUCCEEDED }
     }
   }
 

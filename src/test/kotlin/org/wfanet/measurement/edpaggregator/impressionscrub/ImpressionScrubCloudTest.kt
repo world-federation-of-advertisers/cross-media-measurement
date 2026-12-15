@@ -28,11 +28,10 @@ import java.security.MessageDigest
 import java.time.Duration
 import java.util.Properties
 import java.util.UUID
+import java.util.concurrent.TimeUnit
 import java.util.logging.Logger
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withTimeout
 import org.apache.hadoop.conf.Configuration
 import org.apache.hadoop.fs.Path
 import org.apache.parquet.example.data.Group
@@ -448,39 +447,38 @@ class ImpressionScrubCloudTest {
     deletions: ImpressionDeletionServiceCoroutineStub,
     name: String,
   ) {
-    withTimeout(CLOUD_WORKER_TIMEOUT.toMillis()) {
-      while (true) {
-        val state =
-          deletions
-            .getImpressionDeletion(GetImpressionDeletionRequest.newBuilder().setName(name).build())
-            .state
-        when (state) {
-          ImpressionDeletion.State.SUCCEEDED -> return@withTimeout
-          ImpressionDeletion.State.REJECTED ->
-            error("Synthetic impression deletion rejected: " + name)
-          ImpressionDeletion.State.PREPARING,
-          ImpressionDeletion.State.APPLYING,
-          ImpressionDeletion.State.RANKS_CLEANED -> delay(1_000)
-          else -> error("Unexpected deletion state: " + state)
-        }
+    pollCloudFixture(CLOUD_WORKER_TIMEOUT) {
+      val state =
+        deletions
+          .withDeadlineAfter(30, TimeUnit.SECONDS)
+          .getImpressionDeletion(GetImpressionDeletionRequest.newBuilder().setName(name).build())
+          .state
+      when (state) {
+        ImpressionDeletion.State.SUCCEEDED -> Unit
+        ImpressionDeletion.State.REJECTED ->
+          error("Synthetic impression deletion rejected: " + name)
+        ImpressionDeletion.State.PREPARING,
+        ImpressionDeletion.State.APPLYING,
+        ImpressionDeletion.State.RANKS_CLEANED -> null
+        else -> error("Unexpected deletion state: " + state)
       }
     }
   }
 
   private suspend fun awaitSuccess(workItems: WorkItemsCoroutineStub, name: String) {
     // A worker scaled to zero waits for the Pub/Sub backlog metric before booting.
-    withTimeout(CLOUD_WORKER_TIMEOUT.toMillis()) {
-      while (true) {
-        when (val state = workItems.getWorkItem(getWorkItemRequest { this.name = name }).state) {
-          WorkItem.State.SUCCEEDED -> {
-            logger.info("$name SUCCEEDED")
-            return@withTimeout
-          }
-          WorkItem.State.FAILED -> error("Synthetic scrub WorkItem failed: " + name)
-          WorkItem.State.QUEUED,
-          WorkItem.State.RUNNING -> delay(1_000)
-          else -> error("Unexpected scrub state: " + state)
-        }
+    pollCloudFixture(CLOUD_WORKER_TIMEOUT) {
+      val state =
+        workItems
+          .withDeadlineAfter(30, TimeUnit.SECONDS)
+          .getWorkItem(getWorkItemRequest { this.name = name })
+          .state
+      when (state) {
+        WorkItem.State.SUCCEEDED -> logger.info("$name SUCCEEDED")
+        WorkItem.State.FAILED -> error("Synthetic scrub WorkItem failed: " + name)
+        WorkItem.State.QUEUED,
+        WorkItem.State.RUNNING -> null
+        else -> error("Unexpected scrub state: " + state)
       }
     }
   }
