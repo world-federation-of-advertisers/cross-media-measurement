@@ -38,6 +38,7 @@ import org.wfanet.measurement.common.crypto.SigningCerts
 import org.wfanet.measurement.common.grpc.buildMutualTlsChannel
 import org.wfanet.measurement.edpaggregator.impressionscrub.GcsImpressionScrubFiles.ObjectPrefix
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubCloudFixture.Companion.SCALE_ROWS
+import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubCloudFixture.Companion.pollCloudFixture
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubCloudFixture.Companion.scaleMatches
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubCloudFixtureBinding.Companion.PROVIDER
 import org.wfanet.measurement.edpaggregator.tools.ImpressionDeletionFileVerification
