@@ -222,41 +222,47 @@ internal class ImpressionScrubCloudFixture(
         val doneName = seedPlan.doneName
         val done = create(doneName, "synthetic fixture".encodeToByteArray(), seedPlan = seedPlan)
         val upload =
-          rawUploads.createRawImpressionUpload(
-            createRawImpressionUploadRequest {
-              parent = PROVIDER
-              requestId = id()
-              rawImpressionUpload = rawImpressionUpload {
-                doneBlobUri = uri(doneName)
-                doneBlobGeneration = done.generation
+          rawUploads
+            .withDeadlineAfter(30, TimeUnit.SECONDS)
+            .createRawImpressionUpload(
+              createRawImpressionUploadRequest {
+                parent = PROVIDER
+                requestId = id()
+                rawImpressionUpload = rawImpressionUpload {
+                  doneBlobUri = uri(doneName)
+                  doneBlobGeneration = done.generation
+                }
               }
-            }
-          )
+            )
         val registration =
-          rawFiles.createRawImpressionUploadFile(
-            createRawImpressionUploadFileRequest {
-              parent = upload.name
-              requestId = id()
-              rawImpressionUploadFile = rawImpressionUploadFile {
-                blobUri = uri(raw)
-                blobGeneration = published.generation
-                sizeBytes = published.size
-                eventDate =
-                  Date.newBuilder()
-                    .setYear(date.year)
-                    .setMonth(date.monthValue)
-                    .setDay(date.dayOfMonth)
-                    .build()
+          rawFiles
+            .withDeadlineAfter(30, TimeUnit.SECONDS)
+            .createRawImpressionUploadFile(
+              createRawImpressionUploadFileRequest {
+                parent = upload.name
+                requestId = id()
+                rawImpressionUploadFile = rawImpressionUploadFile {
+                  blobUri = uri(raw)
+                  blobGeneration = published.generation
+                  sizeBytes = published.size
+                  eventDate =
+                    Date.newBuilder()
+                      .setYear(date.year)
+                      .setMonth(date.monthValue)
+                      .setDay(date.dayOfMonth)
+                      .build()
+                }
               }
+            )
+        rawUploads
+          .withDeadlineAfter(30, TimeUnit.SECONDS)
+          .markRawImpressionUploadRegistrationComplete(
+            markRawImpressionUploadRegistrationCompleteRequest {
+              name = upload.name
+              etag = upload.etag
+              requestId = id()
             }
           )
-        rawUploads.markRawImpressionUploadRegistrationComplete(
-          markRawImpressionUploadRegistrationCompleteRequest {
-            name = upload.name
-            etag = upload.etag
-            requestId = id()
-          }
-        )
         rawSeeds.finish(seedPlan)
         fixture.setProperty("raw-impressions-" + suffix, uri(raw))
         fixture.setProperty("raw-registration-" + suffix, registration.name)
@@ -552,13 +558,15 @@ internal class ImpressionScrubCloudFixture(
         var token = ""
         do {
           val page =
-            uploads.listRawImpressionUploads(
-              listRawImpressionUploadsRequest {
-                parent = PROVIDER
-                pageSize = 100
-                pageToken = token
-              }
-            )
+            uploads
+              .withDeadlineAfter(30, TimeUnit.SECONDS)
+              .listRawImpressionUploads(
+                listRawImpressionUploadsRequest {
+                  parent = PROVIDER
+                  pageSize = 100
+                  pageToken = token
+                }
+              )
           addAll(page.rawImpressionUploadsList)
           token = page.nextPageToken
         } while (token.isNotEmpty())
@@ -579,14 +587,16 @@ internal class ImpressionScrubCloudFixture(
         var token = ""
         do {
           val page =
-            files.listRawImpressionUploadFiles(
-              listRawImpressionUploadFilesRequest {
-                parent = upload.name
-                pageSize = 100
-                pageToken = token
-                showDeleted = true
-              }
-            )
+            files
+              .withDeadlineAfter(30, TimeUnit.SECONDS)
+              .listRawImpressionUploadFiles(
+                listRawImpressionUploadFilesRequest {
+                  parent = upload.name
+                  pageSize = 100
+                  pageToken = token
+                  showDeleted = true
+                }
+              )
           for (file in page.rawImpressionUploadFilesList) {
             pins.getOrPut(file.blobUri) { mutableSetOf() }.add(file.blobGeneration)
           }
@@ -600,13 +610,15 @@ internal class ImpressionScrubCloudFixture(
     for (upload in incomplete) {
       // A sealed upload cannot accept a late file registration. The catalog
       // is read again after sealing, before any GCS versions are removed.
-      uploads.markRawImpressionUploadRegistrationComplete(
-        markRawImpressionUploadRegistrationCompleteRequest {
-          name = upload.name
-          etag = upload.etag
-          requestId = id()
-        }
-      )
+      uploads
+        .withDeadlineAfter(30, TimeUnit.SECONDS)
+        .markRawImpressionUploadRegistrationComplete(
+          markRawImpressionUploadRegistrationCompleteRequest {
+            name = upload.name
+            etag = upload.etag
+            requestId = id()
+          }
+        )
     }
     rawSeeds.apply(
       if (incomplete.isEmpty()) cleanup else rawSeeds.inspect(plans, registeredVersions())

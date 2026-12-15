@@ -17,6 +17,7 @@ set -euo pipefail
 umask 077
 cd "$(dirname "$0")/.."
 
+scale_test_env=()
 case "${1:-}" in
   test)
     environment=${2:-dev}
@@ -34,7 +35,7 @@ case "${1:-}" in
       echo "Choose 500–20,000 benchmark files." >&2
       exit 2
     fi
-    export IMPRESSION_DELETION_SCALE_FILES="$scale_files"
+    scale_test_env=(--test_env="IMPRESSION_DELETION_SCALE_FILES=$scale_files")
     ;;
   *)
     echo "Usage: $0 test [dev|head|qa] | scale FILE_COUNT" >&2
@@ -59,5 +60,5 @@ export IMPRESSION_SCRUB_CLOUD_ENVIRONMENT="$environment"
 bazel test //src/test/kotlin/org/wfanet/measurement/edpaggregator/impressionscrub:"$target" \
   --test_env="LD_LIBRARY_PATH=$(bazel info output_base)/external/cloud-spanner-emulator-bin+" \
   --test_env=IMPRESSION_SCRUB_CLOUD_FIXTURE --test_env=IMPRESSION_SCRUB_CLOUD_ENVIRONMENT \
-  --test_env=IMPRESSION_DELETION_SCALE_FILES --test_env=GOOGLE_APPLICATION_CREDENTIALS \
+  "${scale_test_env[@]}" --test_env=GOOGLE_APPLICATION_CREDENTIALS \
   --test_env=GOOGLE_CLOUD_PROJECT --strategy=TestRunner=local --nocache_test_results --test_output=streamed
