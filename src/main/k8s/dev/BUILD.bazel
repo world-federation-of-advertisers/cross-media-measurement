@@ -743,9 +743,6 @@ cue_dump(
             "spanner_instance": GCLOUD_SETTINGS.spanner_instance,
             "work_item_publication_enabled": "true",
         },
-    }) | select({
-        ":impression_deletion_fixture_enabled": {"impression_deletion_fixture_enabled": "true"},
-        "//conditions:default": {},
     }),
     tags = ["manual"],
     deps = [

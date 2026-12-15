@@ -214,8 +214,6 @@ class ImpressionScrubCloudTest {
       val metadataRoots = File(setting("metadata-cert-collection-file"))
       val cliRoots = temp.newFile()
       ImpressionScrubCloudFixtureBinding.writeCliTrustBundle(cliRoots, roots, metadataRoots)
-      val submitterCert = File(setting("deletion-submitter-cert-file"))
-      val submitterKey = File(setting("deletion-submitter-key-file"))
       val channel = buildMutualTlsChannel(apiTarget, SigningCerts.fromPemFiles(cert, key, roots))
       val catalogChannel =
         buildMutualTlsChannel(
@@ -254,8 +252,8 @@ class ImpressionScrubCloudTest {
       val options =
         listOf(
           "--secure-computation-public-api-target=" + apiTarget,
-          "--tls-cert-file=" + submitterCert,
-          "--tls-key-file=" + submitterKey,
+          "--tls-cert-file=" + cert,
+          "--tls-key-file=" + key,
           "--cert-collection-file=" + cliRoots,
           "--data-provider=" + setting("data-provider"),
           "--scrub-storage-config=" + setting("scrub-storage-config"),

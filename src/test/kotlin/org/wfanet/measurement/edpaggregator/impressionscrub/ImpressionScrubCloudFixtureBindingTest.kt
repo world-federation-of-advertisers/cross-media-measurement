@@ -53,8 +53,8 @@ class ImpressionScrubCloudFixtureBindingTest {
   @Test
   fun `credentials only can target the provisioned dev deployment`() {
     val settings = ImpressionScrubCloudFixtureBinding.DEV.seedSettings(credentials())
-    assertThat(settings.getProperty("deletion-submitter-cert-file")).isEqualTo("test.pem")
-    assertThat(settings.getProperty("deletion-submitter-key-file")).isEqualTo("test.pem")
+    assertThat(settings.getProperty("cert-file")).isEqualTo("test.pem")
+    assertThat(settings.getProperty("key-file")).isEqualTo("test.pem")
     assertThat(settings.getProperty("metadata-target"))
       .isEqualTo("system.edp-aggregator.dev.halo-cmm.org:8443")
     assertThat(settings.getProperty("secure-computation-target"))
@@ -155,14 +155,7 @@ class ImpressionScrubCloudFixtureBindingTest {
   private fun credentials() =
     Properties().apply {
       for (name in
-        listOf(
-          "cert-file",
-          "key-file",
-          "cert-collection-file",
-          "metadata-cert-collection-file",
-          "deletion-submitter-cert-file",
-          "deletion-submitter-key-file",
-        )) {
+        listOf("cert-file", "key-file", "cert-collection-file", "metadata-cert-collection-file")) {
         setProperty(name, "test.pem")
       }
     }

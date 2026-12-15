@@ -135,26 +135,14 @@ jobs:
         cp "$BAZEL_BIN/src/main/k8s/testing/secretfiles/edp_aggregator_trusted_certs.pem"
         "$KUSTOMIZATION_PATH/src/main/k8s/dev/edp_aggregator_config/trusted_certs.pem"
 
-    - name: Configure the EDPA worker for impression publication
+    - name: Configure impression deletion client identities
       if: fromJSON(steps.cmms-config.outputs.config).IMPRESSION_DELETION_FIXTURE_ENABLED == 'true'
       run: |
         set -euo pipefail
         config="$KUSTOMIZATION_PATH/src/main/k8s/dev/edp_aggregator_config"
-        # Use the shared client certificate provisioned for Halo EDPA workers.
-        cp src/main/k8s/testing/secretfiles/edpa_tee_app_tls.pem "$config/"
-        printf '    - edpa_tee_app_tls.pem\n' >> "$config/kustomization.yaml"
-
-    - name: Configure the dedicated deletion submitter certificate
-      if: fromJSON(steps.cmms-config.outputs.config).IMPRESSION_DELETION_FIXTURE_ENABLED == 'true'
-      run: |
-        set -euo pipefail
-        config="$KUSTOMIZATION_PATH/src/main/k8s/dev/edp_aggregator_config"
-        cp src/main/k8s/testing/secretfiles/edpa_deletion_test_client.pem \
-          "$config/edpa_deletion_submitter_tls.pem"
-        # Conscrypt stops loading certificates at a blank line.
-        awk 'NF' "$config/trusted_certs.pem" "$config/edpa_deletion_submitter_tls.pem" \
-          > "$config/system_api_trusted_certs.pem"
-        printf '    - edpa_deletion_submitter_tls.pem\n    - system_api_trusted_certs.pem\n' >> "$config/kustomization.yaml"
+        # Reuse the EDPA worker and cloud-test client certificates.
+        cp src/main/k8s/testing/secretfiles/{edpa_tee_app_tls,data_availability_tls}.pem "$config/"
+        printf '    - edpa_tee_app_tls.pem\n    - data_availability_tls.pem\n' >> "$config/kustomization.yaml"
 
     - name: Copy kingdom root cert
       run: >

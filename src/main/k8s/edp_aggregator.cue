@@ -56,7 +56,6 @@ let MountRoot = "/etc/\(#AppName)/edp-aggregator"
 	_scrubManagedRawStoragePrefixes:       *[] | [...string]
 	_scrubOperatorCertFile?:               string
 	_impressionDeletionSubmitterCertFile?: string
-	_systemApiCertCollectionFile:          string | *"trusted_certs.pem"
 	_impressionDeletionDataProvider?:      string
 
 	// Enabling coordinated deletion also requires the existing EDPA worker identity and relay.
@@ -156,7 +155,7 @@ let MountRoot = "/etc/\(#AppName)/edp-aggregator"
 			_container: args: [
 						_debugVerboseGrpcClientLoggingFlag,
 						_debugVerboseGrpcServerLoggingFlag,
-						"--cert-collection-file=\(MountRoot)/config/\(_systemApiCertCollectionFile)",
+						"--cert-collection-file=\(MountRoot)/config/trusted_certs.pem",
 						"--tls-cert-file=\(MountRoot)/tls/tls.crt",
 						"--tls-key-file=\(MountRoot)/tls/tls.key",
 						if _scrubOperatorCertFile != _|_ {"--impression-scrub-publication-client-cert-file=\(MountRoot)/config/\(_scrubOperatorCertFile)"},
