@@ -331,3 +331,35 @@ IAM grants and failure alerts. The DataWatcher configuration upload depends on
 the queue and its publisher grant, so raw-upload routes can use the queue in the
 same apply. The dispatcher also accepts legacy HTTP deliveries. See the
 [migration and retry guide](../../../../../../docs/operations/migrating-vid-labeling-dispatch.md).
+
+## VID intermediate cleanup
+
+Use this cleanup for rare incidents that leave abandoned VID intermediate files.
+Leave it disabled during normal operation by omitting the optional
+`vid_intermediate_cleanup` input from the module or CMMS Terraform root.
+
+1.  Enable a temporary schedule in `report` mode only when there is evidence of
+    abandoned intermediates after a worker failure, retry storm, or interrupted
+    rollout, or when measurements show an orphan backlog.
+2.  Inspect the report outcomes. If they confirm eligible abandoned objects,
+    temporarily switch to `delete` mode with bounded work per invocation.
+3.  Once the backlog is cleared, remove `vid_intermediate_cleanup` again to
+    disable the schedule and its cleanup permissions.
+
+This maintenance is not for user-data deletion, upload correction, healing, or
+ordinary successful labeling. Consider a permanent schedule only if operational
+evidence shows that abandoned intermediates routinely accumulate.
+
+The separate scheduler uses the monitor health scheduler's time zone. The
+age floor defaults to seven days (`grace_days`); `page_size`, `max_pages`, and
+`seconds` bound the work started by each invocation. The scheduler allows headroom for
+in-flight storage requests and checkpoint writes. Report and delete modes have separate
+checkpoints in the config bucket. Report mode can update its checkpoints but
+has no grant to delete intermediate objects. The module grants access to
+its EDP Aggregator bucket. If rank or subpool maps are in a separate bucket,
+grant the monitor access to list that bucket and, for delete mode, delete
+only its intermediate upload objects. Keep the providers that owned existing
+objects in the monitor configuration until their objects are reconciled.
+
+See [the pipeline documentation](../../../../../../docs/edpaggregator/memoized-rank-labeling.md)
+for rollout, legacy retirement, and rollback.

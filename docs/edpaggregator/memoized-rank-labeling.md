@@ -34,3 +34,30 @@ Already-completed output is not automatically relabeled. Replaying a SUCCEEDED j
 ## Scope
 
 This change does not add anchored snapshots, daily replay, or arbitrary out-of-window historical reconstruction. Existing retention-window rejection and historical-rank collision handling remain unchanged.
+
+## Reconcile VID intermediate objects
+
+Phase 0 shard and merged objects may survive a worker crash. Keep them while
+their upload and model line can still resume pool assignment or ranking.
+Cleanup requires an exact registered owner and a completed or evicted model
+line, without an active healing operation referencing it. The monitor reads
+active operations and pages through their steps before authorizing cleanup.
+
+Phase 1 begins a publication attempt in Metadata Storage before writing either
+rank map. Metadata Storage allocates unique SNAPSHOT and DAY_ONLY destinations
+and sets the publication deadline. Registering the pair commits both rows and
+the attempt together. The monitor pages through expired, uncommitted attempts
+for its configured provider and bucket. It looks up only the stored locations
+within its configured rank roots, checks object age, and deletes the observed
+GCS generations. Committed objects and existing registered paths remain readable.
+
+Apply the metadata migration and finish upgrading every public and internal
+Metadata Storage replica before starting rank builders that allocate publication
+attempts. Drain old writers, then run the monitor in report mode and check its
+outcome counts before enabling deletion. Report and delete use separate checkpoints.
+
+Before rolling back either Metadata Storage API, disable cleanup, wait for active
+cleanup invocations to finish, and stop and drain the rank builders that allocate
+attempts. Keep cleanup disabled while older API replicas can serve requests.
+Keep any bucket lifecycle fallback beyond the supported recovery window; an
+age-only rule over the upload tree can remove retry inputs or historical snapshots.
