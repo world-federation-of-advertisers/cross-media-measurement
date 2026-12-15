@@ -59,10 +59,10 @@ class ImpressionScrubColumnPolicyTest {
   }
 
   @Test
-  fun `finalization defaults to one and accepts a positive override`() {
-    assertThat(loadConfig().maxFinalizationFilesInParallel).isEqualTo(1)
-    assertThat(loadConfig(finalizationParallelism = "8").maxFinalizationFilesInParallel)
-      .isEqualTo(8)
+  fun `finalization defaults to eight and accepts a positive override`() {
+    assertThat(loadConfig().maxFinalizationFilesInParallel).isEqualTo(8)
+    assertThat(loadConfig(finalizationParallelism = "1").maxFinalizationFilesInParallel)
+      .isEqualTo(1)
     val failure =
       assertFailsWith<IllegalArgumentException> { loadConfig(finalizationParallelism = "0") }
     assertThat(failure).hasMessageThat().contains("max-finalization-files-in-parallel")

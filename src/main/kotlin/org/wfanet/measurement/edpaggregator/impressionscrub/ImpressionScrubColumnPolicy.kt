@@ -156,7 +156,7 @@ private constructor(
         policy.mapValues { it.value.protectedIdentities },
         rankUserIdColumnsByProvider(config),
         properties.positiveInt("max-files-in-parallel", 10),
-        properties.positiveInt("max-finalization-files-in-parallel", 1),
+        properties.positiveInt("max-finalization-files-in-parallel", 8),
         properties.positiveInt(
           "metadata-inventory-requests-per-second",
           DEFAULT_METADATA_INVENTORY_REQUESTS_PER_SECOND,

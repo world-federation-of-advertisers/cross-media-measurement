@@ -82,7 +82,7 @@ class ImpressionDeletionLivePublisherTest {
           ScrubObjectVersion("gs://input/sample", 1),
           InputFormat.PLAINTEXT,
         )
-      ImpressionDeletionLivePublisher(files, 2)
+      ImpressionDeletionLivePublisher(files, 2, maxPublicationsInParallel = 1)
         .publish(
           request,
           ImpressionScrubAttempt(request, 1),
