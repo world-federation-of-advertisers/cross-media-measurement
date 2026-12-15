@@ -188,12 +188,10 @@ or verify at once. The same limit applies to rank key lookups and staging of
 live rank-map replacements. The default is 10. Use 1 to process files
 serially.
 
-Set `max-finalization-files-in-parallel` to cap the number of different raw
-objects one finalizer can publish or remove from temporary staging concurrently.
-The default is 1. Increase it only after upgrading the internal Metadata
-Storage server and the deletion workers to versions that support multiple
-pending raw publications. Start with a small limit and watch Metadata Storage
-retries and Cloud Storage request rates. Rank publication remains sequential.
+Set `max-finalization-files-in-parallel` to control how many raw replacements
+one finalizer can publish concurrently and how many temporary batch files it can
+delete concurrently. The default is 1. Set it to 8 in the worker configuration
+to allow eight files in flight.
 
 Set `metadata-inventory-requests-per-second` to a positive integer to cap the
 Metadata Storage requests that list raw file registrations, including continuation
