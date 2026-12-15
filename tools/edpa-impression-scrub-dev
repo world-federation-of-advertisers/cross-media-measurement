@@ -53,10 +53,8 @@ trap 'rm -rf "$scratch"' EXIT
 
 tls="$PWD/src/main/k8s/testing/secretfiles"
 cat > "$scratch/fixture.properties" <<EOF
-cert-file=$tls/edpa_tee_app_tls.pem
-key-file=$tls/edpa_tee_app_tls.key
-deletion-submitter-cert-file=$tls/edpa_deletion_test_client.pem
-deletion-submitter-key-file=$tls/edpa_deletion_test_client.key
+cert-file=$tls/data_availability_tls.pem
+key-file=$tls/data_availability_tls.key
 cert-collection-file=$tls/secure_computation_root.pem
 metadata-cert-collection-file=$tls/edp_aggregator_root.pem
 EOF

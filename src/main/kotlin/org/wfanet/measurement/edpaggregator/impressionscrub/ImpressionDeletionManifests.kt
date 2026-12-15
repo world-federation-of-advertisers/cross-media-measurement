@@ -607,13 +607,14 @@ class GcsImpressionDeletionManifestObjects(
             "outstanding-attempts" to next.outstandingAttempts.sorted().joinToString(","),
             "closed" to next.closed.toString(),
             "session-record-format" to SESSION_RECORD_FORMAT,
-            // Cloud Storage retains custom metadata keys omitted from a patch.
-            "recoverable-attempts" to next.recoverableAttempts.sorted().joinToString(","),
+            // Cloud Storage removes a custom metadata key only when the patch sets it to null.
+            "recoverable-attempts" to
+              next.recoverableAttempts.sorted().joinToString(",").ifEmpty { null },
           )
         try {
           if (blob == null) {
             storage.create(
-              BlobInfo.newBuilder(id).setMetadata(metadata).build(),
+              BlobInfo.newBuilder(id).setMetadata(metadata.filterValues { it != null }).build(),
               byteArrayOf(),
               Storage.BlobTargetOption.doesNotExist(),
             )

@@ -62,11 +62,10 @@ in EDPA Spanner. Run only one test at a time.
 
 ### Synthetic test identity
 
-The deployment and test use the committed `edpa_deletion_test_client` TLS
-fixture. The public APIs trust it only when the environment enables synthetic
-deletion. Metadata Storage limits deletion to the synthetic provider. The dev,
-Head, and QA CMMS environment configurations each set
-`IMPRESSION_DELETION_FIXTURE_ENABLED` for their own project.
+The test uses the existing EDPA cloud-test TLS identity (`data_availability_tls`)
+with both public APIs. When the fixture is enabled, Metadata Storage allows this
+identity to submit deletions only for the synthetic provider. The deletion worker
+uses its own certificate to advance those requests.
 
 ### Run the dev benchmark
 

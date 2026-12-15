@@ -70,8 +70,7 @@ edpAggregator: #EdpAggregator & {
 		_enableScrubRelay: true
 		_scrubRankStoragePrefixes: ["edpa-scrub-cloud-fixture=gs://\(#GCloudProject)-edpa-scrub-fixture/ranks"]
 		_scrubOperatorCertFile:               "edpa_tee_app_tls.pem"
-		_impressionDeletionSubmitterCertFile: "edpa_deletion_submitter_tls.pem"
-		_systemApiCertCollectionFile:         "system_api_trusted_certs.pem"
+		_impressionDeletionSubmitterCertFile: "data_availability_tls.pem"
 		_impressionDeletionDataProvider:      "dataProviders/edpa-scrub-cloud-fixture"
 	}
 
