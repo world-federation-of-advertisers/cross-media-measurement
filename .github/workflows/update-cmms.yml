@@ -614,15 +614,30 @@ jobs:
         set -euo pipefail
         group=$(gcloud compute instance-groups managed describe impression-scrub-mig \
           --project="$PROJECT" --region="$REGION" --format=json)
-        if ! jq -e '.autoscaler.autoscalingPolicy.maxNumReplicas == 10' <<< "$group" > /dev/null; then
-          echo "::error::Deploy the ten-VM deletion benchmark profile first."
+        if ! jq -e '.autoscaler.autoscalingPolicy | .maxNumReplicas == 10 and .mode == "ONLY_SCALE_OUT"' \
+          <<< "$group" > /dev/null; then
+          echo "::error::Deploy the ten-VM, scale-out-only deletion benchmark profile first."
           exit 1
         fi
-        template=$(jq -er '.instanceTemplate | split("/") | last' <<< "$group")
-        machine=$(gcloud compute instance-templates describe "$template" \
-          --project="$PROJECT" --format='value(properties.machineType)')
-        if [[ "$machine" != n2d-highmem-8 ]]; then
+        template_name=$(jq -er '.instanceTemplate | split("/") | last' <<< "$group")
+        template=$(gcloud compute instance-templates describe "$template_name" \
+          --project="$PROJECT" --format=json)
+        if ! jq -e '.properties | (.machineType | split("/") | last) == "n2d-highmem-8"' \
+          <<< "$template" > /dev/null; then
           echo "::error::The deployed deletion benchmark profile must use n2d-highmem-8."
+          exit 1
+        fi
+        if ! jq -e '.properties.metadata.items | from_entries |
+          .["enable-guest-attributes"] == "TRUE" and
+          (.["tee-cmd"] | fromjson | index("--idle-scale-in")) != null' \
+          <<< "$template" > /dev/null; then
+          echo "::error::Deploy the drain-enabled deletion worker template before rerunning."
+          exit 1
+        fi
+        scheduler_state=$(gcloud scheduler jobs describe impression-scrub-scale-in \
+          --project="$PROJECT" --location="$REGION" --format='value(state)')
+        if [[ "$scheduler_state" != ENABLED ]]; then
+          echo "::error::The deletion benchmark scale-in scheduler must be enabled."
           exit 1
         fi
         gcloud compute instance-groups managed wait-until impression-scrub-mig \

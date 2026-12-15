@@ -164,6 +164,7 @@ resource "google_compute_region_autoscaler" "mig_autoscaler" {
   autoscaling_policy {
     max_replicas = var.max_replicas
     min_replicas = var.min_replicas
+    mode         = var.autoscaler_mode
 
     dynamic "metric" {
       for_each = var.single_instance_assignment != null ? [1] : []

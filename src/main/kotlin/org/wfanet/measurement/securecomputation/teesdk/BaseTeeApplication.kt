@@ -135,7 +135,7 @@ abstract class BaseTeeApplication(
       "attemptLeaseRenewalContext must not contain a Job"
     }
     require(
-      maxAttemptRuntime == null || maxAttemptRuntime in MIN_TIMER_DURATION..MAX_TIMER_DURATION
+      maxAttemptRuntime == null || maxAttemptRuntime in MIN_TIMER_DURATION..MAX_TIMER_DURATION,
     ) {
       "maxAttemptRuntime must be between 1 ms and ${Long.MAX_VALUE} ms"
     }
@@ -155,7 +155,7 @@ abstract class BaseTeeApplication(
         awaitCancellation()
       }
       logger.info("Starting BaseTeeApplication for subscription: $subscriptionId")
-      receiveAndProcessMessages()
+      receiveAndProcessMessages(::processMessage)
     } catch (e: CancellationException) {
       throw e
     } catch (e: Throwable) {
@@ -167,7 +167,9 @@ abstract class BaseTeeApplication(
    * Begins listening for messages on the specified queue. Each message is processed as it arrives.
    * If an error occurs during the message flow, it is logged and handling continues.
    */
-  private suspend fun receiveAndProcessMessages() {
+  protected open suspend fun receiveAndProcessMessages(
+    process: suspend (QueueSubscriber.QueueMessage<WorkItem>) -> Unit,
+  ) {
     logger.info("Creating subscription channel for subscriptionId: $subscriptionId")
     val messageChannel: ReceiveChannel<QueueSubscriber.QueueMessage<WorkItem>> =
       queueSubscriber.subscribe(subscriptionId, parser)
@@ -177,7 +179,7 @@ abstract class BaseTeeApplication(
     for (message: QueueSubscriber.QueueMessage<WorkItem> in messageChannel) {
       messageCount++
       logger.info("Received message #$messageCount with ackId: ${message.ackId}")
-      processMessage(message)
+      process(message)
     }
     logger.warning("Message channel closed after processing $messageCount messages")
   }
@@ -409,7 +411,7 @@ abstract class BaseTeeApplication(
             this.workItemAttemptId = workItemAttemptId
             this.expectedWorkItemGeneration = expectedWorkItemGeneration
             supportsAttemptLease = true
-          }
+          },
         )
       }
     } catch (e: StatusException) {
@@ -443,7 +445,7 @@ abstract class BaseTeeApplication(
             Span.current().setAttribute(XmmTraceAttributes.OUTCOME, "in_progress")
             logger.info(
               "WorkItem $workItemName already has an active attempt; retaining delivery while " +
-                "waiting for ownership"
+                "waiting for ownership",
             )
             activeAttemptRetryDelay()
             continue
@@ -487,7 +489,7 @@ abstract class BaseTeeApplication(
       retryAttemptUpdate("CompleteWorkItemAttempt", workItemAttempt.name) {
         callControlPlane {
           workItemAttemptsStub.completeWorkItemAttempt(
-            completeWorkItemAttemptRequest { this.name = workItemAttempt.name }
+            completeWorkItemAttemptRequest { this.name = workItemAttempt.name },
           )
         }
       }
@@ -560,7 +562,7 @@ abstract class BaseTeeApplication(
           if (!awaitWorkStopped(guard)) {
             logger.severe(
               "runWork for ${workItemAttempt.name} did not stop within $attemptStopGracePeriod " +
-                "of exceeding the maximum attempt runtime; terminating the process"
+                "of exceeding the maximum attempt runtime; terminating the process",
             )
             terminateProcess(ATTEMPT_RUNTIME_EXCEEDED_EXIT_CODE)
           }
@@ -597,9 +599,9 @@ abstract class BaseTeeApplication(
       val expired =
         async(start = CoroutineStart.UNDISPATCHED) { attemptRuntimeTimer(attemptStopGracePeriod) }
       select {
-          stopped.onAwait { true }
-          expired.onAwait { false }
-        }
+        stopped.onAwait { true }
+        expired.onAwait { false }
+      }
         .also {
           stopped.cancel()
           expired.cancel()
@@ -636,7 +638,7 @@ abstract class BaseTeeApplication(
       retryAttemptUpdate("RenewWorkItemAttempt", workItemAttempt.name) {
         callControlPlane {
           workItemAttemptsStub.renewWorkItemAttempt(
-            renewWorkItemAttemptRequest { name = workItemAttempt.name }
+            renewWorkItemAttemptRequest { name = workItemAttempt.name },
           )
         }
       }
@@ -659,7 +661,7 @@ abstract class BaseTeeApplication(
                 } else {
                   ExceptionDiagnostics.summary(e)
                 }
-            }
+            },
           )
         }
       }
@@ -678,7 +680,7 @@ abstract class BaseTeeApplication(
           failWorkItemRequest {
             name = workItemName
             this.expectedWorkItemGeneration = expectedWorkItemGeneration
-          }
+          },
         )
       }
     } catch (e: StatusException) {
@@ -846,7 +848,7 @@ class AttemptRuntimeExceededException(
   val maxAttemptRuntime: Duration,
 ) :
   Exception(
-    "WorkItemAttempt $workItemAttemptName exceeded its maximum runtime of $maxAttemptRuntime"
+    "WorkItemAttempt $workItemAttemptName exceeded its maximum runtime of $maxAttemptRuntime",
   )
 
 /**

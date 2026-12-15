@@ -804,6 +804,28 @@ Use the expected match rate and rank-map inventory in the load test. Include
 retained day-only maps and live cumulative snapshots. Confirm that the combined
 time fits within 48 hours before setting that expectation for production.
 
+### Validate idle-only scale-in in the dev benchmark
+
+An opt-in scaled dev deployment lets Pub/Sub request more workers and uses a
+scheduled Cloud Function to remove drained VMs by name. After two minutes without
+work, a worker finishes its current Pub/Sub pull and writes a drain marker to
+its VM's guest attributes. It stays out of the queue until the instance group
+removes it. A delivery received before the drain marker is written runs
+through the ordinary WorkItem attempt and acknowledgment flow.
+
+Run a full dev benchmark apply to install the function, its service account,
+and the worker template together. During finalization, compare the instance
+IDs in the function's scale-in logs with the VM running the finalizer. Verify
+that the finalizer completes on the same VM and that the group reaches zero
+after its last worker drains. Leave enough files in the benchmark to keep the
+finalizer active for at least one scheduler tick after the batch workers drain.
+
+After the benchmark, deploy the usual dev profile to restore automatic
+scale-in. If drained workers remain past several scheduler ticks, check the
+function logs and verify that the worker rollout reached its
+target version. The function only requests removal for running instances
+whose guest attributes confirm the worker has drained.
+
 ## Run the repository cloud acceptance test
 
 Normal Halo deployments to dev, Head, and QA run a small, self-seeding test

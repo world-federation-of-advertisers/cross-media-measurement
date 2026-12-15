@@ -86,6 +86,16 @@ variable "min_replicas" {
   nullable    = false
 }
 
+variable "autoscaler_mode" {
+  description = "Google Compute Engine autoscaler mode."
+  type        = string
+  default     = "ON"
+  validation {
+    condition     = contains(["ON", "ONLY_SCALE_OUT"], var.autoscaler_mode)
+    error_message = "autoscaler_mode must be ON or ONLY_SCALE_OUT."
+  }
+}
+
 variable "machine_type" {
   description = "The machine type to create."
   type        = string

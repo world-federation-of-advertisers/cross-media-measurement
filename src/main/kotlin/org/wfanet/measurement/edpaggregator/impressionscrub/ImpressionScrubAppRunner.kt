@@ -46,6 +46,12 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
   )
   private lateinit var configuration: String
 
+  @CommandLine.Option(
+    names = ["--idle-scale-in"],
+    description = ["Let the managed instance group remove this VM after it drains."],
+  )
+  private var idleScaleIn = false
+
   override fun run() {
     AeadConfig.register()
     StreamingAeadConfig.register()
@@ -67,68 +73,67 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
     val inventoryFor =
       mutableMapOf<String, (ImpressionScrubScope.ReferenceBuckets) -> GcsImpressionScrubInventory>()
     val namespaces = mutableListOf(input)
-    val byProvider =
-      providers.associate { providerId ->
-        val name = "dataProviders/" + providerId
-        val syntheticKek = properties.getProperty("$providerId.synthetic-fixture-kms-key")
-        val (kms, kekUri) =
-          if (syntheticKek == null) {
-            val edp = edpsConfig.eventDataProviderConfigList.single { it.dataProvider == name }
-            buildKmsClient(edp) to edp.kmsConfig.kekUri
-          } else {
-            // The synthetic fixture VM service account can use only the synthetic key.
-            GcpKmsClient().withDefaultCredentials() to syntheticKek
-          }
-        require(kekUri.startsWith("gcp-kms://") && kms.doesSupport(kekUri)) {
-          "Scrub storage requires an EDP Cloud KMS key"
+    val byProvider = providers.associate { providerId ->
+      val name = "dataProviders/" + providerId
+      val syntheticKek = properties.getProperty("$providerId.synthetic-fixture-kms-key")
+      val (kms, kekUri) =
+        if (syntheticKek == null) {
+          val edp = edpsConfig.eventDataProviderConfigList.single { it.dataProvider == name }
+          buildKmsClient(edp) to edp.kmsConfig.kekUri
+        } else {
+          // The synthetic fixture VM service account can use only the synthetic key.
+          GcpKmsClient().withDefaultCredentials() to syntheticKek
         }
-        val staging = properties.prefix("$providerId.private-stage")
-        namespaces += staging
-        val rawSource = properties.prefix("$providerId.raw-prefix")
-        namespaces += rawSource
-        val columns = config.eventIdColumnsByProvider.getValue(name)
-        val rankSource =
-          properties.getProperty("$providerId.rank-prefix")?.let {
-            properties.prefix("$providerId.rank-prefix").also { namespaces += it }
-          }
-        val managedRaw =
-          properties.getProperty("$providerId.managed-raw-prefix")?.let {
-            properties.prefix("$providerId.managed-raw-prefix").also { namespaces += it }
-          }
-        inventoryFor[name] = { scope ->
-          GcsImpressionScrubInventory(
-            scope,
-            rawSource,
-            staging,
-            storage,
-            files,
-            ranks,
-            rankSource,
-            columns,
-            managedRaw,
-            metadataReadThrottler,
-            configuredRankModelLines = config.rankUserIdColumns[name].orEmpty().keys,
-          )
-        }
-        val raw =
-          GcsImpressionScrubFiles.RawStorage(
-            rawSource,
-            googleProjectId,
-            kms,
-            kekUri,
-            parquetStagingDispatcher,
-          )
-        val rankStorage = rankSource?.let { GcsImpressionScrubFiles.RankStorage(it, kms, kekUri) }
-        name to
-          GcsImpressionScrubFiles.ProviderStorage(
-            StagedImpressionScrubIdFile(storage, input.bucket, input.key, kms, kekUri),
-            staging,
-            raw,
-            rankStorage,
-            managedRaw = managedRaw,
-            identityColumns = config.referenceBucketColumns.getValue(name),
-          )
+      require(kekUri.startsWith("gcp-kms://") && kms.doesSupport(kekUri)) {
+        "Scrub storage requires an EDP Cloud KMS key"
       }
+      val staging = properties.prefix("$providerId.private-stage")
+      namespaces += staging
+      val rawSource = properties.prefix("$providerId.raw-prefix")
+      namespaces += rawSource
+      val columns = config.eventIdColumnsByProvider.getValue(name)
+      val rankSource =
+        properties.getProperty("$providerId.rank-prefix")?.let {
+          properties.prefix("$providerId.rank-prefix").also { namespaces += it }
+        }
+      val managedRaw =
+        properties.getProperty("$providerId.managed-raw-prefix")?.let {
+          properties.prefix("$providerId.managed-raw-prefix").also { namespaces += it }
+        }
+      inventoryFor[name] = { scope ->
+        GcsImpressionScrubInventory(
+          scope,
+          rawSource,
+          staging,
+          storage,
+          files,
+          ranks,
+          rankSource,
+          columns,
+          managedRaw,
+          metadataReadThrottler,
+          configuredRankModelLines = config.rankUserIdColumns[name].orEmpty().keys,
+        )
+      }
+      val raw =
+        GcsImpressionScrubFiles.RawStorage(
+          rawSource,
+          googleProjectId,
+          kms,
+          kekUri,
+          parquetStagingDispatcher,
+        )
+      val rankStorage = rankSource?.let { GcsImpressionScrubFiles.RankStorage(it, kms, kekUri) }
+      name to
+        GcsImpressionScrubFiles.ProviderStorage(
+          StagedImpressionScrubIdFile(storage, input.bucket, input.key, kms, kekUri),
+          staging,
+          raw,
+          rankStorage,
+          managedRaw = managedRaw,
+          identityColumns = config.referenceBucketColumns.getValue(name),
+        )
+    }
     for ((index, first) in namespaces.withIndex()) {
       require(
         namespaces.drop(index + 1).none { second ->
@@ -136,7 +141,7 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
             (first.key == second.key ||
               first.key.startsWith(second.key + "/") ||
               second.key.startsWith(first.key + "/"))
-        }
+        },
       ) {
         "Scrub storage namespaces must be disjoint"
       }
@@ -157,7 +162,14 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
     val workApi = buildSecureComputationPublicChannel()
     val workItems = WorkItemsCoroutineStub(workApi)
     val workItemAttempts = WorkItemAttemptsCoroutineStub(workApi)
-    val subscriber = createQueueSubscriber(DefaultGooglePubSubClient())
+    val pubSubClient = DefaultGooglePubSubClient()
+    val subscriber = createQueueSubscriber(pubSubClient)
+    val idleScaleInReceiver =
+      if (idleScaleIn) {
+        IdleScaleInWorkItemReceiver.create(pubSubClient, googleProjectId, subscriptionId)
+      } else {
+        null
+      }
     val versions = GcsImpressionScrubVersions(storage)
     val catalog =
       GcsImpressionScrubCatalog(
@@ -195,7 +207,7 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
           ImpressionDeletionBatchStager.Context(
             manifests =
               ImpressionDeletionManifests(
-                GcsImpressionDeletionManifestObjects(storage, manifestPrefix)
+                GcsImpressionDeletionManifestObjects(storage, manifestPrefix),
               ) { session ->
                 stagingUploads.settle(session, staging)
               },
@@ -231,6 +243,7 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
         workItems,
         workItemAttempts,
         coordinator,
+        idleScaleInReceiver,
       )
     runBlockingWithTelemetry { app.run() }
   }
