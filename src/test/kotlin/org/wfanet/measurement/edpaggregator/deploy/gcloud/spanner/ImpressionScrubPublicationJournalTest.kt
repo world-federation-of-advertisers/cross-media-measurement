@@ -302,6 +302,10 @@ class ImpressionScrubPublicationJournalTest {
         )
         .isEqualTo(Status.Code.FAILED_PRECONDITION)
       resumed.commit(PROVIDER, operation, ETAG, tokens.getValue(remaining), 15L, 68L)
+      val later = first.copy(original = first.original.copy(generation = 8L))
+      val laterToken = resumed.prepare(PROVIDER, operation, ETAG, later)
+      assertThat(resumed.pending(PROVIDER, operation, ETAG)).containsExactly(later)
+      resumed.commit(PROVIDER, operation, ETAG, laterToken, 16L, 69L)
       assertThat(resumed.pending(PROVIDER, operation, ETAG)).isEmpty()
       service.releaseRawImpressionUploadEvictionFence(release)
     }
@@ -446,6 +450,7 @@ class ImpressionScrubPublicationJournalTest {
         rawUpload(),
         rankMap(1L, selected, oldChecksum, blobType),
         rankMap(2L, other, oldChecksum, blobType),
+        rawFile(id = 4L, uri = RAW_URI, generation = 7L),
       )
     )
     val original = ObjectVersion("gs://data/$selected", 11L)
@@ -486,6 +491,12 @@ class ImpressionScrubPublicationJournalTest {
     journal.prepare(PROVIDER, operation, ETAG, publication)
     val resumed = ImpressionScrubPublicationJournal(database, mapOf(PROVIDER to "gs://data/rank"))
     assertThat(resumed.pending(PROVIDER, operation, ETAG)).containsExactly(publication)
+    val raw = Publication(ObjectVersion(RAW_URI, 7L), STAGED.copy(uri = STAGED.uri + "-raw"), Raw)
+    assertThat(
+        assertFailsWith<PublicationFailure> { resumed.prepare(PROVIDER, operation, ETAG, raw) }
+          .reason
+      )
+      .isEqualTo(Failure.PUBLICATION_PENDING)
     assertFailsWith<IllegalArgumentException> {
       resumed.commit(PROVIDER, operation, ETAG, publication.token, 14L, 67L)
     }
