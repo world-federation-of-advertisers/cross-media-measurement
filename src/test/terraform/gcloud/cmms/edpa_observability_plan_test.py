@@ -160,7 +160,9 @@ def check_function_policies(plan, project):
         "GAUGE", "INT64", "s"
     ), descriptor_address
     assert {"task", "data_provider_name"} <= {label["key"] for label in descriptor["labels"]}, descriptor_address
-    if any(row["job"] == "fetcher_provider" for row in inventory.values()):
+    providers = inputs.get("edpa_fetcher_data_providers") or []
+    wait = inputs.get("edpa_fetcher_freshness_wait_minutes", 20)
+    if providers:
         fetcher_descriptor, = (
             row["values"] for row in planned_resources
             if row["address"] == EDPA + "google_monitoring_metric_descriptor.requisition_fetcher_latency"
@@ -171,6 +173,17 @@ def check_function_policies(plan, project):
             "CUMULATIVE", "DISTRIBUTION", "s"
         )
         assert "edpa_data_provider_name" in {label["key"] for label in fetcher_descriptor["labels"]}
+    recovery_descriptor, = (
+        row["values"] for row in planned_resources
+        if row["address"] == EDPA + "google_monitoring_metric_descriptor.availability_recovery_errors"
+    )
+    assert recovery_descriptor["type"] == "workload.googleapis.com/edpa.data_availability_recovery.errors"
+    assert (recovery_descriptor["metric_kind"], recovery_descriptor["value_type"], recovery_descriptor["unit"]) == (
+        "GAUGE", "INT64", "{error}"
+    )
+    assert "edpa_data_availability_recovery_edp_impression_path" in {
+        label["key"] for label in recovery_descriptor["labels"]
+    }
     vid_tasks = {"vid_dispatch": "dispatch", "vid_health": "health", "vid_healing": "healing"}
     found = {}
     for resource in planned_resources:
@@ -184,6 +197,15 @@ def check_function_policies(plan, project):
         name = rule["alert_rule"]
         kind = scheduled_jobs.get(name)
         jobs = {key: row for key, row in inventory.items() if row["job"] == kind}
+        if kind == "fetcher_provider":
+            assert alert["user_labels"] == {"edpa_rollout_target": "fetcher-freshness"}, name
+            jobs = {
+                "requisition-fetcher-" + provider.removeprefix("dataProviders/"): {
+                    "labels": {"edpa_data_provider_name": provider},
+                    "max_age_seconds": wait * 60,
+                }
+                for provider in providers
+            }
         if (
             (kind == "vid_healing" and not inputs.get("tee_consumers_enabled", True))
             or (kind == "fetcher_provider" and not inputs.get("requisition_fetcher_enabled", True))
@@ -196,11 +218,18 @@ def check_function_policies(plan, project):
             assert rule["query"].count("sum by (data_provider_name, operation)") == 2, name
             assert rule["query"].endswith(" > 0"), name
         if name == "monitor_gap_dates":
-            # The diagnostic gap count can be positive before the delivery deadline.
-            assert rule["query"] == (
-                '{"workload.googleapis.com/edpa.data_availability.monitor_overdue_gap_dates",'
-                f'project_id={json.dumps(project)},monitored_resource="generic_task"}} > 0'
-            ), name
+            gap, guard = rule["query"].split(" unless on (")
+            keys, suppressor = guard.split(") (", 1)
+            assert set(keys.split(",")) == {
+                "data_provider_name",
+                "edpa_data_availability_monitor_model_line",
+                "edpa_data_availability_monitor_edp_impression_path",
+                "edpa_data_availability_monitor_storage_root",
+            }, name
+            assert "monitor_overdue_gap_dates" in gap and gap.endswith(" > 0)"), name
+            assert "no_completed_upload" in suppressor and suppressor.endswith(" > 0)"), name
+        if name == "weekly_recovery_overdue" and eligible:
+            assert 'count_over_time({"workload.googleapis.com/edpa.data_availability_recovery.errors"' in rule["query"], name
         if eligible:
             assert "project_id=" + json.dumps(project) in rule["query"], name
             assert all(term in rule["query"] for term in expected_terms.get(name, ())), name
@@ -218,7 +247,8 @@ def check_function_policies(plan, project):
                     terms.append("data_provider_name=" + json.dumps(job["labels"]["data_provider_name"]))
                 assert all(term in rule["query"] for term in terms), name
             if kind == "fetcher_provider":
-                assert job["max_age_seconds"] == 1200, job_id
+                assert f"[{max(3600, wait * 60 + 120)}s:1m]" in rule["query"], job_id
+                assert f'in {wait} minutes' in alert["display_name"], job_id
                 assert all(
                     term in rule["query"]
                     for term in (
@@ -236,7 +266,10 @@ def check_function_policies(plan, project):
             age = job["max_age_seconds"]
             assert '"edpa_scheduled_job_id",' in rule["query"], name
             assert json.dumps(job_id.replace("$", "$$")) in rule["query"], name
-            assert f'vector(time() - {job["enabled_since_seconds"]}) > {age}' in rule["query"], name
+            if kind == "fetcher_provider":
+                assert f") > {age}) unless on ()" in rule["query"], name
+            else:
+                assert f'vector(time() - {job["enabled_since_seconds"]}) > {age}' in rule["query"], name
         age = max((job["max_age_seconds"] for job in jobs.values()), default=0)
         interval = "7200s" if age > 604800 else "300s" if age > 90000 else "60s"
         assert rule["evaluation_interval"] == required_intervals.get(name, interval), name
