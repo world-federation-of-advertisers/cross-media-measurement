@@ -89,7 +89,7 @@ locals {
       "--kingdom-system-api-cert-host", "localhost",
 
       "--duchy-name", "aggregator",
-      "--work-lock-duration", "10m",
+      "--work-lock-duration", "2h",
       "--polling-interval", "5s",
 
       "--consent-signaling-certificate-resource-name", "duchies/aggregator/certificates/${var.duchy_aggregator_cert_id}",
