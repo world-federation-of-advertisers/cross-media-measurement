@@ -173,7 +173,7 @@ class ImpressionDeletionManifestsTest {
     }
 
   @Test
-  fun `old metadata can retain the recovery key after the last writer settles`() =
+  fun `stale recovery metadata is ignored for a settled attempt`() =
     runBlocking<Unit> {
       val storage: Storage = mock()
       val blob: Blob = mock()

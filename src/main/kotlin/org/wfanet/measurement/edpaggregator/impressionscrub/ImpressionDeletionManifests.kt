@@ -649,8 +649,9 @@ class GcsImpressionDeletionManifestObjects(
       latestAttempt = latestAttempt,
       outstandingAttempts = outstandingAttempts,
       closed = checkNotNull(getValue("closed")).toBooleanStrict(),
-      // Older writers omitted the recovery key when clearing the last attempt. An attempt is
-      // removed from the outstanding set only after its uploads have durable settlement records.
+      // An update that omitted the recovery key can leave a stale entry in Cloud Storage.
+      // An attempt leaves the outstanding set only after every upload has a durable settlement
+      // record.
       recoverableAttempts = recoverableAttempts intersect outstandingAttempts,
     )
   }
