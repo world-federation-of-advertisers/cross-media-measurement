@@ -2119,7 +2119,45 @@ two Update CMMS runs from interleaving.
 
 For an incompatible upgrade requiring coordinated shutdown, select `drain-workers=true` in
 **Update CMMS**. Do not invoke child deployment workflows independently; doing so bypasses its
-worker-quiescence barrier. This opt-in maintenance mode performs the following order:
+worker-quiescence barrier.
+
+Before starting the workflow, schedule a
+[Cloud Monitoring snooze](https://docs.cloud.google.com/monitoring/alerts/snooze)
+for the planned dead-letter consumption pause. For each affected **EDPA work queue** alert policy,
+use its full policy resource name and the exact ID of its dead-letter subscription. Create one
+snooze per policy, starting before the listener is paused and ending at a fixed time after it is
+expected to resume:
+
+```bash
+gcloud monitoring snoozes create \
+  --project="$PROJECT_ID" \
+  --display-name="EDPA rollout: $DLQ_SUBSCRIPTION_ID" \
+  --criteria-policies="$QUEUE_ALERT_POLICY" \
+  --criteria-filter='resource.labels.subscription_id="'"$DLQ_SUBSCRIPTION_ID"'"' \
+  --start-time="$START_TIME" \
+  --end-time="$END_TIME"
+```
+
+Set `QUEUE_ALERT_POLICY` to `projects/PROJECT_ID/alertPolicies/POLICY_ID` and use
+RFC 3339 timestamps for `START_TIME` and `END_TIME`, with a duration in whole minutes.
+Use the dead-letter **subscription ID**,
+not the topic, work subscription, or full subscription resource name. Keep the policy and filter
+together: an unfiltered snooze would also suppress queue age and new dead-letter arrivals.
+The filtered snooze prevents new matching 30-minute depth incidents and closes existing matching
+ones. Queue age and new dead-letter arrival incidents can still open on the work subscription
+where configured. The separate VID dispatch WorkItem retry-exhaustion
+policy is outside the snooze. Confirm the snooze is active before the listener is paused.
+It expires automatically; use **End now** if the listener resumes early and the snooze is still
+active. If the rollout slips, reassess whether a new bounded window is needed.
+
+Before relying on this procedure for a rollout, verify it in Dev against isolated test
+subscriptions and an enabled copy of the queue policy. Keep the test dead-letter subscription
+nonempty for at least 30 minutes during the snooze and confirm no depth incident opens. Cross the
+queue age threshold and cause a new dead-letter arrival on the work subscription; verify those
+incidents open where configured. Keep the depth condition met through expiry and confirm it can
+open an incident again. Record the policy, subscription IDs, and incident and expiry times.
+
+The opt-in maintenance workflow performs the following order:
 
 1. Pause the RequisitionFetcher scheduler after image publication and configuration validation.
    Record the confirmed pause time; control-plane and Terraform preparation count toward the
