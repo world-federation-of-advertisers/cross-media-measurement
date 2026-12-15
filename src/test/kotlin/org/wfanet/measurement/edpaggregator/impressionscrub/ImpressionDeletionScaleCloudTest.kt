@@ -19,6 +19,7 @@ import com.google.cloud.storage.Storage
 import com.google.cloud.storage.StorageOptions
 import com.google.crypto.tink.integration.gcpkms.GcpKmsClient
 import java.io.File
+import java.net.URI
 import java.nio.file.Files
 import java.time.Duration
 import java.time.Instant
@@ -35,13 +36,13 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.wfanet.measurement.common.crypto.SigningCerts
 import org.wfanet.measurement.common.grpc.buildMutualTlsChannel
+import org.wfanet.measurement.edpaggregator.impressionscrub.GcsImpressionScrubFiles.ObjectPrefix
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubCloudFixture.Companion.SCALE_ROWS
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubCloudFixture.Companion.scaleMatches
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubCloudFixtureBinding.Companion.PROVIDER
 import org.wfanet.measurement.edpaggregator.tools.ImpressionDeletionFileVerification
 import org.wfanet.measurement.edpaggregator.tools.ImpressionScrubCommand
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionDeletion
-import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionDeletionPlanManifest
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionDeletionServiceGrpcKt.ImpressionDeletionServiceCoroutineStub
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionDeletionTask
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadFile
@@ -150,22 +151,41 @@ class ImpressionDeletionScaleCloudTest {
       println("Deletion succeeded in ${Duration.between(submitStart, finished)}")
 
       val workItems = WorkItemsCoroutineStub(controlPlane)
-      val planId = ImpressionDeletionTasks.id(ImpressionDeletionTasks.plan(deletionName))
-      val manifest =
-        ImpressionDeletionPlanManifest.parseFrom(
-          storage.readAllBytes(
-            BlobId.of(binding.bucket, "private-stage/deletion-manifests/$planId/plan.pb")
-          )
-        )
-      check(manifest.hasRegisteredInventory() && manifest.batchCount > 0)
+      val planTask = ImpressionDeletionTasks.plan(deletionName)
+      val planId = ImpressionDeletionTasks.id(planTask)
+      val stage = URI.create(setting("private-staging-prefix"))
+      val manifestPrefix =
+        ObjectPrefix(stage.host, stage.path.removePrefix("/"))
+          .child("deletion-manifests")
+          .child(planId)
+      val manifests =
+        ImpressionDeletionManifests(GcsImpressionDeletionManifestObjects(storage, manifestPrefix))
+      val plan = checkNotNull(manifests.getPlan()) { "The benchmark deletion has no sealed plan" }
+      val plannedVersions = buildSet {
+        for (index in 0 until plan.dispatch.batchCount) {
+          addAll(manifests.loadBatch(plan, index).files)
+        }
+      }
+      for ((_, registration) in run.scaleFiles) {
+        check(
+          ScrubObjectVersion(registration.blobUri, registration.blobGeneration) in plannedVersions
+        ) {
+          "The sealed plan is missing the seeded generation of ${registration.name}"
+        }
+      }
+      println(
+        "Sealed plan covers ${plannedVersions.size} exact file generations, including all $count benchmark files"
+      )
+      val planner = workItem(workItems, planTask)
       val staged =
-        List(manifest.batchCount) { index ->
+        List(plan.dispatch.batchCount) { index ->
           workItem(workItems, ImpressionDeletionTasks.batch(deletionName, index))
         }
       val rank = workItem(workItems, ImpressionDeletionTasks.cleanRanks(deletionName))
       val publication = workItem(workItems, ImpressionDeletionTasks.apply(deletionName))
       val firstStage = staged.minOf { it.createTime.seconds }
       val lastStage = staged.maxOf { it.updateTime.seconds }
+      println("Plan WorkItem: ${planner.updateTime.seconds - planner.createTime.seconds}s")
       println("Rank WorkItem: ${rank.updateTime.seconds - rank.createTime.seconds}s")
       println(
         "Raw batch creation through last completion: ${lastStage - firstStage}s (${staged.size} batches)"

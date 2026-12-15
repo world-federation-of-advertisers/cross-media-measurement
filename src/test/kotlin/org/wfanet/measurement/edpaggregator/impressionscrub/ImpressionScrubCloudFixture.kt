@@ -212,20 +212,6 @@ internal class ImpressionScrubCloudFixture(
     try {
       val rawSeeds = ImpressionScrubFixtureRawSeeds(storage, binding.bucket)
       recoverRawSeeds(rawSeeds, rawUploads, rawFiles)
-      if (scaleFiles > 0) {
-        val previous =
-          rawFiles
-            .withDeadlineAfter(30, TimeUnit.SECONDS)
-            .listRawImpressionUploadFiles(
-              listRawImpressionUploadFilesRequest {
-                parent = "$PROVIDER/rawImpressionUploads/-"
-                pageSize = 1
-              }
-            )
-        check(previous.rawImpressionUploadFilesCount == 0) {
-          "Finish cleanup of the previous synthetic run before starting the benchmark"
-        }
-      }
       for ((index, date) in DATES.withIndex()) {
         val suffix = if (index == 0) "first" else "second"
         val raw = "raw/$date/$runId.parquet"
