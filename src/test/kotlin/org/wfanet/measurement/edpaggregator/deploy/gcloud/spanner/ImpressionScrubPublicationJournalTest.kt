@@ -51,7 +51,6 @@ import org.wfanet.measurement.edpaggregator.impressionscrub.ScrubObjectVersion
 import org.wfanet.measurement.edpaggregator.service.v1alpha.Services
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubParams.InputFormat
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubPublicationServiceGrpcKt.ImpressionScrubPublicationServiceCoroutineStub
-import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubRequestParams.ArchivedFilesAction
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadServiceGrpcKt.RawImpressionUploadServiceCoroutineStub
 import org.wfanet.measurement.gcloud.spanner.insertMutation
 import org.wfanet.measurement.gcloud.spanner.testing.SpannerEmulatorDatabaseRule
@@ -85,12 +84,13 @@ class ImpressionScrubPublicationJournalTest {
   private val operation = UUID.randomUUID().toString()
 
   @Test
-  fun `worker enters and releases the provider fence through the real service`() = runBlocking {
+  fun `worker releases the provider fence once through the real service`() = runBlocking {
+    val uploadService = SpannerRawImpressionUploadService(database)
     val serverName = InProcessServerBuilder.generateName()
     grpcCleanup.register(
       InProcessServerBuilder.forName(serverName)
         .directExecutor()
-        .addService(SpannerRawImpressionUploadService(database))
+        .addService(uploadService)
         .build()
         .start()
     )
@@ -119,10 +119,6 @@ class ImpressionScrubPublicationJournalTest {
           override fun admitsPublication(original: ScrubObjectVersion, staged: ScrubObjectVersion) =
             error("No publications expected")
 
-          override suspend fun plannedFiles() = error("No files expected")
-
-          override suspend fun retiredOnlyFiles() = error("No files expected")
-
           override suspend fun exactSizeBytes(published: ScrubObjectVersion) =
             error("No files expected")
         }
@@ -131,12 +127,7 @@ class ImpressionScrubPublicationJournalTest {
       database.readOnlyTransaction().use { it.getVidLabelingEvictionFence(PROVIDER) }
     val request =
       ImpressionScrubRequest(
-        ImpressionScrubScope.ReferenceBuckets(
-          "dataProviders/$PROVIDER",
-          "reference_bucket",
-          false,
-          ArchivedFilesAction.DELETE_ARCHIVED_FILES,
-        ),
+        ImpressionScrubScope.ReferenceBuckets("dataProviders/$PROVIDER", "reference_bucket", false),
         ScrubObjectVersion("gs://test/ids.csv", 1L),
         InputFormat.PLAINTEXT,
       )
@@ -145,6 +136,40 @@ class ImpressionScrubPublicationJournalTest {
         .isEqualTo(VidLabelingEvictionFenceState.VID_LABELING_EVICTION_FENCE_STATE_EVICTING)
     }
     assertThat(readFence()).isNull()
+
+    assertFailsWith<IllegalStateException> {
+      store.withFencedScope(
+        request,
+        ImpressionScrubAttempt(request, 2),
+        releaseOnSuccess = { error("Checkpoint failed") },
+      ) {}
+    }
+    assertThat(readFence()).isNull()
+
+    store.withFencedScope(
+      request,
+      ImpressionScrubAttempt(request, 3),
+      releaseOnSuccess = {
+        val fence = checkNotNull(readFence())
+        uploadService.releaseRawImpressionUploadEvictionFence(
+          releaseRawImpressionUploadEvictionFenceRequest {
+            dataProviderResourceId = PROVIDER
+            evictionOperationId = fence.evictionOperationId
+            requestId = UUID.randomUUID().toString()
+            etag = fence.etag
+          }
+        )
+        uploadService.acquireRawImpressionUploadEvictionFence(
+          acquireRawImpressionUploadEvictionFenceRequest {
+            dataProviderResourceId = PROVIDER
+            evictionOperationId = operation
+            requestId = UUID.randomUUID().toString()
+            state = VidLabelingEvictionFenceState.VID_LABELING_EVICTION_FENCE_STATE_EVICTING
+          }
+        )
+      },
+    ) {}
+    assertThat(readFence()?.evictionOperationId).isEqualTo(operation)
   }
 
   @Test
