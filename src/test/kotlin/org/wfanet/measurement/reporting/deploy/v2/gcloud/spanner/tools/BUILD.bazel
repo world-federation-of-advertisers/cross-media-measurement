@@ -232,6 +232,8 @@ spanner_emulator_test(
     name = "BasicReportReportingSetBackfillerTest",
     timeout = "long",
     srcs = ["BasicReportReportingSetBackfillerTest.kt"],
+    # Keep the full legacy scenario suite within the per-test CI timeout.
+    shard_count = 4,
     tags = [
         "cpu:2",
         "no-remote-exec",
