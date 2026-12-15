@@ -120,7 +120,12 @@ internal class ImpressionScrubCloudFixture(
     check(workerConfig.getProperty("max-files-per-batch") == batchSize) {
       "Deploy the fixture with the selected test's worker profile"
     }
-    if (scaleFiles > 0) check(workerConfig.getProperty("max-files-in-parallel") == "20")
+    if (scaleFiles > 0) {
+      check(workerConfig.getProperty("max-files-in-parallel") == "20")
+      check(workerConfig.getProperty("max-finalization-files-in-parallel") == "8") {
+        "Deploy the benchmark profile with eight finalization files in parallel"
+      }
+    }
     val bucket = checkNotNull(storage.get(binding.bucket))
     check(bucket.labels?.get("edpa-scrub-fixture") == "true")
     check(bucket.versioningEnabled() == true) { "The synthetic fixture requires Object Versioning" }
