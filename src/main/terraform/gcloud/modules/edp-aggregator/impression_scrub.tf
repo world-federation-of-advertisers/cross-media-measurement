@@ -12,14 +12,14 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-variable "impression_scrub_dev_fixture" {
-  description = "Enable the isolated synthetic scrub WorkItem lane in dev."
+variable "impression_deletion_fixture" {
+  description = "Enable the isolated synthetic impression deletion fixture."
   type        = object({ metadata_target = string, secure_computation_target = string })
   default     = null
 }
 
 locals {
-  impression_scrub_fixture_enabled  = var.impression_scrub_dev_fixture == null ? {} : { fixture = var.impression_scrub_dev_fixture }
+  impression_scrub_fixture_enabled  = var.impression_deletion_fixture == null ? {} : { fixture = var.impression_deletion_fixture }
   impression_scrub_fixture_provider = "edpa-scrub-cloud-fixture"
   impression_scrub_fixture_bucket   = "${data.google_project.project.project_id}-edpa-scrub-fixture"
   impression_scrub_image            = "ghcr.io/world-federation-of-advertisers/edp-aggregator/impression_scrub"
@@ -165,7 +165,7 @@ resource "google_storage_bucket_object" "impression_scrub_config" {
     ${local.impression_scrub_fixture_provider}.raw-prefix=gs://${local.impression_scrub_fixture_bucket}/raw
     ${local.impression_scrub_fixture_provider}.event-id-columns=event_id
     ${local.impression_scrub_fixture_provider}.rank-prefix=gs://${local.impression_scrub_fixture_bucket}/ranks
-    synthetic-fixture-kms-key=gcp-kms://${google_kms_crypto_key.impression_scrub_fixture[each.key].id}
+    ${local.impression_scrub_fixture_provider}.synthetic-fixture-kms-key=gcp-kms://${google_kms_crypto_key.impression_scrub_fixture[each.key].id}
   EOT
 }
 
@@ -217,7 +217,7 @@ module "impression_scrub_tee" {
 }
 
 variable "impression_scrub_image_tag" {
-  description = "Signed image tag for the dev scrub TEE."
+  description = "Signed image tag for the impression deletion worker."
   type        = string
   default     = null
 }
