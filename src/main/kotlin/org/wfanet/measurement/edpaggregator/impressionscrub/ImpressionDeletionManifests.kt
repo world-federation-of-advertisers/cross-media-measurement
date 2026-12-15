@@ -601,15 +601,15 @@ class GcsImpressionDeletionManifestObjects(
           else checkNotNull(blob.metadata) { "Staging writer metadata is missing" }.toStagingState()
         val next = update(current)
         if (next == current) return@withContext current
-        val metadata = buildMap {
-          put("latest-attempt", next.latestAttempt.toString())
-          put("outstanding-attempts", next.outstandingAttempts.sorted().joinToString(","))
-          put("closed", next.closed.toString())
-          put("session-record-format", SESSION_RECORD_FORMAT)
-          if (next.recoverableAttempts.isNotEmpty()) {
-            put("recoverable-attempts", next.recoverableAttempts.sorted().joinToString(","))
-          }
-        }
+        val metadata =
+          mapOf(
+            "latest-attempt" to next.latestAttempt.toString(),
+            "outstanding-attempts" to next.outstandingAttempts.sorted().joinToString(","),
+            "closed" to next.closed.toString(),
+            "session-record-format" to SESSION_RECORD_FORMAT,
+            // Cloud Storage retains custom metadata keys omitted from a patch.
+            "recoverable-attempts" to next.recoverableAttempts.sorted().joinToString(","),
+          )
         try {
           if (blob == null) {
             storage.create(
@@ -634,8 +634,7 @@ class GcsImpressionDeletionManifestObjects(
     }
 
   private fun Map<String, String?>.toStagingState(): ImpressionDeletionManifests.StagingState {
-    val recoverableAttempts =
-      get("recoverable-attempts")?.split(',')?.map { it.toInt() }?.toSet().orEmpty()
+    val recoverableAttempts = parseAttempts(get("recoverable-attempts").orEmpty())
     val format = get("session-record-format")
     check(
       get("upload-session-ids") == null &&
@@ -643,16 +642,21 @@ class GcsImpressionDeletionManifestObjects(
     ) {
       "Deletion pending: staging uploads use an unsupported record format"
     }
+    val latestAttempt = checkNotNull(getValue("latest-attempt")).toInt()
+    require(recoverableAttempts.all { it in 1..latestAttempt })
+    val outstandingAttempts = parseAttempts(checkNotNull(getValue("outstanding-attempts")))
     return ImpressionDeletionManifests.StagingState(
-      latestAttempt = checkNotNull(getValue("latest-attempt")).toInt(),
-      outstandingAttempts =
-        checkNotNull(getValue("outstanding-attempts")).let { attempts ->
-          if (attempts.isEmpty()) emptySet() else attempts.split(',').map { it.toInt() }.toSet()
-        },
+      latestAttempt = latestAttempt,
+      outstandingAttempts = outstandingAttempts,
       closed = checkNotNull(getValue("closed")).toBooleanStrict(),
-      recoverableAttempts = recoverableAttempts,
+      // Older writers omitted the recovery key when clearing the last attempt. An attempt is
+      // removed from the outstanding set only after its uploads have durable settlement records.
+      recoverableAttempts = recoverableAttempts intersect outstandingAttempts,
     )
   }
+
+  private fun parseAttempts(value: String): Set<Int> =
+    if (value.isEmpty()) emptySet() else value.split(',').map { it.toInt() }.toSet()
 
   private fun id(key: String) = BlobId.of(prefix.bucket, prefix.key + "/" + key)
 
