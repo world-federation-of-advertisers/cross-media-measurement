@@ -14,6 +14,8 @@
 
 package org.wfanet.measurement.edpaggregator.impressionscrub
 
+import java.util.logging.Logger
+import kotlin.time.TimeSource
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionDeletionBatchStager.Context
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionDeletionManifests.SealedPlan
 
@@ -96,6 +98,14 @@ class ImpressionDeletionFinalizer(
         "Deletion pending: finalizer staging writes are not settled"
       }
     }
+    val cleanupStart = TimeSource.Monotonic.markNow()
     context.cleanupStaging()
+    logger.info {
+      "Verified staging cleanup for deletion operation ${attempt.operationId} in ${cleanupStart.elapsedNow()}"
+    }
+  }
+
+  companion object {
+    private val logger = Logger.getLogger(ImpressionDeletionFinalizer::class.java.name)
   }
 }
