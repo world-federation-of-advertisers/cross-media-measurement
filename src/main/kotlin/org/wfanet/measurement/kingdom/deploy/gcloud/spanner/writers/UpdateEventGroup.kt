@@ -163,13 +163,30 @@ private suspend fun validateHierarchyIdentity(
 ): List<EventGroup.EntityKey> {
   val existing = result.eventGroup
   val configuration = hierarchy.levels(result.internalDataProviderId)
-  configuration.requireWritable(existing.storedEntityType)
-  configuration.requireWritable(request.storedEntityType)
+  val existingType = existing.storedEntityType
+  val requestedType = request.storedEntityType
+  configuration.requireWritable(existingType)
+  configuration.requireWritable(requestedType)
   val activeHierarchies = configuration.activeByType
   val existingPath = effectiveEventGroupPath(existing, activeHierarchies).orEmpty()
 
   if (request.entityPathCount > 0 && request.entityPathList != existingPath) {
     throw InvalidFieldValueException("$eventGroupField.entity_path") {
+      "$it cannot change on update."
+    }
+  }
+
+  // Standalone EventGroups can migrate their keys. Hierarchy members keep theirs even without a
+  // path.
+  val hierarchyApplies =
+    existingPath.isNotEmpty() ||
+      existingType in activeHierarchies ||
+      requestedType in activeHierarchies
+  if (
+    hierarchyApplies &&
+      (existingType != requestedType || existing.entityKey.entityId != request.entityKey.entityId)
+  ) {
+    throw InvalidFieldValueException("$eventGroupField.entity_key") {
       "$it cannot change on update."
     }
   }
@@ -181,12 +198,6 @@ private suspend fun validateHierarchyIdentity(
       }
     }
     return existingPath
-  }
-
-  if (request.entityKey != existing.entityKey) {
-    throw InvalidFieldValueException("$eventGroupField.entity_key") {
-      "$it cannot change on update."
-    }
   }
 
   val levels = activeHierarchies[existing.entityKey.entityType].orEmpty()

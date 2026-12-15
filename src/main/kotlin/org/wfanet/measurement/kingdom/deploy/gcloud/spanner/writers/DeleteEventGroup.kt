@@ -31,8 +31,6 @@ import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.EventGroupHie
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.EventGroupNotFoundException
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.EventGroupStateIllegalException
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.KingdomInternalException
-import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.effectiveEventGroupPath
-import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.readHierarchyLevels
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.readers.EventGroupReader
 
 /**
@@ -60,7 +58,9 @@ class DeleteEventGroup(private val request: DeleteEventGroupRequest) :
         result.eventGroup.state,
       )
     }
-    val derivedPath = readPathForDeletion(result)?.takeIf { result.eventGroup.entityPathCount == 0 }
+    val path =
+      EventGroupHierarchyWriter(this, result.internalDataProviderId).prepareDeletion(result)
+    val derivedPath = path?.takeIf { result.eventGroup.entityPathCount == 0 }
 
     // Ancestor coverage is declared by the EDP and is independent of child deletion.
     transactionContext.bufferUpdateMutation("EventGroups") {
@@ -104,39 +104,6 @@ class DeleteEventGroup(private val request: DeleteEventGroupRequest) :
       if (derivedPath != null) entityPath += derivedPath
       clearEntityMetadata()
     }
-  }
-
-  private suspend fun TransactionScope.readPathForDeletion(
-    parent: EventGroupReader.Result
-  ): List<EventGroup.EntityKey>? {
-    val configuration = readHierarchyLevels(transactionContext, parent.internalDataProviderId)
-    val entityKey = parent.eventGroup.entityKey
-    configuration.requireWritable(entityKey.entityType)
-    if (entityKey.entityId.isEmpty()) return null
-
-    val hierarchies = configuration.activeByType
-    val parentPath = effectiveEventGroupPath(parent.eventGroup, hierarchies) ?: return null
-    val childType =
-      hierarchies[entityKey.entityType]?.getOrNull(parentPath.size)?.entityType ?: return parentPath
-    val candidates =
-      EventGroupReader()
-        .readHierarchyChildCandidates(
-          transactionContext,
-          parent.internalDataProviderId,
-          parent.internalMeasurementConsumerId,
-          childType,
-          listOf(EventGroupHierarchyPath.encode(parentPath)),
-        )
-    if (
-      candidates.any {
-        effectiveEventGroupPath(it.eventGroup, hierarchies)?.dropLast(1) == parentPath
-      }
-    ) {
-      throw EventGroupHierarchyConflictException(
-        "EventGroup has live children and cannot be deleted."
-      )
-    }
-    return parentPath
   }
 
   override fun ResultScope<EventGroup>.buildResult(): EventGroup {

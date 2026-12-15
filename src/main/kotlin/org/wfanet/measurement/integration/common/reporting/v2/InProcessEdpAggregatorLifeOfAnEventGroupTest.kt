@@ -19,9 +19,6 @@ import com.google.common.truth.Truth.assertWithMessage
 import com.google.common.truth.extensions.proto.ProtoTruth.assertThat
 import com.google.protobuf.timestamp
 import com.google.type.interval
-import io.grpc.Status
-import io.grpc.StatusException
-import kotlin.test.assertFailsWith
 import kotlinx.coroutines.runBlocking
 import org.junit.Test
 import org.wfanet.measurement.common.testing.ProviderRule
@@ -424,26 +421,21 @@ abstract class InProcessEdpAggregatorLifeOfAnEventGroupTest(
       assertThat(phase2.single().eventGroupResource).isEqualTo(resourceName)
       assertThat(listCmmsEventGroups(edp, presentEntityTypes)).hasSize(baselineCount + 1)
 
-      // Phase 3: entity_key-only re-sync. The row is now creative-id-typed, invisible to the
-      // campaign-only default fetch, so the sync tries to CREATE it again and the Kingdom rejects
-      // the duplicate on EventGroupsByEntityKey. EventGroupSync fails the run without publishing a
-      // partial mapping. This is the misconfiguration signature.
-      val exception =
-        assertFailsWith<RuntimeException> {
-          syncEventGroups(
-            edp,
-            listOf(
-              buildMigrationSourceEventGroup(
-                referenceId = null,
-                entityType = CREATIVE_ID_ENTITY_TYPE,
-                entityId = migEntityId,
-                campaign = "c1-final",
-              )
-            ),
-          )
-        }
-      assertThat(exception.cause).isInstanceOf(StatusException::class.java)
-      assertThat((exception.cause as StatusException).status.code).isEqualTo(Status.Code.UNKNOWN)
+      // The default fetch misses the migrated row. The duplicate create is rejected, so this
+      // item produces no mapping.
+      val phase3 =
+        syncEventGroups(
+          edp,
+          listOf(
+            buildMigrationSourceEventGroup(
+              referenceId = null,
+              entityType = CREATIVE_ID_ENTITY_TYPE,
+              entityId = migEntityId,
+              campaign = "c1-final",
+            )
+          ),
+        )
+      assertThat(phase3).isEmpty()
       // No duplicate landed (the unique index blocked it), but the item never synced: the mutation
       // (campaign renamed to "c1-final") did not apply.
       assertThat(listCmmsEventGroups(edp, presentEntityTypes)).hasSize(baselineCount + 1)
@@ -649,26 +641,23 @@ abstract class InProcessEdpAggregatorLifeOfAnEventGroupTest(
       val afterSync2 = listCmmsEventGroups(edp, listTypes).single { it.name == resourceName }
       assertThat(afterSync2.entityKey.entityId).isEqualTo(migEntityId)
 
-      // Sync 3: identical dual-keyed source. The row is now creative-id-typed, so the campaign-
-      // default fetch misses it and the refId in the source can't rescue the match either. The sync
-      // issues a CREATE that the unique index rejects. The sync fails without publishing a partial
-      // mapping, and no duplicate row is created.
-      val exception =
-        assertFailsWith<RuntimeException> {
-          syncEventGroups(
-            edp,
-            listOf(
-              buildMigrationSourceEventGroup(
-                referenceId = migRefId,
-                entityType = CREATIVE_ID_ENTITY_TYPE,
-                entityId = migEntityId,
-                campaign = "c1",
-              )
-            ),
-          )
-        }
-      assertThat(exception.cause).isInstanceOf(StatusException::class.java)
-      assertThat((exception.cause as StatusException).status.code).isEqualTo(Status.Code.UNKNOWN)
-      assertThat(listCmmsEventGroups(edp, listTypes)).hasSize(baselineCount + 1)
+      // The default fetch misses the row even with its original reference ID. The duplicate
+      // create is rejected, so this item produces no mapping.
+      val sync3 =
+        syncEventGroups(
+          edp,
+          listOf(
+            buildMigrationSourceEventGroup(
+              referenceId = migRefId,
+              entityType = CREATIVE_ID_ENTITY_TYPE,
+              entityId = migEntityId,
+              campaign = "c1",
+            )
+          ),
+        )
+      assertThat(sync3).isEmpty()
+      val afterSync3 = listCmmsEventGroups(edp, listTypes)
+      assertThat(afterSync3).hasSize(baselineCount + 1)
+      assertThat(afterSync3.single { it.name == resourceName }).isEqualTo(afterSync2)
     }
 }

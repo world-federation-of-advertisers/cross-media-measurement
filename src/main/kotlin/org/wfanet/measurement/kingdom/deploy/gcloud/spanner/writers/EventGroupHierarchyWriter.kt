@@ -150,14 +150,7 @@ internal class EventGroupHierarchyWriter(
       members.mapNotNull { it?.parent }.toSet() +
         descendants.filter { (member, rows) -> rows.any { it.depth == member.path.size + 1 } }.keys
     for ((member, row) in ancestors) {
-      if (row.isLeaf && member in parentsWithChildren) {
-        transaction.transactionContext.bufferUpdateMutation(Table.EVENT_GROUPS) {
-          set("DataProviderId").to(dataProviderId)
-          set("EventGroupId").to(row.internalEventGroupId)
-          set("IsLeaf").to(false)
-          set("UpdateTime").to(SpannerValue.COMMIT_TIMESTAMP)
-        }
-      }
+      if (member in parentsWithChildren) updateLeaf(row, isLeaf = false)
     }
 
     return creations.mapIndexed { index, creation ->
@@ -231,6 +224,46 @@ internal class EventGroupHierarchyWriter(
     }
     return validated.map { (update, path) ->
       transaction.bufferEventGroupUpdate(update.request, update.stored, path)
+    }
+  }
+
+  suspend fun prepareDeletion(row: EventGroupReader.Result): List<EventGroup.EntityKey>? {
+    val configuration = hierarchy.levels(dataProviderId)
+    val entityKey = row.eventGroup.entityKey
+    configuration.requireWritable(entityKey.entityType)
+    if (entityKey.entityId.isEmpty()) return null
+
+    val hierarchies = configuration.activeByType
+    val path = effectiveEventGroupPath(row.eventGroup, hierarchies) ?: return null
+    if (entityKey.entityType !in hierarchies) return path
+
+    val member = Member(row.internalMeasurementConsumerId, path)
+    val parent = member.parent
+    val children = readDescendants(setOfNotNull(member, parent), emptySet(), hierarchies)
+    if (children[member].orEmpty().any { it.depth == path.size + 1 }) {
+      throw EventGroupHierarchyConflictException(
+        "EventGroup has live children and cannot be deleted."
+      )
+    }
+
+    if (parent != null) {
+      val parentRow = readAncestors(setOf(parent), hierarchies)[parent] ?: return path
+      val isLeaf =
+        children[parent].orEmpty().none {
+          it.depth == path.size && it.row.internalEventGroupId != row.internalEventGroupId
+        }
+      updateLeaf(parentRow, isLeaf)
+    }
+    return path
+  }
+
+  private fun updateLeaf(row: EventGroupReader.Result, isLeaf: Boolean) {
+    if (row.isLeaf == isLeaf) return
+    transaction.transactionContext.bufferUpdateMutation(Table.EVENT_GROUPS) {
+      set("DataProviderId").to(dataProviderId)
+      set("EventGroupId").to(row.internalEventGroupId)
+      set("IsLeaf").to(isLeaf)
+      set("UpdateTime").to(SpannerValue.COMMIT_TIMESTAMP)
     }
   }
 
