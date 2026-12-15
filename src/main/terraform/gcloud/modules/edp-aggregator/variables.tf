@@ -969,10 +969,11 @@ resource "google_monitoring_metric_descriptor" "availability_recovery_errors" {
   }
 }
 
-# A new provider and a resumed scheduler both start a new monitoring interval.
-# Retain the timestamp across routine applies; discard it when Scheduler is paused.
+# Keep the provider clocks when Scheduler pauses. The coordinated rollout
+# snooze controls maintenance. A resume explicitly replaces the clocks after
+# Scheduler, giving each provider a fresh window and keeping ordinary applies stable.
 resource "time_static" "edpa_fetcher_provider_enabled" {
-  for_each   = var.requisition_fetcher_scheduler_config.paused ? toset([]) : coalesce(var.edpa_fetcher_data_providers, toset([]))
+  for_each   = coalesce(var.edpa_fetcher_data_providers, toset([]))
   depends_on = [module.requisition_fetcher_cloud_scheduler]
 }
 
