@@ -51,7 +51,6 @@ import org.wfanet.measurement.edpaggregator.impressionscrub.ScrubObjectVersion
 import org.wfanet.measurement.edpaggregator.service.v1alpha.Services
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubParams.InputFormat
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubPublicationServiceGrpcKt.ImpressionScrubPublicationServiceCoroutineStub
-import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubRequestParams.ArchivedFilesAction
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadServiceGrpcKt.RawImpressionUploadServiceCoroutineStub
 import org.wfanet.measurement.gcloud.spanner.insertMutation
 import org.wfanet.measurement.gcloud.spanner.testing.SpannerEmulatorDatabaseRule
@@ -120,10 +119,6 @@ class ImpressionScrubPublicationJournalTest {
           override fun admitsPublication(original: ScrubObjectVersion, staged: ScrubObjectVersion) =
             error("No publications expected")
 
-          override suspend fun plannedFiles() = error("No files expected")
-
-          override suspend fun retiredOnlyFiles() = error("No files expected")
-
           override suspend fun exactSizeBytes(published: ScrubObjectVersion) =
             error("No files expected")
         }
@@ -132,12 +127,7 @@ class ImpressionScrubPublicationJournalTest {
       database.readOnlyTransaction().use { it.getVidLabelingEvictionFence(PROVIDER) }
     val request =
       ImpressionScrubRequest(
-        ImpressionScrubScope.ReferenceBuckets(
-          "dataProviders/$PROVIDER",
-          "reference_bucket",
-          false,
-          ArchivedFilesAction.DELETE_ARCHIVED_FILES,
-        ),
+        ImpressionScrubScope.ReferenceBuckets("dataProviders/$PROVIDER", "reference_bucket", false),
         ScrubObjectVersion("gs://test/ids.csv", 1L),
         InputFormat.PLAINTEXT,
       )
