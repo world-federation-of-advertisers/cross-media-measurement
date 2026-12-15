@@ -182,9 +182,24 @@ class CheckImpressionScrubUpgradeTest(unittest.TestCase):
     def test_drained_preview_passes(self):
         service = SpannerService()
         self.assertEqual(self.run_check(service)[0], 0)
-        self.assertEqual(set(service.queries), {"work", "publication", "fence"})
+        self.assertEqual(
+            set(service.queries), {"work", "active", "publication", "fence"}
+        )
         self.assertIn("CommitTime IS NULL", service.queries["publication"])
         self.assertIn("State NOT IN (3, 4)", service.queries["work"])
+
+    def test_normal_rollout_blocks_an_active_deletion_before_publication(self):
+        service = SpannerService()
+        service.active_deletion = "deletion-a"
+
+        status, output = self.run_check(service)
+        self.assertEqual(status, 1)
+        self.assertIn("1 active synthetic deletion request", output)
+        self.assertIn(
+            "DataProviderResourceId = 'edpa-scrub-cloud-fixture'",
+            service.queries["active"],
+        )
+        self.assertEqual(self.run_check(service, resume=True)[0], 0)
 
     def test_recovery_allows_the_active_fixture_journal_and_fence(self):
         service = SpannerService()

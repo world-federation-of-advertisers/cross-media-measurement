@@ -62,6 +62,9 @@ in EDPA Spanner. Run only one test at a time.
 
 ### Recover an interrupted synthetic deletion
 
+If a synthetic deletion is still active, let it finish before retrying a
+normal deployment. The preflight checks this even while files are being prepared.
+
 If a failed deletion prevents an update in dev, Head, or QA, use **Update CMMS**
 with **Apply** and **Deploy a compatible fix for a stuck synthetic deletion**.
 Select a build that can resume the active request's saved state. This rollout

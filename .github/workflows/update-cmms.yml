@@ -289,7 +289,9 @@ jobs:
         service_account: ${{ fromJSON(steps.cmms-config.outputs.config).TF_SERVICE_ACCOUNT }}
 
     - name: Verify preview deletion rollout prerequisites
-      if: inputs.apply && (inputs.environment == 'dev' || env.IMPRESSION_DELETION_FIXTURE_ENABLED == 'true')
+      if: >-
+        ${{ inputs.apply && (inputs.environment == 'dev'
+        || fromJSON(steps.cmms-config.outputs.config).IMPRESSION_DELETION_FIXTURE_ENABLED == 'true') }}
       env:
         RESUME_SYNTHETIC_DELETION: ${{ inputs.resume-synthetic-deletion == true }}
       run: |

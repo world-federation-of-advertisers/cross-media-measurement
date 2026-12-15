@@ -326,6 +326,12 @@ before submitting a request. When enabling parallel publication, finish the
 internal and public Metadata Storage rollouts before starting the updated
 deletion workers.
 
+For a stuck synthetic deletion, select a Metadata Storage image that supports
+recovering multiple pending raw replacements before using **Deploy a compatible
+fix for a stuck synthetic deletion**. Check this when supplying an existing image
+tag too. If you need to roll back to a server that predates parallel publication,
+finish the deletion with a compatible image first.
+
 Use the following steps when upgrading a preview deployment or rolling back to
 an internal Metadata Storage server that predates parallel publication. That
 server can recover only one pending raw replacement per deletion.
@@ -788,14 +794,15 @@ by default. Measure each publication phase separately from staging. Verified
 clean uploads that need rank maps start labeling again after rank cleanup,
 while raw staging and publication continue.
 
-In the dev benchmark, the pool reached ten `n2d-highmem-8` VMs with up to 20
-files in flight per worker and 50 files per batch. Staging 10,000 encrypted
-files with 100,000 rows each took 6 minutes 41 seconds. Forty percent of the
-files matched. The finalizer used eight concurrent publications and published
-4,002 replacements in 2 minutes 49 seconds, about 24 per second. The request
-finished in 15 minutes 24 seconds, including worker startup and rank cleanup.
+In a December 2026 dev benchmark, the pool reached ten `n2d-highmem-8` VMs
+with up to 20 files in flight per worker and 50 files per batch. Staging
+10,000 encrypted files with 100,000 rows each took 6 minutes 41 seconds.
+Forty percent of the files matched. The finalizer used eight concurrent
+publications and published 4,002 replacements in 2 minutes 49 seconds, about
+24 per second. The request finished in 15 minutes 24 seconds, including worker
+startup and rank cleanup.
 Use representative files and match rates to measure both stages for your
-market. [Dev benchmark](https://github.com/world-federation-of-advertisers/cross-media-measurement/actions/runs/49477308012/job/152312028812)
+market.
 
 Measure elapsed time from request acceptance to `SUCCEEDED`. For rank-map
 deletion, also record time from acceptance to `RANKS_CLEANED` to measure the
