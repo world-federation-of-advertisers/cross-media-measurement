@@ -48,6 +48,12 @@ class ValidateRequisitionFetcherConfig : Runnable {
   )
   private lateinit var controlPlaneTarget: String
 
+  @CommandLine.Option(
+    names = ["--data-providers-output"],
+    description = ["Write the validated Fetcher data provider names, one per line."],
+  )
+  private var dataProvidersOutput: File? = null
+
   override fun run() {
     val requisitionFetcherConfig =
       parseTextProto(requisitionFetcherConfigFile, RequisitionFetcherConfig.getDefaultInstance())
@@ -62,6 +68,14 @@ class ValidateRequisitionFetcherConfig : Runnable {
       controlPlaneTarget,
       dataWatcherConfig,
     )
+    dataProvidersOutput?.bufferedWriter()?.use { writer ->
+      for (provider in requisitionFetcherConfig.configsList.map { it.dataProvider }.toSortedSet()) {
+        require(provider.none { it == '\n' || it == '\r' }) {
+          "Expected a single-line data provider resource name."
+        }
+        writer.appendLine(provider)
+      }
+    }
   }
 
   companion object {
