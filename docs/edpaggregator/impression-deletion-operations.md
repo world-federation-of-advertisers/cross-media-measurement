@@ -174,6 +174,7 @@ providers=example-edp
 vid-labeling-config=gs://example-edpa-config/vid-labeling-dispatcher-config.textproto
 input-prefix=gs://example-scrub-input/requests
 max-files-in-parallel=10
+max-finalization-files-in-parallel=8
 metadata-inventory-requests-per-second=10
 example-edp.private-stage=gs://example-scrub-output/encrypted-staging
 example-edp.raw-prefix=gs://example-impressions/raw
@@ -185,7 +186,12 @@ example-edp.rank-prefix=gs://example-impressions/ranks
 Set `max-files-in-parallel` to cap how many files a worker can scan, rewrite,
 or verify at once. The same limit applies to rank key lookups and staging of
 live rank-map replacements. The default is 10. Use 1 to process files
-serially. The worker publishes one verified replacement at a time.
+serially.
+
+Set `max-finalization-files-in-parallel` to control how many raw replacements
+one finalizer can publish concurrently and how many temporary batch files it can
+delete concurrently. The default is 8. Use 1 to publish and clean up one file
+at a time.
 
 Set `metadata-inventory-requests-per-second` to a positive integer to cap the
 Metadata Storage requests that list raw file registrations, including continuation

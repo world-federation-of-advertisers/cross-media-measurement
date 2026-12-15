@@ -172,7 +172,11 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
       ImpressionDeletionFinalizer(
         catalog,
         impressionFiles,
-        ImpressionDeletionLivePublisher(impressionFiles, config.maxFilesInParallel),
+        ImpressionDeletionLivePublisher(
+          impressionFiles,
+          config.maxFilesInParallel,
+          config.maxFinalizationFilesInParallel,
+        ),
         config.rankUserIdColumns,
         config.maxFilesInParallel,
       )
@@ -205,7 +209,10 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
             canPurgeRankMaps = providerStorage.ranks != null,
             rankKeyColumns = config.rankUserIdColumns[provider].orEmpty().values.toSet(),
             cleanupStaging = {
-              versions.purgeBatchedStaging(staging.child("batched").child(planId).toUri())
+              versions.purgeBatchedStaging(
+                staging.child("batched").child(planId).toUri(),
+                config.maxFinalizationFilesInParallel,
+              )
             },
           )
         },

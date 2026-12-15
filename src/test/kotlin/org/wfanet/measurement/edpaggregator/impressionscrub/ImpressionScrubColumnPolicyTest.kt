@@ -58,9 +58,20 @@ class ImpressionScrubColumnPolicyTest {
     }
   }
 
+  @Test
+  fun `finalization defaults to eight and accepts a positive override`() {
+    assertThat(loadConfig().maxFinalizationFilesInParallel).isEqualTo(8)
+    assertThat(loadConfig(finalizationParallelism = "1").maxFinalizationFilesInParallel)
+      .isEqualTo(1)
+    val failure =
+      assertFailsWith<IllegalArgumentException> { loadConfig(finalizationParallelism = "0") }
+    assertThat(failure).hasMessageThat().contains("max-finalization-files-in-parallel")
+  }
+
   private fun loadConfig(
     parallelism: String? = null,
     metadataInventoryRate: String? = null,
+    finalizationParallelism: String? = null,
   ): ImpressionScrubConfiguration {
     val labelerConfig = temp.newFile()
     labelerConfig.writeText(provider("first", model("ml")))
@@ -69,7 +80,8 @@ class ImpressionScrubColumnPolicyTest {
       "providers=first\nfirst.event-id-columns=event_id\n" +
         "vid-labeling-config=${labelerConfig.path}\n" +
         (parallelism?.let { "max-files-in-parallel=$it\n" } ?: "") +
-        (metadataInventoryRate?.let { "metadata-inventory-requests-per-second=$it\n" } ?: "")
+        (metadataInventoryRate?.let { "metadata-inventory-requests-per-second=$it\n" } ?: "") +
+        (finalizationParallelism?.let { "max-finalization-files-in-parallel=$it\n" } ?: "")
     )
     return ImpressionScrubConfiguration.load(mock<Storage>(), config.path)
   }

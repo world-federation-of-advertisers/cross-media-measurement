@@ -204,7 +204,8 @@ class ImpressionScrubPublicationJournal(
         }
         return@run publication.token
       }
-      if (txn.hasPendingImpressionScrubPublication(provider, operation)) {
+      val rawUri = publication.original.uri.takeUnless { publication.target is Rank }
+      if (txn.hasPendingImpressionScrubPublication(provider, operation, rawUri)) {
         throw PublicationFailure(Failure.PUBLICATION_PENDING)
       }
       txn.requireNoHealingPins(provider)
@@ -234,7 +235,7 @@ class ImpressionScrubPublicationJournal(
     }
   }
 
-  /** Loads any uncommitted publication so a resumed worker can reconcile the exact staged bytes. */
+  /** Loads one unfinished publication so a resumed worker can reconcile its exact staged bytes. */
   suspend fun pending(provider: String, operation: String, etag: String): List<Publication> =
     database.readOnlyTransaction().use { txn ->
       txn.requireActiveDeletion(provider, operation, allowPreparing = true)
@@ -246,7 +247,7 @@ class ImpressionScrubPublicationJournal(
               """
           SELECT ${COLUMNS.joinToString(", ")} FROM $TABLE@{FORCE_INDEX=ImpressionScrubPublicationByOperationAndPublishedGeneration}
           WHERE DataProviderResourceId = @provider AND OperationId = @operation
-            AND PublishedGeneration IS NULL LIMIT 2
+            AND PublishedGeneration IS NULL ORDER BY PublicationId LIMIT 1
           """
                 .trimIndent()
             ) {
@@ -256,7 +257,6 @@ class ImpressionScrubPublicationJournal(
           )
           .map { it.asPublication() }
           .toList()
-      check(pending.size <= 1) { "Multiple publications are pending under one fence" }
       if (pending.isEmpty()) txn.requireNoHealingPins(provider)
       pending
     }
@@ -584,22 +584,29 @@ class ImpressionScrubPublicationJournal(
 
 private const val TABLE = "ImpressionScrubPublication"
 
-/** Used while releasing the shared DataProvider fence to prevent orphaned publications. */
+/**
+ * Checks for unfinished publications before releasing the fence. During raw preparation, restrict
+ * the check to the source object name and any rank publication.
+ */
 suspend fun AsyncDatabaseClient.ReadContext.hasPendingImpressionScrubPublication(
   provider: String,
   operation: String,
+  rawUri: String? = null,
 ): Boolean =
   executeQuery(
       statement(
         """
       SELECT PublicationId FROM $TABLE@{FORCE_INDEX=ImpressionScrubPublicationByOperationAndPublishedGeneration}
       WHERE DataProviderResourceId = @provider AND OperationId = @operation
-        AND PublishedGeneration IS NULL LIMIT 1
+        AND PublishedGeneration IS NULL
+        AND (@rawUri IS NULL OR OriginalUri = @rawUri OR RankPublication IS NOT NULL)
+      LIMIT 1
       """
           .trimIndent()
       ) {
         bind("provider").to(provider)
         bind("operation").to(operation)
+        bind("rawUri").to(rawUri)
       }
     )
     .firstOrNull() != null
