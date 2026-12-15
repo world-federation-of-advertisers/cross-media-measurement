@@ -398,8 +398,10 @@ private suspend fun InternalRequisition.toTracedRequisition(): Requisition {
   }
 }
 
-/** Returns the [MeasurementSpec] of the `Measurement` this [InternalRequisition.ParentMeasurement]
- * describes. */
+/**
+ * Returns the [MeasurementSpec] of the `Measurement` this [InternalRequisition.ParentMeasurement]
+ * describes.
+ */
 private fun InternalRequisition.ParentMeasurement.toMeasurementSpec(): MeasurementSpec {
   return when (Version.fromString(apiVersion)) {
     Version.V2_ALPHA ->

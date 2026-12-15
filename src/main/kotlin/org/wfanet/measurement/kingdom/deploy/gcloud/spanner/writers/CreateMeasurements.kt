@@ -101,11 +101,7 @@ class CreateMeasurements(private val requests: List<CreateMeasurementRequest>) :
       requests.map { request ->
         if (existingMeasurementsMap[request.requestId] == null) {
           addAll(request.measurement.dataProvidersMap.keys.map { ExternalId(it) })
-          addAll(
-            request.measurement.baseVectorsList.map {
-              ExternalId(it.externalDataProviderId)
-            }
-          )
+          addAll(request.measurement.baseVectorsList.map { ExternalId(it.externalDataProviderId) })
         }
       }
     }
@@ -166,7 +162,7 @@ class CreateMeasurements(private val requests: List<CreateMeasurementRequest>) :
     }
   }
 
-  private fun TransactionScope.createComputedMeasurement(
+  private suspend fun TransactionScope.createComputedMeasurement(
     createMeasurementRequest: CreateMeasurementRequest,
     measurementConsumerId: InternalId,
     measurementConsumerCertificateId: InternalId,

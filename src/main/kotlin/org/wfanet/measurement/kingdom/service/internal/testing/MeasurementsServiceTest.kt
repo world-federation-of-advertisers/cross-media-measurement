@@ -1084,35 +1084,32 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
         )
 
       assertThat(measurement).ignoringRepeatedFieldOrder().isEqualTo(createdMeasurement)
-      assertThat(measurement.baseVectorsList.map { it.vectorIndex })
-        .containsExactly(0, 1)
-        .inOrder()
+      assertThat(measurement.baseVectorsList.map { it.vectorIndex }).containsExactly(0, 1).inOrder()
     }
 
   @Test
-  fun `createMeasurement throws INVALID_ARGUMENT when base vector indexes repeat`() =
-    runBlocking {
-      val measurementConsumer =
-        population.createMeasurementConsumer(measurementConsumersService, accountsService)
-      val dataProvider = population.createDataProvider(dataProvidersService)
-      val measurement =
-        TRUS_TEE_V2_MEASUREMENT.copy {
-          externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
-          externalMeasurementConsumerCertificateId =
-            measurementConsumer.certificate.externalCertificateId
-          baseVectors += testBaseVector(dataProvider.externalDataProviderId, vectorIndex = 0)
-          baseVectors += testBaseVector(dataProvider.externalDataProviderId, vectorIndex = 0)
-        }
+  fun `createMeasurement throws INVALID_ARGUMENT when base vector indexes repeat`() = runBlocking {
+    val measurementConsumer =
+      population.createMeasurementConsumer(measurementConsumersService, accountsService)
+    val dataProvider = population.createDataProvider(dataProvidersService)
+    val measurement =
+      TRUS_TEE_V2_MEASUREMENT.copy {
+        externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
+        externalMeasurementConsumerCertificateId =
+          measurementConsumer.certificate.externalCertificateId
+        baseVectors += testBaseVector(dataProvider.externalDataProviderId, vectorIndex = 0)
+        baseVectors += testBaseVector(dataProvider.externalDataProviderId, vectorIndex = 0)
+      }
 
-      val exception =
-        assertFailsWith<StatusRuntimeException> {
-          measurementsService.createMeasurement(
-            createMeasurementRequest { this.measurement = measurement }
-          )
-        }
+    val exception =
+      assertFailsWith<StatusRuntimeException> {
+        measurementsService.createMeasurement(
+          createMeasurementRequest { this.measurement = measurement }
+        )
+      }
 
-      assertThat(exception.status.code).isEqualTo(Status.Code.INVALID_ARGUMENT)
-    }
+    assertThat(exception.status.code).isEqualTo(Status.Code.INVALID_ARGUMENT)
+  }
 
   @Test
   fun `createMeasurement throws INVALID_ARGUMENT when base vector indexes skip one`() =
@@ -1127,16 +1124,15 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
     }
 
   @Test
-  fun `createMeasurement throws INVALID_ARGUMENT when type MULTI has no queries`() =
-    runBlocking {
-      val measurement =
-        UNCHECKED_TRUS_TEE_V2_MEASUREMENT.copy {
-          details = details.copy { queries.clear() }
-          baseVectors += testBaseVector(EXTERNAL_DATA_PROVIDER_ID, vectorIndex = 0)
-        }
+  fun `createMeasurement throws INVALID_ARGUMENT when type MULTI has no queries`() = runBlocking {
+    val measurement =
+      UNCHECKED_TRUS_TEE_V2_MEASUREMENT.copy {
+        details = details.copy { queries.clear() }
+        baseVectors += testBaseVector(EXTERNAL_DATA_PROVIDER_ID, vectorIndex = 0)
+      }
 
-      assertCreateMeasurementFailsWithInvalidArgument(measurement)
-    }
+    assertCreateMeasurementFailsWithInvalidArgument(measurement)
+  }
 
   @Test
   fun `createMeasurement throws INVALID_ARGUMENT when type MULTI sets data_providers`() =
@@ -1172,8 +1168,7 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
     runBlocking {
       val measurement =
         UNCHECKED_TRUS_TEE_V2_MEASUREMENT.copy {
-          details =
-            details.copy { measurementSpec = ByteString.copyFromUtf8("MeasurementSpec") }
+          details = details.copy { measurementSpec = ByteString.copyFromUtf8("MeasurementSpec") }
           baseVectors += testBaseVector(EXTERNAL_DATA_PROVIDER_ID, vectorIndex = 0)
         }
 

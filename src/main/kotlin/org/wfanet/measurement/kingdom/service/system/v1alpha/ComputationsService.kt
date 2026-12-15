@@ -74,8 +74,8 @@ import org.wfanet.measurement.system.v1alpha.streamActiveComputationsResponse
 /**
  * System API `Computations` service.
  *
- * @param populationsClient used to read the `PopulationSpec` of the `Population` of a
- *   `Measurement` of type `MULTI`
+ * @param populationsClient used to read the `PopulationSpec` of the `Population` of a `Measurement`
+ *   of type `MULTI`
  */
 class ComputationsService(
   private val measurementsClient: MeasurementsCoroutineStub,
@@ -196,8 +196,8 @@ class ComputationsService(
     }
 
   /**
-   * Builds the internal request for the plaintext `Result` of a TrusTEE v2 computation,
-   * which is neither signed nor encrypted and so has no aggregator certificate.
+   * Builds the internal request for the plaintext `Result` of a TrusTEE v2 computation, which is
+   * neither signed nor encrypted and so has no aggregator certificate.
    */
   private fun buildPlaintextResultRequest(
     request: SetComputationResultRequest,
