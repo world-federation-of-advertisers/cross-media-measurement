@@ -415,11 +415,68 @@ class ExportBasicReportEventGroupsTest {
         .addReportingSetKeys(key.setCmmsMeasurementConsumerId("mc-beta"))
       insert(
         "foreign-request",
+        campaignGroup = "directory-a",
         details = basicReportDetails { resultGroupSpecs += spec.setReportingUnit(unit).build() },
       )
       val output = export()
       assertThat(output).contains("REQUEST_REPORTING_SET")
       assertThat(output).doesNotContain("foreign-request")
+    }
+
+  @Test
+  fun `main does not widen stored other-provider ReportingSets through a broader Campaign Group`() =
+    runBlocking {
+      val unit = org.wfanet.measurement.internal.reporting.v2.ReportingUnit.newBuilder()
+      unit.reportingSetKeysBuilder.addReportingSetKeys(
+        org.wfanet.measurement.internal.reporting.v2.ReportingSetKey.newBuilder()
+          .setCmmsMeasurementConsumerId("mc-alpha")
+          .setExternalReportingSetId("directory-other")
+      )
+      insert(
+        "other-request",
+        campaignGroup = "directory-a",
+        details =
+          basicReportDetails {
+            resultGroupSpecs +=
+              org.wfanet.measurement.internal.reporting.v2.ResultGroupSpec.newBuilder()
+                .setReportingUnit(unit)
+                .build()
+          },
+      )
+      assertThat(export()).isEqualTo(HEADER)
+    }
+
+  @Test
+  fun `main uses Campaign Group fallback only for requested providers or unspecified legacy scopes`() =
+    runBlocking {
+      for (providerId in listOf("dp-a", "dp-other", "")) {
+        val unit = org.wfanet.measurement.internal.reporting.v2.ReportingUnit.newBuilder()
+        val keys =
+          org.wfanet.measurement.internal.reporting.v2.ReportingUnit.DataProviderKeys.newBuilder()
+        if (providerId.isNotEmpty()) {
+          keys.addDataProviderKeys(
+            org.wfanet.measurement.internal.reporting.v2.DataProviderKey.newBuilder()
+              .setCmmsDataProviderId(providerId)
+          )
+        }
+        unit.setDataProviderKeys(keys)
+        insert(
+          "provider-request-$providerId",
+          campaignGroup = "directory-a",
+          details =
+            basicReportDetails {
+              resultGroupSpecs +=
+                org.wfanet.measurement.internal.reporting.v2.ResultGroupSpec.newBuilder()
+                  .setReportingUnit(unit)
+                  .build()
+            },
+        )
+      }
+      val output = export()
+      assertThat(output).contains("basicReports/provider-request-dp-a")
+      assertThat(output.lines().filter { it.isNotEmpty() }).hasSize(4)
+      assertThat(output).doesNotContain("basicReports/provider-request-\"")
+      assertPrivate(output)
     }
 
   @Test

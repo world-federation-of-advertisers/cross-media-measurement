@@ -281,7 +281,16 @@ private class BasicReportEventGroupExporter(
         add(directory.reportingSets[key.externalReportingSetId].orEmpty(), "REQUEST_REPORTING_SET")
       }
     }
-    if (memberships.isEmpty()) {
+    val requestedUnits = report.details.resultGroupSpecsList.map { it.reportingUnit }
+    val selectedProviderRequested =
+      requestedUnits.any { unit ->
+        unit.dataProviderKeys.dataProviderKeysList.any {
+          it.cmmsDataProviderId == provider.dataProviderId
+        }
+      }
+    val hasExplicitRequestScope =
+      requestedUnits.any { it.hasDataProviderKeys() || it.hasReportingSetKeys() }
+    if (memberships.isEmpty() && (selectedProviderRequested || !hasExplicitRequestScope)) {
       add(directory.reportingSets[report.externalCampaignGroupId].orEmpty(), "CAMPAIGN_GROUP")
     }
     return memberships

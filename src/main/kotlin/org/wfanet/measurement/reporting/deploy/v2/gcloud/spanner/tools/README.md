@@ -115,10 +115,13 @@ The sources distinguish the evidence:
     has no recorded EventGroup IDs.
 *   `CAMPAIGN_GROUP`: reachable membership of the report's Campaign Group, used
     only when the preceding sources yield no eligible EventGroups and the report
-    has no recorded EventGroup IDs.
+    has no recorded EventGroup IDs. The selected provider must be requested, or
+    the legacy request must have no explicit provider or ReportingSet scope.
 
 When recorded EventGroup IDs exist but none are eligible for the selected provider,
-the report is omitted instead of widening to its Campaign Group.
+the report is omitted instead of widening to its Campaign Group. Stored request
+ReportingSet references that yield no eligible EventGroups also stay omitted;
+a broader Campaign Group cannot override an explicit other-provider-only request.
 
 Multiple sources for the same EventGroup are separated by `|`. A populated saved
 scope is not widened to its component ReportingSet. ReportingSet traversal follows
