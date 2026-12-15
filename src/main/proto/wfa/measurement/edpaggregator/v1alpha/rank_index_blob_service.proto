@@ -53,8 +53,10 @@ service RankIndexBlobService {
       MarkRankIndexPublicationAttemptCleanedRequest)
       returns (RankIndexPublicationAttempt) {}
 
-  // Creates a new `RankIndexBlob`.
-  rpc CreateRankIndexBlob(CreateRankIndexBlobRequest) returns (RankIndexBlob) {}
+  // Deprecated: Publish an attempt-backed pair with BatchCreateRankIndexBlobs.
+  rpc CreateRankIndexBlob(CreateRankIndexBlobRequest) returns (RankIndexBlob) {
+    option deprecated = true;
+  }
 
   // Creates multiple `RankIndexBlob` resources in a single
   // request.
@@ -264,18 +266,18 @@ message BatchCreateRankIndexBlobsRequest {
     }
   ];
 
-  // Individual create requests. Maximum 50 per batch.
+  // Exactly two create requests: one SNAPSHOT and one DAY_ONLY.
   repeated CreateRankIndexBlobRequest requests = 2
       [(google.api.field_behavior) = REQUIRED];
 
-  // Attempt returned by CreateRankIndexPublicationAttempt. Set when registering
-  // a pair written to Metadata Storage's allocated destinations.
+  // Admitted attempt whose exact SNAPSHOT and DAY_ONLY destinations are
+  // registered.
   // (-- api-linter: core::0233::request-unknown-fields=disabled
   //     aip.dev/not-precedent: The batch owns the lease. The same transaction
   //     commits it and both resources, so referring to the lease in individual
   //     create requests is insufficient. --)
   string publication_attempt = 3 [
-    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_behavior) = REQUIRED,
     (google.api.resource_reference).type =
         "edpaggregator.halo-cmm.org/RankIndexPublicationAttempt"
   ];

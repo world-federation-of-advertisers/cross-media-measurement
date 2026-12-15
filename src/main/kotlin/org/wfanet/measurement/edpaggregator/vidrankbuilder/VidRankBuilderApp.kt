@@ -25,6 +25,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import org.wfanet.measurement.edpaggregator.VidLabelingRpcThrottlers
 import org.wfanet.measurement.edpaggregator.rawimpressions.RankIndexStore
+import org.wfanet.measurement.edpaggregator.rawimpressions.RankPublicationStorageFactory
 import org.wfanet.measurement.edpaggregator.rawimpressions.SubpoolFingerprintsStore
 import org.wfanet.measurement.edpaggregator.v1alpha.RankIndexBlobServiceGrpcKt.RankIndexBlobServiceCoroutineStub
 import org.wfanet.measurement.edpaggregator.v1alpha.RankerJobServiceGrpcKt.RankerJobServiceCoroutineStub
@@ -42,7 +43,6 @@ import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItemAtt
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItemsGrpcKt
 import org.wfanet.measurement.securecomputation.teesdk.BaseTeeApplication
 import org.wfanet.measurement.storage.ConditionalOperationStorageClient
-import org.wfanet.measurement.storage.SelectedStorageClient
 
 /**
  * Phase-1 TEE/queue adapter for the memoized VID assignment pipeline.
@@ -99,6 +99,8 @@ class VidRankBuilderApp(
   private val rpcThrottlers: VidLabelingRpcThrottlers,
   private val buildSubpoolMapStorageClient: (StorageParams) -> ConditionalOperationStorageClient,
   private val buildVidRankMapStorageClient: (StorageParams) -> ConditionalOperationStorageClient,
+  private val buildRankPublicationStorage: ((StorageParams) -> RankPublicationStorageFactory)? =
+    null,
   private val today: () -> LocalDate = { LocalDate.now(ZoneOffset.UTC) },
   private val workerDispatcher: CoroutineDispatcher = Dispatchers.Default,
   private val rankStripes: Int = ConcurrentRankAllocator.DEFAULT_STRIPES,
@@ -149,7 +151,11 @@ class VidRankBuilderApp(
         kmsClient,
       )
     val rankIndexStore =
-      RankIndexStore(buildVidRankMapStorageClient(params.vidRankMapStorageParams), kmsClient)
+      RankIndexStore(
+        buildVidRankMapStorageClient(params.vidRankMapStorageParams),
+        kmsClient,
+        buildRankPublicationStorage?.invoke(params.vidRankMapStorageParams),
+      )
 
     val runDate = today()
     val retention =
@@ -175,8 +181,7 @@ class VidRankBuilderApp(
         modelLine = params.modelLine,
         allowedPriorSnapshotRawImpressionUploads =
           params.allowedPriorSnapshotRawImpressionUploadsList.toSet(),
-        vidRankMapBlobPrefix =
-          SelectedStorageClient.parseBlobUri(params.vidRankMapStorageParams.blobPrefix).key,
+        vidRankMapStorageRoot = params.vidRankMapStorageParams.blobPrefix,
         kekUri = params.encryptedSubpoolMapsDek.kekUri,
         encryptedSubpoolMapsDek = params.encryptedSubpoolMapsDek,
         maxEventDate = params.maxEventDate,

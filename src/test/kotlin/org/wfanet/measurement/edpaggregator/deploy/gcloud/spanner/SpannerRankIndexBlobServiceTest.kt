@@ -53,6 +53,7 @@ import org.wfanet.measurement.common.IdGenerator
 import org.wfanet.measurement.common.db.liquibase.Liquibase
 import org.wfanet.measurement.common.grpc.testing.GrpcTestServerRule
 import org.wfanet.measurement.common.testing.chainRulesSequentially
+import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.insertRankIndexBlob
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.testing.Schemata
 import org.wfanet.measurement.edpaggregator.service.internal.testing.RankIndexBlobServiceTest
 import org.wfanet.measurement.gcloud.spanner.AsyncDatabaseClient
@@ -62,6 +63,7 @@ import org.wfanet.measurement.gcloud.spanner.testing.SpannerEmulator
 import org.wfanet.measurement.gcloud.spanner.testing.SpannerEmulatorDatabaseRule
 import org.wfanet.measurement.gcloud.spanner.testing.SpannerEmulatorRule
 import org.wfanet.measurement.internal.edpaggregator.BlobType
+import org.wfanet.measurement.internal.edpaggregator.RankIndexBlob
 import org.wfanet.measurement.internal.edpaggregator.RankIndexBlobServiceGrpcKt
 import org.wfanet.measurement.internal.edpaggregator.RankIndexBlobServiceGrpcKt.RankIndexBlobServiceCoroutineStub
 import org.wfanet.measurement.internal.edpaggregator.RankIndexPublicationAttempt
@@ -72,7 +74,9 @@ import org.wfanet.measurement.internal.edpaggregator.batchCreateRankIndexBlobsRe
 import org.wfanet.measurement.internal.edpaggregator.copy
 import org.wfanet.measurement.internal.edpaggregator.createRankIndexBlobRequest
 import org.wfanet.measurement.internal.edpaggregator.createRankIndexPublicationAttemptRequest
+import org.wfanet.measurement.internal.edpaggregator.deleteRankIndexBlobRequest
 import org.wfanet.measurement.internal.edpaggregator.encryptedDek
+import org.wfanet.measurement.internal.edpaggregator.listRankIndexBlobsRequest
 import org.wfanet.measurement.internal.edpaggregator.listRankIndexPublicationAttemptsRequest
 import org.wfanet.measurement.internal.edpaggregator.rankIndexBlob
 
@@ -187,32 +191,36 @@ class SpannerRankIndexBlobServiceTest : RankIndexBlobServiceTest() {
     databaseClient.write(listOf(uploadMutation) + modelLineMutations)
   }
 
-  override suspend fun setParentModelLineState(
-    dataProviderResourceId: String,
-    rawImpressionUploadResourceId: String,
-    cmmsModelLine: String,
-    state: RawImpressionUploadModelLineState,
-  ) {
-    val uploadId = checkNotNull(uploadIdsByResourceId[rawImpressionUploadResourceId])
-    val modelLineId =
-      checkNotNull(modelLineIdsByUploadAndCmms[rawImpressionUploadResourceId to cmmsModelLine])
-    databaseClient.write(
-      listOf(
-        Mutation.newUpdateBuilder("RawImpressionUploadModelLine")
-          .set("DataProviderResourceId")
-          .to(dataProviderResourceId)
-          .set("RawImpressionUploadId")
-          .to(uploadId)
-          .set("RawImpressionUploadModelLineId")
-          .to(modelLineId)
-          .set("State")
-          .to(Value.protoEnum(state))
-          .set("UpdateTime")
-          .to(Value.COMMIT_TIMESTAMP)
-          .build()
-      )
-    )
+  override suspend fun seedBlobs(
+    provider: String,
+    upload: String,
+    blobs: List<RankIndexBlob>,
+  ): List<RankIndexBlob> {
+    val transaction = databaseClient.readWriteTransaction()
+    val seeded =
+      transaction.run { context ->
+        blobs.map { blob ->
+          val id = "rib-seeded-%08d".format(++nextRankId)
+          context.insertRankIndexBlob(
+            uploadIdsByResourceId.getValue(upload),
+            nextRankId,
+            id,
+            provider,
+            UUID.randomUUID().toString(),
+            blob,
+          )
+          blob.copy {
+            dataProviderResourceId = provider
+            rawImpressionUploadResourceId = upload
+            rankIndexBlobResourceId = id
+          }
+        }
+      }
+    val commitTime = transaction.getCommitTimestamp().toProto()
+    return seeded.map { it.copy { createTime = commitTime } }
   }
+
+  private var nextRankId = 0L
 
   @Test
   fun expiredAttemptIsListedAndCannotRegisterEitherFile() = runBlocking {
@@ -356,7 +364,7 @@ class SpannerRankIndexBlobServiceTest : RankIndexBlobServiceTest() {
         assertThat(error.status.code).isEqualTo(Status.Code.INVALID_ARGUMENT)
       }
       val single = assertFailsWith<StatusException> { publisher.createRankIndexBlob(item) }
-      assertThat(single.status.code).isEqualTo(Status.Code.INVALID_ARGUMENT)
+      assertThat(single.status.code).isEqualTo(Status.Code.UNIMPLEMENTED)
       val legacy =
         assertFailsWith<StatusException> {
           publisher.batchCreateRankIndexBlobs(request.copy { clearPublicationAttemptId() })
@@ -372,6 +380,16 @@ class SpannerRankIndexBlobServiceTest : RankIndexBlobServiceTest() {
         .containsExactly(attempt.copy { state = RankIndexPublicationAttempt.State.EXPIRED })
       publisher.batchCreateRankIndexBlobs(request)
       assertThat(rankBlobUris()).hasSize(2)
+    }
+
+  @Test
+  fun pendingButUnadmittedAttemptCannotRegister() =
+    runBlocking<Unit> {
+      createParentUpload(PROVIDER, UPLOAD)
+      publisherTime = { OPEN_TIME }
+      val attempt = beginAttempt(admit = false)
+      assertPublicationClosed { publisher.batchCreateRankIndexBlobs(batch(attempt)) }
+      assertThat(rankBlobUris()).isEmpty()
     }
 
   @Test
@@ -394,6 +412,64 @@ class SpannerRankIndexBlobServiceTest : RankIndexBlobServiceTest() {
       )
       .containsExactly(loser.copy { state = RankIndexPublicationAttempt.State.EXPIRED })
     assertThat(publisher.batchCreateRankIndexBlobs(request)).isEqualTo(response)
+  }
+
+  @Test
+  fun committedPairReplaysOriginalPayloadAfterBothRowsAreSoftDeleted() = runBlocking {
+    createParentUpload(PROVIDER, UPLOAD)
+    publisherTime = { OPEN_TIME }
+    val request = batch(beginAttempt())
+    val original = publisher.batchCreateRankIndexBlobs(request)
+    for (blob in original.rankIndexBlobsList) {
+      publisher.deleteRankIndexBlob(
+        deleteRankIndexBlobRequest {
+          dataProviderResourceId = PROVIDER
+          rawImpressionUploadResourceId = UPLOAD
+          rankIndexBlobResourceId = blob.rankIndexBlobResourceId
+        }
+      )
+    }
+    assertThat(publisher.batchCreateRankIndexBlobs(request)).isEqualTo(original)
+
+    for ((index, item) in request.requestsList.withIndex()) {
+      val blob = item.rankIndexBlob
+      val variants =
+        listOf(
+          blob.copy { blobUri += "/different" } to Status.Code.INVALID_ARGUMENT,
+          blob.copy { poolOffset = 1 } to Status.Code.INVALID_ARGUMENT,
+          blob.copy { cmmsModelLine = MODEL_LINES[1] } to Status.Code.INVALID_ARGUMENT,
+          blob.copy { blobType = request.getRequests(1 - index).rankIndexBlob.blobType } to
+            Status.Code.INVALID_ARGUMENT,
+          blob.copy { blobChecksum = ByteString.copyFromUtf8("different-checksum") } to
+            Status.Code.ALREADY_EXISTS,
+          blob.copy {
+            encryptedDek = encryptedDek { ciphertext = ByteString.copyFromUtf8("different-dek") }
+          } to Status.Code.ALREADY_EXISTS,
+          blob.copy { maxEventDate = maxEventDate.toBuilder().setYear(2027).build() } to
+            Status.Code.ALREADY_EXISTS,
+        )
+      for ((changed, expected) in variants) {
+        val retry =
+          request.toBuilder().setRequests(index, item.copy { rankIndexBlob = changed }).build()
+        val error = assertFailsWith<StatusException> { publisher.batchCreateRankIndexBlobs(retry) }
+        assertThat(error.status.code).isEqualTo(expected)
+      }
+    }
+
+    assertThat(publisher.batchCreateRankIndexBlobs(request)).isEqualTo(original)
+    val stored =
+      publisher
+        .listRankIndexBlobs(
+          listRankIndexBlobsRequest {
+            dataProviderResourceId = PROVIDER
+            rawImpressionUploadResourceId = UPLOAD
+            showDeleted = true
+          }
+        )
+        .rankIndexBlobsList
+    assertThat(stored.map { it.rankIndexBlobResourceId })
+      .containsExactlyElementsIn(original.rankIndexBlobsList.map { it.rankIndexBlobResourceId })
+    assertThat(stored.all { it.hasDeleteTime() }).isTrue()
   }
 
   @Test
@@ -523,7 +599,19 @@ class SpannerRankIndexBlobServiceTest : RankIndexBlobServiceTest() {
     assertThat(error.status.code).isEqualTo(Status.Code.FAILED_PRECONDITION)
   }
 
-  private suspend fun beginAttempt() = createAttempt()
+  private suspend fun beginAttempt(admit: Boolean = true) =
+    createAttempt().also { attempt ->
+      if (admit) {
+        publisher.admitRankIndexPublicationAttempt(
+          admitRankIndexPublicationAttemptRequest {
+            dataProviderResourceId = PROVIDER
+            rawImpressionUploadResourceId = UPLOAD
+            attemptId = attempt.attemptId
+            requestId = UUID.randomUUID().toString()
+          }
+        )
+      }
+    }
 
   private suspend fun createAttempt() =
     publisher.createRankIndexPublicationAttempt(
