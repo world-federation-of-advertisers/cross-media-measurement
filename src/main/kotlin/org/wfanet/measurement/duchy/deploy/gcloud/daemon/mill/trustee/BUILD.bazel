@@ -43,6 +43,11 @@ java_image(
     name = "gcs_trus_tee_mill_daemon_image",
     base = "@java_image_base_root",
     binary = ":GcsTrusTeeMillDaemon",
+    # Part of the attested image, so the VM operator cannot change JVM flags.
+    # The TrusTEE v2 Mill heap peaks at about 16 bytes per PopulationSpec VID.
+    # Decryption allocates direct buffers that are only freed by garbage collection, which the limit
+    # on their total size triggers.
+    env = {"JAVA_TOOL_OPTIONS": "-XX:MaxRAMPercentage=60 -XX:MaxDirectMemorySize=2g"},
     labels = {
         "tee.launch_policy.allow_env_override": "OTEL_SERVICE_NAME,OTEL_METRICS_EXPORTER,OTEL_TRACES_EXPORTER,OTEL_LOGS_EXPORTER,OTEL_EXPORTER_GOOGLE_CLOUD_PROJECT_ID,OTEL_METRIC_EXPORT_INTERVAL",
         "tee.launch_policy.log_redirect": "always",
