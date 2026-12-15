@@ -105,7 +105,11 @@ class ImpressionDeletionManifestsTest {
         }
 
       assertThat(state.outstandingAttempts).containsExactly(1, 2)
-      val metadata = argumentCaptor<Map<String, String>>()
+      val createInfo = argumentCaptor<BlobInfo>()
+      verify(storage)
+        .create(createInfo.capture(), any<ByteArray>(), eq(Storage.BlobTargetOption.doesNotExist()))
+      assertThat(createInfo.firstValue.metadata).doesNotContainKey("recoverable-attempts")
+      val metadata = argumentCaptor<Map<String, String?>>()
       verify(builder).setMetadata(metadata.capture())
       assertThat(metadata.firstValue)
         .containsExactly(
@@ -118,7 +122,7 @@ class ImpressionDeletionManifestsTest {
           "session-record-format",
           "per-upload",
           "recoverable-attempts",
-          "",
+          null,
         )
       verify(storage)
         .update(
@@ -129,7 +133,7 @@ class ImpressionDeletionManifestsTest {
     }
 
   @Test
-  fun `clearing the last recoverable writer replaces the metadata value`() =
+  fun `clearing the last recoverable writer removes the metadata key`() =
     runBlocking<Unit> {
       val storage: Storage = mock()
       val blob: Blob = mock()
@@ -148,7 +152,7 @@ class ImpressionDeletionManifestsTest {
       whenever(storage.get(id)).thenReturn(blob)
       whenever(blob.metadata).thenAnswer { cloudMetadata.toMap() }
       whenever(blob.toBuilder()).thenReturn(builder)
-      val patch = argumentCaptor<Map<String, String>>()
+      val patch = argumentCaptor<Map<String, String?>>()
       whenever(builder.setMetadata(patch.capture())).thenReturn(builder)
       whenever(builder.build()).thenReturn(blob)
       whenever(
@@ -159,7 +163,9 @@ class ImpressionDeletionManifestsTest {
           )
         )
         .thenAnswer {
-          cloudMetadata.putAll(patch.firstValue)
+          for ((name, value) in patch.firstValue) {
+            if (value == null) cloudMetadata.remove(name) else cloudMetadata[name] = value
+          }
           blob
         }
 
@@ -168,7 +174,8 @@ class ImpressionDeletionManifestsTest {
         objects.updateStagingState(key) {
           it.copy(outstandingAttempts = emptySet(), recoverableAttempts = emptySet())
         }
-      assertThat(cloudMetadata).containsEntry("recoverable-attempts", "")
+      assertThat(patch.firstValue).containsEntry("recoverable-attempts", null)
+      assertThat(cloudMetadata).doesNotContainKey("recoverable-attempts")
       assertThat(objects.readStagingState(key)).isEqualTo(settled)
     }
 

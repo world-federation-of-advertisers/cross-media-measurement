@@ -90,7 +90,6 @@ jobs:
         build --define "image_tag=$IMAGE_TAG"
         build --define "google_cloud_project=$GCLOUD_PROJECT"
         build --define "spanner_instance=$SPANNER_INSTANCE"
-        build --define "impression_deletion_fixture_enabled=$IMPRESSION_DELETION_FIXTURE_ENABLED"
         build --define "dead_letter_processing_enabled=${{ inputs.dead-letter-processing-enabled }}"
         build --define "work_item_publication_enabled=${{ inputs.work-item-publication-enabled }}"
         EOF
@@ -133,17 +132,6 @@ jobs:
       run: |
         cat src/main/k8s/dev/impression_deletion_queue.textproto >> \
           "$KUSTOMIZATION_PATH/src/main/k8s/dev/secure_computation_config_files/queues_config.textproto"
-
-    - name: Trust the dedicated deletion submitter on the public Control Plane
-      if: fromJSON(steps.cmms-config.outputs.config).IMPRESSION_DELETION_FIXTURE_ENABLED == 'true'
-      run: |
-        set -euo pipefail
-        secrets="$KUSTOMIZATION_PATH/src/main/k8s/dev/secure_computation_secrets"
-        # Conscrypt stops loading certificates at a blank line.
-        awk 'NF' "$secrets/secure_computation_root.pem" \
-          src/main/k8s/testing/secretfiles/edpa_deletion_test_client.pem \
-          > "$secrets/public_api_trusted_certs.pem"
-        printf '\n      - public_api_trusted_certs.pem\n' >> "$secrets/kustomization.yaml"
 
     - name: Export KUSTOMIZE_PATH
       run: echo "KUSTOMIZE_PATH=$KUSTOMIZATION_PATH/src/main/k8s/dev/secure_computation" >> $GITHUB_ENV
