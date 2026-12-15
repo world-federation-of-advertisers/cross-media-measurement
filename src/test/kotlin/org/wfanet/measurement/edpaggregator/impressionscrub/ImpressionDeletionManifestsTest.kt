@@ -117,6 +117,8 @@ class ImpressionDeletionManifestsTest {
           "false",
           "session-record-format",
           "per-upload",
+          "recoverable-attempts",
+          "",
         )
       verify(storage)
         .update(
@@ -124,6 +126,72 @@ class ImpressionDeletionManifestsTest {
           Storage.BlobTargetOption.generationMatch(),
           Storage.BlobTargetOption.metagenerationMatch(),
         )
+    }
+
+  @Test
+  fun `clearing the last recoverable writer replaces the metadata value`() =
+    runBlocking<Unit> {
+      val storage: Storage = mock()
+      val blob: Blob = mock()
+      val builder: Blob.Builder = mock()
+      val key = "attempt-1/writers/0"
+      val prefix = ObjectPrefix("private", "deletion-manifests/request")
+      val id = BlobId.of(prefix.bucket, "${prefix.key}/$key")
+      val cloudMetadata =
+        mutableMapOf(
+          "latest-attempt" to "1",
+          "outstanding-attempts" to "1",
+          "recoverable-attempts" to "1",
+          "session-record-format" to "per-upload",
+          "closed" to "false",
+        )
+      whenever(storage.get(id)).thenReturn(blob)
+      whenever(blob.metadata).thenAnswer { cloudMetadata.toMap() }
+      whenever(blob.toBuilder()).thenReturn(builder)
+      val patch = argumentCaptor<Map<String, String>>()
+      whenever(builder.setMetadata(patch.capture())).thenReturn(builder)
+      whenever(builder.build()).thenReturn(blob)
+      whenever(
+          storage.update(
+            eq(blob),
+            eq(Storage.BlobTargetOption.generationMatch()),
+            eq(Storage.BlobTargetOption.metagenerationMatch()),
+          )
+        )
+        .thenAnswer {
+          cloudMetadata.putAll(patch.firstValue)
+          blob
+        }
+
+      val objects = GcsImpressionDeletionManifestObjects(storage, prefix)
+      val settled =
+        objects.updateStagingState(key) {
+          it.copy(outstandingAttempts = emptySet(), recoverableAttempts = emptySet())
+        }
+      assertThat(cloudMetadata).containsEntry("recoverable-attempts", "")
+      assertThat(objects.readStagingState(key)).isEqualTo(settled)
+    }
+
+  @Test
+  fun `old metadata can retain the recovery key after the last writer settles`() =
+    runBlocking<Unit> {
+      val storage: Storage = mock()
+      val blob: Blob = mock()
+      val key = "attempt-1/writers/0"
+      val prefix = ObjectPrefix("private", "deletion-manifests/request")
+      whenever(storage.get(BlobId.of(prefix.bucket, "${prefix.key}/$key"))).thenReturn(blob)
+      whenever(blob.metadata)
+        .thenReturn(
+          mapOf(
+            "latest-attempt" to "1",
+            "outstanding-attempts" to "",
+            "recoverable-attempts" to "1",
+            "session-record-format" to "per-upload",
+            "closed" to "false",
+          )
+        )
+      val objects = GcsImpressionDeletionManifestObjects(storage, prefix)
+      assertThat(objects.readStagingState(key)).isEqualTo(StagingState(latestAttempt = 1))
     }
 
   @Test
