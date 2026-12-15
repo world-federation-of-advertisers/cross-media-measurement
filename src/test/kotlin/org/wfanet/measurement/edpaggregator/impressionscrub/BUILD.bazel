@@ -451,3 +451,18 @@ kt_jvm_test(
         "@wfa_common_jvm//imports/kotlin/kotlinx/coroutines:core",
     ],
 )
+
+kt_jvm_test(
+    name = "IdleScaleInWorkItemReceiverTest",
+    srcs = ["IdleScaleInWorkItemReceiverTest.kt"],
+    test_class = "org.wfanet.measurement.edpaggregator.impressionscrub.IdleScaleInWorkItemReceiverTest",
+    deps = [
+        "//src/main/kotlin/org/wfanet/measurement/edpaggregator/impressionscrub:idle_scale_in_work_item_receiver",
+        "//src/main/proto/wfa/measurement/securecomputation/controlplane/v1alpha:work_item_kt_jvm_proto",
+        "@wfa_common_jvm//imports/java/com/google/common/truth",
+        "@wfa_common_jvm//imports/java/org/junit",
+        "@wfa_common_jvm//imports/kotlin/kotlinx/coroutines:core",
+        "@wfa_common_jvm//imports/kotlin/kotlinx/coroutines/test",
+        "@wfa_common_jvm//src/main/kotlin/org/wfanet/measurement/queue:queue_subscriber",
+    ],
+)

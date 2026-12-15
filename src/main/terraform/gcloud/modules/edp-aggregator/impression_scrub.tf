@@ -191,6 +191,7 @@ module "impression_scrub_tee" {
   single_instance_assignment    = 1
   min_replicas                  = 0
   max_replicas                  = each.value.scale_test ? 10 : 1
+  autoscaler_mode               = each.value.scale_test ? "ONLY_SCALE_OUT" : "ON"
   machine_type                  = each.value.scale_test ? "n2d-highmem-8" : "n2d-standard-4"
   java_tool_options             = "-Xmx${each.value.scale_test ? "44G" : "8G"} -Djdk.util.jar.enableMultiRelease=false"
   docker_image                  = "${local.impression_scrub_image}:${var.impression_scrub_image_tag}"
@@ -199,13 +200,15 @@ module "impression_scrub_tee" {
   terraform_service_account     = var.terraform_service_account
   disk_image_family             = var.results_fulfiller_disk_image_family
   subnetwork_name               = google_compute_subnetwork.private_subnetwork.name
-  extra_metadata                = local.otel_metadata
+  extra_metadata = merge(local.otel_metadata, each.value.scale_test ? {
+    enable-guest-attributes = "TRUE"
+  } : {})
   secrets_to_access = [
     for id in [
       "edpa-tee-app-tls-pem", "edpa-tee-app-tls-key", "securecomputation-root-ca", "edpaggregator-root-ca",
     ] : { secret_id = id, version = "latest" }
   ]
-  tee_cmd = [
+  tee_cmd = concat([
     "--edpa-tls-cert-secret-id", "edpa-tee-app-tls-pem",
     "--edpa-tls-cert-file-path", "/tmp/edpa_certs/tee.pem",
     "--edpa-tls-key-secret-id", "edpa-tee-app-tls-key",
@@ -219,7 +222,8 @@ module "impression_scrub_tee" {
     "--subscription-id", module.impression_scrub_queue[each.key].pubsub_subscription.name,
     "--google-project-id", data.google_project.project.project_id,
     "--scrub-storage-config", "gs://${google_storage_bucket_object.impression_scrub_config[each.key].bucket}/${google_storage_bucket_object.impression_scrub_config[each.key].name}",
-  ]
+    ], each.value.scale_test ? ["--idle-scale-in"] : []
+  )
 }
 
 variable "impression_scrub_image_tag" {

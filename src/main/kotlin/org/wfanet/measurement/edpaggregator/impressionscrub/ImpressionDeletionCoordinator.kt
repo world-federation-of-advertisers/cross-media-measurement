@@ -325,7 +325,7 @@ class GrpcImpressionDeletionRequests(private val client: ImpressionDeletionServi
           .setEtag(current.etag)
           .setTargetState(state)
           .apply { workItemAttemptNumber?.let { setWorkItemAttemptNumber(it) } }
-          .build()
+          .build(),
       )
 }
 
@@ -342,7 +342,7 @@ class GrpcImpressionDeletionTaskQueue(private val client: WorkItemsCoroutineStub
             ensureWorkItemRequest {
               workItemId = id
               workItem = expected
-            }
+            },
           )
       } catch (e: StatusException) {
         if (e.status.code != Status.Code.FAILED_PRECONDITION) throw e
@@ -354,7 +354,7 @@ class GrpcImpressionDeletionTaskQueue(private val client: WorkItemsCoroutineStub
       work.name == "workItems/$id" &&
         work.queue == expected.queue &&
         work.serializationKey == expected.serializationKey &&
-        work.workItemParams == expected.workItemParams
+        work.workItemParams == expected.workItemParams,
     ) {
       "An existing WorkItem has a different deletion task"
     }
@@ -379,6 +379,7 @@ class ImpressionDeletionBatchApp(
   workItems: WorkItemsCoroutineStub,
   workItemAttempts: WorkItemAttemptsCoroutineStub,
   private val coordinator: ImpressionDeletionCoordinator,
+  private val idleScaleInReceiver: IdleScaleInWorkItemReceiver? = null,
 ) :
   BaseTeeApplication(
     subscriptionId = subscriptionId,
@@ -387,6 +388,17 @@ class ImpressionDeletionBatchApp(
     workItemsStub = workItems,
     workItemAttemptsStub = workItemAttempts,
   ) {
+  override suspend fun receiveAndProcessMessages(
+    process: suspend (QueueSubscriber.QueueMessage<WorkItem>) -> Unit,
+  ) {
+    val receiver = idleScaleInReceiver
+    if (receiver == null) {
+      super.receiveAndProcessMessages(process)
+    } else {
+      receiver.receive(process)
+    }
+  }
+
   override suspend fun runWork(message: Any): Unit =
     error("An impression deletion task requires a WorkItem")
 
