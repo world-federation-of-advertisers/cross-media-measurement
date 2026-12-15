@@ -20,6 +20,9 @@ import com.google.crypto.tink.KeyTemplates
 import com.google.crypto.tink.KeysetHandle
 import com.google.crypto.tink.RegistryConfiguration
 import com.google.crypto.tink.aead.AeadConfig
+import io.opentelemetry.api.common.AttributeKey
+import io.opentelemetry.sdk.metrics.SdkMeterProvider
+import io.opentelemetry.sdk.testing.exporter.InMemoryMetricReader
 import java.nio.file.Files
 import kotlin.test.assertFailsWith
 import kotlinx.coroutines.runBlocking
@@ -145,7 +148,7 @@ class ParquetReferenceBucketScrubberTest {
     }
 
   @Test
-  fun `rejects signed 32-bit reference bucket columns even for small IDs`() =
+  fun `rejects signed 32-bit deletion keys even for small IDs`() =
     runBlocking<Unit> {
       for (annotation in listOf("", " (INT_32)")) {
         val input = path(if (annotation.isEmpty()) "plain-int32.pq" else "signed-int32.pq")
@@ -156,12 +159,20 @@ class ParquetReferenceBucketScrubberTest {
         }
 
         val output = path("signed-output.pq")
-        val error =
-          assertFailsWith<IllegalArgumentException> {
-            scrubber.stage(input, output, "bucket", setOf("123"))
-          }
-        assertThat(error).hasMessageThat().contains("unsigned 32-bit integer")
-        assertThat(Files.exists(temp.root.toPath().resolve("signed-output.pq"))).isFalse()
+        for (exactRankKeys in listOf(false, true)) {
+          val ids =
+            ImpressionScrubIdList.read(
+              "reference_bucket\n123\n".encodeToByteArray(),
+              "reference_bucket",
+              exactRankKeys = exactRankKeys,
+            )
+          val error =
+            assertFailsWith<IllegalArgumentException> {
+              scrubber.stage(input, output, "bucket", ids)
+            }
+          assertThat(error).hasMessageThat().contains("unsigned 32-bit integer")
+          assertThat(Files.exists(temp.root.toPath().resolve("signed-output.pq"))).isFalse()
+        }
       }
     }
 
@@ -188,6 +199,50 @@ class ParquetReferenceBucketScrubberTest {
         .inOrder()
       assertThat(rows.map { it.getInteger("other", 0) }).containsExactly(0, 1, 2).inOrder()
       assertThat(rows.last().getInteger("bucket", 0)).isEqualTo(123)
+    }
+
+  @Test
+  fun `clears every configured identity on matching rows and leaves unrelated data intact`() =
+    runBlocking {
+      val multiIdSchema =
+        MessageTypeParser.parseMessageType(
+          "message input { required binary email (STRING); optional int64 phone (UINT_64); " +
+            "required binary event (STRING); }"
+        )
+      val groups = SimpleGroupFactory(multiIdSchema)
+      val input = path("multi-id.pq")
+      val output = path("output.pq")
+      ExampleParquetWriter.builder(input).withConf(conf).withType(multiIdSchema).build().use {
+        it.write(
+          groups.newGroup().append("email", "match").append("phone", 0L).append("event", "a")
+        )
+        it.write(groups.newGroup().append("email", "keep").append("phone", 9L).append("event", "b"))
+        it.write(groups.newGroup().append("email", "match").append("event", "c"))
+      }
+
+      assertThat(
+          scrubber.stage(
+            input,
+            output,
+            "email",
+            setOf("match"),
+            identityColumns = setOf("email", "phone", "historical_phone"),
+          )
+        )
+        .isTrue()
+
+      val rewritten = read(output, encryptedConf)
+      assertThat(rewritten.map { it.getFieldRepetitionCount("email") })
+        .containsExactly(0, 1, 0)
+        .inOrder()
+      assertThat(rewritten.map { it.getFieldRepetitionCount("phone") })
+        .containsExactly(0, 1, 0)
+        .inOrder()
+      assertThat(rewritten[1].getString("email", 0)).isEqualTo("keep")
+      assertThat(rewritten[1].getLong("phone", 0)).isEqualTo(9)
+      assertThat(rewritten.map { it.getString("event", 0) })
+        .containsExactly("a", "b", "c")
+        .inOrder()
     }
 
   @Test
@@ -264,6 +319,38 @@ class ParquetReferenceBucketScrubberTest {
   }
 
   @Test
+  fun `counts completed bucket scans by result`() =
+    runBlocking<Unit> {
+      val reader = InMemoryMetricReader.create()
+      SdkMeterProvider.builder().registerMetricReader(reader).build().use { provider ->
+        val meter = provider.get("test")
+        val parquet = ParquetReferenceBucketScrubber(conf, encryptedConf, meter = meter)
+        val input = source(conf)
+        assertThat(parquet.stage(input, path("match.pq"), "bucket", setOf("22"))).isTrue()
+        assertThat(parquet.stage(input, path("miss.pq"), "bucket", setOf("5"))).isFalse()
+
+        assertFailsWith<IllegalArgumentException> {
+          parquet.stage(input, path("invalid-bucket.pq"), "bucket", setOf("invalid"))
+        }
+
+        // Scanning this file again counts even though the rewrite fails.
+        assertFailsWith<IllegalStateException> {
+          ParquetReferenceBucketScrubber(conf, conf, meter = meter)
+            .stage(input, path("no-encryption.pq"), "bucket", setOf("22"))
+        }
+
+        val metric =
+          reader.collectAllMetrics().single {
+            it.name == "edpa.impression_deletion.parquet_files_scanned"
+          }
+        val result = AttributeKey.stringKey("result")
+        val counts =
+          metric.longSumData.points.map { point -> point.attributes.get(result) to point.value }
+        assertThat(counts).containsExactly("match" to 2L, "no_match" to 1L)
+      }
+    }
+
+  @Test
   fun `rejects binary reference buckets without a string annotation`() =
     runBlocking<Unit> {
       val input = path("binary-bucket.pq")
@@ -281,6 +368,32 @@ class ParquetReferenceBucketScrubberTest {
       assertThat(error).hasMessageThat().contains("annotated as a UTF-8 string")
       assertThat(Files.exists(temp.root.toPath().resolve("binary-output.pq"))).isFalse()
     }
+
+  @Test
+  fun `finds a match after the first row group`() = runBlocking {
+    val input = path("multi-group.pq")
+    val output = path("output.pq")
+    val rows = SimpleGroupFactory(schema)
+    ExampleParquetWriter.builder(input)
+      .withConf(conf)
+      .withType(schema)
+      .withRowGroupSize(1024L)
+      .build()
+      .use { writer ->
+        repeat(400) { i ->
+          writer.write(rows.newGroup().append("bucket", i.toLong()).append("other", i.toString()))
+        }
+      }
+    ParquetFileReader.open(HadoopInputFile.fromPath(input, conf)).use { file ->
+      assertThat(file.footer.blocks.size).isGreaterThan(1)
+    }
+
+    assertThat(scrubber.stage(input, output, "bucket", setOf("399"))).isTrue()
+    val rewritten = read(output, encryptedConf)
+    assertThat(rewritten).hasSize(400)
+    assertThat(rewritten.last().getFieldRepetitionCount("bucket")).isEqualTo(0)
+    assertThat(rewritten.first().getLong("bucket", 0)).isEqualTo(0)
+  }
 
   @Test
   fun `rejects missing columns and invalid typed inputs before writing`() {
@@ -328,33 +441,140 @@ class ParquetReferenceBucketScrubberTest {
   }
 
   @Test
-  fun `historical files without the column remain unchanged and do not contribute fingerprints`() =
-    runBlocking {
-      val parquet = ParquetReferenceBucketScrubber(conf, encryptedConf)
+  fun `an encrypted miss does not require access to unrelated column data`() = runBlocking {
+    AeadConfig.register()
+    val kms = FakeKmsClient()
+    val bucketKey = "fake-kms://test/bucket"
+    val payloadKey = "fake-kms://test/payload"
+    for (key in listOf(bucketKey, payloadKey)) {
+      kms.setAead(
+        key,
+        KeysetHandle.generateNew(KeyTemplates.get("AES128_GCM"))
+          .getPrimitive(RegistryConfiguration.get(), Aead::class.java),
+      )
+    }
+    val writeConf =
+      Configuration().apply {
+        set("parquet.encryption.footer.key", "ids")
+        set("parquet.encryption.column.keys", "ids:bucket;payload:other")
+        setBoolean("parquet.encryption.plaintext.footer", true)
+      }
+    ParquetKmsClient.register(
+      writeConf,
+      ParquetEncryptionConfig(
+        kmsProvider = { kms },
+        keyMapping = mapOf("ids" to bucketKey, "payload" to payloadKey),
+      ),
+    )
+    val scanConf = Configuration()
+    ParquetKmsClient.register(
+      scanConf,
+      ParquetEncryptionConfig(kmsProvider = { kms }, keyMapping = mapOf("ids" to bucketKey)),
+    )
+    val schema =
+      MessageTypeParser.parseMessageType(
+        "message input { required binary other (STRING); optional int64 bucket; }"
+      )
+    val input = path("split-keys.pq")
+    val rows = SimpleGroupFactory(schema)
+    ExampleParquetWriter.builder(input).withConf(writeConf).withType(schema).build().use {
+      it.write(rows.newGroup().append("other", "anonymous"))
+      it.write(rows.newGroup().append("other", "matched").append("bucket", 22L))
+    }
+    val output = path("output.pq")
+    val restrictedScrubber = ParquetReferenceBucketScrubber(scanConf, writeConf)
+    assertThat(restrictedScrubber.stage(input, output, "bucket", setOf("11"))).isFalse()
+    assertThat(Files.exists(temp.root.toPath().resolve("output.pq"))).isFalse()
+
+    // A match must fail the rewrite, not be reported as a verified miss.
+    val failure =
+      assertFailsWith<Exception> {
+        restrictedScrubber.stage(input, path("missing-payload-key.pq"), "bucket", setOf("22"))
+      }
+    assertThat(
+        generateSequence<Throwable>(failure) { it.cause }
+          .any { it.message.orEmpty().contains("No KMS URI for key 'payload'") }
+      )
+      .isTrue()
+
+    assertThat(
+        ParquetReferenceBucketScrubber(writeConf, writeConf)
+          .stage(input, output, "bucket", setOf("22"))
+      )
+      .isTrue()
+    val rewritten = read(output, writeConf)
+    assertThat(rewritten.map { it.getString("other", 0) })
+      .containsExactly("anonymous", "matched")
+      .inOrder()
+    assertThat(rewritten.all { it.getFieldRepetitionCount("bucket") == 0 }).isTrue()
+  }
+
+  @Test
+  fun `a missing column is a no-match only if the exact file version is noncurrent`() =
+    runBlocking<Unit> {
       val source = source(conf)
-      val destination = path("historical-output.pq")
-
-      assertThat(parquet.stage(source, destination, "added_later", setOf("22"), archived = true))
+      val destination = path("noncurrent-output.pq")
+      var lookups = 0
+      assertThat(
+          scrubber.stage(
+            source,
+            destination,
+            "added_later",
+            setOf("22"),
+            allowMissingColumn = {
+              lookups++
+              true
+            },
+          )
+        )
         .isFalse()
-      assertThat(java.io.File(destination.toUri()).exists()).isFalse()
-      var fingerprints = 0
-      parquet.collectRankFingerprints(
-        source,
-        "added_later",
-        setOf("22"),
-        emptySet(),
-        archived = true,
-      ) { _, _ ->
-        fingerprints++
-      }
-      assertThat(fingerprints).isEqualTo(0)
+      assertThat(Files.exists(temp.root.toPath().resolve("noncurrent-output.pq"))).isFalse()
+      assertThat(lookups).isEqualTo(1)
+      assertThat(
+          assertFailsWith<ImpressionScrubFiles.InvalidParquetSchema> {
+            scrubber.stage(source, destination, "added_later", setOf("22"))
+          }
+        )
+        .hasMessageThat()
+        .contains("column is absent")
+    }
 
-      try {
-        parquet.stage(source, destination, "added_later", setOf("22"))
-        throw AssertionError("An active raw file without the requested column must fail")
-      } catch (e: IllegalArgumentException) {
-        assertThat(e).hasMessageThat().contains("column is absent")
+  @Test
+  fun `rank cleanup CSV uses the same decimal integer keys as labeling`() =
+    runBlocking<Unit> {
+      for (type in listOf("int32 bucket (UINT_32)", "int64 bucket", "int64 bucket (UINT_64)")) {
+        val index = type.hashCode()
+        val schema = MessageTypeParser.parseMessageType("message input { required $type; }")
+        val input = path("rank-decimal-$index.pq")
+        val row = SimpleGroupFactory(schema).newGroup()
+        if (type.startsWith("int32")) row.append("bucket", 22) else row.append("bucket", 22L)
+        ExampleParquetWriter.builder(input).withConf(conf).withType(schema).build().use {
+          it.write(row)
+        }
+        fun ids(value: String) =
+          ImpressionScrubIdList.read(
+            "reference_bucket\n$value\n".encodeToByteArray(),
+            "reference_bucket",
+            exactRankKeys = true,
+          )
+        assertThat(scrubber.stage(input, path("miss-$index.pq"), "bucket", ids("0022\n+22\nabc")))
+          .isFalse()
+        assertThat(scrubber.stage(input, path("match-$index.pq"), "bucket", ids("22"))).isTrue()
       }
+
+      val schema =
+        MessageTypeParser.parseMessageType("message input { required binary bucket (STRING); }")
+      val input = path("rank-string.pq")
+      ExampleParquetWriter.builder(input).withConf(conf).withType(schema).build().use {
+        it.write(SimpleGroupFactory(schema).newGroup().append("bucket", "0022"))
+      }
+      val ids =
+        ImpressionScrubIdList.read(
+          "reference_bucket\n0022\n".encodeToByteArray(),
+          "reference_bucket",
+          exactRankKeys = true,
+        )
+      assertThat(scrubber.stage(input, path("rank-string-output.pq"), "bucket", ids)).isTrue()
     }
 
   private fun encryptedConfiguration(): Configuration {

@@ -76,13 +76,8 @@ import org.wfanet.measurement.storage.ParquetKmsClient
 /** Prepares a new run in the dedicated dev bucket and provider, using the real catalog API. */
 internal object ImpressionScrubDevFixture {
 
-  /**
-   * Prepares the dedicated Terraform fixture bucket, provisioned with soft delete disabled.
-   *
-   * Its identity is returned for cloud assertions that cannot list soft-deleted versions on a
-   * bucket created with soft delete disabled.
-   */
-  suspend fun seed(storage: Storage, fixture: Properties, directory: File): String {
+  /** Prepares the dedicated Terraform fixture bucket, provisioned with soft delete disabled. */
+  suspend fun seed(storage: Storage, fixture: Properties, directory: File) {
     require(fixture.getProperty("metadata-target") == CATALOG)
     require(fixture.getProperty("secure-computation-target") == CONTROL_PLANE)
     val workerConfig =
@@ -93,7 +88,6 @@ internal object ImpressionScrubDevFixture {
     val bucket = checkNotNull(storage.get(BUCKET))
     check(bucket.labels?.get("edpa-scrub-fixture") == "true")
     check(bucket.versioningEnabled() == true) { "The synthetic fixture requires Object Versioning" }
-    ImpressionScrubCloudFixtureBinding.requireSoftDeleteDisabled(bucket)
 
     fun file(key: String) = File(requireNotNull(fixture.getProperty(key)))
     val channel =
@@ -115,15 +109,18 @@ internal object ImpressionScrubDevFixture {
       RawImpressionUploadModelLineServiceCoroutineStub(channel)
         .withDeadlineAfter(30, TimeUnit.SECONDS)
     val runId = id()
-    val selectedBucket = "test-" + runId
+    val selectedBucket = (runId.take(8).toLong(16) % 800_000_000L) * 5
+    val rawOnlyBucket = selectedBucket + 1
+    val erasedUser = "erase-$runId"
+    val keptUser = "keep-$runId"
+    val rawOnlyUser = "raw-only-$runId"
     fixture.setProperty("data-provider", PROVIDER)
     fixture.setProperty("reference-bucket-column", "reference_bucket")
     fixture.setProperty("event-id-column", "event_id")
-    fixture.setProperty("reference-bucket", selectedBucket)
-    fixture.setProperty("raw-only-bucket", "different-bucket")
+    fixture.setProperty("reference-bucket", selectedBucket.toString())
+    fixture.setProperty("raw-only-bucket", rawOnlyBucket.toString())
     fixture.setProperty("input-kms-key", KEK)
     fixture.setProperty("staging-prefix", uri("requests"))
-    fixture.setProperty("archive-prefix", uri("archive"))
     fixture.setProperty("private-staging-prefix", uri("private-stage"))
 
     val kms = GcpKmsClient().withDefaultCredentials()
@@ -138,35 +135,42 @@ internal object ImpressionScrubDevFixture {
     ParquetKmsClient.register(config, ParquetEncryptionConfig(kmsProvider = { kms }))
     val schema =
       MessageTypeParser.parseMessageType(
-        "message impressions { required binary event_id (STRING); optional binary reference_bucket (STRING); }"
+        "message impressions { required binary event_id (STRING); required binary rank_user_id (STRING); " +
+          "optional int64 reference_bucket (UINT_64); }"
       )
     val groups = SimpleGroupFactory(schema)
-    val parquet = File(directory, "synthetic.parquet")
-    ExampleParquetWriter.builder(Path(parquet.toURI()))
-      .withType(schema)
-      .withConf(config)
-      .build()
-      .use {
-        it.write(
-          groups
-            .newGroup()
-            .append("event_id", "erase-me")
-            .append("reference_bucket", selectedBucket)
-        )
-        it.write(
-          groups
-            .newGroup()
-            .append("event_id", "keep-me")
-            .append("reference_bucket", "different-bucket")
-        )
-        it.write(
-          groups
-            .newGroup()
-            .append("event_id", "unrelated")
-            .append("reference_bucket", "keep-" + runId)
-        )
-      }
-    val parquetBytes = parquet.readBytes()
+    val liveRows =
+      listOf(
+        Triple("event-to-erase", erasedUser, selectedBucket),
+        Triple("event-raw-only", rawOnlyUser, rawOnlyBucket),
+        Triple("event-to-keep", keptUser, selectedBucket + 2),
+      )
+    fun writeRaw(date: LocalDate, archived: Boolean): ByteArray {
+      val version = if (archived) "archive" else "live"
+      val rows =
+        if (archived)
+          liveRows + Triple("archive-only-$date", "archive-only-$runId", selectedBucket + 3)
+        else liveRows
+      val parquet = File(directory, "synthetic-$date-$version.parquet")
+      ExampleParquetWriter.builder(Path(parquet.toURI()))
+        .withType(schema)
+        .withConf(config)
+        .withExtraMetaData(mapOf("event_date" to date.toString()))
+        .build()
+        .use { writer ->
+          for ((eventId, userId, bucket) in rows) {
+            writer.write(
+              groups
+                .newGroup()
+                .append("event_id", eventId)
+                .append("rank_user_id", userId)
+                .append("reference_bucket", bucket)
+            )
+          }
+        }
+      return parquet.readBytes()
+    }
+
     fun create(
       name: String,
       bytes: ByteArray,
@@ -189,8 +193,8 @@ internal object ImpressionScrubDevFixture {
         val date = LocalDate.of(2026, 1, day)
         val raw = "raw/$date/$runId.parquet"
         val seedPlan = rawSeeds.begin(raw)
-        val archived = create(raw, parquetBytes, seedPlan = seedPlan)
-        val published = create(raw, parquetBytes, archived.generation, seedPlan)
+        val archived = create(raw, writeRaw(date, archived = true), seedPlan = seedPlan)
+        val published = create(raw, writeRaw(date, archived = false), archived.generation, seedPlan)
         val doneName = seedPlan.doneName
         val done = create(doneName, "synthetic fixture".encodeToByteArray(), seedPlan = seedPlan)
         val upload =
@@ -242,9 +246,12 @@ internal object ImpressionScrubDevFixture {
               rankIndexMap {
                 poolOffset = 700
                 rankedSize = 100
-                fingerprints = fingerprint("erase-me").concat(fingerprint("keep-me"))
-                ranks += listOf(24, 31)
-                lastSeenDays = ByteString.copyFrom(byteArrayOf(0, 1, 0, 2))
+                fingerprints =
+                  fingerprint(erasedUser)
+                    .concat(fingerprint(keptUser))
+                    .concat(fingerprint(rawOnlyUser))
+                ranks += listOf(24, 31, 43)
+                lastSeenDays = ByteString.copyFrom(byteArrayOf(0, 1, 0, 2, 0, 3))
               }
             ),
           )
@@ -286,7 +293,6 @@ internal object ImpressionScrubDevFixture {
     } finally {
       channel.shutdownNow()
     }
-    return BUCKET
   }
 
   private suspend fun recoverRawSeeds(

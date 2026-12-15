@@ -84,7 +84,7 @@ class EdpValidationPostProcessorTest {
       assertThat(result).isEqualTo(EdpValidationPostProcessor.ReportValidationResult.FAILED)
     }
 
-    assertThat(logs).contains("Validation FAILED for $DATA_PROVIDER entity campaign-1")
+    assertThat(logs).contains("Validation FAILED for $DATA_PROVIDER entities campaign-1")
     assertThat(logs).doesNotContain("10000000")
     assertThat(logs).doesNotContain("8500000")
     assertThat(logs).doesNotContain("reported=")
@@ -216,8 +216,7 @@ class EdpValidationPostProcessorTest {
     val input =
       row(reportedImpressions = 10_000_000L)
         .copy(
-          entityType = "ad_set",
-          entityId = "ad-set-7",
+          entities = listOf(EdpValidationPostProcessor.Entity("ad_set", "ad-set-7", "")),
           startTimeSeconds = 1_700_000_123L,
           endTimeSeconds = 1_700_086_456L,
         )
@@ -232,9 +231,10 @@ class EdpValidationPostProcessorTest {
     assertThat(sentRequest.query.entitiesList).hasSize(1)
     val sentEntity = sentRequest.query.entitiesList.single()
     assertThat(sentEntity.hasEntityKey()).isTrue()
-    assertThat(sentEntity.entityKey.entityType).isEqualTo(input.entityType)
-    assertThat(sentEntity.entityKey.entityId).isEqualTo(input.entityId)
+    assertThat(sentEntity.entityKey.entityType).isEqualTo("ad_set")
+    assertThat(sentEntity.entityKey.entityId).isEqualTo("ad-set-7")
     assertThat(sentEntity.eventGroup).isEmpty()
+    assertThat(sentRequest.query.hasFilter()).isFalse()
     assertThat(sentRequest.query.timeInterval.startTime.seconds).isEqualTo(input.startTimeSeconds)
     assertThat(sentRequest.query.timeInterval.startTime.nanos).isEqualTo(0)
     assertThat(sentRequest.query.timeInterval.endTime.seconds).isEqualTo(input.endTimeSeconds)
@@ -242,18 +242,78 @@ class EdpValidationPostProcessorTest {
   }
 
   @Test
-  fun `validate sends a deterministic name-based request id derived from the query`() {
+  fun `validate sends the same UUID4 request id each time the same query is sent`() {
     fakeCloudFunction.responseBody = resultResponse(10_000_000L)
+    val input = row(reportedImpressions = 10_000_000L)
 
-    postProcessor(logMeasurementValues = false)
-      .validate(listOf(row(reportedImpressions = 10_000_000L)))
+    val firstRequestId = sentRequestId(input)
+    val secondRequestId = sentRequestId(input)
 
-    val sentRequest =
-      DataProviderImpressionQueryRequest.parseFrom(fakeCloudFunction.lastRequestBody)
-    val expectedKey = "$DATA_PROVIDER|campaign|campaign-1|1700000000|1700086400"
-    val expectedRequestId =
-      UUID.nameUUIDFromBytes(expectedKey.toByteArray(Charsets.UTF_8)).toString()
-    assertThat(sentRequest.requestId).isEqualTo(expectedRequestId)
+    assertThat(UUID.fromString(firstRequestId).version()).isEqualTo(4)
+    assertThat(secondRequestId).isEqualTo(firstRequestId)
+  }
+
+  @Test
+  fun `validate sends every entity with its EventGroup and the filter in one query`() {
+    fakeCloudFunction.responseBody = resultResponse(10_000_000L)
+    val input =
+      row(reportedImpressions = 10_000_000L)
+        .copy(
+          entities =
+            listOf(
+              EdpValidationPostProcessor.Entity(
+                "campaign",
+                "campaign-1",
+                "dataProviders/edp-1/eventGroups/eg-1",
+              ),
+              EdpValidationPostProcessor.Entity(
+                "campaign",
+                "campaign-2",
+                "dataProviders/edp-1/eventGroups/eg-2",
+              ),
+            ),
+          filterExpression = "person.gender == 1",
+        )
+
+    postProcessor(logMeasurementValues = false).validate(listOf(input))
+
+    assertThat(fakeCloudFunction.requestCount).isEqualTo(1)
+    val sentQuery =
+      DataProviderImpressionQueryRequest.parseFrom(fakeCloudFunction.lastRequestBody).query
+    assertThat(sentQuery.entitiesList.map { it.entityKey.entityId })
+      .containsExactly("campaign-1", "campaign-2")
+      .inOrder()
+    assertThat(sentQuery.entitiesList.map { it.eventGroup })
+      .containsExactly(
+        "dataProviders/edp-1/eventGroups/eg-1",
+        "dataProviders/edp-1/eventGroups/eg-2",
+      )
+      .inOrder()
+    assertThat(sentQuery.filter.expression).isEqualTo("person.gender == 1")
+  }
+
+  @Test
+  fun `validate derives the request id from every entity and the filter`() {
+    fakeCloudFunction.responseBody = resultResponse(10_000_000L)
+    val campaign1 = EdpValidationPostProcessor.Entity("campaign", "campaign-1", "")
+    val campaign2 = EdpValidationPostProcessor.Entity("campaign", "campaign-2", "")
+    val input =
+      row(reportedImpressions = 10_000_000L)
+        .copy(entities = listOf(campaign2, campaign1), filterExpression = "person.gender == 1")
+
+    val requestId = sentRequestId(input)
+
+    assertThat(sentRequestId(input.copy(entities = listOf(campaign1, campaign2))))
+      .isEqualTo(requestId)
+    assertThat(sentRequestId(input.copy(entities = listOf(campaign1)))).isNotEqualTo(requestId)
+    assertThat(sentRequestId(input.copy(filterExpression = "person.gender == 2")))
+      .isNotEqualTo(requestId)
+    assertThat(sentRequestId(input.copy(filterExpression = ""))).isNotEqualTo(requestId)
+  }
+
+  private fun sentRequestId(input: EdpValidationPostProcessor.ImpressionDataRow): String {
+    postProcessor(logMeasurementValues = false).validate(listOf(input))
+    return DataProviderImpressionQueryRequest.parseFrom(fakeCloudFunction.lastRequestBody).requestId
   }
 
   @Test
@@ -592,12 +652,12 @@ class EdpValidationPostProcessorTest {
   ): EdpValidationPostProcessor.ImpressionDataRow =
     EdpValidationPostProcessor.ImpressionDataRow(
       dataProviderName = dataProviderName,
-      entityType = "campaign",
-      entityId = "campaign-1",
+      entities = listOf(EdpValidationPostProcessor.Entity("campaign", "campaign-1", "")),
       startTimeSeconds = 1_700_000_000L,
       endTimeSeconds = 1_700_086_400L,
       reportedImpressions = reportedImpressions,
       vidSamplingWidth = vidSamplingWidth,
+      filterExpression = "",
     )
 
   private fun resultResponse(value: Long): ByteArray =

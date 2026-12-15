@@ -14,9 +14,7 @@
 
 package org.wfanet.measurement.edpaggregator.impressionscrub
 
-import com.google.cloud.storage.BucketInfo
 import com.google.common.truth.Truth.assertThat
-import java.time.Duration
 import java.util.Properties
 import kotlin.test.assertFailsWith
 import org.junit.Test
@@ -25,6 +23,8 @@ class ImpressionScrubCloudFixtureBindingTest {
   @Test
   fun `credentials only can target the provisioned dev deployment`() {
     val settings = ImpressionScrubCloudFixtureBinding.seedSettings(credentials())
+    assertThat(settings.getProperty("deletion-submitter-cert-file")).isEqualTo("test.pem")
+    assertThat(settings.getProperty("deletion-submitter-key-file")).isEqualTo("test.pem")
     assertThat(settings.getProperty("metadata-target"))
       .isEqualTo("system.edp-aggregator.dev.halo-cmm.org:8443")
     assertThat(settings.getProperty("secure-computation-target"))
@@ -78,10 +78,6 @@ class ImpressionScrubCloudFixtureBindingTest {
           "edpa-scrub-cloud-fixture.rank-prefix",
           "gs://halo-cmm-dev-edpa-scrub-fixture/ranks",
         )
-        setProperty(
-          "edpa-scrub-cloud-fixture.archive-prefix",
-          "gs://halo-cmm-dev-edpa-scrub-fixture/archive",
-        )
       }
     ImpressionScrubCloudFixtureBinding.verifyWorkerStorageBinding(provisioned)
     for (name in provisioned.stringPropertyNames()) {
@@ -96,37 +92,17 @@ class ImpressionScrubCloudFixtureBindingTest {
     }
   }
 
-  @Test
-  fun `a missing policy and a zero retention policy both mean soft delete is disabled`() {
-    val bucket = BucketInfo.newBuilder("fixture").build()
-    ImpressionScrubCloudFixtureBinding.requireSoftDeleteDisabled(bucket)
-    ImpressionScrubCloudFixtureBinding.requireSoftDeleteDisabled(
-      bucket
-        .toBuilder()
-        .setSoftDeletePolicy(
-          BucketInfo.SoftDeletePolicy.newBuilder().setRetentionDuration(Duration.ZERO).build()
-        )
-        .build()
-    )
-  }
-
-  @Test
-  fun `an active soft delete policy is rejected`() {
-    val bucket =
-      BucketInfo.newBuilder("fixture")
-        .setSoftDeletePolicy(
-          BucketInfo.SoftDeletePolicy.newBuilder().setRetentionDuration(Duration.ofDays(7)).build()
-        )
-        .build()
-    assertFailsWith<IllegalStateException> {
-      ImpressionScrubCloudFixtureBinding.requireSoftDeleteDisabled(bucket)
-    }
-  }
-
   private fun credentials() =
     Properties().apply {
       for (name in
-        listOf("cert-file", "key-file", "cert-collection-file", "metadata-cert-collection-file")) {
+        listOf(
+          "cert-file",
+          "key-file",
+          "cert-collection-file",
+          "metadata-cert-collection-file",
+          "deletion-submitter-cert-file",
+          "deletion-submitter-key-file",
+        )) {
         setProperty(name, "test.pem")
       }
     }

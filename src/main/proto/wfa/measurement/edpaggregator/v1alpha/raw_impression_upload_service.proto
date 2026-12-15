@@ -49,7 +49,9 @@ service RawImpressionUploadService {
 
   // Acquires a data-provider-wide fence before evicting VID-labeling output.
   // The same operation ID may reacquire the fence to resume an interrupted
-  // eviction.
+  // eviction. When coordinated impression deletion is enabled, a request with
+  // work_item_attempt_number fails with FAILED_PRECONDITION unless its
+  // deletion is still active.
   rpc AcquireRawImpressionUploadEvictionFence(
       AcquireRawImpressionUploadEvictionFenceRequest)
       returns (AcquireRawImpressionUploadEvictionFenceResponse) {}
