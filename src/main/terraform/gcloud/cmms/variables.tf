@@ -723,6 +723,19 @@ variable "impression_deletion_scale_test" {
   default     = false
 }
 
+variable "edpa_fetcher_data_providers" {
+  description = "Data provider resource names from the validated deployed Requisition Fetcher configuration."
+  type        = set(string)
+  default     = null
+}
+
+variable "edpa_fetcher_freshness_wait_minutes" {
+  description = "Minutes without a completed provider pass before the Requisition Fetcher is overdue."
+  type        = number
+  default     = 20
+  nullable    = false
+}
+
 # Job labels are the stable series identity exported to Cloud Monitoring.
 variable "edpa_scheduled_job_inventory" {
   description = "Enabled EDPA schedules by stable ID. Set enabled_since_seconds to the deployment epoch and max_age_seconds to the job cadence plus grace. Omit paused, retired, and undeployed jobs."

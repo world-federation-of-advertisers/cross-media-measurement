@@ -293,7 +293,10 @@ jobs:
           -- \
           --requisition-fetcher-config="$CONFIG_DIR/requisition-fetcher-config.textproto" \
           --data-watcher-config="$CONFIG_DIR/data-watcher-config.textproto" \
-          --control-plane-target="$SECURE_COMPUTATION_PUBLIC_API_TARGET"
+          --control-plane-target="$SECURE_COMPUTATION_PUBLIC_API_TARGET" \
+          --data-providers-output="$RUNNER_TEMP/fetcher-data-providers"
+        jq -Rn '{edpa_fetcher_data_providers: [inputs]}' \
+          < "$RUNNER_TEMP/fetcher-data-providers" > "$RUNNER_TEMP/fetcher-monitoring.tfvars.json"
 
     - name: terraform init
       working-directory: ${{ env.GCLOUD_MODULE_PATH }}
@@ -373,6 +376,8 @@ jobs:
         terraform plan
         -input=false
         -var-file=envs/${{ inputs.environment }}.tfvars
+        -var-file="$RUNNER_TEMP/fetcher-monitoring.tfvars.json"
+        -var="requisition_fetcher_config_file_path=envs/${{ inputs.environment }}/requisition-fetcher-config.textproto"
         -var="spanner_instance_name=$SPANNER_INSTANCE"
         -var="storage_bucket_name=$STORAGE_BUCKET"
         -var="terraform_service_account=$TERRAFORM_SERVICE_ACCOUNT"

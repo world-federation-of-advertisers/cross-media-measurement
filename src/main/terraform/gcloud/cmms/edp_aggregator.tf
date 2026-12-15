@@ -793,6 +793,8 @@ module "edp_aggregator" {
   data_availability_monitor_service_account_name        = "edpa-data-avail-monitor"
   data_availability_monitor_config                      = local.data_availability_monitor_config
   edpa_scheduled_job_inventory                          = var.edpa_scheduled_job_inventory
+  edpa_fetcher_data_providers                           = var.edpa_fetcher_data_providers
+  edpa_fetcher_freshness_wait_minutes                   = var.edpa_fetcher_freshness_wait_minutes
   data_availability_monitor_scheduler_config            = local.data_availability_monitor_scheduler_config
   vid_labeling_workers                                  = local.vid_labeling_workers
   data_availability_sync_work_item_queue                = local.data_availability_sync_work_item_queue
