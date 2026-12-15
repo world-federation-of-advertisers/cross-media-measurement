@@ -80,7 +80,9 @@ clear **Apply**. The workflow runs only the benchmark and verifies the VM
 profile before seeding.
 
 The scale profile allows up to 10 Confidential Space VMs, each with 64 GiB of
-RAM and up to 20 files in flight. Each WorkItem receives at most 50 files.
+RAM and up to 20 files in flight for staging. Each batch WorkItem receives at
+most 50 files. The finalizer publishes or cleans up to eight files at a time
+on its VM. The group uses normal autoscaling, including scale-in during the run.
 The test writes 100,000 synthetic impressions per file. Sixty percent of files
 have no match, 30% have one matching row, and 10% have 25 matching rows. It
 writes and registers a small rank-map fixture directly. It prints seed, rank,
