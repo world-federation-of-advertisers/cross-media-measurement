@@ -778,13 +778,20 @@ second takes about 50 hours. Count registered older generations and
 include a realistic share of files that need rewriting. Watch VM memory,
 Cloud Storage and Cloud KMS throttling, and retries.
 
-The throughput target applies to parallel file processing. One worker runs
-rank publication and one runs the raw cutover, so adding batch workers does
-not directly speed up either phase. At 50 generations per second, one pass
-over 4.5 million generations takes about 25 hours. With rank-map deletion
-enabled, measure the rank-map phase separately from raw file staging.
-Verified clean uploads that need rank maps start labeling
-again after rank cleanup, while the raw staging and cutover continue.
+The throughput target applies to parallel file staging. One worker publishes
+rank maps, and one finalizer publishes up to eight raw replacements at once
+by default. Measure each publication phase separately from staging. Verified
+clean uploads that need rank maps start labeling again after rank cleanup,
+while raw staging and publication continue.
+
+In the dev benchmark, the pool reached ten `n2d-highmem-8` VMs with up to 20
+files in flight per worker and 50 files per batch. Staging 10,000 encrypted
+files with 100,000 rows each took 6 minutes 41 seconds. Forty percent of the
+files matched. The finalizer used eight concurrent publications and published
+4,002 replacements in 2 minutes 49 seconds, about 24 per second. The request
+finished in 15 minutes 24 seconds, including worker startup and rank cleanup.
+Use representative files and match rates to measure both stages for your
+market. [Dev benchmark](https://github.com/world-federation-of-advertisers/cross-media-measurement/actions/runs/49477308012/job/152312028812)
 
 Measure elapsed time from request acceptance to `SUCCEEDED`. For rank-map
 deletion, also record time from acceptance to `RANKS_CLEANED` to measure the
