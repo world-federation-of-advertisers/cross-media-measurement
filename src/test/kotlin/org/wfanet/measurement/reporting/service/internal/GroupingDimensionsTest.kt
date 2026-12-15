@@ -17,11 +17,13 @@
 package org.wfanet.measurement.reporting.service.internal
 
 import com.google.common.truth.Truth.assertThat
+import kotlin.test.assertFailsWith
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.junit.runners.JUnit4
 import org.wfanet.measurement.api.v2alpha.event_templates.testing.Person
 import org.wfanet.measurement.api.v2alpha.event_templates.testing.TestEvent
+import org.wfanet.measurement.api.v2alpha.event_templates.testing.v1.VersionedReportEvent
 import org.wfanet.measurement.internal.reporting.v2.EventTemplateFieldKt
 import org.wfanet.measurement.internal.reporting.v2.ReportingSetResult
 import org.wfanet.measurement.internal.reporting.v2.ReportingSetResultKt
@@ -44,6 +46,54 @@ class GroupingDimensionsTest {
       .containsExactlyElementsIn(
         VERSION_1_GROUPINGS.map { Normalization.computeFingerprint(1, it) }
       )
+  }
+
+  @Test
+  fun `retired grouping is written with a compatible version and historical keys remain readable`() {
+    val groupingDimensions = GroupingDimensions(VersionedReportEvent.getDescriptor())
+    val legacyGrouping =
+      ReportingSetResultKt.DimensionKt.grouping {
+        valueByPath["common.age_group"] =
+          EventTemplateFieldKt.fieldValue { enumValue = "YEARS_35_TO_54" }
+      }
+
+    val fingerprint = groupingDimensions.getFingerprint(legacyGrouping)
+
+    val version4Fingerprint = Normalization.computeFingerprint(4, legacyGrouping)
+    assertThat(fingerprint).isEqualTo(version4Fingerprint)
+    assertThat(groupingDimensions.groupingByFingerprint[fingerprint]).isEqualTo(legacyGrouping)
+    val version2Fingerprint = Normalization.computeFingerprint(2, legacyGrouping)
+    assertThat(groupingDimensions.groupingByFingerprint[version2Fingerprint])
+      .isEqualTo(legacyGrouping)
+  }
+
+  @Test
+  fun `replacement grouping keeps its current version fingerprint`() {
+    val groupingDimensions = GroupingDimensions(VersionedReportEvent.getDescriptor())
+    val replacementGrouping =
+      ReportingSetResultKt.DimensionKt.grouping {
+        valueByPath["common.age_group_v2"] =
+          EventTemplateFieldKt.fieldValue { enumValue = "AGE_GROUP_V2_21_TO_34" }
+      }
+
+    val fingerprint = groupingDimensions.getFingerprint(replacementGrouping)
+
+    assertThat(fingerprint).isEqualTo(Normalization.computeFingerprint(6, replacementGrouping))
+    assertThat(groupingDimensions.groupingByFingerprint[fingerprint]).isEqualTo(replacementGrouping)
+  }
+
+  @Test
+  fun `grouping with fields that never coexist is rejected`() {
+    val groupingDimensions = GroupingDimensions(VersionedReportEvent.getDescriptor())
+    val grouping =
+      ReportingSetResultKt.DimensionKt.grouping {
+        valueByPath["common.age_group"] =
+          EventTemplateFieldKt.fieldValue { enumValue = "YEARS_35_TO_54" }
+        valueByPath["common.age_group_v2"] =
+          EventTemplateFieldKt.fieldValue { enumValue = "AGE_GROUP_V2_21_TO_34" }
+      }
+
+    assertFailsWith<IllegalArgumentException> { groupingDimensions.getFingerprint(grouping) }
   }
 
   companion object {

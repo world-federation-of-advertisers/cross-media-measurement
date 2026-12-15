@@ -79,6 +79,7 @@ jobs:
         run: |
           python3 -m unittest discover -s src/test/github/workflows/scripts -p '*_test.py'
           python3 -m unittest discover -s src/test/terraform/gcloud/modules/http-cloud-function -p '*_test.py'
+          bash src/test/terraform/gcloud/modules/edp-aggregator-dispatch-monitoring/wait-for-metric-descriptor_test.sh
 
       - name: Plan test groups
         run: |

@@ -47,6 +47,7 @@ import org.wfanet.measurement.edpaggregator.service.RawImpressionUploadKey
 import org.wfanet.measurement.edpaggregator.service.UploadHealingOperationKey
 import org.wfanet.measurement.edpaggregator.telemetry.EdpaTelemetry
 import org.wfanet.measurement.edpaggregator.telemetry.Tracing
+import org.wfanet.measurement.edpaggregator.v1alpha.BlobDetails
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionMetadataServiceGrpcKt.ImpressionMetadataServiceCoroutineStub
 import org.wfanet.measurement.edpaggregator.v1alpha.RankIndexBlobServiceGrpcKt.RankIndexBlobServiceCoroutineStub
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadCorrectionCandidateServiceGrpcKt.RawImpressionUploadCorrectionCandidateServiceCoroutineStub
@@ -54,9 +55,9 @@ import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadFileServi
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadModelLineServiceGrpcKt.RawImpressionUploadModelLineServiceCoroutineStub
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadServiceGrpcKt.RawImpressionUploadServiceCoroutineStub
 import org.wfanet.measurement.edpaggregator.v1alpha.UploadHealingOperationServiceGrpcKt.UploadHealingOperationServiceCoroutineStub
-import org.wfanet.measurement.edpaggregator.v1alpha.getUploadHealingOperationRequest
 import org.wfanet.measurement.edpaggregator.vidlabeling.DataAvailabilitySyncWorkItemPublisher
 import org.wfanet.measurement.edpaggregator.vidlabeling.RawImpressionUploadManifestClassifier
+import org.wfanet.measurement.edpaggregator.vidlabeling.VidLabelingMetadataReader
 import org.wfanet.measurement.edpaggregator.vidlabeling.healing.CorrectionManifestReader
 import org.wfanet.measurement.edpaggregator.vidlabeling.healing.DoneBlobReplayer
 import org.wfanet.measurement.edpaggregator.vidlabeling.healing.DoneObjectMetadata
@@ -188,6 +189,8 @@ class VidLabelingHealingControllerFunction(
               labeledOutputPrefix(config),
               labeledOutputStore::getGeneration,
               labeledOutputStore::delete,
+              labeledOutputStore::readBlobDetails,
+              labeledOutputStore::listGenerations,
               rpcThrottlers = rpcThrottlers,
             )
         }
@@ -197,11 +200,11 @@ class VidLabelingHealingControllerFunction(
           modelLines,
           ranks,
           getHealingOperation = { name ->
-            rpcThrottlers.metadataRead.onReady {
-              operations.getUploadHealingOperation(
-                getUploadHealingOperationRequest { this.name = name }
-              )
-            }
+            VidLabelingMetadataReader.getHealingOperationWithSteps(
+              operations,
+              name,
+              rpcThrottlers.metadataRead,
+            )
           },
           rewriteDoneBlob = GcsDoneBlobRecoveryWriter(storage)::rewrite,
           rpcThrottlers = rpcThrottlers,
@@ -308,10 +311,33 @@ internal class GcsLabeledOutputStore(private val storage: Storage) {
       storage.get(BlobId.of(parsed.bucket, parsed.key))?.generation
     }
 
+  suspend fun readBlobDetails(uri: String, generation: Long): BlobDetails? =
+    withContext(Dispatchers.IO) {
+      val parsed = GcsUri.parse(uri)
+      try {
+        BlobDetails.parseFrom(
+          storage.readAllBytes(BlobId.of(parsed.bucket, parsed.key, generation))
+        )
+      } catch (e: StorageException) {
+        if (e.code != 404) throw e
+        null
+      }
+    }
+
   suspend fun delete(uri: String, generation: Long): Boolean =
     withContext(Dispatchers.IO) {
       val parsed = GcsUri.parse(uri)
       storage.delete(BlobId.of(parsed.bucket, parsed.key, generation))
+    }
+
+  /** Returns the live generation of every object whose URI starts with [prefixUri]. */
+  suspend fun listGenerations(prefixUri: String): Map<String, Long> =
+    withContext(Dispatchers.IO) {
+      val parsed = GcsUri.parse(prefixUri)
+      storage
+        .list(parsed.bucket, Storage.BlobListOption.prefix(parsed.key))
+        .iterateAll()
+        .associate { "gs://${parsed.bucket}/${it.name}" to it.generation }
     }
 }
 

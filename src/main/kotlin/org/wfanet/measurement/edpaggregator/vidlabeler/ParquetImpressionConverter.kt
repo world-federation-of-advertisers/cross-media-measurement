@@ -58,11 +58,7 @@ class ParquetImpressionConverter(
     mappersByConfig.computeIfAbsent(config) { cfg ->
       Mappers(
         LabelerInputMapper(cfg.labelerInputFieldMappingList),
-        EventMessageMapper(
-          eventDescriptor,
-          cfg.eventTemplateFieldMappingMap,
-          cfg.eventTemplateVersion,
-        ),
+        EventMessageMapper(eventDescriptor, cfg.eventTemplateFieldMappingMap),
         EntityKeyMapper(cfg.requiredEntityKeyFieldMappingMap, cfg.optionalEntityKeyFieldMappingMap),
       )
     }

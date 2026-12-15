@@ -34,6 +34,7 @@ object Errors {
   enum class Reason {
     BASIC_REPORT_NOT_FOUND,
     BASIC_REPORT_ALREADY_EXISTS,
+    BASIC_REPORT_RETRY_LOOKUP_UNAVAILABLE,
     REPORTING_SET_NOT_FOUND,
     METRIC_NOT_FOUND,
     CAMPAIGN_GROUP_INVALID,
@@ -51,6 +52,7 @@ object Errors {
     EVENT_TEMPLATE_FIELD_INVALID,
     MEASUREMENT_CONSUMER_NOT_FOUND,
     REPORTING_SET_ALREADY_EXISTS,
+    BASIC_REPORT_MODEL_LINE_MISMATCH,
   }
 
   enum class Metadata(val key: String) {
@@ -140,6 +142,14 @@ class BasicReportAlreadyExistsException(name: String, cause: Throwable? = null) 
     "BasicReport $name already exists",
     mapOf(Errors.Metadata.BASIC_REPORT to name),
     cause,
+  )
+
+class BasicReportRetryLookupUnavailableException :
+  ServiceException(
+    Errors.Reason.BASIC_REPORT_RETRY_LOOKUP_UNAVAILABLE,
+    "Could not check the existing BasicReport. Retry the request.",
+    emptyMap(),
+    null,
   )
 
 class ReportingSetNotFoundException(name: String, cause: Throwable? = null) :
@@ -271,6 +281,23 @@ class ImpressionQualificationFilterNotFoundException(name: String, cause: Throwa
     mapOf(Errors.Metadata.IMPRESSION_QUALIFICATION_FILTER to name),
     cause,
   )
+
+class BasicReportModelLineMismatchException(name: String) :
+  ServiceException(
+    Errors.Reason.BASIC_REPORT_MODEL_LINE_MISMATCH,
+    "The saved Report uses a different ModelLine than BasicReport $name. " +
+      "Create a new BasicReport with a new request ID.",
+    mapOf(Errors.Metadata.BASIC_REPORT to name),
+    null,
+  ) {
+  companion object {
+    fun matches(exception: StatusException): Boolean {
+      val errorInfo = exception.errorInfo ?: return false
+      return errorInfo.domain == Errors.DOMAIN &&
+        errorInfo.reason == Errors.Reason.BASIC_REPORT_MODEL_LINE_MISMATCH.name
+    }
+  }
+}
 
 class ModelLineNotFoundException(name: String, cause: Throwable? = null) :
   ServiceException(

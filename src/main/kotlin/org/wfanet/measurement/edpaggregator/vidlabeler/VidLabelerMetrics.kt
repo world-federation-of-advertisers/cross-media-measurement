@@ -40,6 +40,16 @@ class VidLabelerMetrics(meter: Meter = Instrumentation.meter) {
       .setUnit("{impression}")
       .build()
 
+  /** Source impressions successfully labeled with a fresh random reference ID. */
+  val randomReferenceIdImpressionsCounter: LongCounter =
+    meter
+      .counterBuilder("edpa.vid_labeler.impressions_labeled_with_random_reference_id")
+      .setDescription(
+        "Source impressions labeled with a fresh random reference ID, by data provider and model line"
+      )
+      .setUnit("{impression}")
+      .build()
+
   /** Source impressions dropped before producing any labeled impression, by [DROP_REASON_KEY]. */
   val impressionsDroppedCounter: LongCounter =
     meter

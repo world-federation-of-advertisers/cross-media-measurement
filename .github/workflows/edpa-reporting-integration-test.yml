@@ -148,7 +148,7 @@ jobs:
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: ${{ !cancelled() && (steps.run-tests.outcome == 'success' || steps.run-tests.outcome == 'failure') }}
         with:
-          name: bazel-testlogs-shared-fixture
+          name: bazel-testlogs-shared-fixture-${{ inputs.test-suite }}
           path: ${{ steps.testlogs.outputs.path }}
 
   run-tests:

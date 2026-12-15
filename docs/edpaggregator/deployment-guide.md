@@ -21,6 +21,7 @@ uploads it) see the companion guides:
 | [Common EDP Onboarding](README.md) | EDP | Complete registration, KMS, workload trust, storage, and campaign setup |
 | [Parquet Onboarding](parquet-onboarding.md) | EDP | Upload encrypted pre-labeled reference VIDs for EDPA-managed VID labeling |
 | [Already VID-Labeled Onboarding](vid-labeled-onboarding.md) | EDP | Upload encrypted labeled RecordIO and `BlobDetails` sidecars |
+| [Impression Deletion Operations](impression-deletion-operations.md) | Operator | Deploy and verify deletion, submit requests, and recover failed work |
 | [Metadata Operator Guide](metadata-operator-guide.md) | Operator | RequisitionFetcher + ImpressionMetadata internals, tuning, scaling |
 | [Report Debugging Guide](report-debugging-guide.md) | Operator | Trace a report end-to-end and diagnose failures |
 | [Reporting Dashboard Deployment](dashboard/deployment-guide.md) | Operator | Deploy the EDPA reporting dashboard |
@@ -80,6 +81,20 @@ See [Measurement value diagnostics](/docs/edpaggregator/report-debugging-guide.m
 for the values controlled by each flag. Full gRPC request/response debug logging
 has its own setting; markets that disable value logging should review that
 setting as well.
+
+## Impression deletion
+
+For setup and day-to-day operation, use the [Impression deletion operations guide](impression-deletion-operations.md).
+It covers operator credentials, archive options, and how to submit a deletion.
+
+* <a name="scrubbing-retained-impression-identifiers"></a>[What a deletion changes](impression-deletion-operations.md#what-a-deletion-changes)
+* <a name="deploying-the-impression-scrub-worker"></a>[Deploy the deletion worker and API](impression-deletion-operations.md#deploying-the-impression-scrub-worker)
+* <a name="verify-deletion-with-synthetic-impressions"></a>[Verify deletion with synthetic impressions](impression-deletion-operations.md#verify-deletion-with-synthetic-impressions)
+* <a name="monitor-and-retry-a-deletion"></a>[Monitor and retry a deletion](impression-deletion-operations.md#monitor-and-retry-a-deletion)
+* <a name="upgrade-from-the-prerelease-labeled-file-deletion-worker"></a>[Upgrade from the prerelease worker](impression-deletion-operations.md#upgrade-from-the-prerelease-labeled-file-deletion-worker)
+* <a name="when-temporary-file-cleanup-is-blocked"></a>[Resolve blocked cleanup](impression-deletion-operations.md#when-temporary-file-cleanup-is-blocked)
+* <a name="retiring-a-deletions-planning-records"></a>[Retire planning records](impression-deletion-operations.md#retiring-a-deletions-planning-records)
+* <a name="sizing-a-deletion-for-a-48-hour-target"></a>[Size workers for large deletions](impression-deletion-operations.md#sizing-a-deletion-for-a-48-hour-target)
 
 ## Architecture
 
@@ -194,6 +209,13 @@ material.
 * `<edp-id>-enc-private` — Tink keyset for encrypting ResultsFulfiller outputs.
 * `<edp-id>-tls-key` / `<edp-id>-tls-pem` — the EDP's TLS keypair for authenticating
   to the CMMS.
+
+**Meta impression-query credentials** (only when the
+[Meta impression-query function](#optional-meta-impression-query-function) is deployed):
+
+* `meta-access-token` — the Meta system-user access token the function sends to the Marketing API.
+* `meta-app-secret` — the secret of the Meta app that issued that token, used to sign each call.
+  Both must come from the same Meta app.
 
 These names must match the references inside the DataWatcher, RequisitionFetcher, and
 `event_data_provider_configs` files. In Terraform they are supplied through the
@@ -590,7 +612,9 @@ edps_certs = {
 
 ### Cloud Functions
 
-All ten functions are configured through a single `cloud_function_configs` map.
+These ten functions are configured through a single `cloud_function_configs` map. The optional
+Meta impression-query function is configured separately; see
+[Optional: Meta impression-query function](#optional-meta-impression-query-function).
 Each entry provides:
 
 | Field | Meaning |
@@ -789,6 +813,125 @@ DataWatcher / DataWatcherDelete invoke over HTTP (used to grant `run.invoker`):
 
 ### Optional: VID Labeling pipeline
 
+For routine updates that keep the same VID contracts, use your normal
+deployment. If you use the supplied EDP Aggregator Terraform module, it waits
+for the required reader revisions before starting or updating VID labeling
+worker groups. Follow the maintenance procedure below for the first upgrade to
+the new output format. For a network or subnet move, see the
+[VID worker group replacement instructions](../../src/main/terraform/gcloud/modules/mig/vid-labeling/README.md#network-and-group-replacement).
+
+#### Maintenance procedure for the VID labeling upgrade
+
+Use a coordinated maintenance window for the first upgrade to the new
+completion, batching, and output contracts. Deploy the metadata services that
+report final-shard completion before enabling workers that use it for direct
+labeling. Existing uploads have
+no persisted batching version, and older readers do not follow the immutable
+data URI selected by the new labeled-output sidecar. The output change applies
+to both memoized and non-memoized jobs that use the shared VidLabeler.
+
+1. Pause scheduled deployments and wait for any in-progress deployment to
+   finish. Confirm a quiet intake window with the affected EDPs, or verify that
+   their new VID notifications can be held and replayed. Raw `done` markers are owned
+   by the publishers. Stopping workers or observing an empty queue does not
+   prevent new intake. Defer new healing and let active healing finish. Keep
+   workers running while existing VID work drains.
+2. Run `VidLabelingRolloutCheck --mode=MAINTENANCE` for all affected providers
+   and VID queues, including dispatch, SubpoolAssigner, VidRankBuilder,
+   VidLabeler, and DataAvailabilitySync. It checks the queues, uploads, model
+   lines, and healing operations, waits one maximum synchronization-lease
+   lifetime plus margin, then checks again. Keep new intake held throughout.
+   `DRAINED` is a point-in-time diagnostic.
+3. Stop the drained workers and confirm no old VID workers are running.
+   Keep intake and healing paused while you deploy and verify the new release.
+4. Apply the EDP Aggregator Spanner migration
+   [`add-vid-labeling-job-mark-result.sql`](../../src/main/resources/edpaggregator/spanner/add-vid-labeling-job-mark-result.sql)
+   in [changelog order](../../src/main/resources/edpaggregator/spanner/changelog.yaml).
+   If your deployment runs the internal EDP Aggregator API server's schema
+   updater, verify that it applied the migration successfully. Then verify the
+   upgraded internal and system EDP Aggregator API servers are ready.
+5. Deploy and verify the upgraded readers. Start the new workers only after
+   every required reader is serving the intended release and configuration.
+   See [Verifying VID reader revisions](#verifying-vid-reader-revisions).
+6. Verify a zero-membership upload from the test publisher with
+   `VidLabelingRolloutCheck --mode=ZERO_MEMBERSHIP`. Also run
+   `VidLabelingPublicationSmoke` on a fresh GCS prefix. It uses synthetic
+   impressions and a local test key to verify that two concurrent writers
+   produce one winning sidecar and that its selected output is decryptable.
+   Release production intake and resume healing after both checks pass.
+
+If no affected EDP uses the shared VidLabeler during the upgrade and no VID
+or healing work is outstanding, there is no intake to pause. The schema and
+reader-before-writer order still applies. After any new-format output has been
+published, keep sidecar-aware readers and compatible writers during recovery
+or rollback. Leave intake held if readiness or smoke verification fails.
+
+For the Halo-managed Head environment, wait for any existing deployment to
+finish, then manually dispatch **Deploy nightly build** from `main` with
+`drain-workers=true`. The workflow stops workers, applies the schema and
+updates the servers, then verifies reader revisions during activation. After
+deployment, run **Run EDP Aggregator Cloud Test** from `main` with environment
+`head` and the **VID labeling rollout smoke** option enabled
+([`edpa-cloud-test.yml`](/.github/workflows/edpa-cloud-test.yml)). Its run
+summary records the publication result and the exact synthetic upload checked
+for completion without ranking. Restore the Head nightly schedule only after
+both checks pass. Operators with a separate pipeline can use the steps above
+with their own deployment tools.
+
+##### Verifying VID reader revisions
+
+Upgrade these readers together for the deployments that use them:
+
+- DataWatcher and DataWatcherDelete.
+- DataAvailabilitySync, DataAvailabilityCleanup, and DataAvailabilityMonitor.
+- VidLabelingDispatcher, VidLabelingMonitor, and VidLabelingHealingController.
+
+The supplied EDP Aggregator Terraform module checks these revisions when it
+activates VID labeling workers. If you deploy the readers yourself on Google
+Cloud, open each second-generation Cloud Function and its backing Cloud Run
+service. Confirm the function is active, the service's latest created revision
+is ready, and that revision receives 100% of the traffic. Compare the revision's
+artifact and configuration to the ones intended for this upgrade. For builds
+from the supplied module, verify the revision's `VID_LABELING_READER_RELEASE`
+against the release marker computed from the function package and configuration
+files. If you build the readers yourself, verify your equivalent artifact and
+configuration identifiers on the serving revision. A successful deployment
+command alone does not show which revision receives traffic.
+
+##### Running the maintenance checks
+
+Example maintenance preflight (repeat `--data-provider` for every affected EDP
+and use the queue names from the deployment registry):
+
+```shell
+bazel run //src/main/kotlin/org/wfanet/measurement/edpaggregator/tools:VidLabelingRolloutCheck -- \
+  --mode=MAINTENANCE --data-provider=dataProviders/edp7 \
+  --queue=queues/vid-labeling-dispatch-queue --queue=queues/subpool-assigner-queue \
+  --queue=queues/vid-rank-builder-queue --queue=queues/vid-labeler-queue \
+  --queue=queues/data-availability-sync-queue \
+  --edpa-public-api-target=EDPA_TARGET --control-plane-target=CONTROL_PLANE_TARGET \
+  --tls-cert-file=edpa-client.crt --tls-key-file=edpa-client.key \
+  --cert-collection-file=edpa-roots.pem \
+  --control-plane-tls-cert-file=control-client.crt \
+  --control-plane-tls-key-file=control-client.key \
+  --control-plane-cert-collection-file=control-roots.pem
+```
+
+For zero-membership verification, use the same targets and TLS flags with one
+EDP, plus `--done-blob-uri`, `--done-blob-generation`, `--model-line` and
+`--expected-shards`. Add `--wait-for-zero-membership` to wait for the upload
+within `--timeout-seconds`.
+
+Configure the deployment environment's `VID_LABELING_PUBLICATION_SMOKE_TEST_PREFIX` with a
+reserved test prefix, such as `gs://TEST_BUCKET/rollout`. Use credentials scoped to that test
+area. The command rejects requests outside the configured bucket and prefix before accessing
+storage. With that setting in place, run the smoke under a fresh child prefix:
+
+```shell
+bazel run //src/main/kotlin/org/wfanet/measurement/edpaggregator/tools:VidLabelingPublicationSmoke -- \
+  --project=PROJECT_ID --blob-prefix=gs://TEST_BUCKET/rollout/SMOKE_RUN
+```
+
 The module can additionally deploy the memoized VID Labeling pipeline (Phase 0
 SubpoolAssigner, Phase 1 VidRankBuilder, Phase 2 VidLabeler) as Confidential Space
 TEE apps, plus a VidLabelingDispatcher, VidLabelingMonitor, and
@@ -812,6 +955,74 @@ supply:
 
 Leave `vid_labeling_workers = {}` to skip the phase workers/queues; provide worker
 entries only once your market has adopted VID labeling.
+
+In both the dispatcher and monitor configs, each `VidLabelingConfig` must declare
+`reference_buckets`. List each reference bucket Parquet column by name. Every
+listed column must supply only a labeler user ID or fingerprint. Do not use it
+for other labeler inputs, event template fields, or entity keys on any of the
+provider's model lines. A provider with no reference buckets must set
+`reference_buckets {}`.
+
+For example:
+
+```textproto
+reference_buckets {
+  columns: "bucket_a"
+  columns: "bucket_b"
+}
+```
+
+Pool assignment and VID labeling check every declared reference bucket column
+in each input file's schema. Use UTF-8 strings, unsigned 32-bit integers, or
+64-bit integers for these columns. Signed 32-bit values remain supported for
+other user IDs. Before upgrading, update both config source files and verify
+the schemas of retained reference bucket columns. Keep the same column list for
+each provider in both files.
+
+The supplied CMMS Terraform deployment puts each config at a Cloud Storage
+object name based on its contents. New function versions read the new objects,
+while old versions can still start with the previous objects. Terraform keeps
+the previous objects for rollback.
+
+If you deploy these functions with a custom configuration, publish the
+updated files under new object names first. Set `CONFIG_BLOB_KEY` to the
+matching name when deploying each function: use the dispatcher file for the
+dispatcher and the VID labeling healing controller, and the monitor file
+for the monitor. Keep the old objects so a rollback can restore the old
+functions with their config. Older functions reject files containing
+`reference_buckets`, and the new dispatcher and monitor require it.
+
+Wait for the updated pool assignment and VID labeling workers to be ready
+before accepting uploads that use integer user IDs.
+
+The SubpoolAssigner runner requires `--vid-labeler-queue` in addition to
+`--vid-rank-builder-queue`. Set both to their configured Secure Computation queue names. When
+all fingerprint shards have succeeded, the worker chooses ranking for nonempty ranked-pool
+membership, or normal file-batched VID labeling for empty membership. Ordinary population
+routing and uploads with no rows inside the model-line active window can both take the empty
+route. The worker publishes every labeling WorkItem before requesting the parent state change.
+Its metadata mTLS identity must be permitted to create labeling jobs, and its control-plane
+identity must be permitted to publish to the labeling queue.
+
+For releases introducing this route, deploy the metadata services first, then VidLabeler and
+VidRankBuilder, and finally SubpoolAssigner with the new queue option. Since stock Terraform
+workers share `image_tag`, use prerequisite releases or hold Phase-0 consumption until the
+metadata and labeling consumers are ready. Verify ordinary-only and no-active-row uploads
+complete their dated availability handoffs, then verify a ranked upload on the same model line.
+For rollback, roll back SubpoolAssigner first and remove the new option when invoking an older
+binary. Keep the metadata services and VidLabeler until all no-snapshot labeling jobs drain.
+
+The VID-labeling monitor automatically replays a succeeded Phase-0 shard for a stalled
+`POOL_ASSIGNING` parent, including a completed upload with no ranked memberships. Recovery
+checks explicit Phase-0 completion and every expected shard, then resumes deterministic
+labeling-job creation and publication. The monitor retains its three-recovery-attempt limit.
+If an upload already exhausted those attempts, inspect the parent and all shard jobs and,
+under explicit operator authorization, resubmit the original SubpoolAssigner parameters in a
+new WorkItem with a fresh identity on the Phase-0 queue. Queue selection remains automatic;
+there is no per-upload recovery queue flag. Preserve the original files, jobs, and WorkItems.
+A parent already in `LABELING`, `AVAILABILITY_SYNCING`, `COMPLETED`, or `FAILED` is not reopened
+by a late Phase-0 delivery. The healing controller continues to use the same dispatcher and
+workers; its approval and fence requirements still apply.
 
 Each `VidLabelingConfig` must set `raw_impressions_blob_prefix` to that DataProvider's dedicated,
 bucket-relative raw-only root, without leading or trailing `/` characters. Keep labeled output,
@@ -926,6 +1137,45 @@ The TEE worker applications accept the corresponding command-line flags
 internal API server uses the latter three flags for its dead-letter listeners. Values are complete
 human-readable durations such as `500ms` or `1000ms` and must be positive.
 
+### Optional: Meta impression-query function
+
+The Meta impression-query function is Meta's `DataProviderImpressionQuery` adapter, built and
+published by [edp-components](https://github.com/world-federation-of-advertisers/edp-components).
+The ResultsFulfiller calls it to compare its impression count with the count Meta reports.
+
+* **Artifact.** The function is deployed only when `meta_impression_query_uber_jar_path` is set.
+  Halo's `terraform-cmms-v2.yml` downloads
+  `org.wfanet.measurement.edpcomponents.meta:meta-impression-query` from edp-components' GitHub
+  Packages at the version named by `META_IMPRESSION_QUERY_ARTIFACT_VERSION` in the environment's
+  `.github/env-configs/<environment>/cmms.json`, and passes the downloaded path to Terraform. Pin
+  an immutable version: a release such as `0.4.0`, or `0.0.0-<12-character commit>`. Clearing the
+  path removes the standard Results Fulfiller invoker grant, the function's service account, and
+  its managed Secret Manager access. The deployed function and its URL remain. To retire it,
+  include the function and any additional invoker grants in your deployment cleanup.
+* **Secrets.** Create `meta-access-token` and `meta-app-secret` in Secret Manager before deploying.
+  They are created outside Terraform, so the credentials never pass through Terraform state, and
+  the function reads their `latest` versions as the `META_ACCESS_TOKEN` and `META_APP_SECRET`
+  environment variables.
+* **Metrics.** Terraform sets the function's `DATA_PROVIDER_NAME` to Meta's `DataProvider`, the
+  `meta` entry in the environment's `envs/<environment>/dashboard-config.json`, and grants the
+  function `roles/monitoring.metricWriter`. The function labels its `edp_component.*` metrics with
+  that `data_provider_name`, and the EDP Component Functions dashboard shows its requests,
+  failures, latency, and per-account access.
+* **Invoker.** Terraform grants `roles/run.invoker` on this function to the ResultsFulfiller's
+  service account, the caller it is deployed for.
+* **Deployed test.** Update CMMS runs `meta-impression-query-test.yml` after an apply with tests
+  enabled. It runs edp-components' `DeployedFunctionTest`, checked out at the tag or commit of the
+  pinned version, against the deployed function as the ResultsFulfiller. Terraform grants its own
+  service account `roles/iam.serviceAccountOpenIdTokenCreator` on the ResultsFulfiller's service
+  account so the test can mint that identity's ID token. The test target comes from the
+  `META_IMPRESSION_QUERY_CONFIG_CONTENT` GitHub environment secret, whose `test` object sets
+  `entity_id`, `entity_type`, `start_epoch_seconds`, `end_epoch_seconds`, and
+  `expected_impressions`. It is a secret because it names a real campaign and its impression
+  count.
+  The workflow then checks that the test's requests reached Cloud Monitoring with the labels the
+  dashboard uses, and runs the dashboard's account table query, failing if it errors or shows no
+  recent access.
+
 ---
 
 ## Config file formats
@@ -1032,6 +1282,13 @@ configs {
         client_private_key_resource_path: "/tmp/edp_certs/<edp-id>_tls.key"
       }
       noise_params { noise_type: CONTINUOUS_GAUSSIAN }
+      # Optional. Validates impression counts against the EDP's own count. See
+      # "Impression validation" below.
+      # impression_validation {
+      #   endpoint_uri: "https://IMPRESSION_QUERY_ENDPOINT"
+      #   warning { threshold_fraction: 0.02 minimum_absolute_deviation: 100 }
+      #   failure { threshold_fraction: 0.1 minimum_absolute_deviation: 100 }
+      # }
       # Required for each contributor when model_line_cutovers is configured.
       # The prefix is immediately above the model-line directory.
       # model_line_data_sources {
@@ -1109,6 +1366,66 @@ For rollback, pause the RequisitionFetcher scheduler and disable the WorkItem co
 or repair all directly dispatched groups in `STORED`, `QUEUED`, or `PROCESSING`. Restore the
 RequisitionFetcher binary and configuration as a unit before resuming the scheduler. Do not remove
 `work_item_dispatch` while the new binary is deployed: the field is required.
+
+### Impression validation
+
+The Results Fulfiller can compare each impression requisition's count with the EDP's own count
+before fulfilling it. The EDP provides an HTTP endpoint that implements `DataProviderImpressionQuery`
+(`wfa/measurement/api/v2alpha/data_provider_impression_query.proto`), and validation for that EDP is
+configured in the `impression_validation` block of its `results_fulfiller_params` in the
+RequisitionFetcher config. RequisitionFetcher attaches those params to every WorkItem, so each
+WorkItem carries the policy it was dispatched with. Deploying an endpoint alone does not enable
+validation: an EDP is validated only when its `results_fulfiller_params` include
+`impression_validation`.
+
+Fields of `impression_validation` (`ResultsFulfillerParams.ImpressionValidationParams`):
+
+| Field | Required | Default | Meaning |
+|---|---|---|---|
+| `endpoint_uri` | Yes | | The EDP's endpoint. Must use HTTPS. |
+| `warning` | Yes | | Band that records a warning. Fulfillment continues. |
+| `failure` | No | Never refuse | Band that refuses the requisition. Each threshold must be at least the `warning` one. |
+| `minimum_impression_count` | No | 1000 | EDP count below which the counts are not compared. 0 always compares. |
+| `request_timeout` | No | 30 seconds | Timeout of each call to the endpoint. |
+
+A band triggers only when the deviation is strictly greater than both its `threshold_fraction` and
+its `minimum_absolute_deviation`. RequisitionFetcher and the Results Fulfiller both reject invalid
+values.
+
+The count compared is the requisition's total before any per-user cap, VID sampling, or noise. The
+Results Fulfiller sends the entity keys of the requisition's EventGroups, its collection interval,
+and its event filter, and authenticates with a Google-issued ID token for its service account, with
+the endpoint URI as the audience. The EDP must allow that service account to invoke the endpoint.
+
+Outcomes:
+
+| Outcome | Effect |
+|---|---|
+| The deviation is within the failure band (`PASSED`, possibly with a warning) | The requisition is fulfilled. |
+| The deviation exceeds the failure band (`FAILED`) | The requisition is refused as `UNFULFILLABLE` before its result is published. |
+| The EDP skips the query, or its count is below `minimum_impression_count` | The requisition is fulfilled. |
+| The call does not complete: a timeout, or an HTTP, authentication, or client error | The error is recorded and logged, and the requisition is fulfilled. |
+
+Roll out the reader before the producer. Deploy Results Fulfiller and RequisitionFetcher versions
+that read `impression_validation` first; an older RequisitionFetcher rejects a config containing the
+field, and an older Results Fulfiller ignores it. Then add the block to the EDP's
+`results_fulfiller_params`.
+
+Operators can follow validation in Cloud Monitoring through the Results Fulfiller's metrics, under
+`workload.googleapis.com/`:
+
+| Metric | Labels | Use |
+|---|---|---|
+| `edp_validation.report_results` | `edp_validation.result` | `PASSED`, `FAILED`, or `SKIPPED` per requisition. A `FAILED` point is a refused requisition. |
+| `edp_validation.queries_total` | `edp_validation.data_provider`, `edp_validation.verdict` | Verdicts per EDP. |
+| `edp_validation.deviation_fraction` | `edp_validation.data_provider`, `edp_validation.verdict` | How far counts deviate. |
+| `edp_validation.skipped_queries` | `edp_validation.data_provider`, `edp_validation.skip_reason` | Skips, by reason. |
+| `edp_validation.cf_errors` | `edp_validation.data_provider`, `edp_validation.error_type` | Calls that did not complete, such as `http_403` or a timeout. |
+
+Publisher-specific setup, such as deploying an EDP's endpoint and its credentials, is documented
+with the endpoint. For Meta's endpoint, see the
+[Meta impression-query function](https://github.com/world-federation-of-advertisers/edp-components/blob/main/src/main/kotlin/org/wfanet/measurement/edpcomponents/meta/README.md)
+in edp-components.
 
 ### EventGroupSync config (`EventGroupSyncConfigs`)
 
@@ -1602,6 +1919,11 @@ the buckets, secrets, all Cloud Functions and their IAM, the ResultsFulfiller qu
 MIG, the schedulers, networking, the Spanner database, and the Metadata Storage API
 service account, and uploads every config file to `EDPA_CONFIG_BUCKET`.
 
+When VID dispatch metrics are created or changed, Terraform uses `gcloud` to
+check that the metrics are visible in Cloud Monitoring before creating or updating
+the alerts. On the Terraform runner, authenticate `gcloud` as the deployment
+identity and ensure it has `monitoring.metricDescriptors.get` on the project.
+
 ```bash
 terraform init
 terraform plan
@@ -2059,3 +2381,18 @@ If a previous recovery already exists, it must be older than the configured
 `staleness_threshold` before another is created. A missing/future creation time or
 failed lookup defers recovery. This prevents repeated health requests or a lost
 HTTP response from consuming all three attempts while recovery is still in progress.
+
+Memoized Phase-2 dispatch requires a registration-complete upload before listing its
+immutable files. Keep the packing limits identical across retries: raw-byte limit,
+1,000 files per job, 512 KiB serialized job metadata, and 3 MiB/50 jobs per create RPC.
+Deploy matching metadata-service replay validation before updated producers.
+A reused labeling-job request ID with changed file or model-line membership returns
+ALREADY_EXISTS; retrying unchanged input preserves its existing job. Changing packing
+limits for an in-progress upload requires explicit reconciliation rather than treating
+changed batch-slot membership as replay.
+
+Labeling-job Create and BatchCreate retries return the original committed creation
+response: CREATED, update_time equal to create_time, the creation-time etag and no
+error_message. Identity and immutable membership are retained. GetVidLabelingJob
+exposes current lifecycle metadata and full stored diagnostics. Original creation
+responses prevent later failure text from inflating creation replay batches.

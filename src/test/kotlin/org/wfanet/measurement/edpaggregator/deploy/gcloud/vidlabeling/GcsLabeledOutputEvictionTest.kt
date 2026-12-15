@@ -16,6 +16,7 @@
 
 package org.wfanet.measurement.edpaggregator.deploy.gcloud.vidlabeling
 
+import com.google.api.gax.paging.Page
 import com.google.cloud.storage.Blob
 import com.google.cloud.storage.BlobId
 import com.google.cloud.storage.Storage
@@ -36,6 +37,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.Rule
 import org.junit.Test
 import org.mockito.kotlin.any
+import org.mockito.kotlin.eq
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.verify
@@ -51,6 +53,7 @@ import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadModelLine
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadModelLineServiceGrpcKt
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadServiceGrpcKt
 import org.wfanet.measurement.edpaggregator.v1alpha.acquireRawImpressionUploadEvictionFenceResponse
+import org.wfanet.measurement.edpaggregator.v1alpha.blobDetails
 import org.wfanet.measurement.edpaggregator.v1alpha.labeledOutputManifest
 import org.wfanet.measurement.edpaggregator.v1alpha.listImpressionMetadataResponse
 import org.wfanet.measurement.edpaggregator.v1alpha.listRawImpressionUploadFilesResponse
@@ -80,6 +83,66 @@ class GcsLabeledOutputEvictionTest {
     addService(metadata)
     addService(files)
   }
+
+  @Test
+  fun `sidecar reader uses the captured object generation`() =
+    runBlocking<Unit> {
+      val storage = mock<Storage>()
+      val id = BlobId.of("output", "vid/data.metadata.binpb", 42L)
+      val details = blobDetails {
+        blobUri = "gs://output/vid/data.attempt-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+      }
+      whenever(storage.readAllBytes(id)).thenReturn(details.toByteArray())
+      val result =
+        GcsLabeledOutputStore(storage).readBlobDetails("gs://output/vid/data.metadata.binpb", 42L)
+      assertThat(result).isEqualTo(details)
+      verify(storage).readAllBytes(id)
+      verify(storage, never()).readAllBytes(BlobId.of("output", "vid/data.metadata.binpb"))
+    }
+
+  @Test
+  fun `finalized attempt cleanup deletes canonical metadata before selected data`() =
+    runBlocking<Unit> {
+      val storage = mock<Storage>()
+      val deleted = mutableListOf<String>()
+      whenever(storage.delete(any<BlobId>())).thenAnswer { invocation ->
+        deleted += invocation.getArgument<BlobId>(0).name
+        true
+      }
+      val original = plan(1)
+      val data = "gs://output/vid/file0.attempt-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+      val updated =
+        original.copy(
+          cascade =
+            listOf(
+              original.cascade
+                .single()
+                .copy(
+                  labeledOutputManifest =
+                    labeledOutputManifest {
+                      blobs +=
+                        LabeledOutputManifestKt.blobVersion {
+                          blobUri = "gs://output/vid/file0.metadata.binpb"
+                          generation = 42L
+                        }
+                      blobs +=
+                        LabeledOutputManifestKt.blobVersion {
+                          blobUri = data
+                          generation = 42L
+                        }
+                    }
+                )
+            )
+        )
+      evictor(storage).evict(updated, "bad inputs") {}
+      assertThat(deleted)
+        .containsExactly(
+          "vid/file0.metadata.binpb",
+          "vid/file0.attempt-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        )
+        .inOrder()
+      verify(storage, never()).delete(BlobId.of("output", "vid/file0", 42L))
+    }
 
   @Test
   fun `eviction overlaps GCS deletes within its limit and preserves each sidecar order`() =
@@ -252,6 +315,10 @@ class GcsLabeledOutputEvictionTest {
     }
 
   private suspend fun evictor(storage: Storage): EvictUploader {
+    // No unreferenced attempt objects exist outside the approved manifest in these cases.
+    val noAttempts = mock<Page<Blob>>()
+    whenever(noAttempts.iterateAll()).thenReturn(emptyList())
+    whenever(storage.list(eq("output"), any<Storage.BlobListOption>())).thenReturn(noAttempts)
     whenever(storage.get(any<BlobId>())).thenAnswer { invocation ->
       mock<Blob>().also {
         whenever(it.name).thenReturn(invocation.getArgument<BlobId>(0).name)
@@ -285,6 +352,8 @@ class GcsLabeledOutputEvictionTest {
       "gs://output/vid",
       store::getGeneration,
       store::delete,
+      readBlobDetails = { uri, _ -> blobDetails { blobUri = uri.removeSuffix(".metadata.binpb") } },
+      listBlobGenerations = store::listGenerations,
       rpcThrottlers = VidLabelingRpcThrottlersTestHelper.alwaysReady(),
     )
   }

@@ -30,8 +30,12 @@ import java.time.format.DateTimeParseException
  * @property eventDate UTC calendar date of the file's impressions (a raw-impression file holds one
  *   day of events). Places the labeled output under `model-line/<id>/<YYYY-MM-DD>/` so
  *   `DataAvailabilitySync` can classify it by date.
+ * @property nullableColumns top-level columns declared OPTIONAL in this file's Parquet schema.
  */
-data class RawImpressionFileMetadata(val eventDate: LocalDate) {
+data class RawImpressionFileMetadata(
+  val eventDate: LocalDate,
+  val nullableColumns: Set<String> = emptySet(),
+) {
   companion object {
     /** Footer key holding the file's event date (one day per file) as an ISO `YYYY-MM-DD` (UTC). */
     const val EVENT_DATE_KEY = "event_date"
@@ -42,8 +46,11 @@ data class RawImpressionFileMetadata(val eventDate: LocalDate) {
      * Fails loudly if the event date is missing: every labeled impression must be dated, so an
      * undated input file is a producer bug, not a per-row condition.
      */
-    fun fromFooterMetadata(metadata: Map<String, String>): RawImpressionFileMetadata {
-      return RawImpressionFileMetadata(parseEventDate(metadata))
+    fun fromFooterMetadata(
+      metadata: Map<String, String>,
+      nullableColumns: Set<String> = emptySet(),
+    ): RawImpressionFileMetadata {
+      return RawImpressionFileMetadata(parseEventDate(metadata), nullableColumns)
     }
 
     /**

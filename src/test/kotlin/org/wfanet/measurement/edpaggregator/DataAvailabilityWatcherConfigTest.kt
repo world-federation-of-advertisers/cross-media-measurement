@@ -246,6 +246,37 @@ class DataAvailabilityWatcherConfigTest {
   }
 
   @Test
+  fun `VID labeling dispatcher and monitor retain identical fixture mappings`() {
+    for (environment in ENVIRONMENTS) {
+      val configDirectory = "src/main/terraform/gcloud/cmms/envs/$environment"
+      val dispatcher =
+        parseTextProto(
+          resolveRunfile("$configDirectory/vid-labeling-dispatcher-config.textproto").toFile(),
+          VidLabelingConfigs.getDefaultInstance(),
+        )
+      val monitors =
+        parseTextProto(
+            resolveRunfile("$configDirectory/vid-labeling-monitor-config.textproto").toFile(),
+            VidLabelingConfigs.getDefaultInstance(),
+          )
+          .configsList
+          .associateBy { it.dataProvider }
+      for (config in dispatcher.configsList) {
+        // Either entry point can start labeling. Losing a qualification mapping on the
+        // monitor path silently gives the event its protobuf default and changes filtering.
+        assertWithMessage("$environment model-line mappings for " + config.dataProvider)
+          .that(monitors.getValue(config.dataProvider).modelLineConfigsMap)
+          .isEqualTo(config.modelLineConfigsMap)
+        for ((modelLine, line) in config.modelLineConfigsMap) {
+          assertWithMessage("$environment video qualification mapping for $modelLine")
+            .that(line.eventTemplateFieldMappingMap)
+            .containsEntry("video.completed_fraction", "video_completed_fraction")
+        }
+      }
+    }
+  }
+
+  @Test
   fun `data watcher config rejects an unsupported route parameter type`() {
     val error =
       assertFailsWith<TextFormat.ParseException> {

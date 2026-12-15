@@ -15,6 +15,8 @@
 package org.wfanet.measurement.integration.common
 
 import com.google.protobuf.ByteString
+import com.google.protobuf.Descriptors
+import com.google.protobuf.Message
 import io.grpc.Channel
 import java.security.cert.X509Certificate
 import java.time.Clock
@@ -54,6 +56,7 @@ import org.wfanet.measurement.eventdataprovider.privacybudgetmanagement.PrivacyB
 import org.wfanet.measurement.eventdataprovider.privacybudgetmanagement.testing.TestPrivacyBucketMapper
 import org.wfanet.measurement.eventdataprovider.requisition.v2alpha.common.InMemoryVidIndexMap
 import org.wfanet.measurement.loadtest.dataprovider.EdpSimulator
+import org.wfanet.measurement.loadtest.dataprovider.EventQuery
 import org.wfanet.measurement.loadtest.dataprovider.SyntheticGeneratorEventQuery
 
 /** An in process EDP simulator. */
@@ -67,8 +70,10 @@ class InProcessEdpSimulator(
   trustedCertificates: Map<ByteString, X509Certificate>,
   eventGroupOptions: EventGroupOptions,
   eventQuery: SyntheticGeneratorEventQuery,
+  eventMessageDescriptor: Descriptors.Descriptor,
   trusTeeSupported: Boolean = false,
   coroutineContext: CoroutineContext = Dispatchers.Default,
+  eventQueryForModelLine: ((String) -> EventQuery<Message>)? = null,
 ) : Health {
   data class EventGroupOptions(
     override val referenceIdSuffix: String,
@@ -115,6 +120,7 @@ class InProcessEdpSimulator(
         syntheticDataTimeZone = eventQuery.timeZone,
         eventGroupsOptions = listOf(eventGroupOptions),
         eventQuery = eventQuery,
+        eventQueryForModelLine = eventQueryForModelLine,
         throttler = MinimumIntervalThrottler(Clock.systemUTC(), Duration.ofMillis(1000)),
         // Kingdom RPCs here go to an in-process test server, not a real rate-limited Kingdom, so
         // there's no need to pace or serialize them: only [throttler]'s workflow-loop cadence
@@ -127,7 +133,7 @@ class InProcessEdpSimulator(
           },
         privacyBudgetManager =
           PrivacyBudgetManager(
-            PrivacyBucketFilter(TestPrivacyBucketMapper()),
+            PrivacyBucketFilter(TestPrivacyBucketMapper(eventMessageDescriptor)),
             InMemoryBackingStore(),
             10.0f,
             100.0f,
