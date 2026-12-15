@@ -13,6 +13,15 @@
 # limitations under the License.
 
 locals {
+  # Both gauges are emitted for the same delivery identity; a different storage
+  # root, impression path, model line, or EDP must not suppress this series.
+  edpa_no_completed_upload = "{\"workload.googleapis.com/edpa.data_availability.no_completed_upload\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"generic_task\"} > 0"
+  edpa_delivery_identity = join(",", [
+    "data_provider_name",
+    "edpa_data_availability_monitor_model_line",
+    "edpa_data_availability_monitor_edp_impression_path",
+    "edpa_data_availability_monitor_storage_root",
+  ])
   edpa_availability_alert_rules = {
     availability_validation = {
       name     = "Availability snapshot validation failure"
@@ -52,13 +61,13 @@ locals {
     }
     no_completed_upload = {
       name     = "No completed upload for an active model line"
-      query    = "{\"workload.googleapis.com/edpa.data_availability.no_completed_upload\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"generic_task\"} > 0"
+      query    = local.edpa_no_completed_upload
       duration = "0s"
       action   = "Check the Data availability dashboard, compare the affected provider and model line with its delivery plan, and inspect the relevant function execution logs."
     }
     monitor_gap_dates = {
       name     = "Availability monitor found overdue missing dates"
-      query    = "{\"workload.googleapis.com/edpa.data_availability.monitor_overdue_gap_dates\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"generic_task\"} > 0"
+      query    = "({\"workload.googleapis.com/edpa.data_availability.monitor_overdue_gap_dates\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"generic_task\"} > 0) unless on (${local.edpa_delivery_identity}) (${local.edpa_no_completed_upload})"
       duration = "0s"
       action   = "Check the Data availability dashboard, compare the affected provider and model line with its delivery plan, and inspect the relevant function execution logs."
     }
