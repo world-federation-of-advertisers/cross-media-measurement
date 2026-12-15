@@ -117,8 +117,10 @@ class RequisitionOverviewBasicReportQueryTest :
         DEFAULT_FILTERS,
         """[{"externalImpressionQualificationFilterId":"ami"},""" +
           """{"externalImpressionQualificationFilterId":"mrc"}]""",
+        // The server added the default AMI filter to the supplied MRC filter.
         EXPLICIT_AND_EFFECTIVE_FILTERS,
-        """[{"externalImpressionQualificationFilterId":"mrc"}]""",
+        """[{"externalImpressionQualificationFilterId":"ami"},""" +
+          """{"externalImpressionQualificationFilterId":"mrc"}]""",
         // BasicReports created before effective filters existed fall back to the supplied filters.
         EXPLICIT_FILTERS_ONLY,
         """[{"externalImpressionQualificationFilterId":"ami"}]""",
@@ -283,6 +285,7 @@ class RequisitionOverviewBasicReportQueryTest :
         EXPLICIT_AND_EFFECTIVE_FILTERS to
           basicReportDetails {
             impressionQualificationFilters += MRC
+            effectiveImpressionQualificationFilters += AMI
             effectiveImpressionQualificationFilters += MRC
           },
         EXPLICIT_FILTERS_ONLY to basicReportDetails { impressionQualificationFilters += AMI },
