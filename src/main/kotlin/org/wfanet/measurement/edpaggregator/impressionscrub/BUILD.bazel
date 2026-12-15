@@ -155,6 +155,21 @@ kt_jvm_library(
 )
 
 kt_jvm_library(
+    name = "idle_scale_in_work_item_receiver",
+    srcs = ["IdleScaleInWorkItemReceiver.kt"],
+    deps = [
+        "//src/main/proto/wfa/measurement/securecomputation/controlplane/v1alpha:work_item_kt_jvm_proto",
+        "@wfa_common_jvm//imports/java/com/google/api/gax",
+        "@wfa_common_jvm//imports/java/com/google/cloud/pubsub",
+        "@wfa_common_jvm//imports/java/com/google/protobuf",
+        "@wfa_common_jvm//imports/kotlin/kotlinx/coroutines:core",
+        "@wfa_common_jvm//src/main/kotlin/org/wfanet/measurement/gcloud/common",
+        "@wfa_common_jvm//src/main/kotlin/org/wfanet/measurement/gcloud/pubsub:google_pub_sub_client",
+        "@wfa_common_jvm//src/main/kotlin/org/wfanet/measurement/queue:queue_subscriber",
+    ],
+)
+
+kt_jvm_library(
     name = "impression_scrub_app_runner",
     srcs = ["ImpressionScrubAppRunner.kt"],
     runtime_deps = ["@wfa_common_jvm//imports/java/com/google/cloud/bigdataoss:gcs_connector"],
@@ -164,6 +179,7 @@ kt_jvm_library(
         ":gcs_impression_scrub_inventory",
         ":gcs_impression_scrub_versions",
         ":grpc_impression_scrub_publication_store",
+        ":idle_scale_in_work_item_receiver",
         ":impression_deletion_batch_stager",
         ":impression_deletion_coordinator",
         ":impression_deletion_finalizer",
@@ -228,6 +244,7 @@ kt_jvm_library(
     name = "impression_deletion_coordinator",
     srcs = ["ImpressionDeletionCoordinator.kt"],
     deps = [
+        ":idle_scale_in_work_item_receiver",
         "//src/main/kotlin/org/wfanet/measurement/securecomputation/teesdk:base_tee_application",
         "//src/main/proto/wfa/measurement/edpaggregator/v1alpha:impression_deletion_service_kt_jvm_grpc_proto",
         "//src/main/proto/wfa/measurement/edpaggregator/v1alpha:impression_deletion_task_kt_jvm_proto",
