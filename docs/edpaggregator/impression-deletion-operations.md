@@ -326,6 +326,12 @@ before submitting a request. When enabling parallel publication, finish the
 internal and public Metadata Storage rollouts before starting the updated
 deletion workers.
 
+For a stuck synthetic deletion, select a Metadata Storage image that supports
+recovering multiple pending raw replacements before using **Deploy a compatible
+fix for a stuck synthetic deletion**. Check this when supplying an existing image
+tag too. If you need to roll back to a server that predates parallel publication,
+finish the deletion with a compatible image first.
+
 Use the following steps when upgrading a preview deployment or rolling back to
 an internal Metadata Storage server that predates parallel publication. That
 server can recover only one pending raw replacement per deletion.
