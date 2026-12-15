@@ -301,30 +301,62 @@ jobs:
         fi
         python3 .github/workflows/scripts/update-cmms/check_impression_scrub_upgrade.py "${args[@]}"
 
-    - name: Pause RequisitionFetcher scheduler
+    - name: Pause RequisitionFetcher scheduler and freshness alert
       id: pause
       if: ${{ inputs.apply && inputs.drain-workers }}
       run: |
         set -euo pipefail
+        scheduler_state() {
+          gcloud scheduler jobs describe "$REQUISITION_FETCHER_SCHEDULER_JOB_NAME" \
+            --location="$GCLOUD_REGION" --project="$GCLOUD_PROJECT" --format='value(state)'
+        }
         error_file="$RUNNER_TEMP/requisition-fetcher-scheduler-error"
-        if state=$(gcloud scheduler jobs describe "$REQUISITION_FETCHER_SCHEDULER_JOB_NAME" \
-          --location="$GCLOUD_REGION" --project="$GCLOUD_PROJECT" \
-          --format='value(state)' 2>"$error_file"); then
-          if [[ "$state" != "PAUSED" ]]; then
-            gcloud scheduler jobs pause "$REQUISITION_FETCHER_SCHEDULER_JOB_NAME" \
-              --location="$GCLOUD_REGION" --project="$GCLOUD_PROJECT"
+        if ! state=$(scheduler_state 2>"$error_file"); then
+          if grep -q 'NOT_FOUND:' "$error_file"; then
+            # A first deployment creates the scheduler paused during Terraform.
+            echo "paused-at=terraform" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
-        elif grep -q 'NOT_FOUND:' "$error_file"; then
-          # A first deployment creates the scheduler paused during Terraform.
-          echo "paused-at=terraform" >> "$GITHUB_OUTPUT"
-          exit 0
-        else
           cat "$error_file" >&2
           exit 1
         fi
-        state=$(gcloud scheduler jobs describe "$REQUISITION_FETCHER_SCHEDULER_JOB_NAME" \
-          --location="$GCLOUD_REGION" --project="$GCLOUD_PROJECT" --format='value(state)')
+
+        token=$(gcloud auth print-access-token)
+        endpoint="https://monitoring.googleapis.com/v3"
+        filter='user_labels.edpa_rollout_target = "fetcher-freshness" OR display_name = "EDPA: Requisition Fetcher provider has not completed a pass in 20 minutes"'
+        response=$(curl --fail-with-body --silent --show-error --get \
+          --header "Authorization: Bearer $token" \
+          --data-urlencode "filter=$filter" --data-urlencode 'pageSize=2' \
+          "$endpoint/projects/$GCLOUD_PROJECT/alertPolicies")
+        policy=$(jq -er '
+          if .nextPageToken or ((.alertPolicies // []) | length > 1)
+          then error("Multiple Requisition Fetcher freshness policies matched")
+          else .alertPolicies[0].name // "" end' <<< "$response")
+        update_policy() {
+          curl --fail-with-body --silent --show-error --request PATCH \
+            --header "Authorization: Bearer $token" --header 'Content-Type: application/json' \
+            --data "{\"enabled\":$1}" "$endpoint/$policy?updateMask=enabled" |
+            jq -e --argjson enabled "$1" '.enabled == $enabled' > /dev/null
+        }
+        restore_on_failure() {
+          if (( $1 != 0 )); then
+            if [[ "$(scheduler_state)" == "ENABLED" ]]; then
+              update_policy true || echo "::error::Could not restore Fetcher freshness alerts; rerun Update CMMS."
+            else
+              echo "::warning::Fetcher scheduler is not confirmed enabled; leave freshness paused and rerun Update CMMS."
+            fi
+          fi
+        }
+        if [[ -n "$policy" ]] && jq -e '.alertPolicies[0].enabled == true' <<< "$response" > /dev/null; then
+          # Terraform gates the policy during quiescence and re-enables it after Scheduler resumes.
+          trap 'restore_on_failure "$?"' EXIT
+          update_policy false
+        fi
         if [[ "$state" != "PAUSED" ]]; then
+          gcloud scheduler jobs pause "$REQUISITION_FETCHER_SCHEDULER_JOB_NAME" \
+            --location="$GCLOUD_REGION" --project="$GCLOUD_PROJECT"
+        fi
+        if [[ "$(scheduler_state)" != "PAUSED" ]]; then
           echo "::error::RequisitionFetcher scheduler is not paused"
           exit 1
         fi

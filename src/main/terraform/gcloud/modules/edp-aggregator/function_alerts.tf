@@ -178,7 +178,7 @@ locals {
       action   = "Compare fetch volume, backing RPCs, and instance pressure in EDPA Overview."
     }
     fetcher_recent_invocation_missing = {
-      name     = "Requisition Fetcher provider has not completed a pass in 20 minutes"
+      name     = "Requisition Fetcher provider has not completed a pass in ${var.edpa_fetcher_freshness_wait_minutes} minutes"
       query    = local.edpa_schedule_alert_queries.fetcher_recent_invocation_missing
       duration = "0s"
       action   = "Find the affected EDP in EDPA Overview, compare report failures, and check Scheduler and Fetcher logs."
@@ -243,6 +243,19 @@ resource "google_monitoring_alert_policy" "edpa_function_and_job" {
   )
   notification_channels = coalesce(var.operator_alert_notification_channels, [])
   severity              = "ERROR"
+  user_labels           = each.key == "fetcher_recent_invocation_missing" ? { edpa_rollout_target = "fetcher-freshness" } : {}
+
+  lifecycle {
+    precondition {
+      condition = (
+        each.key != "fetcher_recent_invocation_missing" ||
+        var.operator_alert_notification_channels == null ||
+        !var.edpa_function_metric_policies_enabled ||
+        var.edpa_fetcher_data_providers != null
+      )
+      error_message = "Set edpa_fetcher_data_providers from the validated Requisition Fetcher config before enabling Fetcher freshness alerts."
+    }
+  }
 
   conditions {
     display_name = each.value.name

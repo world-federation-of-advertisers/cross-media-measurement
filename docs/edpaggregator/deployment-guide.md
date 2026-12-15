@@ -1198,6 +1198,14 @@ TODO(world-federation-of-advertisers/cross-media-measurement#4912): Configure
 approved routes in the managed environments and record test notification receipt.
 Track this work in [issue #4912](https://github.com/world-federation-of-advertisers/cross-media-measurement/issues/4912).
 
+The weekly recovery completion check uses the existing recovery errors metric. On CMMS rollback to
+a revision without its Terraform descriptor resource, remove that resource from the CMMS Terraform
+state before applying the earlier revision so it cannot delete the descriptor:
+
+```sh
+terraform state rm module.edp_aggregator.google_monitoring_metric_descriptor.availability_recovery_errors
+```
+
 For each CMMS environment, record the team responsible for receiving EDPA alerts.
 Set `edpa_operator_alert_route` in that environment's Terraform inputs. Set
 `owner` to the responsible team and `channels` to the approved Cloud Monitoring
@@ -2032,6 +2040,33 @@ terraform plan
 terraform apply
 ```
 
+If you enable Requisition Fetcher freshness alerts or the Overview dashboard in a
+manual deployment, derive `edpa_fetcher_data_providers` from the same config you
+deploy. From the repository root, set `CONFIG_DIR` to the directory with the two
+deployed configs and `SECURE_COMPUTATION_PUBLIC_API_TARGET` to the deployed public
+API target, then run:
+
+```bash
+FETCHER_MONITORING_DIR=$(mktemp -d)
+bazelisk run \
+  //src/main/kotlin/org/wfanet/measurement/edpaggregator/deploy/gcloud/requisitionfetcher:ValidateRequisitionFetcherConfig \
+  -- \
+  --requisition-fetcher-config="$CONFIG_DIR/requisition-fetcher-config.textproto" \
+  --data-watcher-config="$CONFIG_DIR/data-watcher-config.textproto" \
+  --control-plane-target="$SECURE_COMPUTATION_PUBLIC_API_TARGET" \
+  --data-providers-output="$FETCHER_MONITORING_DIR/providers"
+jq -Rn '{edpa_fetcher_data_providers: [inputs]}' \
+  < "$FETCHER_MONITORING_DIR/providers" > "$FETCHER_MONITORING_DIR/fetcher.tfvars.json"
+```
+
+In the Terraform root, include `-var-file="$FETCHER_MONITORING_DIR/fetcher.tfvars.json"`
+when saving the plan and apply that saved plan. If you wrap the module in your own
+Terraform root, declare `edpa_fetcher_data_providers` as a `set(string)` input and
+forward it to the module. Set `edpa_fetcher_freshness_wait_minutes` in your deployment
+variables to change the wait for both the alert and Overview.
+Terraform requires the derived list when enabling either view; an explicitly empty
+list is valid if the deployed config has no providers.
+
 Both GKE services are populated by applying a K8s **Kustomization** generated from
 [CUE](https://cuelang.org/) via Bazel. The `src/main/k8s/dev` configuration is a
 usable base — substitute your own values. The steps below are one valid path; adjust
@@ -2159,7 +2194,8 @@ open an incident again. Record the policy, subscription IDs, and incident and ex
 
 The opt-in maintenance workflow performs the following order:
 
-1. Pause the RequisitionFetcher scheduler after image publication and configuration validation.
+1. Disable the Requisition Fetcher freshness alert, then pause its scheduler after image publication
+   and configuration validation. The service-wide HTTP policy stays active.
    Record the confirmed pause time; control-plane and Terraform preparation count toward the
    full thirty-minute Scheduler attempt window.
 2. Roll `secure-computation-internal-api-server` and
@@ -2182,6 +2218,19 @@ The opt-in maintenance workflow performs the following order:
    the TEE autoscalers, changes both process-level gates to enabled, and starts only the new worker
    version.
 8. Continue the remaining deployment and tests normally.
+
+The Fetcher freshness policies and Overview use the provider list from the validated
+`requisition-fetcher-config.textproto` and the same `edpa_fetcher_freshness_wait_minutes`
+setting (70 minutes in Dev). A completed pass with no requisitions resets freshness. The
+final Terraform apply starts a full new wait after the scheduler resumes. A normal apply
+while the schedule remains enabled keeps the current clock. The workflow silences the freshness
+alert before pausing Scheduler. Overview can still show freshness from before the pause until
+Terraform applies the paused state. For manual deployments, see
+[the Terraform setup](#step-2--deploy-infrastructure-with-terraform).
+
+If the pause step fails, it restores the previously enabled freshness policy only when the
+scheduler is confirmed enabled. If the step cannot confirm Scheduler state or restore the policy,
+rerun **Update CMMS** to reconcile them.
 
 If the workflow fails after pausing RequisitionFetcher but before the final Terraform apply, leave
 RequisitionFetcher and any quiesced TEE consumers paused and rerun the complete **Update CMMS**
