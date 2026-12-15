@@ -169,12 +169,14 @@ def check(spanner, *, resume_synthetic_deletion=False):
             unfinished = count(work, LEGACY_WORK)
             if unfinished:
                 problems.append(f"{unfinished} unfinished legacy deletion WorkItem(s)")
-        operations = ()
-        if (
-            resume_synthetic_deletion
-            and "ActiveImpressionDeletions" in metadata_tables
-        ):
-            operations = fixture_operation_ids(spanner, metadata)
+        operations = (
+            fixture_operation_ids(spanner, metadata)
+            if "ActiveImpressionDeletions" in metadata_tables
+            else ()
+        )
+        if operations and not resume_synthetic_deletion:
+            problems.append("1 active synthetic deletion request")
+            operations = ()
 
         def exclude_current_operations(column):
             if not operations:
@@ -242,8 +244,8 @@ def main():
         print("Synthetic deletion recovery preflight passed.")
     else:
         print(
-            "No unfinished preview deletion work, pending publications, or held"
-            " preview fences."
+            "No unfinished preview deletion WorkItems, active synthetic deletions,"
+            " pending publications, or held preview fences."
         )
     return 0
 
