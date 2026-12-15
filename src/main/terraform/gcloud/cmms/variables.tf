@@ -709,3 +709,9 @@ variable "impression_deletion_fixture_enabled" {
   type        = bool
   default     = false
 }
+
+variable "impression_deletion_scale_test" {
+  description = "Use the larger worker profile for the opt-in synthetic deletion benchmark."
+  type        = bool
+  default     = false
+}

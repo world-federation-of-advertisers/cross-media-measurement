@@ -48,7 +48,7 @@ class ImpressionScrubFixtureRawSeedsTest {
       .thenReturn(created)
     val plan = recovery.begin(rawName)
     assertThat(plan.marker).isEqualTo(marker)
-    assertThat(plan.rawName).isEqualTo(rawName)
+    assertThat(plan.rawNames).containsExactly(rawName)
     assertThat(plan.doneName).isEqualTo(doneName)
     assertThat(plan.ownershipMetadata).isEqualTo(ownership)
   }
@@ -77,7 +77,7 @@ class ImpressionScrubFixtureRawSeedsTest {
   fun `preserves both live and archived versions when the file was registered`() {
     val plan = plan()
     setLive(blob(live))
-    recovery.apply(recovery.inspect(listOf(plan), mapOf(plan.rawUri to setOf(21L))))
+    recovery.apply(recovery.inspect(listOf(plan), mapOf(plan.rawUri(rawName) to setOf(21L))))
     verify(storage, never()).delete(older, Storage.BlobSourceOption.generationMatch(20L))
     verify(storage, never()).delete(live, Storage.BlobSourceOption.generationMatch(21L))
     verify(storage).delete(marker, Storage.BlobSourceOption.generationMatch(10L))
@@ -110,7 +110,7 @@ class ImpressionScrubFixtureRawSeedsTest {
       recovery.apply(recovery.inspect(emptyList(), emptyMap()))
     }
     assertFailsWith<IllegalStateException> {
-      recovery.apply(recovery.inspect(listOf(plan), mapOf(plan.rawUri to setOf(20L))))
+      recovery.apply(recovery.inspect(listOf(plan), mapOf(plan.rawUri(rawName) to setOf(20L))))
     }
     verify(storage, never()).delete(any<BlobId>(), any<Storage.BlobSourceOption>())
   }
@@ -144,6 +144,50 @@ class ImpressionScrubFixtureRawSeedsTest {
       recovery.apply(recovery.inspect(listOf(plan), emptyMap()))
     }
     verify(storage, never()).delete(marker, Storage.BlobSourceOption.generationMatch(10L))
+  }
+
+  @Test
+  fun `recovers an interrupted benchmark batch and preserves its registered files`() {
+    val run = "550e8400-e29b-41d4-a716-446655440000"
+    val record = BlobId.of(bucket, "fixture-raw-seeds/scale/$run/1-2", 10L)
+    val registeredName = "raw/2026-01-03/scale/$run/00100.parquet"
+    val created = blob(record)
+    val abandonedName = "raw/2026-01-03/scale/$run/00101.parquet"
+    whenever(
+        storage.create(
+          BlobInfo.newBuilder(bucket, record.name).build(),
+          byteArrayOf(),
+          Storage.BlobTargetOption.doesNotExist(),
+        )
+      )
+      .thenReturn(created)
+    val plan = recovery.beginScale(run, 1, 2)
+    assertThat(plan.rawNames).containsExactly(registeredName, abandonedName).inOrder()
+    assertThat(plan.doneName).isEqualTo("fixture-done/scale/$run/1")
+    val done = BlobId.of(bucket, plan.doneName, 23L)
+    val ownedDone = blob(done, ownership)
+    whenever(storage.get(done)).thenReturn(ownedDone)
+    recovery.requireOwnedDone(plan, 23L)
+    val registered = BlobId.of(bucket, registeredName, 21L)
+    val abandoned = BlobId.of(bucket, abandonedName, 22L)
+    val unregistered = blob(abandoned, ownership)
+    setLive(blob(registered, ownership), unregistered)
+    val before = page(unregistered)
+    val after = page()
+    whenever(
+        storage.list(
+          bucket,
+          Storage.BlobListOption.prefix(abandonedName),
+          Storage.BlobListOption.versions(true),
+        )
+      )
+      .thenReturn(before, after)
+
+    recovery.apply(recovery.inspect(listOf(plan), mapOf(plan.rawUri(registeredName) to setOf(21L))))
+
+    verify(storage, never()).delete(registered, Storage.BlobSourceOption.generationMatch(21L))
+    verify(storage).delete(abandoned, Storage.BlobSourceOption.generationMatch(22L))
+    verify(storage).delete(record, Storage.BlobSourceOption.generationMatch(10L))
   }
 
   private fun plan(): ImpressionScrubFixtureRawSeeds.Plan {

@@ -304,6 +304,17 @@ class SyntheticDeletionWorkflowTest(unittest.TestCase):
         self.assertEqual(self.select_test(), (0, "enabled=true\n"))
         self.assertEqual(self.select_test(resume=True), (0, "enabled=false\n"))
 
+    def test_recovery_keeps_the_scale_profile_without_starting_a_new_benchmark(
+        self,
+    ):
+        self.assertEqual(
+            self.select_test(scale_files="500"), (0, "enabled=true\n")
+        )
+        self.assertEqual(
+            self.select_test(resume=True, scale_files="500"),
+            (0, "enabled=false\n"),
+        )
+
     def test_recovery_requires_an_apply_and_an_enabled_fixture(self):
         self.assertNotEqual(self.select_test(resume=True, apply=False)[0], 0)
         self.assertNotEqual(

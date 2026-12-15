@@ -14,8 +14,12 @@
 
 variable "impression_deletion_fixture" {
   description = "Enable the isolated synthetic impression deletion fixture."
-  type        = object({ metadata_target = string, secure_computation_target = string })
-  default     = null
+  type = object({
+    metadata_target           = string
+    secure_computation_target = string
+    scale_test                = optional(bool, false)
+  })
+  default = null
 }
 
 locals {
@@ -160,7 +164,9 @@ resource "google_storage_bucket_object" "impression_scrub_config" {
     providers=${local.impression_scrub_fixture_provider}
     vid-labeling-config=gs://${google_storage_bucket_object.impression_scrub_fixture_vid_labeling_config[each.key].bucket}/${google_storage_bucket_object.impression_scrub_fixture_vid_labeling_config[each.key].name}
     input-prefix=gs://${local.impression_scrub_fixture_bucket}/requests
-    max-files-per-batch=1
+    max-files-per-batch=${each.value.scale_test ? 50 : 1}
+    max-files-in-parallel=${each.value.scale_test ? 20 : 10}
+    ${each.value.scale_test ? "max-finalization-files-in-parallel=8" : ""}
     ${local.impression_scrub_fixture_provider}.private-stage=gs://${local.impression_scrub_fixture_bucket}/private-stage
     ${local.impression_scrub_fixture_provider}.raw-prefix=gs://${local.impression_scrub_fixture_bucket}/raw
     ${local.impression_scrub_fixture_provider}.event-id-columns=event_id
@@ -184,9 +190,9 @@ module "impression_scrub_tee" {
   mig_service_account_name      = "impression-scrub-sa"
   single_instance_assignment    = 1
   min_replicas                  = 0
-  max_replicas                  = 1
-  machine_type                  = "n2d-standard-4"
-  java_tool_options             = "-Xmx8G -Djdk.util.jar.enableMultiRelease=false"
+  max_replicas                  = each.value.scale_test ? 10 : 1
+  machine_type                  = each.value.scale_test ? "n2d-highmem-8" : "n2d-standard-4"
+  java_tool_options             = "-Xmx${each.value.scale_test ? "44G" : "8G"} -Djdk.util.jar.enableMultiRelease=false"
   docker_image                  = "${local.impression_scrub_image}:${var.impression_scrub_image_tag}"
   tee_signed_image_repo         = local.impression_scrub_image
   mig_distribution_policy_zones = ["us-central1-a", "us-central1-b", "us-central1-c", "us-central1-f"]
