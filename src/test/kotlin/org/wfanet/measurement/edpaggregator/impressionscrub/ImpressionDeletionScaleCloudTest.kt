@@ -131,8 +131,8 @@ class ImpressionDeletionScaleCloudTest {
         command.execute(
           "--secure-computation-public-api-target=${binding.controlPlane}",
           "--metadata-storage-public-api-target=${binding.catalog}",
-          "--tls-cert-file=${credential("deletion-submitter-cert-file")}",
-          "--tls-key-file=${credential("deletion-submitter-key-file")}",
+          "--tls-cert-file=$cert",
+          "--tls-key-file=$key",
           "--cert-collection-file=$cliRoots",
           "--data-provider=$PROVIDER",
           "--scrub-storage-config=${binding.configUri}",
@@ -162,20 +162,24 @@ class ImpressionDeletionScaleCloudTest {
       val manifests =
         ImpressionDeletionManifests(GcsImpressionDeletionManifestObjects(storage, manifestPrefix))
       val plan = checkNotNull(manifests.getPlan()) { "The benchmark deletion has no sealed plan" }
+      val expectedVersions =
+        (run.controlFiles.asSequence() + run.scaleFiles.asSequence().map { it.registration })
+          .map { ScrubObjectVersion(it.blobUri, it.blobGeneration) }
+          .toSet()
       val plannedVersions = buildSet {
         for (index in 0 until plan.dispatch.batchCount) {
-          addAll(manifests.loadBatch(plan, index).files)
+          for (version in manifests.loadBatch(plan, index).files) {
+            check(add(version)) { "The sealed plan repeats $version" }
+          }
         }
       }
-      for ((_, registration) in run.scaleFiles) {
-        check(
-          ScrubObjectVersion(registration.blobUri, registration.blobGeneration) in plannedVersions
-        ) {
-          "The sealed plan is missing the seeded generation of ${registration.name}"
-        }
+      check(plannedVersions == expectedVersions) {
+        "The sealed plan differs from this fixture. " +
+          "Missing: ${(expectedVersions - plannedVersions).take(5)}. " +
+          "Unexpected: ${(plannedVersions - expectedVersions).take(5)}."
       }
       println(
-        "Sealed plan covers ${plannedVersions.size} exact file generations, including all $count benchmark files"
+        "Sealed plan covers exactly $count benchmark files and ${run.controlFiles.size} control files"
       )
       val planner = workItem(workItems, planTask)
       val staged =

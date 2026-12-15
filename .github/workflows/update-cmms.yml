@@ -588,7 +588,7 @@ jobs:
         printf 'common --config=ci\n' > ~/.bazelrc
 
     - name: Verify the deployed benchmark VM profile
-      if: ${{ !inputs.apply && inputs.impression-deletion-scale-files > 0 }}
+      if: ${{ inputs.impression-deletion-scale-files > 0 }}
       env:
         PROJECT: ${{ fromJSON(steps.cmms-config.outputs.config).GCLOUD_PROJECT }}
         REGION: ${{ fromJSON(steps.cmms-config.outputs.config).GCLOUD_REGION }}
@@ -607,6 +607,8 @@ jobs:
           echo "::error::The deployed deletion benchmark profile must use n2d-highmem-8."
           exit 1
         fi
+        gcloud compute instance-groups managed wait-until impression-scrub-mig \
+          --project="$PROJECT" --region="$REGION" --version-target-reached --timeout=600
 
     - name: Seed and verify the synthetic deletion fixture
       env:

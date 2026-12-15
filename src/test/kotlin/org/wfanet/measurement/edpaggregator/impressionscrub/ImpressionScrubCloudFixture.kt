@@ -95,7 +95,11 @@ internal class ImpressionScrubCloudFixture(
 ) {
 
   /** Prepares the dedicated Terraform fixture bucket, provisioned with soft delete disabled. */
-  data class SeededRun(val id: String, val scaleFiles: List<ScaleFile>)
+  data class SeededRun(
+    val id: String,
+    val scaleFiles: List<ScaleFile>,
+    val controlFiles: List<RawImpressionUploadFile>,
+  )
 
   data class ScaleFile(val index: Int, val registration: RawImpressionUploadFile)
 
@@ -218,6 +222,7 @@ internal class ImpressionScrubCloudFixture(
     try {
       val rawSeeds = ImpressionScrubFixtureRawSeeds(storage, binding.bucket)
       recoverRawSeeds(rawSeeds, rawUploads, rawFiles)
+      val controlFiles = mutableListOf<RawImpressionUploadFile>()
       for ((index, date) in DATES.withIndex()) {
         val suffix = if (index == 0) "first" else "second"
         val raw = "raw/$date/$runId.parquet"
@@ -269,6 +274,7 @@ internal class ImpressionScrubCloudFixture(
             }
           )
         rawSeeds.finish(seedPlan)
+        controlFiles += registration
         fixture.setProperty("raw-impressions-" + suffix, uri(raw))
         fixture.setProperty("raw-registration-" + suffix, registration.name)
 
@@ -329,6 +335,7 @@ internal class ImpressionScrubCloudFixture(
         else
           seedScale(
             storage,
+            rawSeeds,
             directory,
             runId,
             config,
@@ -340,7 +347,7 @@ internal class ImpressionScrubCloudFixture(
             rawFiles,
           )
       println("Prepared synthetic impression scrub fixture run $runId")
-      return SeededRun(runId, load)
+      return SeededRun(runId, load, controlFiles)
     } finally {
       channel.shutdownNow()
     }
@@ -379,6 +386,7 @@ internal class ImpressionScrubCloudFixture(
 
   private suspend fun seedScale(
     storage: Storage,
+    rawSeeds: ImpressionScrubFixtureRawSeeds,
     directory: File,
     runId: String,
     config: Configuration,
@@ -395,10 +403,13 @@ internal class ImpressionScrubCloudFixture(
     val eventDate =
       Date.newBuilder().setYear(date.year).setMonth(date.monthValue).setDay(date.dayOfMonth).build()
     return buildList {
-      for ((chunk, indexes) in (0 until fileCount).chunked(100).withIndex()) {
+      for ((chunk, indexes) in
+        (0 until fileCount).chunked(ImpressionScrubFixtureRawSeeds.SCALE_BATCH_SIZE).withIndex()) {
+        val seedPlan = rawSeeds.beginScale(runId, chunk, indexes.size)
         val objects = coroutineScope {
           indexes
-            .map { index ->
+            .zip(seedPlan.rawNames)
+            .map { (index, name) ->
               async(writers) {
                 val random = SplittableRandom(index.toLong())
                 val matches = scaleMatches(index)
@@ -416,10 +427,10 @@ internal class ImpressionScrubCloudFixture(
                 check(bytesWritten.addAndGet(bytes.size.toLong()) <= 500L * 1024 * 1024 * 1024) {
                   "The synthetic run reached its 500 GiB input limit"
                 }
-                val name =
-                  "raw/$date/scale/$runId/" + index.toString().padStart(5, '0') + ".parquet"
                 storage.create(
-                  BlobInfo.newBuilder(binding.bucket, name).build(),
+                  BlobInfo.newBuilder(binding.bucket, name)
+                    .setMetadata(seedPlan.ownershipMetadata)
+                    .build(),
                   bytes,
                   Storage.BlobTargetOption.doesNotExist(),
                 )
@@ -429,7 +440,9 @@ internal class ImpressionScrubCloudFixture(
         }
         val done =
           storage.create(
-            BlobInfo.newBuilder(binding.bucket, "fixture-done/scale/$runId/$chunk").build(),
+            BlobInfo.newBuilder(binding.bucket, seedPlan.doneName)
+              .setMetadata(seedPlan.ownershipMetadata)
+              .build(),
             byteArrayOf(),
             Storage.BlobTargetOption.doesNotExist(),
           )
@@ -475,6 +488,7 @@ internal class ImpressionScrubCloudFixture(
               requestId = id()
             }
           )
+        rawSeeds.finish(seedPlan)
         val registered = response.rawImpressionUploadFilesList.associateBy { it.blobUri }
         addAll(
           indexes.zip(objects).map { (index, blob) ->
@@ -715,7 +729,7 @@ internal class ImpressionScrubCloudFixture(
 
   companion object {
     private val DATES = listOf(LocalDate.of(2026, 1, 1), LocalDate.of(2026, 1, 2))
-    private val SCALE_DATE = LocalDate.of(2026, 1, 3)
+    private val SCALE_DATE = LocalDate.parse(ImpressionScrubFixtureRawSeeds.SCALE_DATE)
     const val SCALE_ROWS = 100_000
 
     fun scaleMatches(index: Int): Int =
