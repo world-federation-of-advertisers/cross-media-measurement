@@ -181,11 +181,6 @@ class RankIndexStore(storageClient: ConditionalOperationStorageClient, kmsClient
   suspend fun blobSize(blobKey: String, encryptedDek: EncryptedDek): Long =
     encryptedClient(encryptedDek).getBlob(blobKey)?.size ?: 0L
 
-  /** Deletes an unregistered, per-attempt object without modifying any rank metadata. */
-  suspend fun deleteBlob(blobKey: String) {
-    storageClient.getBlob(blobKey)?.delete()
-  }
-
   companion object {
     /**
      * Approximate on-disk bytes per rank-index entry: 12-byte fingerprint + 4-byte fixed32 rank +
@@ -200,64 +195,5 @@ class RankIndexStore(storageClient: ConditionalOperationStorageClient, kmsClient
      * concurrent readers (Phase-2 loads up to 6 subpools at once => ~430 MiB total at 4).
      */
     const val DEFAULT_READ_RECORD_BUFFER = 4
-
-    /**
-     * Storage key for a cumulative `SNAPSHOT` blob of [poolOffset], scoped to the (upload, model
-     * line) run and to a single write [attemptId].
-     *
-     * The [attemptId] (a per-write UUID) makes every attempt's key unique, so a concurrent or
-     * re-delivered ranker never overwrites another attempt's bytes. The authoritative blob is
-     * whichever the winning `RankIndexBlob` row points to (its `blob_uri`); readers always resolve
-     * the key from that row, never by recomputing it.
-     *
-     * NOTE(world-federation-of-advertisers/cross-media-measurement#3999): [attemptId] is kept
-     * deliberately. The tempting simplification — drop it, use a deterministic key, guard the write
-     * with write-if-absent (common-jvm#389 is now available) — would REGRESS crash-recovery: these
-     * blobs are envelope-encrypted with a per-attempt random DEK (+ AES-GCM IV), so no retry
-     * reproduces the bytes, and a writer that crashes after the write but before the
-     * `RankIndexBlob` row insert leaves an orphan that fails every retry with a 412, stranding the
-     * subpool. The UUID-key + row-as-linearization design here avoids both that and the clobber. A
-     * deterministic-key fix would need the winner's DEK recoverable by a retry (row-first DEK) — an
-     * API change.
-     */
-    fun snapshotKey(
-      blobPrefix: String,
-      rawImpressionUpload: String,
-      modelLine: String,
-      poolOffset: Long,
-      attemptId: String,
-    ): String =
-      "${runPrefix(blobPrefix, rawImpressionUpload, modelLine)}/snapshot/subpoolOffset/" +
-        "$poolOffset/attempt/$attemptId"
-
-    /**
-     * Storage key for a `DAY_ONLY` blob of [poolOffset], scoped to the (upload, model line) run and
-     * to a single write [attemptId] (see [snapshotKey]).
-     */
-    fun dayOnlyKey(
-      blobPrefix: String,
-      rawImpressionUpload: String,
-      modelLine: String,
-      poolOffset: Long,
-      attemptId: String,
-    ): String =
-      "${runPrefix(blobPrefix, rawImpressionUpload, modelLine)}/dayOnly/subpoolOffset/" +
-        "$poolOffset/attempt/$attemptId"
-
-    /**
-     * Per-run key prefix scoping blobs by (upload, model line). Uses the resource id (last path
-     * segment) of each: the upload id is globally unique, and model lines within an upload have
-     * distinct names. Mirrors [SubpoolFingerprintsStore]'s layout.
-     */
-    private fun runPrefix(
-      blobPrefix: String,
-      rawImpressionUpload: String,
-      modelLine: String,
-    ): String {
-      val root = blobPrefix.trimEnd('/')
-      val uploadId = rawImpressionUpload.substringAfterLast('/')
-      val modelLineId = modelLine.substringAfterLast('/')
-      return "$root/upload/$uploadId/modelLine/$modelLineId"
-    }
   }
 }

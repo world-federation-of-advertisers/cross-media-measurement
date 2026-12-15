@@ -42,7 +42,6 @@ import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItemAtt
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItemsGrpcKt
 import org.wfanet.measurement.securecomputation.teesdk.BaseTeeApplication
 import org.wfanet.measurement.storage.ConditionalOperationStorageClient
-import org.wfanet.measurement.storage.SelectedStorageClient
 
 /**
  * Phase-1 TEE/queue adapter for the memoized VID assignment pipeline.
@@ -175,8 +174,7 @@ class VidRankBuilderApp(
         modelLine = params.modelLine,
         allowedPriorSnapshotRawImpressionUploads =
           params.allowedPriorSnapshotRawImpressionUploadsList.toSet(),
-        vidRankMapBlobPrefix =
-          SelectedStorageClient.parseBlobUri(params.vidRankMapStorageParams.blobPrefix).key,
+        vidRankMapStorageRoot = params.vidRankMapStorageParams.blobPrefix,
         kekUri = params.encryptedSubpoolMapsDek.kekUri,
         encryptedSubpoolMapsDek = params.encryptedSubpoolMapsDek,
         maxEventDate = params.maxEventDate,

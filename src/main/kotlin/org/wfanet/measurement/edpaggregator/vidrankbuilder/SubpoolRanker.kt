@@ -48,6 +48,7 @@ import org.wfanet.measurement.edpaggregator.v1alpha.RankIndexMap
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadModelLine
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadModelLineServiceGrpcKt.RawImpressionUploadModelLineServiceCoroutineStub
 import org.wfanet.measurement.edpaggregator.v1alpha.batchCreateRankIndexBlobsRequest
+import org.wfanet.measurement.edpaggregator.v1alpha.beginRankIndexPublicationAttemptRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.createRankIndexBlobRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.listRankIndexBlobsRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.listRawImpressionUploadModelLinesRequest
@@ -130,12 +131,13 @@ import org.wfanet.measurement.edpaggregator.vidlabeler.utils.Bytes12IntMap
  *
  * ## Idempotency & concurrency
  *
- * Blob keys carry a per-attempt UUID, so a re-delivered or concurrent ranker never overwrites
- * another attempt's bytes. The `RankIndexBlob` rows are created with deterministic `request_id`s,
- * so exactly one row wins per (upload, subpool, blob type); that winning row's `blob_uri` + `DEK`
- * are always self-consistent (the winner durably wrote those bytes before inserting). Losing
- * attempts' blobs are orphaned and reclaimed by the bucket lifecycle / monitor. This removes the
- * write-before-CAS clobber hazard without needing a write-if-absent storage primitive.
+ * Metadata Storage assigns unique destinations, so a re-delivered or concurrent ranker never
+ * overwrites another attempt's bytes. The `RankIndexBlob` rows are created with deterministic
+ * `request_id`s, so exactly one row wins per (upload, subpool, blob type); that winning row's
+ * `blob_uri` + `DEK` are always self-consistent (the winner durably wrote those bytes before
+ * inserting). Losing attempts' blobs are orphaned and reclaimed by the bucket lifecycle / monitor.
+ * This removes the write-before-CAS clobber hazard without needing a write-if-absent storage
+ * primitive.
  *
  * @param subpoolFingerprintsStore reads the Phase-0 merged `SubpoolFingerprints` blob.
  * @param rankIndexStore reads the prior/old snapshots and writes the new rank-index blobs.
@@ -148,7 +150,7 @@ import org.wfanet.measurement.edpaggregator.vidlabeler.utils.Bytes12IntMap
  * @param allowedPriorSnapshotRawImpressionUploads exact earlier uploads in the same healing
  *   operation whose durable snapshots may be read while their model lines wait for availability.
  *   Empty for ordinary dispatches.
- * @param vidRankMapBlobPrefix static blob prefix for the vid-rank-map bucket.
+ * @param vidRankMapStorageRoot configured GCS root for rank maps.
  * @param kekUri KEK URI used to wrap each new blob's DEK.
  * @param encryptedSubpoolMapsDek DEK that decrypts the Phase-0 merged blobs.
  * @param maxEventDate newest event date this dispatch covers; stamped as `last_seen`, on the
@@ -174,7 +176,7 @@ class SubpoolRanker(
   private val rawImpressionUpload: String,
   private val modelLine: String,
   private val allowedPriorSnapshotRawImpressionUploads: Set<String>,
-  private val vidRankMapBlobPrefix: String,
+  private val vidRankMapStorageRoot: String,
   private val kekUri: String,
   private val encryptedSubpoolMapsDek: EncryptedDek,
   private val maxEventDate: Date,
@@ -564,8 +566,8 @@ class SubpoolRanker(
 
   /**
    * Writes the new DAY_ONLY + SNAPSHOT blobs and records both as RankIndexBlob rows. Keys carry a
-   * per-attempt UUID so a concurrent/re-delivered attempt never overwrites another's bytes; the
-   * winning (deterministic-request_id) row's blob_uri + DEK are always self-consistent.
+   * unique destinations so competing writers never overwrite each other; the winning
+   * (deterministic-request_id) row's blob_uri + DEK are always self-consistent.
    *
    * @param snapshotMaxEventDate the newest event date represented in the cumulative (this
    *   dispatch's date on a forward upload, the prior snapshot's on a backfill).
@@ -576,28 +578,31 @@ class SubpoolRanker(
     dayOnlyChunks: Flow<RankIndexMap>,
     snapshotMaxEventDate: Date,
   ): OutputRankIndexBlobs {
-    val attemptId = UUID.randomUUID().toString()
+    val attempt =
+      rpcThrottlers.metadataWrite.onReady {
+        rankIndexBlobsStub
+          .beginRankIndexPublicationAttempt(
+            beginRankIndexPublicationAttemptRequest {
+              parent = rawImpressionUpload
+              cmmsModelLine = modelLine
+              this.poolOffset = poolOffset
+              storageRoot = vidRankMapStorageRoot
+            }
+          )
+          .publicationAttempt
+      }
+    check(attempt.name.startsWith("$rawImpressionUpload/rankIndexPublicationAttempts/")) {
+      "Metadata Storage returned an attempt for a different upload"
+    }
+    val snapshotKey = rankObjectKey(attempt.snapshotUri)
+    val dayOnlyKey = rankObjectKey(attempt.dayOnlyUri)
+    check(snapshotKey != dayOnlyKey) { "Metadata Storage returned the same rank destination twice" }
     val dek = rankIndexStore.generateDek(kekUri)
-    val snapshotKey =
-      RankIndexStore.snapshotKey(
-        vidRankMapBlobPrefix,
-        rawImpressionUpload,
-        modelLine,
-        poolOffset,
-        attemptId,
-      )
-    val dayOnlyKey =
-      RankIndexStore.dayOnlyKey(
-        vidRankMapBlobPrefix,
-        rawImpressionUpload,
-        modelLine,
-        poolOffset,
-        attemptId,
-      )
     val snapshotChecksum = rankIndexStore.writeBlob(snapshotKey, dek, cumulativeChunks)
     val dayOnlyChecksum = rankIndexStore.writeBlob(dayOnlyKey, dek, dayOnlyChunks)
     return try {
       insertBlobRows(
+        attempt.name,
         poolOffset,
         snapshotKey,
         snapshotChecksum,
@@ -611,12 +616,20 @@ class SubpoolRanker(
       val snapshot = findUploadBlob(poolOffset, RankIndexBlob.BlobType.SNAPSHOT) ?: throw e
       val dayOnly = findUploadBlob(poolOffset, RankIndexBlob.BlobType.DAY_ONLY) ?: throw e
       validateCommittedPair(poolOffset, snapshot, dayOnly)
-      val winnerUris = setOf(snapshot.blobUri, dayOnly.blobUri)
-      for (attemptKey in listOf(snapshotKey, dayOnlyKey)) {
-        if (attemptKey !in winnerUris) rankIndexStore.deleteBlob(attemptKey)
-      }
       OutputRankIndexBlobs(snapshot, dayOnly)
     }
+  }
+
+  private fun rankObjectKey(uri: String): String {
+    val root = vidRankMapStorageRoot.trimEnd('/')
+    check(root.startsWith("gs://") && uri.startsWith("$root/")) {
+      "Metadata Storage returned a rank destination outside the configured GCS root"
+    }
+    val key = uri.removePrefix("gs://").substringAfter('/', "")
+    check(key.isNotEmpty() && key.split('/').none { it.isEmpty() || it == "." || it == ".." }) {
+      "Metadata Storage returned an invalid rank destination"
+    }
+    return key
   }
 
   /** Verifies that both durable records belong to one complete committed output attempt. */
@@ -934,6 +947,7 @@ class SubpoolRanker(
    * the retention sweep ages it by the day it actually covers.
    */
   private suspend fun insertBlobRows(
+    attemptName: String,
     poolOffset: Long,
     snapshotKey: String,
     snapshotChecksum: com.google.protobuf.ByteString,
@@ -947,6 +961,7 @@ class SubpoolRanker(
         rankIndexBlobsStub.batchCreateRankIndexBlobs(
           batchCreateRankIndexBlobsRequest {
             parent = rawImpressionUpload
+            publicationAttempt = attemptName
             requests += createRankIndexBlobRequest {
               parent = rawImpressionUpload
               rankIndexBlob = rankIndexBlob {

@@ -182,21 +182,6 @@ class RankIndexStoreTest {
   }
 
   @Test
-  fun `blob keys are scoped by upload, model line, and attempt`() {
-    val upload = "dataProviders/edp1/rawImpressionUploads/abc-123"
-    val modelLine = "modelProviders/mp/modelSuites/ms/modelLines/ml1"
-
-    assertThat(
-        RankIndexStore.snapshotKey("maps", upload, modelLine, poolOffset = 7L, attemptId = "att1")
-      )
-      .isEqualTo("maps/upload/abc-123/modelLine/ml1/snapshot/subpoolOffset/7/attempt/att1")
-    assertThat(
-        RankIndexStore.dayOnlyKey("maps/", upload, modelLine, poolOffset = 7L, attemptId = "att2")
-      )
-      .isEqualTo("maps/upload/abc-123/modelLine/ml1/dayOnly/subpoolOffset/7/attempt/att2")
-  }
-
-  @Test
   fun `writeBlob of an empty flow yields an empty readable blob`() = runBlocking {
     val store = RankIndexStore(storageClient, kmsClient)
     val dek = store.generateDek(kekUri)
