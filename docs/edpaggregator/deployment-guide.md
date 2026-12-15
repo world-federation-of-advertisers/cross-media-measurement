@@ -2763,18 +2763,16 @@ For an availability monitor reading the bucket root, use an empty string for
 the impression path label. Recovery entries use the CronJob container name
 and the relative impression path; separate jobs may use the same path.
 
-For Requisition Fetcher, add one inventory entry for each EDP in the deployed
-`requisition-fetcher-config.textproto`. Set `job = "fetcher_provider"`,
-`labels.edpa_data_provider_name` to the full `dataProviders/<id>` resource name,
-and `max_age_seconds = 1200` (20 minutes). Set `enabled_since_seconds` when the
-provider is added or re-enabled. The Fetcher Scheduler pause suppresses these
-entries until it is enabled again.
+CMMS derives the Requisition Fetcher EDP list from the deployed
+`requisition-fetcher-config.textproto`. Set `edpa_fetcher_freshness_wait_minutes`
+to change the shared alert and Overview window (70 minutes in Dev). During a
+coordinated rollout, Overview continues showing freshness. When Terraform
+resumes Scheduler, Overview and the alert start a full new window.
 
 Each new observation in the registered Fetcher latency histogram marks a
 completed provider pass, even when it finds no requisitions. A provider with no
 completions becomes overdue after its grace period. Overview plots age in
-minutes, up to 60; a value of 60 means no completion was observed in the last
-hour. The adjacent chart counts report failures per EDP because a pass can
+minutes. The adjacent chart shows report failures per EDP because a pass can
 complete with individual report failures. The service-wide HTTP alert remains
 separate.
 
