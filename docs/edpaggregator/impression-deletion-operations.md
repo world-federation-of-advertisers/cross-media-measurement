@@ -45,9 +45,9 @@ backfill. See [how to coordinate uploads and replay](#coordinate-deletion-with-u
 
 ## Deploying the impression scrub worker
 
-If the deployment ran a preview worker, read the
-[upgrade and rollback steps](#upgrade-or-roll-back-a-preview-deployment)
-before applying the migration or replacing any workers.
+If the deployment ran a preview worker or you are rolling back Metadata Storage,
+follow the [upgrade and rollback steps](#upgrade-or-roll-back-a-deletion-deployment)
+before replacing the services or workers.
 
 ### Enable the API and authorize operators
 
@@ -318,26 +318,30 @@ and deploy the internal and public Metadata Storage services. Then restart the V
 VID Rank Builder with versions that use the original snapshot time for ordering, before running
 the new deletion worker with rank map deletion enabled.
 
-### Upgrade or roll back a preview deployment
+### Upgrade or roll back a deletion deployment
 
 For a fresh installation, apply the Metadata Storage migration, deploy its
 internal and public services, and provision the deletion worker and queue
-before submitting a request.
+before submitting a request. When enabling parallel publication, finish the
+internal and public Metadata Storage rollouts before starting the updated
+deletion workers.
 
-When replacing a preview deployment, use the same procedure for an upgrade or rollback:
+Use the following steps when upgrading a preview deployment or rolling back to
+an internal Metadata Storage server that predates parallel publication. That
+server can recover only one pending raw replacement per deletion.
 
-1. Pause new submissions. Let active deletions finish on the current worker
-   pool. Retry failed WorkItems, reconcile pending file publications, and
-   release their provider fences. The CMMS dev rollout checks for unfinished
-   work before stopping the old deployment. If the check cannot read Secure
-   Computation or Metadata Storage, fix its database access and retry.
-2. Stop the entire old worker pool. Apply any required Metadata Storage
-   migration, deploy its internal and public services, and deploy workers and
-   the CLI from the intended release.
-3. Resume submissions after all replacement workers are running. To retry a
-   terminal preview failure,
-   verify that its publication journal and provider fence are clear, then
-   submit a new request.
+1. Pause new deletion submissions. Keep the compatible Metadata Storage
+   servers and deletion workers running. Use the CLI's `status` command to
+   track active requests. Follow the [retry steps](#monitor-and-retry-a-deletion)
+   for any failed WorkItems and wait for active deletions to finish, including
+   cleanup and release of their provider fences. The normal CMMS rollout
+   checks the synthetic fixture for unfinished work before stopping its worker.
+2. Stop the current worker pool. For an upgrade, apply any required Metadata
+   Storage migration. Deploy the internal and public Metadata Storage services,
+   then deploy workers and the CLI from the intended release.
+3. Resume submissions once the compatible servers and workers are running. To
+   retry a terminal preview failure, verify that its publication journal and
+   provider fence are clear, then submit a new request.
 
 ### Upgrade from the prerelease labeled-file deletion worker
 
