@@ -15,6 +15,7 @@
 package org.wfanet.measurement.edpaggregator.impressionscrub
 
 import com.google.common.truth.Truth.assertThat
+import java.util.concurrent.ConcurrentLinkedQueue
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flowOf
@@ -123,6 +124,7 @@ class ImpressionDeletionLivePublisherTest {
       val firstStarted = CompletableDeferred<Unit>()
       val peerStarted = CompletableDeferred<Unit>()
       val firstFinished = CompletableDeferred<Unit>()
+      val published = ConcurrentLinkedQueue<ScrubObjectVersion>()
       val session =
         object : ImpressionScrubCatalog.Session {
           override val eventIdColumns = emptySet<String>()
@@ -131,6 +133,7 @@ class ImpressionDeletionLivePublisherTest {
             original: ScrubObjectVersion,
             replacement: ScrubObjectVersion,
           ): Boolean {
+            published.add(original)
             when (original) {
               version(first) -> {
                 firstStarted.complete(Unit)
@@ -179,6 +182,10 @@ class ImpressionDeletionLivePublisherTest {
             session = session,
           )
       }
+      assertThat(published).containsExactly(version(first), version(next), version(peer))
+      assertThat(published.filter { it.uri == first.version.uri })
+        .containsExactly(version(first), version(next))
+        .inOrder()
     }
 
   private fun family(path: String, generation: Long) =
