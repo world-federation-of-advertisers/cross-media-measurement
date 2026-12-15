@@ -16,6 +16,7 @@ package org.wfanet.measurement.duchy.deploy.common.daemon.mill.trustee
 
 import com.google.protobuf.ByteString
 import io.grpc.Channel
+import java.time.Duration
 import java.util.logging.Logger
 import kotlinx.coroutines.CoroutineName
 import kotlinx.coroutines.runBlocking
@@ -175,6 +176,8 @@ abstract class TrusTeeMillDaemon : Runnable {
         )
       }
 
+    MemoryUsageLogger().start(MEMORY_LOGGING_INTERVAL)
+
     runBlocking {
       withContext(CoroutineName("Mill $millId")) {
         MillWorkLoop.run(flags.pollingInterval) {
@@ -187,6 +190,7 @@ abstract class TrusTeeMillDaemon : Runnable {
   }
 
   companion object {
+    private val MEMORY_LOGGING_INTERVAL: Duration = Duration.ofSeconds(10)
     private val logger: Logger = Logger.getLogger(TrusTeeMillDaemon::class.java.name)
   }
 }
