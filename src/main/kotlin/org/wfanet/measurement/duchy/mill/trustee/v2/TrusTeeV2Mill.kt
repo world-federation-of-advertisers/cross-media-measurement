@@ -310,13 +310,12 @@ class TrusTeeV2Mill(
         var start = 0
         while (start < vectorSize) {
           val length: Int = minOf(CHUNK_SIZE, vectorSize - start)
-          val counts: List<ByteArray> =
-            streams.mapIndexed { vector, stream ->
-              val chunk = ByteArray(length)
-              val read: Int = stream.readNBytes(chunk, 0, length)
-              require(read == length) { wrongSizeMessage(vector) }
-              chunk
-            }
+          val counts: List<ByteArray> = List(streams.size) { ByteArray(length) }
+          // Each stream decrypts as it is read.
+          streams.indices.toList().parallelStream().forEach { vector ->
+            val read: Int = streams[vector].readNBytes(counts[vector], 0, length)
+            require(read == length) { wrongSizeMessage(vector) }
+          }
           yield(QueryEvaluator.VectorChunk(start, counts))
           start += length
         }
