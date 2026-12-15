@@ -92,9 +92,14 @@ MeasurementSystem \
   update-capabilities --noise-mechanism-deterministic-truncated-laplace-supported
 ```
 
-To roll back, withdraw the capability first
-(`--noise-mechanism-deterministic-truncated-laplace-supported=false`), then
-revert the previous steps.
+To roll back:
+
+1.  Withdraw the capability
+    (`--noise-mechanism-deterministic-truncated-laplace-supported=false`). This
+    affects only new measurements.
+2.  Keep accepting requisitions that use the mechanism until every one already
+    issued to you is fulfilled or closed.
+3.  Revert the previous steps.
 
 A requisition that uses the mechanism has
 `ProtocolConfig.Protocol.TrusTee.noise_mechanism` set to
