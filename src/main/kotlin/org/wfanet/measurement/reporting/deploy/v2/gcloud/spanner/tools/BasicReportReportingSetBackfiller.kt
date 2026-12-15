@@ -663,6 +663,14 @@ class BasicReportReportingSetBackfiller(
       return
     }
 
+    val stackedReachConflicts =
+      countStackedReachConflictsForInferredProviders(basicReport, resolvedResultDetails)
+    unresolvedComponents += stackedReachConflicts
+    if (stackedReachConflicts > 0) {
+      skipped++
+      return
+    }
+
     val targetCampaignGroupEventGroupKeys: Set<ReportingSet.Primitive.EventGroupKey> =
       if (campaignGroupChanged) {
         membershipResolutions.flatMap { checkNotNull(it.membership) }.toSet()
@@ -834,6 +842,55 @@ class BasicReportReportingSetBackfiller(
     val conflictingGroups: Int,
     val hasPartialResults: Boolean,
   )
+
+  private fun countStackedReachConflictsForInferredProviders(
+    basicReport: BasicReport,
+    resultDetails: BasicReportResultDetails,
+  ): Int {
+    var conflicts = 0
+    for ((groupIndex, group) in resultDetails.resultGroupsList.withIndex()) {
+      val requestedProviderIds =
+        basicReport.details.resultGroupSpecsList
+          .getOrNull(groupIndex)
+          ?.reportingUnit
+          ?.dataProviderKeys
+          ?.dataProviderKeysList
+          ?.map { it.cmmsDataProviderId }
+      for ((resultIndex, result) in group.resultsList.withIndex()) {
+        val stackedReachCount = result.metricSet.reportingUnit.stackedIncrementalReachCount
+        if (stackedReachCount == 0) continue
+        val summaries = result.metadata.reportingUnitSummary.reportingUnitComponentSummaryList
+        val originalSummaries =
+          basicReport.resultDetails
+            .getResultGroups(groupIndex)
+            .getResults(resultIndex)
+            .metadata
+            .reportingUnitSummary
+            .reportingUnitComponentSummaryList
+        val hasInferredProvider =
+          originalSummaries.indices.any { index ->
+            originalSummaries[index].cmmsDataProviderId.isEmpty() &&
+              summaries[index].cmmsDataProviderId.isNotEmpty()
+          }
+        if (!hasInferredProvider) continue
+        // EventGroup ownership establishes identity, not the order used for stacked reach.
+        val reason =
+          when {
+            stackedReachCount != summaries.size ->
+              "its stacked reach does not have one value per resolved component"
+            summaries.map { it.cmmsDataProviderId } != requestedProviderIds ->
+              "its resolved DataProvider order does not match the stored request"
+            else -> continue
+          }
+        conflicts++
+        logger.warning {
+          "BasicReport ${basicReport.externalBasicReportId} result group $groupIndex result $resultIndex " +
+            "cannot fill a blank DataProvider identity because $reason. Not updating."
+        }
+      }
+    }
+    return conflicts
+  }
 
   private fun checkLegacyReportingUnits(basicReport: BasicReport): LegacyReportingUnitCheck {
     if (basicReport.details.resultGroupSpecsCount > 0) {

@@ -126,6 +126,16 @@ every component, including those with populated ReportingSet IDs:
     Populated, consistent DataProvider IDs are preserved. Custom ReportingSet
     components keep their intentionally blank DataProvider ID.
 
+Before filling a blank DataProvider identity on a result with nonempty stacked
+incremental reach, the tool requires one value per resolved component and the
+same component order as the stored DataProvider request. A conflicting result
+leaves the whole BasicReport unchanged, counts under `Unresolved components` and
+`Reports skipped by other checks`, and creates no ReportingSets. The
+`--allow-partial-legacy-results` option does not override this check. Results
+whose provider identities are already recorded and results without stacked
+reach retain their existing repair behavior. Metric values and component order
+are preserved; completing references does not certify historical metrics.
+
 A populated DataProvider ReportingSet ID must resolve under the report's consumer
 and name an unfiltered primitive with exactly the recorded component membership.
 Missing or contradictory references block the whole report, including reports
