@@ -738,12 +738,13 @@ variable "edpa_fetcher_freshness_wait_minutes" {
 
 # Job labels are the stable series identity exported to Cloud Monitoring.
 variable "edpa_scheduled_job_inventory" {
-  description = "Enabled EDPA schedules by stable ID. Set enabled_since_seconds to the deployment epoch and max_age_seconds to the job cadence plus grace. Omit paused, retired, and undeployed jobs."
+  description = "Deployed EDPA schedules by stable ID. Omit retired and undeployed jobs. Leave paused unset to use the deployment epoch; set it to true before suspending and false after resuming to start a new monitoring window."
   type = map(object({
     job                   = string
     labels                = optional(map(string), {})
     enabled_since_seconds = number
     max_age_seconds       = number
+    paused                = optional(bool)
   }))
   default  = {}
   nullable = false

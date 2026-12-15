@@ -822,12 +822,13 @@ variable "edpa_fetcher_freshness_wait_minutes" {
 
 # Job labels are the stable series identity exported to Cloud Monitoring.
 variable "edpa_scheduled_job_inventory" {
-  description = "Enabled EDPA schedules by stable ID. Set enabled_since_seconds to the deployment epoch and max_age_seconds to the job cadence plus grace. Omit paused, retired, and undeployed jobs."
+  description = "Deployed EDPA schedules by stable ID. Omit retired and undeployed jobs. Leave paused unset to use the deployment epoch; set it to true before suspending and false after resuming to start a new monitoring window."
   type = map(object({
     job                   = string
     labels                = optional(map(string), {})
     enabled_since_seconds = number
     max_age_seconds       = number
+    paused                = optional(bool)
   }))
   default  = {}
   nullable = false
@@ -975,6 +976,16 @@ resource "time_static" "edpa_fetcher_provider_enabled" {
   depends_on = [module.requisition_fetcher_cloud_scheduler]
 }
 
+# A paused entry has no resume clock. Creating the clock when monitoring is
+# restored starts a fresh window that subsequent applies keep. An unset pause
+# state preserves the original deployment clock for existing inventory entries.
+resource "time_static" "edpa_inventory_job_resumed" {
+  for_each = {
+    for id, job in local.edpa_enabled_inventory_jobs : id => job
+    if job.paused == false
+  }
+}
+
 locals {
   # Use the same expected identities for the alert catalog and Overview. Epoch
   # gauges report the completion time directly. For the other jobs use the
@@ -992,10 +1003,15 @@ locals {
     event_group_activities = { metric = "${google_monitoring_metric_descriptor.event_group_activity_sync_latency.type}_count", resource = "k8s_container", labels = {}, sample_condition = "> 0" }
   }
 
+  edpa_enabled_inventory_jobs = {
+    for id, job in var.edpa_scheduled_job_inventory : id => job
+    if job.paused != true && (job.job != "vid_healing" || !var.vid_labeling_healing_controller_scheduler_config.paused)
+  }
   edpa_enabled_scheduled_jobs = merge(
     {
-      for id, job in var.edpa_scheduled_job_inventory : id => job
-      if job.job != "vid_healing" || !var.vid_labeling_healing_controller_scheduler_config.paused
+      for id, job in local.edpa_enabled_inventory_jobs : id => merge(job, {
+        enabled_since_seconds = job.paused == false ? max(job.enabled_since_seconds, time_static.edpa_inventory_job_resumed[id].unix) : job.enabled_since_seconds
+      })
     },
     {
       for provider, enabled in time_static.edpa_fetcher_provider_enabled :
