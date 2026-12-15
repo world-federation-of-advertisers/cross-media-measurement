@@ -54,7 +54,6 @@ import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionDeletionServiceGrp
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionDeletionServiceGrpcKt.ImpressionDeletionServiceCoroutineStub
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionDeletionTask
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubParams.InputFormat
-import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubRequestParams.ArchivedFilesAction
 import org.wfanet.measurement.edpaggregator.v1alpha.impressionScrubParams
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.EnsureWorkItemRequest
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItem
@@ -152,7 +151,6 @@ class ImpressionScrubCommandTest {
             .filterNot { it.startsWith("--metadata-storage-public-api-target=") }
             .toTypedArray(),
           column,
-          "--delete-archived-files",
         )
     }
     val removedModelFlag = "--model-line=modelProviders/mp/modelSuites/ms/modelLines/ml"
@@ -172,22 +170,13 @@ class ImpressionScrubCommandTest {
       assertThat(output.toString()).isEmpty()
       return errors.toString().lineSequence().first()
     }
-    val purgeArchives = "--purge-archived-files"
-    val deleteArchives = "--delete-archived-files"
-    assertFailsWith<CommandLine.MissingParameterException> {
-      CommandLine(ImpressionScrubCommand()).parseArgs(*options, column)
+    CommandLine(ImpressionScrubCommand()).parseArgs(*options, column, "--purge-rank-maps")
+    CommandLine(ImpressionScrubCommand()).parseArgs(*options, column)
+    for (removedFlag in
+      listOf("--purge-archived-files", "--delete-archived-files", removedModelFlag)) {
+      assertThat(usageError(options + arrayOf(column, removedFlag))).contains(removedFlag)
     }
-    CommandLine(ImpressionScrubCommand())
-      .parseArgs(*options, column, "--purge-rank-maps", purgeArchives)
-    CommandLine(ImpressionScrubCommand()).parseArgs(*options, column, purgeArchives)
-    CommandLine(ImpressionScrubCommand()).parseArgs(*options, column, deleteArchives)
-    assertFailsWith<CommandLine.MutuallyExclusiveArgsException> {
-      CommandLine(ImpressionScrubCommand())
-        .parseArgs(*options, column, purgeArchives, deleteArchives)
-    }
-    assertThat(usageError(options + deleteArchives)).contains("--reference-bucket-column")
-    assertThat(usageError(options + arrayOf(column, purgeArchives, removedModelFlag)))
-      .contains("--model-line")
+    assertThat(usageError(options)).contains("--reference-bucket-column")
   }
 
   @Test
@@ -268,7 +257,6 @@ class ImpressionScrubCommandTest {
         "--input-file=" + input.absolutePath,
         "--input-format=plaintext",
         "--request-id=" + requestId,
-        "--delete-archived-files",
       )
     val config = deploymentConfig()
     fun submit(column: String, configPath: String = config): Triple<Int, String, String> {
@@ -404,7 +392,6 @@ class ImpressionScrubCommandTest {
         "--scrub-storage-config=${deploymentConfig()}",
         "--input-format=plaintext",
         "--request-id=2dad4cd7-007b-4e64-a59b-e3b2ecad109e",
-        "--delete-archived-files",
         "--reference-bucket-column=campaign",
       )
 
@@ -451,7 +438,6 @@ class ImpressionScrubCommandTest {
             referenceBucketColumn = "bucket"
           },
           expectedInput,
-          ArchivedFilesAction.DELETE_ARCHIVED_FILES,
         )
 
       try {

@@ -704,8 +704,8 @@ variable "meta_impression_query_uber_jar_path" {
   default     = null
 }
 
-variable "impression_scrub_dev_fixture_enabled" {
-  description = "Provision the isolated dev-only impression scrub fixture."
+variable "impression_deletion_fixture_enabled" {
+  description = "Provision the isolated synthetic impression deletion fixture."
   type        = bool
   default     = false
 }

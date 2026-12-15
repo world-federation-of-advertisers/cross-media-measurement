@@ -27,22 +27,22 @@ import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
-import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubCloudFixtureBinding.BUCKET
 
 class ImpressionScrubFixtureRawSeedsTest {
   private val storage: Storage = mock()
-  private val recovery = ImpressionScrubFixtureRawSeeds(storage)
+  private val bucket = ImpressionScrubCloudFixtureBinding.DEV.bucket
+  private val recovery = ImpressionScrubFixtureRawSeeds(storage, bucket)
   private val path = "2026-01-01/550e8400-e29b-41d4-a716-446655440000"
-  private val marker = BlobId.of(BUCKET, "fixture-raw-seeds/$path", 10L)
+  private val marker = BlobId.of(bucket, "fixture-raw-seeds/$path", 10L)
   private val rawName = "raw/$path.parquet"
   private val doneName = "fixture-done/$path"
   private val ownership = mapOf("edpa-seed-marker-generation" to "10")
-  private val older = BlobId.of(BUCKET, rawName, 20L)
-  private val live = BlobId.of(BUCKET, rawName, 21L)
+  private val older = BlobId.of(bucket, rawName, 20L)
+  private val live = BlobId.of(bucket, rawName, 21L)
 
   @Test
   fun `the seed record is exclusive and supplies the ownership tag before writes`() {
-    val info = BlobInfo.newBuilder(BUCKET, marker.name).build()
+    val info = BlobInfo.newBuilder(bucket, marker.name).build()
     val created = blob(marker)
     whenever(storage.create(info, byteArrayOf(), Storage.BlobTargetOption.doesNotExist()))
       .thenReturn(created)
@@ -61,7 +61,7 @@ class ImpressionScrubFixtureRawSeedsTest {
     val after = page()
     whenever(
         storage.list(
-          BUCKET,
+          bucket,
           Storage.BlobListOption.prefix(rawName),
           Storage.BlobListOption.versions(true),
         )
@@ -90,7 +90,7 @@ class ImpressionScrubFixtureRawSeedsTest {
     val versions = page(blob(older), blob(live, ownership))
     whenever(
         storage.list(
-          BUCKET,
+          bucket,
           Storage.BlobListOption.prefix(rawName),
           Storage.BlobListOption.versions(true),
         )
@@ -118,7 +118,7 @@ class ImpressionScrubFixtureRawSeedsTest {
   @Test
   fun `incomplete registration must point to the exact owned done generation`() {
     val plan = plan()
-    val done = BlobId.of(BUCKET, doneName, 22L)
+    val done = BlobId.of(bucket, doneName, 22L)
     val owned = blob(done, ownership)
     val unknown = blob(done)
     whenever(storage.get(done)).thenReturn(owned, unknown)
@@ -134,7 +134,7 @@ class ImpressionScrubFixtureRawSeedsTest {
     val listing = page(ownedLive)
     whenever(
         storage.list(
-          BUCKET,
+          bucket,
           Storage.BlobListOption.prefix(rawName),
           Storage.BlobListOption.versions(true),
         )
@@ -148,14 +148,14 @@ class ImpressionScrubFixtureRawSeedsTest {
 
   private fun plan(): ImpressionScrubFixtureRawSeeds.Plan {
     val markers = page(blob(marker))
-    whenever(storage.list(BUCKET, Storage.BlobListOption.prefix("fixture-raw-seeds/")))
+    whenever(storage.list(bucket, Storage.BlobListOption.prefix("fixture-raw-seeds/")))
       .thenReturn(markers)
     return recovery.pending().single()
   }
 
   private fun setLive(vararg blobs: Blob) {
     val listing = page(*blobs)
-    whenever(storage.list(BUCKET, Storage.BlobListOption.prefix("raw/"))).thenReturn(listing)
+    whenever(storage.list(bucket, Storage.BlobListOption.prefix("raw/"))).thenReturn(listing)
   }
 
   private fun blob(id: BlobId, tags: Map<String, String> = emptyMap()): Blob = mock {

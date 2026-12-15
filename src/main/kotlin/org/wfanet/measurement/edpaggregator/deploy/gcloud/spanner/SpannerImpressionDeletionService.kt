@@ -316,8 +316,7 @@ class SpannerImpressionDeletionService(
         !GCS_OBJECT.matches(details.requestFileUri) ||
         details.requestFileUri.length > 2048 ||
         details.requestFileGeneration <= 0L ||
-        details.inputFormat !in INPUT_FORMATS ||
-        details.archivedFilesAction !in ARCHIVE_ACTIONS
+        details.inputFormat !in INPUT_FORMATS
     ) {
       throw Status.INVALID_ARGUMENT.withDescription("Invalid impression deletion options")
         .asRuntimeException()
@@ -343,11 +342,6 @@ class SpannerImpressionDeletionService(
       setOf(
         ImpressionDeletionDetails.InputFormat.PLAINTEXT,
         ImpressionDeletionDetails.InputFormat.EDP_KMS,
-      )
-    val ARCHIVE_ACTIONS =
-      setOf(
-        ImpressionDeletionDetails.ArchivedFilesAction.PURGE_ARCHIVED_FILES,
-        ImpressionDeletionDetails.ArchivedFilesAction.DELETE_ARCHIVED_FILES,
       )
 
     fun notFound() =

@@ -68,7 +68,6 @@ import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionDeletionServiceGrp
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubParams.InputFormat
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubPublication
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubPublicationServiceGrpcKt.ImpressionScrubPublicationServiceCoroutineStub
-import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubRequestParams.ArchivedFilesAction
 import org.wfanet.measurement.edpaggregator.v1alpha.PreparedImpressionScrubPublication.Target
 import org.wfanet.measurement.edpaggregator.v1alpha.RankIndexBlobServiceGrpcKt.RankIndexBlobServiceCoroutineStub
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadServiceGrpcKt.RawImpressionUploadServiceCoroutineStub
@@ -530,7 +529,6 @@ class ImpressionScrubPublicApiTest {
             .setImpressionDeletion(
               ImpressionDeletion.newBuilder()
                 .setReferenceBucketColumn("bucket")
-                .setArchivedFilesAction(ArchivedFilesAction.DELETE_ARCHIVED_FILES)
                 .setInputFile(
                   ImpressionDeletion.InputFile.newBuilder()
                     .setUri("gs://staging/input.csv")
