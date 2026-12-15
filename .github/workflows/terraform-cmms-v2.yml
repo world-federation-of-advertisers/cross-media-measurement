@@ -365,7 +365,7 @@ jobs:
         TF_VAR_report_trace_operator_members: ${{ secrets.REPORT_TRACE_OPERATOR_MEMBERS_JSON }}
         TF_CLI_ARGS_plan: >-
           ${{ inputs.deletion-benchmark-only
-          && '-target=module.edp_aggregator.google_storage_bucket_object.impression_scrub_config -target=module.edp_aggregator.module.impression_scrub_tee.google_compute_region_instance_group_manager.mig'
+          && '-target=module.edp_aggregator.google_storage_bucket_object.impression_scrub_config[\"fixture\"] -target=module.edp_aggregator.module.impression_scrub_tee[\"fixture\"].google_compute_region_instance_group_manager.mig'
           || (inputs.kingdom-prerequisites-only
           && '-target=module.kingdom_default_node_pool -target=module.kingdom.google_spanner_database_iam_member.kingdom_schema_reader')
           || '' }}
