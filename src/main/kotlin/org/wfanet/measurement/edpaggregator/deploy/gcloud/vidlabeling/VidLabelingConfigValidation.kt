@@ -283,6 +283,7 @@ object VidLabelingStorageConfigValidator {
     val labeledPrefix: String,
     val rawBucket: String,
     val rawPrefix: String,
+    val rankRoot: String?,
   )
 
   private fun routesByDataProvider(configs: VidLabelingConfigs): Map<String, StorageRoutes> {
@@ -292,12 +293,25 @@ object VidLabelingStorageConfigValidator {
           "Raw-impression storage must use GCS for ${config.dataProvider}"
         }
         requireValidRawImpressionsBlobPrefix(config)
+        val rankRoot =
+          if (config.hasVidRankMapStorageParams() || config.vidRankMapBlobPrefix.isNotEmpty()) {
+            require(
+              config.vidRankMapStorageParams.hasGcs() &&
+                config.vidRankMapStorageParams.gcs.bucketName.isNotEmpty()
+            ) {
+              "Rank map storage must specify a GCS bucket for ${config.dataProvider}"
+            }
+            VidLabelingFunctionHelpers.rankMapStorageRoot(config)
+          } else {
+            null
+          }
         config.dataProvider to
           StorageRoutes(
             config.vidLabeledImpressionsStorageParams.gcs.bucketName,
             config.edpImpressionPath,
             config.rawImpressionsStorageParams.gcs.bucketName,
             config.rawImpressionsBlobPrefix,
+            rankRoot,
           )
       }
     require(routes.size == configs.configsCount) {

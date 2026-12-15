@@ -299,6 +299,9 @@ kt_jvm_library(
     srcs = [
         "RankIndexBlobService.kt",
     ],
+    visibility = _DEFAULT_VISIBILITY + [
+        "//src/test/kotlin/org/wfanet/measurement/edpaggregator/deploy/gcloud/vidlabeling:__pkg__",
+    ],
     deps = [
         ":encrypted_dek_conversions",
         "//src/main/kotlin/org/wfanet/measurement/edpaggregator/service:errors",

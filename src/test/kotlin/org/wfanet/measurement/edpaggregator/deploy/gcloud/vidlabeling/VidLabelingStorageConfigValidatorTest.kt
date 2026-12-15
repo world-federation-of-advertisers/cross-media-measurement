@@ -1069,20 +1069,59 @@ class VidLabelingStorageConfigValidatorTest {
     }
   }
 
+  @Test
+  fun `CLI accepts equivalent nested rank roots`() {
+    val errors = StringWriter()
+    val exitCode =
+      validateDeploymentConfigs(
+        vidConfigs(LABELED_OUTPUT_PATH, rankBucket = "rank-bucket", rankPrefix = "team/maps"),
+        vidConfigs(LABELED_OUTPUT_PATH, rankBucket = "rank-bucket", rankPrefix = "team/maps/"),
+        errors,
+      )
+
+    assertThat(exitCode).isEqualTo(0)
+  }
+
+  @Test
+  fun `CLI rejects different dispatcher and monitor rank roots`() {
+    val dispatcher =
+      vidConfigs(LABELED_OUTPUT_PATH, rankBucket = "rank-bucket", rankPrefix = "team/maps")
+    for ((bucket, prefix) in
+      listOf("rank-bucket" to "", "rank-bucket" to "team/other", "other-bucket" to "team/maps")) {
+      val errors = StringWriter()
+      val exitCode =
+        validateDeploymentConfigs(
+          dispatcher,
+          vidConfigs(LABELED_OUTPUT_PATH, rankBucket = bucket, rankPrefix = prefix),
+          errors,
+        )
+
+      assertThat(exitCode).isEqualTo(1)
+      assertThat(errors.toString())
+        .contains("VID labeling dispatcher and monitor storage routes differ")
+    }
+  }
+
   private fun validateRawPrefixes(
     dispatcherPrefix: String,
     monitorPrefix: String,
     errors: StringWriter,
+  ): Int =
+    validateDeploymentConfigs(
+      vidConfigs(LABELED_OUTPUT_PATH, rawPrefix = dispatcherPrefix),
+      vidConfigs(LABELED_OUTPUT_PATH, rawPrefix = monitorPrefix),
+      errors,
+    )
+
+  private fun validateDeploymentConfigs(
+    dispatcherConfigs: VidLabelingConfigs,
+    monitorConfigs: VidLabelingConfigs,
+    errors: StringWriter,
   ): Int {
     val dispatcherConfigFile = temporaryFolder.newFile()
-    dispatcherConfigFile.writeText(
-      TextFormat.printer()
-        .printToString(vidConfigs(LABELED_OUTPUT_PATH, rawPrefix = dispatcherPrefix))
-    )
+    dispatcherConfigFile.writeText(TextFormat.printer().printToString(dispatcherConfigs))
     val monitorConfigFile = temporaryFolder.newFile()
-    monitorConfigFile.writeText(
-      TextFormat.printer().printToString(vidConfigs(LABELED_OUTPUT_PATH, rawPrefix = monitorPrefix))
-    )
+    monitorConfigFile.writeText(TextFormat.printer().printToString(monitorConfigs))
     val syncConfigFile = temporaryFolder.newFile()
     syncConfigFile.writeText(
       TextFormat.printer().printToString(syncConfigs(LABELED_OUTPUT_PATH, EXTERNAL_OUTPUT_PATH))
@@ -1307,8 +1346,17 @@ class VidLabelingStorageConfigValidatorTest {
     )
   }
 
-  private fun vidConfigs(path: String, rawPrefix: String = RAW_INPUT_PATH) = vidLabelingConfigs {
+  private fun vidConfigs(
+    path: String,
+    rawPrefix: String = RAW_INPUT_PATH,
+    rankBucket: String? = null,
+    rankPrefix: String = "",
+  ) = vidLabelingConfigs {
     configs += vidLabelingConfig {
+      if (rankBucket != null) {
+        vidRankMapStorageParams = storageParams { gcs = gcsStorage { bucketName = rankBucket } }
+      }
+      vidRankMapBlobPrefix = rankPrefix
       referenceBuckets = referenceBuckets {}
       dataProvider = DATA_PROVIDER
       edpImpressionPath = path
