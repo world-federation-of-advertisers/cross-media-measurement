@@ -16,6 +16,9 @@ package org.wfanet.measurement.integration.common
 
 import com.google.common.truth.Truth.assertThat
 import com.google.common.truth.extensions.proto.ProtoTruth.assertThat
+import com.google.protobuf.ByteString
+import com.google.protobuf.timestamp
+import com.google.type.interval
 import java.time.Clock
 import kotlin.random.Random
 import kotlinx.coroutines.flow.toList
@@ -33,14 +36,10 @@ import org.wfanet.measurement.api.v2alpha.MeasurementKt.ResultKt.Multimeasuremen
 import org.wfanet.measurement.api.v2alpha.MeasurementKt.ResultKt.multimeasurementResult
 import org.wfanet.measurement.api.v2alpha.MeasurementKt.result as measurementResult
 import org.wfanet.measurement.api.v2alpha.MeasurementKt.resultOutput
-import org.wfanet.measurement.api.v2alpha.MeasurementSpecKt.multiMeasurementSpec
-import org.wfanet.measurement.api.v2alpha.MeasurementSpecKt.vidSamplingInterval
 import org.wfanet.measurement.api.v2alpha.ProtocolConfig.NoiseMechanism
 import org.wfanet.measurement.api.v2alpha.TrusTeeV2Methodology
 import org.wfanet.measurement.api.v2alpha.getMeasurementRequest
-import org.wfanet.measurement.api.v2alpha.measurementSpec
 import org.wfanet.measurement.api.v2alpha.populationAttributeValue
-import org.wfanet.measurement.api.v2alpha.requisitionSpec
 import org.wfanet.measurement.api.v2alpha.withMeasurementConsumerPrincipal
 import org.wfanet.measurement.common.grpc.testing.GrpcTestServerRule
 import org.wfanet.measurement.common.identity.DuchyIdentity
@@ -49,16 +48,20 @@ import org.wfanet.measurement.common.identity.externalIdToApiId
 import org.wfanet.measurement.common.identity.testing.DuchyIdSetter as DuchyInfoSetter
 import org.wfanet.measurement.common.testing.ProviderRule
 import org.wfanet.measurement.common.testing.chainRulesSequentially
+import org.wfanet.measurement.internal.kingdom.BaseVectorSpecKt
 import org.wfanet.measurement.internal.kingdom.DataProvidersGrpcKt.DataProvidersCoroutineStub
+import org.wfanet.measurement.internal.kingdom.EncryptionPublicKey
 import org.wfanet.measurement.internal.kingdom.FulfillRequisitionRequestKt.computedRequisitionParams
 import org.wfanet.measurement.internal.kingdom.Measurement as InternalMeasurement
-import org.wfanet.measurement.internal.kingdom.MeasurementKt.multimeasurementVector
+import org.wfanet.measurement.internal.kingdom.MeasurementKt.baseVector
 import org.wfanet.measurement.internal.kingdom.MeasurementsGrpcKt.MeasurementsCoroutineStub
 import org.wfanet.measurement.internal.kingdom.PopulationsGrpcKt.PopulationsCoroutineStub
 import org.wfanet.measurement.internal.kingdom.ProtocolConfig as InternalProtocolConfig
 import org.wfanet.measurement.internal.kingdom.StreamRequisitionsRequestKt
 import org.wfanet.measurement.internal.kingdom.TrusTeeParams
+import org.wfanet.measurement.internal.kingdom.baseVectorSpec
 import org.wfanet.measurement.internal.kingdom.createMeasurementRequest
+import org.wfanet.measurement.internal.kingdom.encryptionPublicKey
 import org.wfanet.measurement.internal.kingdom.fulfillRequisitionRequest
 import org.wfanet.measurement.internal.kingdom.getMeasurementRequest as internalGetMeasurementRequest
 import org.wfanet.measurement.internal.kingdom.measurement as internalMeasurement
@@ -70,6 +73,7 @@ import org.wfanet.measurement.internal.kingdom.query
 import org.wfanet.measurement.internal.kingdom.setParticipantRequisitionParamsRequest
 import org.wfanet.measurement.internal.kingdom.streamRequisitionsRequest
 import org.wfanet.measurement.internal.kingdom.vectorSet
+import org.wfanet.measurement.internal.kingdom.vidSamplingInterval
 import org.wfanet.measurement.kingdom.deploy.common.TrusTeeProtocolConfig
 import org.wfanet.measurement.kingdom.deploy.common.service.DataServices
 import org.wfanet.measurement.kingdom.deploy.common.service.KingdomDataServices
@@ -165,7 +169,7 @@ abstract class InProcessTrusTeeV2ResultRoundTripTest(
         )
     }
 
-  /** Creates a TrusTEE v2 multimeasurement and fulfills its requisitions. */
+  /** Creates a TrusTEE v2 `Measurement` and fulfills its `Requisition`s. */
   private suspend fun createPendingComputationMeasurement(): InternalMeasurement {
     val measurementConsumer =
       population.createMeasurementConsumer(
@@ -209,7 +213,6 @@ abstract class InProcessTrusTeeV2ResultRoundTripTest(
             providedMeasurementId = "trustee-v2-round-trip"
             details = measurementDetails {
               apiVersion = Version.V2_ALPHA.string
-              measurementSpec = MULTI_MEASUREMENT_SPEC.toByteString()
               protocolConfig = internalProtocolConfig {
                 trusTeeV2 = InternalProtocolConfig.TrusTeeV2.getDefaultInstance()
               }
@@ -219,17 +222,31 @@ abstract class InProcessTrusTeeV2ResultRoundTripTest(
                 groupingPaths += GROUPING_PATH
                 maxFrequency = MAX_FREQUENCY
               }
-              this.modelLine = modelLineKey {
-                externalModelProviderId = modelLine.externalModelProviderId
-                externalModelSuiteId = modelLine.externalModelSuiteId
-                externalModelLineId = modelLine.externalModelLineId
+              vidSamplingInterval = vidSamplingInterval { width = 1.0f }
+              measurementPublicKey = encryptionPublicKey {
+                format = EncryptionPublicKey.Format.TINK_KEYSET
+                data = ByteString.copyFromUtf8("public key")
               }
             }
+            this.modelLine = modelLineKey {
+              externalModelProviderId = modelLine.externalModelProviderId
+              externalModelSuiteId = modelLine.externalModelSuiteId
+              externalModelLineId = modelLine.externalModelLineId
+            }
             for (index in 0..1) {
-              multimeasurementVectors += multimeasurementVector {
+              baseVectors += baseVector {
                 externalDataProviderId = dataProvider.externalDataProviderId
-                this.index = index
-                requisitionSpec = requisitionSpec { nonce = index + 1L }.toByteString()
+                vectorIndex = index
+                spec = baseVectorSpec {
+                  eventGroups +=
+                    BaseVectorSpecKt.eventGroupEntry {
+                      externalEventGroupId = index + 1L
+                      collectionInterval = interval {
+                        startTime = timestamp { seconds = 100 }
+                        endTime = timestamp { seconds = 200 }
+                      }
+                    }
+                }
               }
             }
           }
@@ -288,11 +305,6 @@ abstract class InProcessTrusTeeV2ResultRoundTripTest(
     private const val GROUPING_PATH = "person.age_group"
     private const val MAX_FREQUENCY = 5
     private val AGGREGATOR_DUCHY_ID: String = Population.AGGREGATOR_DUCHY.externalDuchyId
-
-    private val MULTI_MEASUREMENT_SPEC = measurementSpec {
-      multi = multiMeasurementSpec {}
-      vidSamplingInterval = vidSamplingInterval { width = 1.0f }
-    }
 
     /** A result as the TrusTEE v2 Mill reports it: grouped, noised, and with a suppressed cell. */
     private val MILL_RESULT = multimeasurementResult {

@@ -21,7 +21,9 @@ import com.google.common.truth.Truth.assertWithMessage
 import com.google.common.truth.extensions.proto.ProtoTruth.assertThat
 import com.google.protobuf.ByteString
 import com.google.protobuf.Timestamp
+import com.google.protobuf.timestamp
 import com.google.protobuf.util.Durations
+import com.google.type.interval
 import io.grpc.Status
 import io.grpc.StatusRuntimeException
 import io.opentelemetry.api.GlobalOpenTelemetry
@@ -50,6 +52,7 @@ import org.wfanet.measurement.api.v2alpha.CancelMeasurementRequest
 import org.wfanet.measurement.api.v2alpha.DataProviderCertificateKey
 import org.wfanet.measurement.api.v2alpha.DataProviderKey
 import org.wfanet.measurement.api.v2alpha.DuchyCertificateKey
+import org.wfanet.measurement.api.v2alpha.EventGroupKey
 import org.wfanet.measurement.api.v2alpha.GetMeasurementRequest
 import org.wfanet.measurement.api.v2alpha.ListMeasurementsPageToken
 import org.wfanet.measurement.api.v2alpha.ListMeasurementsPageTokenKt.previousPageEnd
@@ -84,6 +87,8 @@ import org.wfanet.measurement.api.v2alpha.ProtocolConfig
 import org.wfanet.measurement.api.v2alpha.ProtocolConfigKt
 import org.wfanet.measurement.api.v2alpha.ProtocolConfigKt.liquidLegionsV2
 import org.wfanet.measurement.api.v2alpha.ProtocolConfigKt.reachOnlyLiquidLegionsV2
+import org.wfanet.measurement.api.v2alpha.RequisitionSpec
+import org.wfanet.measurement.api.v2alpha.RequisitionSpecKt
 import org.wfanet.measurement.api.v2alpha.SignedMessage
 import org.wfanet.measurement.api.v2alpha.TrusTeeV2Methodology
 import org.wfanet.measurement.api.v2alpha.batchCreateMeasurementsRequest
@@ -131,6 +136,7 @@ import org.wfanet.measurement.common.testing.captureFirst
 import org.wfanet.measurement.common.testing.verifyProtoArgument
 import org.wfanet.measurement.common.toByteString
 import org.wfanet.measurement.common.toProtoTime
+import org.wfanet.measurement.internal.kingdom.BaseVectorSpecKt
 import org.wfanet.measurement.internal.kingdom.BatchGetDataProvidersRequest
 import org.wfanet.measurement.internal.kingdom.CreateMeasurementRequest as InternalCreateMeasurementRequest
 import org.wfanet.measurement.internal.kingdom.DataProvider as InternalDataProvider
@@ -141,13 +147,14 @@ import org.wfanet.measurement.internal.kingdom.MeasurementFailure as InternalMea
 import org.wfanet.measurement.internal.kingdom.MeasurementKt as InternalMeasurementKt
 import org.wfanet.measurement.internal.kingdom.MeasurementKt.resultInfo
 import org.wfanet.measurement.internal.kingdom.MeasurementsGrpcKt
-import org.wfanet.measurement.internal.kingdom.MultimeasurementResultKt as InternalMultimeasurementResultKt
+import org.wfanet.measurement.internal.kingdom.MultiMeasurementResultKt as InternalMultiMeasurementResultKt
 import org.wfanet.measurement.internal.kingdom.ProtocolConfig as InternalProtocolConfig
 import org.wfanet.measurement.internal.kingdom.ProtocolConfig.NoiseMechanism as InternalNoiseMechanism
 import org.wfanet.measurement.internal.kingdom.ProtocolConfigKt as InternalProtocolConfigKt
 import org.wfanet.measurement.internal.kingdom.ProtocolConfigKt.direct
 import org.wfanet.measurement.internal.kingdom.StreamMeasurementsRequest
 import org.wfanet.measurement.internal.kingdom.StreamMeasurementsRequestKt
+import org.wfanet.measurement.internal.kingdom.baseVectorSpec
 import org.wfanet.measurement.internal.kingdom.batchCreateMeasurementsRequest as internalBatchCreateMeasurementsRequest
 import org.wfanet.measurement.internal.kingdom.batchCreateMeasurementsResponse as internalBatchCreateMeasurementsResponse
 import org.wfanet.measurement.internal.kingdom.batchGetDataProvidersResponse as internalBatchGetDataProvidersResponse
@@ -160,6 +167,7 @@ import org.wfanet.measurement.internal.kingdom.dataProvider as internalDataProvi
 import org.wfanet.measurement.internal.kingdom.dataProviderCapabilities as internalDataProviderCapabilities
 import org.wfanet.measurement.internal.kingdom.differentialPrivacyParams as internalDifferentialPrivacyParams
 import org.wfanet.measurement.internal.kingdom.duchyProtocolConfig
+import org.wfanet.measurement.internal.kingdom.encryptionPublicKey as internalEncryptionPublicKey
 import org.wfanet.measurement.internal.kingdom.getMeasurementRequest as internalGetMeasurementRequest
 import org.wfanet.measurement.internal.kingdom.liquidLegionsSketchParams as internalLiquidLegionsSketchParams
 import org.wfanet.measurement.internal.kingdom.measurement as internalMeasurement
@@ -167,11 +175,13 @@ import org.wfanet.measurement.internal.kingdom.measurementDetails
 import org.wfanet.measurement.internal.kingdom.measurementFailure as internalMeasurementFailure
 import org.wfanet.measurement.internal.kingdom.measurementKey
 import org.wfanet.measurement.internal.kingdom.modelLineKey as internalModelLineKey
-import org.wfanet.measurement.internal.kingdom.multimeasurementResult as internalMultimeasurementResult
+import org.wfanet.measurement.internal.kingdom.multiMeasurementResult as internalMultiMeasurementResult
 import org.wfanet.measurement.internal.kingdom.protocolConfig as internalProtocolConfig
 import org.wfanet.measurement.internal.kingdom.query as internalQuery
+import org.wfanet.measurement.internal.kingdom.reportingMetadata as internalReportingMetadata
 import org.wfanet.measurement.internal.kingdom.streamMeasurementsRequest
 import org.wfanet.measurement.internal.kingdom.vectorSet as internalVectorSet
+import org.wfanet.measurement.internal.kingdom.vidSamplingInterval as internalVidSamplingInterval
 import org.wfanet.measurement.kingdom.deploy.common.HmssProtocolConfig
 import org.wfanet.measurement.kingdom.deploy.common.Llv2ProtocolConfig
 import org.wfanet.measurement.kingdom.deploy.common.RoLlv2ProtocolConfig
@@ -1212,14 +1222,14 @@ class MeasurementsServiceTest {
   }
 
   @Test
-  fun `createMeasurement creates a TrusTEE v2 multimeasurement`() {
+  fun `createMeasurement creates a Measurement of type MULTI`() {
     stubTrusTeeV2CapableDataProviders()
     internalMeasurementsMock.stub {
-      onBlocking { createMeasurement(any()) }.thenReturn(INTERNAL_MULTIMEASUREMENT)
+      onBlocking { createMeasurement(any()) }.thenReturn(INTERNAL_MULTI_MEASUREMENT)
     }
     val request = createMeasurementRequest {
       parent = MEASUREMENT_CONSUMER_NAME
-      measurement = MULTIMEASUREMENT
+      measurement = MULTI_MEASUREMENT
       requestId = "foo"
     }
 
@@ -1237,7 +1247,7 @@ class MeasurementsServiceTest {
       .isEqualTo(
         internalCreateMeasurementRequest {
           measurement =
-            INTERNAL_MULTIMEASUREMENT.copy {
+            INTERNAL_MULTI_MEASUREMENT.copy {
               clearExternalMeasurementId()
               clearCreateTime()
               clearUpdateTime()
@@ -1248,7 +1258,7 @@ class MeasurementsServiceTest {
     assertThat(response)
       .ignoringRepeatedFieldOrder()
       .isEqualTo(
-        MULTIMEASUREMENT.copy {
+        MULTI_MEASUREMENT.copy {
           name = MEASUREMENT_NAME
           protocolConfig = TRUS_TEE_V2_PUBLIC_PROTOCOL_CONFIG
           createTime = CREATE_TIME
@@ -1258,12 +1268,12 @@ class MeasurementsServiceTest {
   }
 
   @Test
-  fun `createMeasurement throws INVALID_ARGUMENT when multimeasurement vector indexes skip one`() {
+  fun `createMeasurement throws INVALID_ARGUMENT when vector indexes skip one`() {
     stubTrusTeeV2CapableDataProviders()
     val request = createMeasurementRequest {
       parent = MEASUREMENT_CONSUMER_NAME
       measurement =
-        MULTIMEASUREMENT.copy {
+        MULTI_MEASUREMENT.copy {
           multimeasurement =
             multimeasurement.copy {
               dataProviderVectors[1] =
@@ -1283,14 +1293,14 @@ class MeasurementsServiceTest {
   }
 
   @Test
-  fun `createMeasurement throws INVALID_ARGUMENT when multimeasurement repeats a DataProvider`() {
+  fun `createMeasurement throws INVALID_ARGUMENT when type MULTI repeats a DataProvider`() {
     stubTrusTeeV2CapableDataProviders()
     val firstDataProvider: String =
-      MULTIMEASUREMENT.multimeasurement.dataProviderVectorsList[0].dataProvider
+      MULTI_MEASUREMENT.multimeasurement.dataProviderVectorsList[0].dataProvider
     val request = createMeasurementRequest {
       parent = MEASUREMENT_CONSUMER_NAME
       measurement =
-        MULTIMEASUREMENT.copy {
+        MULTI_MEASUREMENT.copy {
           multimeasurement =
             multimeasurement.copy {
               dataProviderVectors[1] =
@@ -1311,10 +1321,68 @@ class MeasurementsServiceTest {
   }
 
   @Test
+  fun `createMeasurement throws INVALID_ARGUMENT when vector EventGroup has another parent`() {
+    val otherSpec = buildPlaintextRequisitionSpec(EXTERNAL_DATA_PROVIDER_IDS[1])
+
+    assertCreateFailsForFirstRequisitionSpec(otherSpec, "event_groups[0].key does not belong")
+  }
+
+  @Test
+  fun `createMeasurement throws INVALID_ARGUMENT when vector RequisitionSpec has a nonce`() {
+    val spec = buildPlaintextRequisitionSpec(EXTERNAL_DATA_PROVIDER_IDS[0]).copy { nonce = 1L }
+
+    assertCreateFailsForFirstRequisitionSpec(spec, "nonce must not be set")
+  }
+
+  @Test
+  fun `createMeasurement throws INVALID_ARGUMENT when vector RequisitionSpec has no events`() {
+    val spec = buildPlaintextRequisitionSpec(EXTERNAL_DATA_PROVIDER_IDS[0]).copy { clearEvents() }
+
+    assertCreateFailsForFirstRequisitionSpec(spec, "events.event_groups is empty")
+  }
+
+  @Test
+  fun `createMeasurement throws INVALID_ARGUMENT when vector public key does not match`() {
+    val spec =
+      buildPlaintextRequisitionSpec(EXTERNAL_DATA_PROVIDER_IDS[0]).copy {
+        clearMeasurementPublicKey()
+      }
+
+    assertCreateFailsForFirstRequisitionSpec(spec, "measurement_public_key does not match")
+  }
+
+  private fun assertCreateFailsForFirstRequisitionSpec(spec: RequisitionSpec, message: String) {
+    stubTrusTeeV2CapableDataProviders()
+    val request = createMeasurementRequest {
+      parent = MEASUREMENT_CONSUMER_NAME
+      measurement =
+        MULTI_MEASUREMENT.copy {
+          multimeasurement =
+            multimeasurement.copy {
+              dataProviderVectors[0] =
+                dataProviderVectors[0].copy {
+                  vectors[0] = vectors[0].copy { requisitionSpec = spec }
+                }
+            }
+        }
+    }
+
+    val exception =
+      assertFailsWith<StatusRuntimeException> {
+        withMeasurementConsumerPrincipal(MEASUREMENT_CONSUMER_NAME) {
+          runBlocking { service.createMeasurement(request) }
+        }
+      }
+
+    assertThat(exception.status.code).isEqualTo(Status.Code.INVALID_ARGUMENT)
+    assertThat(exception).hasMessageThat().contains(message)
+  }
+
+  @Test
   fun `createMeasurement throws FAILED_PRECONDITION when a DataProvider lacks TrusTEE v2`() {
     val request = createMeasurementRequest {
       parent = MEASUREMENT_CONSUMER_NAME
-      measurement = MULTIMEASUREMENT
+      measurement = MULTI_MEASUREMENT
     }
 
     val exception =
@@ -1328,13 +1396,13 @@ class MeasurementsServiceTest {
   }
 
   @Test
-  fun `batchCreateMeasurements throws INVALID_ARGUMENT when a multimeasurement is signed`() {
+  fun `batchCreateMeasurements throws INVALID_ARGUMENT when a Measurement of type MULTI is signed`() {
     stubTrusTeeV2CapableDataProviders()
     val request = batchCreateMeasurementsRequest {
       parent = MEASUREMENT_CONSUMER_NAME
       requests += createMeasurementRequest {
         parent = MEASUREMENT_CONSUMER_NAME
-        measurement = MULTIMEASUREMENT.copy { measurementSpec = MEASUREMENT.measurementSpec }
+        measurement = MULTI_MEASUREMENT.copy { measurementSpec = MEASUREMENT.measurementSpec }
       }
     }
 
@@ -1349,9 +1417,9 @@ class MeasurementsServiceTest {
   }
 
   @Test
-  fun `getMeasurement returns a TrusTEE v2 multimeasurement`() {
+  fun `getMeasurement returns a Measurement of type MULTI`() {
     internalMeasurementsMock.stub {
-      onBlocking { getMeasurement(any()) }.thenReturn(INTERNAL_MULTIMEASUREMENT)
+      onBlocking { getMeasurement(any()) }.thenReturn(INTERNAL_MULTI_MEASUREMENT)
     }
     val request = getMeasurementRequest { name = MEASUREMENT_NAME }
 
@@ -1364,12 +1432,12 @@ class MeasurementsServiceTest {
     assertThat(response.hasMeasurementSpec()).isFalse()
     assertThat(response.multimeasurement)
       .ignoringRepeatedFieldOrder()
-      .isEqualTo(MULTIMEASUREMENT.multimeasurement)
+      .isEqualTo(MULTI_MEASUREMENT.multimeasurement)
     assertThat(response.protocolConfig).isEqualTo(TRUS_TEE_V2_PUBLIC_PROTOCOL_CONFIG)
   }
 
   @Test
-  fun `getMeasurement returns plaintext result of a succeeded TrusTEE v2 multimeasurement`() {
+  fun `getMeasurement returns plaintext result of a succeeded Measurement of type MULTI`() {
     val result = measurementResult {
       multimeasurementResult = multimeasurementResult {
         queryResults += queryResult {
@@ -1388,13 +1456,13 @@ class MeasurementsServiceTest {
         }
       }
     }
-    val internalResult = internalMultimeasurementResult {
+    val internalResult = internalMultiMeasurementResult {
       queryResults +=
-        InternalMultimeasurementResultKt.queryResult {
+        InternalMultiMeasurementResultKt.queryResult {
           queryId = QUERY.id
           maxFrequency = QUERY.maxFrequency
           cells +=
-            InternalMultimeasurementResultKt.QueryResultKt.cell {
+            InternalMultiMeasurementResultKt.QueryResultKt.cell {
               reach = 100
               reachVariance = 4.0
               impressions = 250
@@ -1408,11 +1476,11 @@ class MeasurementsServiceTest {
     internalMeasurementsMock.stub {
       onBlocking { getMeasurement(any()) }
         .thenReturn(
-          INTERNAL_MULTIMEASUREMENT.copy {
+          INTERNAL_MULTI_MEASUREMENT.copy {
             state = InternalState.SUCCEEDED
             results += resultInfo {
               externalAggregatorDuchyId = "aggregator"
-              multimeasurementResult = internalResult
+              multiMeasurementResult = internalResult
               apiVersion = API_VERSION.string
             }
           }
@@ -4177,11 +4245,40 @@ class MeasurementsServiceTest {
         width = 0.8f
       }
       modelLine = MODEL_LINE_NAME
+      reportingMetadata = reportingMetadata {
+        report = "$MEASUREMENT_CONSUMER_NAME/reports/report"
+        metric = "$MEASUREMENT_CONSUMER_NAME/metrics/metric"
+      }
     }
 
-    private val PLAINTEXT_REQUISITION_SPEC = requisitionSpec {
-      measurementPublicKey = MEASUREMENT_PUBLIC_KEY.pack()
+    private const val EXTERNAL_EVENT_GROUP_ID = 987L
+    private const val EVENT_FILTER = "video_ad.viewed == true"
+    private val COLLECTION_INTERVAL = interval {
+      startTime = timestamp { seconds = 100 }
+      endTime = timestamp { seconds = 200 }
     }
+
+    private fun buildPlaintextRequisitionSpec(externalDataProviderId: ExternalId) =
+      requisitionSpec {
+        measurementPublicKey = MEASUREMENT_PUBLIC_KEY.pack()
+        events =
+          RequisitionSpecKt.events {
+            eventGroups +=
+              RequisitionSpecKt.eventGroupEntry {
+                key =
+                  EventGroupKey(
+                      externalDataProviderId.apiId.value,
+                      externalIdToApiId(EXTERNAL_EVENT_GROUP_ID),
+                    )
+                    .toName()
+                value =
+                  RequisitionSpecKt.EventGroupEntryKt.value {
+                    collectionInterval = COLLECTION_INTERVAL
+                    filter = RequisitionSpecKt.eventFilter { expression = EVENT_FILTER }
+                  }
+              }
+          }
+      }
 
     private val QUERY = query {
       id = "reach"
@@ -4195,8 +4292,11 @@ class MeasurementsServiceTest {
       maxFrequency = QUERY.maxFrequency
     }
 
-    /** A multimeasurement with vectors 0 and 2 on one DataProvider and vector 1 on another. */
-    private val MULTIMEASUREMENT = measurement {
+    /**
+     * A [Measurement] of type `MULTI` with vectors 0 and 2 on one DataProvider and vector 1 on
+     * another.
+     */
+    private val MULTI_MEASUREMENT = measurement {
       measurementConsumerCertificate = MEASUREMENT_CONSUMER_CERTIFICATE_NAME
       unsignedMeasurementSpec = MULTI_MEASUREMENT_SPEC
       multimeasurement = multimeasurement {
@@ -4207,7 +4307,7 @@ class MeasurementsServiceTest {
               vectors +=
                 MultimeasurementKt.vector {
                   this.index = index
-                  requisitionSpec = PLAINTEXT_REQUISITION_SPEC
+                  requisitionSpec = buildPlaintextRequisitionSpec(EXTERNAL_DATA_PROVIDER_IDS[0])
                 }
             }
           }
@@ -4217,7 +4317,7 @@ class MeasurementsServiceTest {
             vectors +=
               MultimeasurementKt.vector {
                 index = 1
-                requisitionSpec = PLAINTEXT_REQUISITION_SPEC
+                requisitionSpec = buildPlaintextRequisitionSpec(EXTERNAL_DATA_PROVIDER_IDS[1])
               }
           }
         queries += QUERY
@@ -4225,10 +4325,10 @@ class MeasurementsServiceTest {
       measurementReferenceId = "ref_id"
     }
 
-    private val INTERNAL_MULTIMEASUREMENT = internalMeasurement {
+    private val INTERNAL_MULTI_MEASUREMENT = internalMeasurement {
       externalMeasurementConsumerId = EXTERNAL_MEASUREMENT_CONSUMER_ID
       externalMeasurementId = EXTERNAL_MEASUREMENT_ID
-      providedMeasurementId = MULTIMEASUREMENT.measurementReferenceId
+      providedMeasurementId = MULTI_MEASUREMENT.measurementReferenceId
       externalMeasurementConsumerCertificateId =
         apiIdToExternalId(
           MeasurementConsumerCertificateKey.fromName(MEASUREMENT_CONSUMER_CERTIFICATE_NAME)!!
@@ -4238,28 +4338,43 @@ class MeasurementsServiceTest {
       updateTime = UPDATE_TIME
       // Vector `i` belongs to `EXTERNAL_DATA_PROVIDER_IDS[dataProviderIndex]`.
       for ((index, dataProviderIndex) in listOf(0, 1, 0).withIndex()) {
-        multimeasurementVectors +=
-          InternalMeasurementKt.multimeasurementVector {
+        baseVectors +=
+          InternalMeasurementKt.baseVector {
             externalDataProviderId = EXTERNAL_DATA_PROVIDER_IDS[dataProviderIndex].value
-            this.index = index
-            requisitionSpec = PLAINTEXT_REQUISITION_SPEC.toByteString()
+            vectorIndex = index
+            spec = baseVectorSpec {
+              eventGroups +=
+                BaseVectorSpecKt.eventGroupEntry {
+                  externalEventGroupId = EXTERNAL_EVENT_GROUP_ID
+                  collectionInterval = COLLECTION_INTERVAL
+                  filter = EVENT_FILTER
+                }
+            }
           }
       }
+      modelLine =
+        ModelLineKey.fromName(MODEL_LINE_NAME)!!.let {
+          internalModelLineKey {
+            externalModelProviderId = apiIdToExternalId(it.modelProviderId)
+            externalModelSuiteId = apiIdToExternalId(it.modelSuiteId)
+            externalModelLineId = apiIdToExternalId(it.modelLineId)
+          }
+        }
       details = measurementDetails {
         apiVersion = API_VERSION.string
-        measurementSpec = MULTI_MEASUREMENT_SPEC.toByteString()
         protocolConfig = internalProtocolConfig {
           trusTeeV2 = InternalProtocolConfig.TrusTeeV2.getDefaultInstance()
         }
         queries += INTERNAL_QUERY
-        modelLine =
-          ModelLineKey.fromName(MODEL_LINE_NAME)!!.let {
-            internalModelLineKey {
-              externalModelProviderId = apiIdToExternalId(it.modelProviderId)
-              externalModelSuiteId = apiIdToExternalId(it.modelSuiteId)
-              externalModelLineId = apiIdToExternalId(it.modelLineId)
-            }
-          }
+        vidSamplingInterval = internalVidSamplingInterval {
+          start = MULTI_MEASUREMENT_SPEC.vidSamplingInterval.start
+          width = MULTI_MEASUREMENT_SPEC.vidSamplingInterval.width
+        }
+        reportingMetadata = internalReportingMetadata {
+          report = MULTI_MEASUREMENT_SPEC.reportingMetadata.report
+          metric = MULTI_MEASUREMENT_SPEC.reportingMetadata.metric
+        }
+        measurementPublicKey = internalEncryptionPublicKey { data = MEASUREMENT_PUBLIC_KEY.data }
       }
     }
 

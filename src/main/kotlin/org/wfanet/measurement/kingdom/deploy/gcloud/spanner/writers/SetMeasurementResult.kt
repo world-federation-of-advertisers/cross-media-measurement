@@ -52,8 +52,8 @@ private val NEXT_MEASUREMENT_STATE = Measurement.State.SUCCEEDED
  * @throws [MeasurementNotFoundByComputationException] Measurement not found
  * @throws [DuchyNotFoundException] Duchy not found
  * @throws [DuchyCertificateNotFoundException] Duchy's Certificate not found
- * @throws [InvalidFieldValueException] result payload does not match the Measurement's protocol
- * @throws [RequiredFieldNotSetException] result payload not set
+ * @throws [InvalidFieldValueException] result does not match the Measurement's protocol
+ * @throws [RequiredFieldNotSetException] result not set
  * @throws [PermissionDeniedException] the Duchy is not a participant in a TrusTEE v2 computation
  */
 class SetMeasurementResult(private val request: SetMeasurementResultRequest) :
@@ -77,21 +77,21 @@ class SetMeasurementResult(private val request: SetMeasurementResultRequest) :
         }
     val trusTeeV2: Boolean = measurement.details.protocolConfig.hasTrusTeeV2()
     @Suppress("WHEN_ENUM_CAN_BE_NULL_IN_JAVA") // Protobuf oneof case fields cannot be null.
-    when (request.resultPayloadCase) {
-      SetMeasurementResultRequest.ResultPayloadCase.ENCRYPTED_RESULT ->
+    when (request.resultCase) {
+      SetMeasurementResultRequest.ResultCase.ENCRYPTED_RESULT ->
         if (trusTeeV2) {
           throw InvalidFieldValueException("encrypted_result") {
             "encrypted_result must not be set for a TrusTEE v2 Measurement"
           }
         }
-      SetMeasurementResultRequest.ResultPayloadCase.MULTIMEASUREMENT_RESULT ->
+      SetMeasurementResultRequest.ResultCase.MULTI_MEASUREMENT_RESULT ->
         if (!trusTeeV2) {
-          throw InvalidFieldValueException("multimeasurement_result") {
-            "multimeasurement_result must only be set for a TrusTEE v2 Measurement"
+          throw InvalidFieldValueException("multi_measurement_result") {
+            "multi_measurement_result must only be set for a TrusTEE v2 Measurement"
           }
         }
-      SetMeasurementResultRequest.ResultPayloadCase.RESULTPAYLOAD_NOT_SET ->
-        throw RequiredFieldNotSetException("result_payload")
+      SetMeasurementResultRequest.ResultCase.RESULT_NOT_SET ->
+        throw RequiredFieldNotSetException("result")
     }
 
     return if (trusTeeV2) {
@@ -202,7 +202,7 @@ class SetMeasurementResult(private val request: SetMeasurementResultRequest) :
     }
     val resultInfo: Measurement.ResultInfo = resultInfo {
       externalAggregatorDuchyId = request.externalAggregatorDuchyId
-      multimeasurementResult = request.multimeasurementResult
+      multiMeasurementResult = request.multiMeasurementResult
       apiVersion = request.publicApiVersion
     }
     // A retried transaction starts over.

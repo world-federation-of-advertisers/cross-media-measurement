@@ -16,10 +16,9 @@ syntax = "proto3";
 
 package wfa.measurement.internal.kingdom;
 
+import "google/type/interval.proto";
 import "wfa/measurement/internal/kingdom/duchy_protocol_config.proto";
 import "wfa/measurement/internal/kingdom/measurement_failure.proto";
-import "wfa/measurement/internal/kingdom/model_line_key.proto";
-import "wfa/measurement/internal/kingdom/population_key.proto";
 import "wfa/measurement/internal/kingdom/protocol_config.proto";
 import "wfa/measurement/internal/kingdom/query.proto";
 
@@ -31,6 +30,8 @@ message MeasurementDetails {
   string api_version = 1;
 
   // Serialized `MeasurementSpec` from public API.
+  //
+  // Not set for a `Measurement` of type `MULTI`.
   bytes measurement_spec = 2;
   bytes measurement_spec_signature = 3;
   string measurement_spec_signature_algorithm_oid = 9;
@@ -42,13 +43,50 @@ message MeasurementDetails {
   // Set when the state is set to FAILED.
   MeasurementFailure failure = 8;
 
-  // Queries of a multimeasurement. Set only for a multimeasurement.
+  // Queries over the base vectors. Set only for a `Measurement` of type
+  // `MULTI`.
   repeated Query queries = 10;
 
-  // The `ModelLine` of a multimeasurement, from its `MeasurementSpec`.
-  ModelLineKey model_line = 11;
+  // VID sampling interval. Set only for a `Measurement` of type `MULTI`.
+  VidSamplingInterval vid_sampling_interval = 11;
 
-  // The `Population` of a multimeasurement: that of the latest `ModelRollout`
-  // of `model_line` when the `Measurement` was created. Output-only.
-  PopulationKey population = 12;
+  // Metadata about the use of the `Measurement` in the Reporting system. Set
+  // only for a `Measurement` of type `MULTI`.
+  ReportingMetadata reporting_metadata = 12;
+
+  // Public key of the `MeasurementConsumer` for the `Measurement`. Set only for
+  // a `Measurement` of type `MULTI`.
+  EncryptionPublicKey measurement_public_key = 13;
+}
+
+// Public key for encryption.
+message EncryptionPublicKey {
+  // Format of `data`.
+  enum Format {
+    FORMAT_UNSPECIFIED = 0;
+    // Serialized Tink `Keyset`.
+    TINK_KEYSET = 1;
+  }
+  Format format = 1;
+
+  // Format-specific key data.
+  bytes data = 2;
+}
+
+// Interval of the VID sampling space, within [0.0, 1.0].
+message VidSamplingInterval {
+  float start = 1;
+  float width = 2;
+}
+
+// Metadata about the use of a `Measurement` in the Reporting system.
+message ReportingMetadata {
+  // Resource name of the Reporting `Report`.
+  string report = 1;
+  // Resource name of the Reporting `Metric`.
+  string metric = 2;
+  // Resource name of the Reporting `BasicReport`.
+  string basic_report = 3;
+  // Reporting interval of the `Report`.
+  google.type.Interval report_interval = 4;
 }

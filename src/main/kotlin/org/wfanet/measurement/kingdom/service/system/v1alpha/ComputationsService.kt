@@ -74,8 +74,8 @@ import org.wfanet.measurement.system.v1alpha.streamActiveComputationsResponse
 /**
  * System API `Computations` service.
  *
- * @param populationsClient used to read the `PopulationSpec` of a TrusTEE v2 multimeasurement's
- *   pinned `Population`
+ * @param populationsClient used to read the `PopulationSpec` of the `Population` of a
+ *   `Measurement` of type `MULTI`
  */
 class ComputationsService(
   private val measurementsClient: MeasurementsCoroutineStub,
@@ -196,8 +196,8 @@ class ComputationsService(
     }
 
   /**
-   * Builds the internal request for the plaintext multimeasurement `Result` of a TrusTEE v2
-   * computation, which is neither signed nor encrypted and so has no aggregator certificate.
+   * Builds the internal request for the plaintext `Result` of a TrusTEE v2 computation,
+   * which is neither signed nor encrypted and so has no aggregator certificate.
    */
   private fun buildPlaintextResultRequest(
     request: SetComputationResultRequest,
@@ -219,7 +219,7 @@ class ComputationsService(
     return setMeasurementResultRequest {
       this.externalComputationId = externalComputationId
       externalAggregatorDuchyId = authenticatedDuchy.id
-      multimeasurementResult =
+      multiMeasurementResult =
         try {
           parsedResult.multimeasurementResult.toInternal()
         } catch (e: IllegalArgumentException) {
@@ -262,8 +262,8 @@ class ComputationsService(
   }
 
   /**
-   * Converts this [Measurement] to a system [Computation], resolving the `population_spec` of a
-   * multimeasurement.
+   * Converts this [Measurement] to a system [Computation], resolving the `population_spec` of one
+   * of type `MULTI`.
    */
   private suspend fun Measurement.toResolvedSystemComputation(): Computation {
     val computation: Computation = toSystemComputation()
@@ -278,11 +278,11 @@ class ComputationsService(
 
   /** Returns the `PopulationSpec` of the `Population` pinned when [measurement] was created. */
   private suspend fun getPopulationSpec(measurement: Measurement): PopulationSpec {
-    if (!measurement.details.hasPopulation()) {
-      throw Status.FAILED_PRECONDITION.withDescription("Multimeasurement has no Population")
+    if (!measurement.hasPopulation()) {
+      throw Status.FAILED_PRECONDITION.withDescription("Measurement has no Population")
         .asRuntimeException()
     }
-    val key: PopulationKey = measurement.details.population
+    val key: PopulationKey = measurement.population
     // A Population is immutable, so each is read once.
     populationSpecs[key]?.let {
       return it
