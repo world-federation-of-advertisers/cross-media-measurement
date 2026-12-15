@@ -166,7 +166,6 @@ resource "google_storage_bucket_object" "impression_scrub_config" {
     input-prefix=gs://${local.impression_scrub_fixture_bucket}/requests
     max-files-per-batch=${each.value.scale_test ? 50 : 1}
     max-files-in-parallel=${each.value.scale_test ? 20 : 10}
-    max-finalization-files-in-parallel=${each.value.scale_test ? 8 : 1}
     ${local.impression_scrub_fixture_provider}.private-stage=gs://${local.impression_scrub_fixture_bucket}/private-stage
     ${local.impression_scrub_fixture_provider}.raw-prefix=gs://${local.impression_scrub_fixture_bucket}/raw
     ${local.impression_scrub_fixture_provider}.event-id-columns=event_id
