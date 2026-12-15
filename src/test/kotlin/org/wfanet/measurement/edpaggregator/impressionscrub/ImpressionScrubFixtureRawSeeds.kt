@@ -18,19 +18,21 @@ import com.google.cloud.storage.Blob
 import com.google.cloud.storage.BlobId
 import com.google.cloud.storage.BlobInfo
 import com.google.cloud.storage.Storage
-import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubCloudFixtureBinding.BUCKET
 
 /** Records fixture objects before their first upload. Callers serialize fixture runs. */
-internal class ImpressionScrubFixtureRawSeeds(private val storage: Storage) {
+internal class ImpressionScrubFixtureRawSeeds(
+  private val storage: Storage,
+  private val bucket: String,
+) {
   data class Plan(val marker: BlobId, val rawName: String, val doneName: String) {
     val ownershipMetadata: Map<String, String>
       get() = mapOf("edpa-seed-marker-generation" to checkNotNull(marker.generation).toString())
 
     val rawUri: String
-      get() = "gs://$BUCKET/$rawName"
+      get() = "gs://${marker.bucket}/$rawName"
 
     val doneUri: String
-      get() = "gs://$BUCKET/$doneName"
+      get() = "gs://${marker.bucket}/$doneName"
   }
 
   data class Cleanup(val plan: Plan, val unregistered: List<BlobId>?)
@@ -40,7 +42,7 @@ internal class ImpressionScrubFixtureRawSeeds(private val storage: Storage) {
     check(rawName == "$RAW_PREFIX$suffix.parquet" && SEED_SUFFIX.matches(suffix))
     val marker =
       storage.create(
-        BlobInfo.newBuilder(BUCKET, "$PLAN_PREFIX$suffix").build(),
+        BlobInfo.newBuilder(bucket, "$PLAN_PREFIX$suffix").build(),
         byteArrayOf(),
         Storage.BlobTargetOption.doesNotExist(),
       )
@@ -48,13 +50,13 @@ internal class ImpressionScrubFixtureRawSeeds(private val storage: Storage) {
   }
 
   fun pending(): List<Plan> =
-    storage.list(BUCKET, Storage.BlobListOption.prefix(PLAN_PREFIX)).iterateAll().map {
+    storage.list(bucket, Storage.BlobListOption.prefix(PLAN_PREFIX)).iterateAll().map {
       plan(it.blobId)
     }
 
   fun requireOwnedDone(plan: Plan, generation: Long) {
     check(generation > 0)
-    val id = BlobId.of(BUCKET, plan.doneName, generation)
+    val id = BlobId.of(bucket, plan.doneName, generation)
     val done = checkNotNull(storage.get(id)) { "The seed's exact completion marker is missing" }
     check(done.blobId == id && isOwned(done, plan)) {
       "Incomplete upload does not belong to the recorded fixture seed"
@@ -65,13 +67,13 @@ internal class ImpressionScrubFixtureRawSeeds(private val storage: Storage) {
   fun inspect(plans: List<Plan>, registered: Map<String, Set<Long>>): List<Cleanup> {
     val live =
       storage
-        .list(BUCKET, Storage.BlobListOption.prefix(RAW_PREFIX))
+        .list(bucket, Storage.BlobListOption.prefix(RAW_PREFIX))
         .iterateAll()
         .filter { it.name.endsWith(".parquet") }
         .associateBy { it.name }
     val byRawName = plans.associateBy { it.rawName }
     for ((name, blob) in live) {
-      val pins = registered["gs://$BUCKET/$name"].orEmpty()
+      val pins = registered["gs://$bucket/$name"].orEmpty()
       if (pins.isEmpty()) {
         val pending =
           checkNotNull(byRawName[name]) { "Unregistered synthetic file has no seed record: $name" }
@@ -118,7 +120,7 @@ internal class ImpressionScrubFixtureRawSeeds(private val storage: Storage) {
   private fun plan(marker: BlobId): Plan {
     val suffix = marker.name.removePrefix(PLAN_PREFIX)
     check(
-      marker.bucket == BUCKET &&
+      marker.bucket == bucket &&
         marker.name == "$PLAN_PREFIX$suffix" &&
         SEED_SUFFIX.matches(suffix) &&
         (marker.generation ?: 0L) > 0
@@ -129,13 +131,13 @@ internal class ImpressionScrubFixtureRawSeeds(private val storage: Storage) {
   }
 
   private fun isOwned(blob: Blob, plan: Plan): Boolean =
-    blob.bucket == BUCKET &&
+    blob.bucket == bucket &&
       plan.ownershipMetadata.all { (name, value) -> blob.metadata?.get(name) == value }
 
   private fun listVersions(plan: Plan): List<Blob> =
     storage
       .list(
-        BUCKET,
+        bucket,
         Storage.BlobListOption.prefix(plan.rawName),
         Storage.BlobListOption.versions(true),
       )
@@ -143,7 +145,7 @@ internal class ImpressionScrubFixtureRawSeeds(private val storage: Storage) {
       .filter { it.name == plan.rawName }
 
   private fun deleteExact(id: BlobId) {
-    check(id.bucket == BUCKET && (id.generation ?: 0L) > 0)
+    check(id.bucket == bucket && (id.generation ?: 0L) > 0)
     storage.delete(id, Storage.BlobSourceOption.generationMatch(checkNotNull(id.generation)))
   }
 

@@ -48,8 +48,7 @@ _systemApiAddressName:   "edp-aggregator-system"
 	}
 }
 
-#ImpressionScrubEnabled:    string | *"false" @tag("impression_scrub_enabled")
-#ImpressionDeletionEnabled: string | *"false" @tag("impression_deletion_enabled")
+#ImpressionDeletionFixtureEnabled: string | *"false" @tag("impression_deletion_fixture_enabled")
 
 objectSets: [
 	defaultNetworkPolicies,
@@ -67,14 +66,11 @@ edpAggregator: #EdpAggregator & {
 	_edpAggregatorSecretName:  _secretName
 	_verboseGrpcServerLogging: true
 
-	if #ImpressionScrubEnabled == "true" {
+	if #ImpressionDeletionFixtureEnabled == "true" {
 		_enableScrubRelay: true
-		_scrubRankStoragePrefixes: ["edpa-scrub-cloud-fixture=gs://halo-cmm-dev-edpa-scrub-fixture/ranks"]
-		_scrubOperatorCertFile: "edpa_tee_app_tls.pem"
-	}
-
-	if #ImpressionDeletionEnabled == "true" {
-		_impressionDeletionSubmitterCertFile: "edpa_deletion_submitter_tls.pem"
+		_scrubRankStoragePrefixes: ["edpa-scrub-cloud-fixture=gs://\(#GCloudProject)-edpa-scrub-fixture/ranks"]
+		_scrubOperatorCertFile:               "edpa_tee_app_tls.pem"
+		_impressionDeletionSubmitterCertFile: "data_availability_tls.pem"
 		_impressionDeletionDataProvider:      "dataProviders/edpa-scrub-cloud-fixture"
 	}
 

@@ -782,16 +782,8 @@ kustomization_dir(
 )
 
 config_setting(
-    name = "impression_scrub_enabled",
-    define_values = {"impression_scrub_enabled": "true"},
-)
-
-config_setting(
-    name = "coordinated_impression_deletion_enabled",
-    define_values = {
-        "impression_deletion_enabled": "true",
-        "impression_scrub_enabled": "true",
-    },
+    name = "impression_deletion_fixture_enabled",
+    define_values = {"impression_deletion_fixture_enabled": "true"},
 )
 
 _EDPA_CUE_TAGS = {
@@ -807,11 +799,7 @@ cue_dump(
     name = "edp_aggregator_gke",
     srcs = ["edp_aggregator_gke.cue"],
     cue_tags = select({
-        ":coordinated_impression_deletion_enabled": _EDPA_CUE_TAGS | {
-            "impression_deletion_enabled": "true",
-            "impression_scrub_enabled": "true",
-        },
-        ":impression_scrub_enabled": _EDPA_CUE_TAGS | {"impression_scrub_enabled": "true"},
+        ":impression_deletion_fixture_enabled": _EDPA_CUE_TAGS | {"impression_deletion_fixture_enabled": "true"},
         "//conditions:default": _EDPA_CUE_TAGS,
     }),
     tags = ["manual"],
