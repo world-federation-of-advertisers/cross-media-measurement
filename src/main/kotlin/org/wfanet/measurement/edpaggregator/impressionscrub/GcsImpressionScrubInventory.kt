@@ -21,8 +21,6 @@ import com.google.type.Interval
 import java.time.Instant
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.flow
@@ -32,22 +30,16 @@ import kotlinx.coroutines.withContext
 import org.wfanet.measurement.common.throttler.MaximumRateThrottler
 import org.wfanet.measurement.common.throttler.Throttler
 import org.wfanet.measurement.edpaggregator.impressionscrub.GcsImpressionScrubFiles.ObjectPrefix
-import org.wfanet.measurement.edpaggregator.impressionscrub.GrpcImpressionScrubPublicationStore.PlannedFile
-import org.wfanet.measurement.edpaggregator.impressionscrub.GrpcImpressionScrubPublicationStore.Target
+import org.wfanet.measurement.edpaggregator.impressionscrub.GrpcImpressionScrubPublicationStore.RankRegistration
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionDeletionCoordinator.InvalidInput
-import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubPublicationStore.RankArchiveFamily
-import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubPublicationStore.RetiredOnlyFile
 import org.wfanet.measurement.edpaggregator.service.RankIndexBlobKey
-import org.wfanet.measurement.edpaggregator.v1alpha.EncryptedDek
 import org.wfanet.measurement.edpaggregator.v1alpha.ListRawImpressionUploadFilesRequestKt
 import org.wfanet.measurement.edpaggregator.v1alpha.RankIndexBlob
 import org.wfanet.measurement.edpaggregator.v1alpha.RankIndexBlobServiceGrpcKt.RankIndexBlobServiceCoroutineStub
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadFile
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadFileServiceGrpcKt.RawImpressionUploadFileServiceCoroutineStub
-import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadServiceGrpcKt.RawImpressionUploadServiceCoroutineStub
 import org.wfanet.measurement.edpaggregator.v1alpha.listRankIndexBlobsRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.listRawImpressionUploadFilesRequest
-import org.wfanet.measurement.edpaggregator.v1alpha.listRawImpressionUploadsRequest
 import org.wfanet.measurement.storage.SelectedStorageClient
 
 private val defaultMetadataReadThrottler =
@@ -61,7 +53,6 @@ class GcsImpressionScrubInventory(
   private val source: ObjectPrefix,
   private val staging: ObjectPrefix,
   private val storage: Storage,
-  private val uploads: RawImpressionUploadServiceCoroutineStub,
   private val files: RawImpressionUploadFileServiceCoroutineStub,
   private val ranks: RankIndexBlobServiceCoroutineStub,
   private val rankSource: ObjectPrefix?,
@@ -175,32 +166,7 @@ class GcsImpressionScrubInventory(
     const val PAGE_SIZE = 250
   }
 
-  override suspend fun plannedFiles(): List<PlannedFile> {
-    val registrations = rawRegistrations()
-    val objectNames = scopedGenerations()
-    val live = mutableListOf<PlannedFile>()
-    for ((uri, pins) in registrations) {
-      check(uri in objectNames) { "A registered impression has no visible storage generations" }
-      val active = checkNotNull(current(uri)) { "A registered impression has no live generation" }
-      check(active in pins) { "The live impression generation is not registered" }
-      val archivedPins = pins.map { it.generation }.toSet() - active.generation
-      withContext(Dispatchers.IO) {
-        for (generation in archivedPins) {
-          ensureActive()
-          check(storage.get(id(uri, generation))?.generation == generation) {
-            "A registered archived impression generation is missing or unreadable"
-          }
-        }
-      }
-      live += PlannedFile(active, archivedPins, Target.Raw)
-    }
-    for (uri in objectNames - registrations.keys) {
-      check(current(uri) == null) { "A live impression in the scrub scope is not registered" }
-    }
-    return live
-  }
-
-  override suspend fun rankMaps(modelLines: Set<String>): List<PlannedFile> {
+  override suspend fun rankMaps(modelLines: Set<String>): List<RankRegistration> {
     val prefix = checkNotNull(rankPrefix)
     val active =
       streamRankRegistrations()
@@ -218,34 +184,11 @@ class GcsImpressionScrubInventory(
     return active.map { (uri, entries) ->
       val entry = entries.single()
       val version = checkNotNull(current(uri)) { "A registered rank map is missing" }
-      PlannedFile(
-        version,
-        emptySet(),
-        Target.Rank(
-          entry.name,
-          ScrubRankMap(version, entry.blobChecksum, entry.encryptedDek, entry.cmmsModelLine),
-        ),
+      RankRegistration(
+        entry.name,
+        ScrubRankMap(version, entry.blobChecksum, entry.encryptedDek, entry.cmmsModelLine),
       )
     }
-  }
-
-  override suspend fun archivedRankMaps(modelLines: Set<String>): List<RankArchiveFamily> {
-    val prefix = checkNotNull(rankPrefix)
-    return streamRankRegistrations(includeDeleted = true)
-      .toList()
-      .groupBy { rankUri(prefix, it) }
-      .map { (uri, entries) ->
-        val modelLine = entries.map { it.cmmsModelLine }.distinct().single()
-        val active =
-          if (modelLine in modelLines && entries.any { !it.hasDeleteTime() })
-            checkNotNull(current(uri)) { "A registered rank map is missing" }.generation
-          else null
-        // Only the model line is needed to exclude an unrelated archive.
-        val dek =
-          if (modelLine in modelLines) entries.map { it.encryptedDek }.distinct().single()
-          else EncryptedDek.getDefaultInstance()
-        RankArchiveFamily(uri, active, dek, modelLine)
-      }
   }
 
   private fun rankUri(prefix: ObjectPrefix, blob: RankIndexBlob): String {
@@ -260,7 +203,7 @@ class GcsImpressionScrubInventory(
     return uri
   }
 
-  private fun streamRankRegistrations(includeDeleted: Boolean = false): Flow<RankIndexBlob> = flow {
+  private fun streamRankRegistrations(): Flow<RankIndexBlob> = flow {
     var token = ""
     do {
       val page =
@@ -271,7 +214,6 @@ class GcsImpressionScrubInventory(
               listRankIndexBlobsRequest {
                 parent = "$provider/rawImpressionUploads/-"
                 pageSize = 100
-                showDeleted = includeDeleted
                 pageToken = token
               }
             )
@@ -283,14 +225,6 @@ class GcsImpressionScrubInventory(
     } while (token.isNotEmpty())
   }
 
-  override suspend fun retiredOnlyFiles(): List<RetiredOnlyFile> {
-    val retained = plannedFiles().map { it.live.uri }.toSet()
-    return (scopedGenerations() - retained).map { uri ->
-      check(current(uri) == null) { "A retired impression unexpectedly has a live version" }
-      RetiredOnlyFile(uri, emptySet())
-    }
-  }
-
   override suspend fun exactSizeBytes(published: ScrubObjectVersion): Long =
     withContext(Dispatchers.IO) {
       val blob =
@@ -300,74 +234,6 @@ class GcsImpressionScrubInventory(
       check(blob.generation == published.generation)
       blob.size
     }
-
-  private suspend fun rawRegistrations(): Map<String, List<ScrubObjectVersion>> {
-    var uploadToken: String? = null
-    val results = mutableListOf<ScrubObjectVersion>()
-    do {
-      val uploadPage =
-        metadataReadThrottler.onReady {
-          uploads
-            .withDeadlineAfter(30, TimeUnit.SECONDS)
-            .listRawImpressionUploads(
-              listRawImpressionUploadsRequest {
-                parent = provider
-                pageSize = 100
-                uploadToken?.let { pageToken = it }
-              }
-            )
-        }
-      for (upload in uploadPage.rawImpressionUploadsList) {
-        check(upload.registrationComplete) { "A raw impression upload is still registering files" }
-        var fileToken: String? = null
-        do {
-          val filePage =
-            metadataReadThrottler.onReady {
-              files
-                .withDeadlineAfter(30, TimeUnit.SECONDS)
-                .listRawImpressionUploadFiles(
-                  listRawImpressionUploadFilesRequest {
-                    parent = upload.name
-                    pageSize = 100
-                    fileToken?.let { pageToken = it }
-                  }
-                )
-            }
-          for (file in filePage.rawImpressionUploadFilesList) {
-            val objectId = id(file.blobUri)
-            check(isRaw(objectId)) {
-              "A raw registration is outside the configured impression namespace"
-            }
-            results += ScrubObjectVersion(file.blobUri, file.blobGeneration)
-          }
-          fileToken = filePage.nextPageToken.ifEmpty { null }
-        } while (fileToken != null)
-      }
-      uploadToken = uploadPage.nextPageToken.ifEmpty { null }
-    } while (uploadToken != null)
-    return results.groupBy { it.uri }
-  }
-
-  private suspend fun scopedGenerations(): Set<String> =
-    withContext(Dispatchers.IO) {
-      rawPrefixes
-        .flatMap { rawGenerations(it, Storage.BlobListOption.versions(true)) }
-        .map { it.uri }
-        .toSet()
-    }
-
-  private suspend fun rawGenerations(
-    prefix: ObjectPrefix,
-    vararg mode: Storage.BlobListOption,
-  ): List<ScrubObjectVersion> = buildList {
-    val listed = storage.list(prefix.bucket, Storage.BlobListOption.prefix(prefix.key + "/"), *mode)
-    for (blob in listed.iterateAll()) {
-      currentCoroutineContext().ensureActive()
-      if (isDataFile(blob.name)) {
-        add(ScrubObjectVersion("gs://" + blob.bucket + "/" + blob.name, blob.generation))
-      }
-    }
-  }
 
   private fun isDataFile(key: String): Boolean = key.endsWith(".parquet")
 

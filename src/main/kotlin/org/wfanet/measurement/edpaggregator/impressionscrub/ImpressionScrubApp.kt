@@ -14,7 +14,6 @@
 
 package org.wfanet.measurement.edpaggregator.impressionscrub
 
-import com.google.protobuf.Any
 import com.google.protobuf.ByteString
 import java.util.logging.Logger
 import kotlinx.coroutines.CancellationException
@@ -30,14 +29,6 @@ import org.wfanet.measurement.common.Instrumentation
 import org.wfanet.measurement.edpaggregator.rawimpressions.UserIdDigest
 import org.wfanet.measurement.edpaggregator.rawimpressions.UserIdDigestExtractor
 import org.wfanet.measurement.edpaggregator.v1alpha.EncryptedDek
-import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubRequestParams.ArchivedFilesAction.DELETE_ARCHIVED_FILES
-import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubRequestParams.ArchivedFilesAction.PURGE_ARCHIVED_FILES
-import org.wfanet.measurement.queue.QueueSubscriber
-import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItem
-import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItemAttemptsGrpcKt.WorkItemAttemptsCoroutineStub
-import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItemsGrpcKt.WorkItemsCoroutineStub
-import org.wfanet.measurement.securecomputation.teesdk.BaseTeeApplication
-import org.wfanet.measurement.securecomputation.teesdk.BaseTeeApplication.WorkItemExecutionContext
 
 data class ScrubRankMap(
   val version: ScrubObjectVersion,
@@ -51,29 +42,6 @@ data class StagedRankMap(
   val checksum: ByteString,
   val destinationUri: String,
 )
-
-/** One raw object family whose archived versions may still be recoverable. */
-data class RawScrubArchiveFamily(
-  val uri: String,
-  val live: ScrubObjectVersion?,
-  val pinnedGenerations: Set<Long>,
-  // A present key with a null value proves that this exact generation had no matches.
-  val stagedGenerations: Map<Long, ScrubObjectVersion?> = emptyMap(),
-  // The authoritative registrations now point to managed copies.
-  val relocatedGenerations: Set<Long> = emptySet(),
-) {
-  suspend fun replacementFor(
-    version: ScrubObjectVersion,
-    stage: suspend (ScrubObjectVersion) -> ScrubObjectVersion?,
-  ): ScrubObjectVersion? {
-    check(version.uri == uri)
-    return if (stagedGenerations.containsKey(version.generation)) {
-      stagedGenerations[version.generation]
-    } else {
-      stage(version)
-    }
-  }
-}
 
 /** The authoritative catalog and fencing boundary for a scrub scope. */
 interface ImpressionScrubCatalog {
@@ -92,9 +60,6 @@ interface ImpressionScrubCatalog {
     /** All raw columns whose original value is needed for event-ID fingerprinting. */
     val eventIdColumns: Set<String>
 
-    /** Active files in this scope, including any successfully published by an earlier attempt. */
-    fun activeFiles(): Flow<ScrubObjectVersion>
-
     /** Current rank maps for the provider and selected model lines. */
     fun rankMaps(modelLines: Set<String>): Flow<ScrubRankMap> =
       error("Rank-map purge is not configured")
@@ -102,9 +67,6 @@ interface ImpressionScrubCatalog {
     suspend fun publishRankMap(original: ScrubRankMap, replacement: StagedRankMap) {
       error("Rank-map purge is not configured")
     }
-
-    /** Compare-and-set the original generation to a verified replacement. */
-    suspend fun publish(original: ScrubObjectVersion, replacement: ScrubObjectVersion)
 
     /** Applies a batch receipt only if its exact source is still the live generation. */
     suspend fun publishIfCurrent(
@@ -116,31 +78,7 @@ interface ImpressionScrubCatalog {
     suspend fun publishRelocatedRaw(
       original: ScrubObjectVersion,
       replacement: ScrubObjectVersion,
-      beforeCommit: (ScrubObjectVersion) -> Unit,
     ): Unit = error("Managed raw publication is not configured")
-
-    suspend fun purgeRetiredRankMaps(modelLines: Set<String>): Long =
-      error("Rank-map purge is not configured")
-
-    suspend fun clearArchivedRankMaps(
-      modelLines: Set<String>,
-      stage: suspend (ScrubRankMap, String) -> StagedRankMap?,
-    ): Long = error("Archive rewriting is not configured")
-
-    suspend fun clearArchivedRawFiles(
-      stage: suspend (ScrubObjectVersion) -> ScrubObjectVersion?
-    ): Long = error("Archive rewriting is not configured")
-
-    /** Purge retired versions in this scope; return how many are still recoverable. */
-    suspend fun purgeRetiredVersions(): Long
-
-    suspend fun purgeRetiredVersionsFrom(families: Flow<RawScrubArchiveFamily>): Long =
-      purgeRetiredVersions()
-
-    suspend fun clearArchivedRawFilesFrom(
-      families: Flow<RawScrubArchiveFamily>,
-      stage: suspend (ScrubObjectVersion) -> ScrubObjectVersion?,
-    ): Long = clearArchivedRawFiles(stage)
   }
 }
 
@@ -162,21 +100,6 @@ interface ImpressionScrubFiles {
     attempt: ImpressionScrubAttempt,
   ): ScrubObjectVersion?
 
-  /** Returns null when the archive has no match or predates the requested column. */
-  suspend fun stageArchivedParquet(
-    original: ScrubObjectVersion,
-    scope: ImpressionScrubScope.ReferenceBuckets,
-    buckets: Set<String>,
-    attempt: ImpressionScrubAttempt,
-  ): ScrubObjectVersion? = stageParquet(original, scope, buckets, attempt)
-
-  /** Stages an exact registered generation already scanned and found to contain no matches. */
-  suspend fun stageUnchangedRaw(
-    original: ScrubObjectVersion,
-    scope: ImpressionScrubScope.ReferenceBuckets,
-    attempt: ImpressionScrubAttempt,
-  ): ScrubObjectVersion = error("Managed raw publication is not configured")
-
   /** Rewrites a rank map with its remaining assignments and verifies the encrypted replacement. */
   suspend fun stageRankMap(
     original: ScrubRankMap,
@@ -184,132 +107,6 @@ interface ImpressionScrubFiles {
     fingerprints: Set<UserIdDigest>,
     attempt: ImpressionScrubAttempt,
   ): StagedRankMap? = error("Rank-map purge is not configured")
-
-  /** Stages an archived rank map bound to the logical key where it will be kept. */
-  suspend fun stageArchivedRankMap(
-    original: ScrubRankMap,
-    destinationUri: String,
-    scope: ImpressionScrubScope.ReferenceBuckets,
-    fingerprints: Set<UserIdDigest>,
-    attempt: ImpressionScrubAttempt,
-  ): StagedRankMap? = error("Archive rewriting is not configured")
-}
-
-/** Runs a scoped, leased impression scrub from a staged ID file. */
-class ImpressionScrubApp(
-  subscriptionId: String,
-  queueSubscriber: QueueSubscriber,
-  workItems: WorkItemsCoroutineStub,
-  workItemAttempts: WorkItemAttemptsCoroutineStub,
-  private val catalog: ImpressionScrubCatalog,
-  private val files: ImpressionScrubFiles,
-  private val referenceBucketColumnsByProvider: Map<String, Set<String>>,
-  private val rankUserIdColumnsByProvider: Map<String, Map<String, String>>,
-  private val checkSubmission: suspend (String, ImpressionScrubRequest, Any) -> Unit,
-  private val maxFilesInParallel: Int = 1,
-) :
-  BaseTeeApplication(
-    subscriptionId = subscriptionId,
-    queueSubscriber = queueSubscriber,
-    parser = WorkItem.parser(),
-    workItemsStub = workItems,
-    workItemAttemptsStub = workItemAttempts,
-  ) {
-
-  init {
-    require(maxFilesInParallel > 0) { "The file processing limit must be positive" }
-  }
-
-  override suspend fun runWork(message: Any): Unit =
-    error("Impression deletion requires a reserved WorkItem")
-
-  public override suspend fun runWorkForAttempt(message: Any, context: WorkItemExecutionContext) {
-    val request = ImpressionScrubWorkItems.parse(message)
-    val scope = request.scope
-    require(referenceBucketColumnsByProvider[scope.dataProvider]?.contains(scope.column) == true) {
-      "The requested column is not configured as a VID labeler identity column for the DataProvider"
-    }
-    checkSubmission(context.workItemName, request, message)
-    val deletionAttempt = ImpressionScrubAttempt(request, context.attemptNumber)
-    val buckets =
-      ImpressionScrubIdList.read(
-        files.readIdFile(request),
-        "reference_bucket",
-        exactRankKeys = scope.purgeRankMaps,
-      )
-    catalog.withScope(request, deletionAttempt) { session ->
-      require(scope.column !in session.eventIdColumns) {
-        "Cannot scrub a column mapped to event_id.id"
-      }
-      if (scope.purgeRankMaps) {
-        session.clearRankAssignments(
-          scope,
-          buckets,
-          deletionAttempt,
-          files,
-          rankUserIdColumnsByProvider[scope.dataProvider].orEmpty(),
-          maxFilesInParallel,
-        )
-      }
-      val stageRaw: suspend (ScrubObjectVersion) -> ScrubObjectVersion? = {
-        files.stageParquet(it, scope, buckets, deletionAttempt)
-      }
-      session.scrubFiles(stageRaw)
-      val remainingRawArchives =
-        when (scope.archiveAction) {
-          PURGE_ARCHIVED_FILES ->
-            session.clearArchivedRawFiles {
-              files.stageArchivedParquet(it, scope, buckets, deletionAttempt)
-            }
-          DELETE_ARCHIVED_FILES -> session.purgeRetiredVersions()
-          else -> error("Unexpected archived files action")
-        }
-      check(remainingRawArchives == 0L) {
-        "Deletion pending: affected raw archives remain recoverable"
-      }
-    }
-  }
-
-  @OptIn(ExperimentalCoroutinesApi::class)
-  private suspend fun ImpressionScrubCatalog.Session.scrubFiles(
-    stage: suspend (ScrubObjectVersion) -> ScrubObjectVersion?
-  ) {
-    suspend fun prepare(original: ScrubObjectVersion): ScrubObjectVersion? {
-      val replacement = stage(original) ?: return null
-      check(original != replacement) { "A scrub replacement must be a new generation" }
-      return replacement
-    }
-
-    if (maxFilesInParallel == 1) {
-      activeFiles().collect { original ->
-        prepare(original)?.let { replacement -> publish(original, replacement) }
-      }
-      return
-    }
-
-    activeFiles()
-      .flatMapMerge(concurrency = maxFilesInParallel) { original ->
-        flow {
-          val prepared =
-            try {
-              Result.success(prepare(original))
-            } catch (e: CancellationException) {
-              throw e
-            } catch (e: Exception) {
-              // Report an ordinary stage failure to the journal writer without cancelling a
-              // publication already between prepare and commit.
-              Result.failure(e)
-            }
-          emit(original to prepared)
-        }
-      }
-      // A worker can stage one replacement while the sole journal writer publishes another.
-      // Backpressure keeps completed stages from accumulating when publication is slower.
-      .buffer(0)
-      .collect { (original, prepared) ->
-        prepared.getOrThrow()?.let { replacement -> publish(original, replacement) }
-      }
-  }
 }
 
 private val parquetFailureLogger = Logger.getLogger(ImpressionScrubFiles::class.java.name)
@@ -377,17 +174,4 @@ suspend fun ImpressionScrubCatalog.Session.clearRankAssignments(
     .collect { (original, prepared) ->
       prepared.getOrThrow()?.let { replacement -> publishRankMap(original, replacement) }
     }
-  val remainingRankArchives =
-    when (scope.archiveAction) {
-      PURGE_ARCHIVED_FILES ->
-        clearArchivedRankMaps(modelLines) { original, destination ->
-          files.stageArchivedRankMap(original, destination, scope, fingerprints, attempt)
-        }
-      DELETE_ARCHIVED_FILES -> purgeRetiredRankMaps(modelLines)
-      null -> 0L
-      else -> error("Unexpected archived files action")
-    }
-  check(remainingRankArchives == 0L) {
-    "Deletion pending: affected rank-map archives remain recoverable"
-  }
 }

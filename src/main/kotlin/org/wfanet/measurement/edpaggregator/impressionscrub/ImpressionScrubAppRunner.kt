@@ -108,7 +108,6 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
             rawSource,
             staging,
             storage,
-            uploads,
             files,
             ranks,
             rankSource,
@@ -172,8 +171,6 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
         store,
         versions,
         stagingPrefixFor = { name -> byProvider.getValue(name).privateStagingPrefix.toUri() },
-        managedRawPrefixFor = { name -> byProvider[name]?.managedRaw?.toUri() },
-        maxFilesInParallel = config.maxFilesInParallel,
       )
     val stagingUploads = GcsStagingUploads(storage)
     val impressionFiles = GcsImpressionScrubFiles(storage, byProvider, stagingUploads)

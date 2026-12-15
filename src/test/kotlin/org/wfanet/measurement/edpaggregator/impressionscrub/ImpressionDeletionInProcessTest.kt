@@ -24,7 +24,6 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -328,6 +327,27 @@ class ImpressionDeletionInProcessTest {
     }
 
   @Test
+  fun `rank cleanup preserves ranks keyed by another identity column`() =
+    runBlocking<Unit> {
+      val fixture = Fixture(purgeRanks = true)
+      val extractor = UserIdDigestExtractor()
+      val selected = extractor.extract(ByteString.copyFromUtf8("example"))
+      val kept = extractor.extract(ByteString.copyFromUtf8("keep"))
+      val original = setOf(selected, kept)
+      fixture.rankAssignments[MODEL_LINE] = original
+      fixture.rankAssignments[OTHER_MODEL_LINE] = original
+
+      fixture.planDeletion()
+      fixture.coordinator.run(ImpressionDeletionTasks.cleanRanks(NAME), 1)
+
+      assertThat(fixture.current.state).isEqualTo(State.RANKS_CLEANED)
+      assertThat(fixture.rankPublications).containsExactly(MODEL_LINE)
+      assertThat(fixture.rankAssignments.getValue(MODEL_LINE)).containsExactly(kept)
+      assertThat(fixture.rankAssignments.getValue(OTHER_MODEL_LINE))
+        .containsExactlyElementsIn(original)
+    }
+
+  @Test
   fun `rank cleanup rejects a column that no model line uses as a rank key`() =
     runBlocking<Unit> {
       val fixture = Fixture(purgeRanks = true, rankKeyColumn = "other_id")
@@ -521,6 +541,10 @@ class ImpressionDeletionInProcessTest {
     val readDuringCutover = mutableListOf<Pair<String, Long>>()
     val publications = mutableListOf<Pair<String, Long>>()
     val rankRemovals = mutableListOf<UserIdDigest>()
+    val rankPublications = mutableListOf<String>()
+    val rankAssignments =
+      mutableMapOf(MODEL_LINE to emptySet<UserIdDigest>(), OTHER_MODEL_LINE to emptySet())
+    private val stagedRankAssignments = mutableMapOf<StagedRankMap, Set<UserIdDigest>>()
     var beforeParquetUpload: suspend (ImpressionScrubAttempt) -> Unit = {}
     val pendingStagingObjects = mutableSetOf<String>()
     var stagingCleaned = false
@@ -575,7 +599,9 @@ class ImpressionDeletionInProcessTest {
         this,
         this,
         ImpressionDeletionLivePublisher(this, 2),
-        mapOf("dataProviders/edp" to mapOf(MODEL_LINE to rankKeyColumn)),
+        mapOf(
+          "dataProviders/edp" to mapOf(MODEL_LINE to rankKeyColumn, OTHER_MODEL_LINE to "other_id")
+        ),
         2,
       )
     private val stager =
@@ -593,7 +619,7 @@ class ImpressionDeletionInProcessTest {
             setOf("bucket"),
             setOf("event_id"),
             canPurgeRankMaps = purgeRanks,
-            rankKeyColumns = setOf(rankKeyColumn),
+            rankKeyColumns = setOf(rankKeyColumn, "other_id"),
             cleanupStaging = {
               check(!stagingCleanupFails) { "Staging cleanup failed" }
               pendingStagingObjects.clear()
@@ -665,11 +691,6 @@ class ImpressionDeletionInProcessTest {
       }
     }
 
-    override fun activeFiles(): Flow<ScrubObjectVersion> = emptyFlow()
-
-    override suspend fun publish(original: ScrubObjectVersion, replacement: ScrubObjectVersion) =
-      error("Batched publication must check the live generation")
-
     override suspend fun publishIfCurrent(
       original: ScrubObjectVersion,
       replacement: ScrubObjectVersion,
@@ -685,38 +706,29 @@ class ImpressionDeletionInProcessTest {
     override suspend fun publishRelocatedRaw(
       original: ScrubObjectVersion,
       replacement: ScrubObjectVersion,
-      beforeCommit: (ScrubObjectVersion) -> Unit,
     ) {
       check(fenced && original.uri != replacement.uri)
       val pins = registeredArchives.getValue(original.uri)
       check(original.generation in pins)
-      beforeCommit(
-        ScrubObjectVersion(
-          "gs://private/managed/${original.generation}.parquet",
-          replacement.generation,
-        )
-      )
       registeredArchives[original.uri] = pins - original.generation
       managedPublications += original
     }
-
-    override suspend fun purgeRetiredVersions(): Long =
-      error("Deletion must leave archived copies to the operator")
 
     override fun rankMaps(modelLines: Set<String>): Flow<ScrubRankMap> = flow {
       check(purgeRanks) { "Raw-only deletions must not list rank metadata" }
       rankLists++
       rankLookupFailure?.let { throw it }
       unmappedRankModelLine?.let { throw InvalidInput("Missing model line mapping: $it") }
-      assertThat(modelLines).containsExactly(MODEL_LINE)
-      emit(
-        ScrubRankMap(
-          ScrubObjectVersion("gs://rank/map", 1),
-          ByteString.EMPTY,
-          EncryptedDek.getDefaultInstance(),
-          MODEL_LINE,
+      for (modelLine in rankAssignments.keys.intersect(modelLines)) {
+        emit(
+          ScrubRankMap(
+            ScrubObjectVersion("gs://rank/${modelLine.substringAfterLast('/')}", 1),
+            ByteString.EMPTY,
+            EncryptedDek.getDefaultInstance(),
+            modelLine,
+          )
         )
-      )
+      }
     }
 
     override suspend fun stageRankMap(
@@ -727,15 +739,24 @@ class ImpressionDeletionInProcessTest {
     ): StagedRankMap? {
       check(fenced)
       rankRemovals += fingerprints
-      return null
+      val entries = rankAssignments.getValue(original.modelLine)
+      val retained = entries - fingerprints
+      if (retained == entries) return null
+      val replacement =
+        StagedRankMap(
+          ScrubObjectVersion("${original.version.uri}-staged", 2),
+          ByteString.EMPTY,
+          "${original.version.uri}-cleaned",
+        )
+      stagedRankAssignments[replacement] = retained
+      return replacement
     }
 
-    override suspend fun clearArchivedRankMaps(
-      modelLines: Set<String>,
-      stage: suspend (ScrubRankMap, String) -> StagedRankMap?,
-    ): Long = 0L
-
-    override suspend fun purgeRetiredRankMaps(modelLines: Set<String>): Long = 0L
+    override suspend fun publishRankMap(original: ScrubRankMap, replacement: StagedRankMap) {
+      check(fenced)
+      rankAssignments[original.modelLine] = checkNotNull(stagedRankAssignments.remove(replacement))
+      rankPublications += original.modelLine
+    }
 
     override suspend fun readIdFile(request: ImpressionScrubRequest): ByteArray =
       "reference_bucket\nexample\n".encodeToByteArray()
@@ -779,5 +800,6 @@ class ImpressionDeletionInProcessTest {
     private const val D = "gs://raw/impressions/d.parquet"
     private const val E = "gs://raw/impressions/e.parquet"
     private const val MODEL_LINE = "modelProviders/mp/modelSuites/ms/modelLines/ml"
+    private const val OTHER_MODEL_LINE = "modelProviders/mp/modelSuites/ms/modelLines/other"
   }
 }
