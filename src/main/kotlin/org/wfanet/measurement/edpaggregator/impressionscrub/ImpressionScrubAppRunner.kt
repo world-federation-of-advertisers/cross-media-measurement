@@ -67,10 +67,10 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
     val inventoryFor =
       mutableMapOf<String, (ImpressionScrubScope.ReferenceBuckets) -> GcsImpressionScrubInventory>()
     val namespaces = mutableListOf(input)
-    val syntheticKek = properties.getProperty("synthetic-fixture-kms-key")
     val byProvider =
       providers.associate { providerId ->
         val name = "dataProviders/" + providerId
+        val syntheticKek = properties.getProperty("$providerId.synthetic-fixture-kms-key")
         val (kms, kekUri) =
           if (syntheticKek == null) {
             val edp = edpsConfig.eventDataProviderConfigList.single { it.dataProvider == name }

@@ -44,6 +44,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.wfanet.measurement.common.crypto.SigningCerts
 import org.wfanet.measurement.common.grpc.buildMutualTlsChannel
+import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubCloudFixture.Companion.pollCloudFixture
 import org.wfanet.measurement.edpaggregator.rawimpressions.RankIndexStore
 import org.wfanet.measurement.edpaggregator.tools.ImpressionDeletionFileVerification
 import org.wfanet.measurement.edpaggregator.tools.ImpressionScrubCommand

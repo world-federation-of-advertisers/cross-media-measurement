@@ -33,6 +33,7 @@ import java.time.LocalDate
 import java.util.Properties
 import java.util.UUID
 import java.util.concurrent.TimeUnit
+import java.util.logging.Logger
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.withTimeout
@@ -528,28 +529,29 @@ internal class ImpressionScrubCloudFixture(
   companion object {
     private val DATES = listOf(LocalDate.of(2026, 1, 1), LocalDate.of(2026, 1, 2))
     private const val CLEANUP_PREFIX = "fixture-verified-cleanups/"
+    private val logger = Logger.getLogger(ImpressionScrubCloudFixture::class.java.name)
+
+    /** Polls a read-only RPC for a result while bounding both retries and normal waits. */
+    suspend fun <T : Any> pollCloudFixture(timeout: Duration, read: suspend () -> T?): T =
+      withTimeout(timeout.toMillis()) {
+        var result: T?
+        do {
+          result =
+            try {
+              read()
+            } catch (e: StatusException) {
+              if (
+                e.status.code != Status.Code.DEADLINE_EXCEEDED &&
+                  e.status.code != Status.Code.UNAVAILABLE
+              ) {
+                throw e
+              }
+              logger.warning("Retrying synthetic deletion status read after ${e.status.code}")
+              null
+            }
+          if (result == null) delay(5_000)
+        } while (result == null)
+        result
+      }
   }
 }
-
-/** Polls a read-only RPC for a result while bounding both retries and normal waits. */
-internal suspend fun <T : Any> pollCloudFixture(timeout: Duration, read: suspend () -> T?): T =
-  withTimeout(timeout.toMillis()) {
-    var result: T?
-    do {
-      result =
-        try {
-          read()
-        } catch (e: StatusException) {
-          if (
-            e.status.code != Status.Code.DEADLINE_EXCEEDED &&
-              e.status.code != Status.Code.UNAVAILABLE
-          ) {
-            throw e
-          }
-          println("Retrying synthetic deletion status read after ${e.status.code}")
-          null
-        }
-      if (result == null) delay(5_000)
-    } while (result == null)
-    result
-  }

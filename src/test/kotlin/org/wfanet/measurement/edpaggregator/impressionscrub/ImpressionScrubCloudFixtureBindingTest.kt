@@ -131,7 +131,7 @@ class ImpressionScrubCloudFixtureBindingTest {
           "gs://halo-cmm-dev-edpa-scrub-fixture/private-stage",
         )
         setProperty(
-          "synthetic-fixture-kms-key",
+          "edpa-scrub-cloud-fixture.synthetic-fixture-kms-key",
           "gcp-kms://projects/halo-cmm-dev/locations/global/keyRings/edpa-impression-deletion-fixture/cryptoKeys/impressions",
         )
         setProperty(

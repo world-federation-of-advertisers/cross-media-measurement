@@ -68,7 +68,7 @@ internal enum class ImpressionScrubCloudFixtureBinding(
         "input-prefix" to "gs://$bucket/requests",
         "$PROVIDER_ID.raw-prefix" to "gs://$bucket/raw",
         "$PROVIDER_ID.private-stage" to "gs://$bucket/private-stage",
-        "synthetic-fixture-kms-key" to kek,
+        "$PROVIDER_ID.synthetic-fixture-kms-key" to kek,
       )
     val optional = mapOf("$PROVIDER_ID.rank-prefix" to "gs://$bucket/ranks")
     for ((name, expected) in required + optional.filterKeys(config::containsKey)) {
