@@ -80,6 +80,79 @@ The tool uses Application Default Credentials for Spanner and Cloud SQL IAM
 authentication. See the database-access instructions below for the required
 operator identity and permissions.
 
+## `ExportBasicReportEventGroups`
+
+Exports a CSV of candidate report-to-EventGroup associations for one DataProvider.
+The command uses only read transactions. It does not repair reports, ReportingSets,
+provider identities, or metrics, and needs no dashboard deployment.
+
+Pass the provider's resource name with `--data-provider=dataProviders/PROVIDER_ID`.
+Every emitted EventGroup must exist for that provider in the report owner's
+Reporting EventGroup directory. Populated summary provider IDs must agree with
+the selection; foreign consumer summaries are excluded. Unknown or conflicting
+ownership is omitted. No other provider's EventGroup or provider identifiers,
+metrics, report titles, or request payloads are exported. Reports with zero
+eligible EventGroups are omitted, including reports whose ownership cannot be
+verified. The output is intended to be shared; underlying database credentials
+still belong to the operator.
+
+Each CSV row contains `MeasurementConsumer`, `BasicReport`, linked `Report` when
+present, report `CreateTime` in UTC, `State`, selected `DataProvider`, `EventGroup`,
+and `Sources`. All report states and already-valid reports are examined. Creation
+dates describe report creation, not the measurement period. Duplicate references
+across result groups, weeks, and repeated components collapse into one row per
+BasicReport and EventGroup.
+
+The sources distinguish the evidence:
+
+*   `RECORDED_RESULTS`: EventGroups recorded in saved component summaries.
+    References are resolved independently; broken components, missing ReportingSet
+    IDs, and inconsistent or incomplete metrics do not block valid associations.
+*   `COMPONENT_REPORTING_SET`: reachable membership of a saved component's
+    ReportingSet when that component has no recorded EventGroup summaries.
+*   `REQUEST_REPORTING_SET`: reachable membership of stored request ReportingSets,
+    used only when no result-backed associations could be exported and the report
+    has no recorded EventGroup IDs.
+*   `CAMPAIGN_GROUP`: reachable membership of the report's Campaign Group, used
+    only when the preceding sources yield no eligible EventGroups and the report
+    has no recorded EventGroup IDs.
+
+When recorded EventGroup IDs exist but none are eligible for the selected provider,
+the report is omitted instead of widening to its Campaign Group.
+
+Multiple sources for the same EventGroup are separated by `|`. A populated saved
+scope is not widened to its component ReportingSet. ReportingSet traversal follows
+both operands of UNION, DIFFERENCE, and INTERSECTION and terminates cycles. Those
+sources are candidates and may include EventGroups beyond the measured scope;
+filters and historical catalog changes can also affect the association. This
+export does not certify the original request, stacked order, metric correctness,
+or nonzero impressions. Missing catalog evidence remains a gap rather than an
+unverified identifier in the output.
+
+Build `//src/main/kotlin/org/wfanet/measurement/reporting/deploy/v2/gcloud/spanner/tools:ExportBasicReportEventGroups`
+and run its launcher in the same environment used for the backfill tools:
+
+```shell
+ExportBasicReportEventGroups \
+  --data-provider=dataProviders/PROVIDER_ID \
+  --spanner-project=SPANNER_PROJECT \
+  --spanner-instance=SPANNER_INSTANCE \
+  --spanner-database=REPORTING_DATABASE \
+  --postgres-cloud-sql-connection-name=PROJECT:REGION:INSTANCE \
+  --postgres-database=REPORTING_POSTGRES_DATABASE \
+  --postgres-user=READ_ONLY_DATABASE_USER \
+  > report-event-groups.csv
+```
+
+Share `report-event-groups.csv`. Standard output contains only CSV; completion
+counts and sanitized failures go to standard error. The complete export is staged
+before writing standard output, and a database failure exits nonzero. No `--dry-run`
+or partial-matching opt-in is needed. Use existing database-reader permissions;
+do not grant mutation permissions for this export. A direct Postgres connection
+can use `--postgres-connection-url=R2DBC_URL` instead of the Cloud SQL flags.
+Keep credentials out of shared files and use the existing authenticated runtime
+for Cloud SQL. Optional `--create-time-after=RFC3339_TIMESTAMP` limits the scan.
+
 ## `BackfillBasicReportReportingSets`
 
 Backfills
