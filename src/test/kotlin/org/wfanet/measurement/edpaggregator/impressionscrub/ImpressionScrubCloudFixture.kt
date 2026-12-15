@@ -24,13 +24,18 @@ import com.google.cloud.storage.Storage
 import com.google.crypto.tink.integration.gcpkms.GcpKmsClient
 import com.google.protobuf.ByteString
 import com.google.type.Date
+import io.grpc.Status
+import io.grpc.StatusException
 import java.io.File
 import java.security.MessageDigest
+import java.time.Duration
 import java.time.LocalDate
 import java.util.Properties
 import java.util.UUID
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.withTimeout
 import org.apache.hadoop.conf.Configuration
 import org.apache.hadoop.fs.Path
 import org.apache.parquet.example.data.simple.SimpleGroupFactory
@@ -525,3 +530,26 @@ internal class ImpressionScrubCloudFixture(
     private const val CLEANUP_PREFIX = "fixture-verified-cleanups/"
   }
 }
+
+/** Polls a read-only RPC for a result while bounding both retries and normal waits. */
+internal suspend fun <T : Any> pollCloudFixture(timeout: Duration, read: suspend () -> T?): T =
+  withTimeout(timeout.toMillis()) {
+    var result: T?
+    do {
+      result =
+        try {
+          read()
+        } catch (e: StatusException) {
+          if (
+            e.status.code != Status.Code.DEADLINE_EXCEEDED &&
+              e.status.code != Status.Code.UNAVAILABLE
+          ) {
+            throw e
+          }
+          println("Retrying synthetic deletion status read after ${e.status.code}")
+          null
+        }
+      if (result == null) delay(5_000)
+    } while (result == null)
+    result
+  }
