@@ -16,6 +16,7 @@ output "work_item_tee_mig_names" {
   description = "Names of Managed Instance Groups that consume Secure Computation WorkItems."
   value = concat(
     [module.result_fulfiller_tee_app.managed_instance_group_name],
+    [for worker in module.impression_scrub_tee : worker.managed_instance_group_name],
     [for key in sort(keys(module.vid_labeling_tee_app)) :
       module.vid_labeling_tee_app[key].managed_instance_group_name
     ],

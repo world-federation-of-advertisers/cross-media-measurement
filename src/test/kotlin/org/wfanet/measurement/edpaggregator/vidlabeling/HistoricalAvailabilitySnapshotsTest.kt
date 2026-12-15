@@ -27,10 +27,16 @@ class HistoricalAvailabilitySnapshotsTest {
     createTime = timestamp { seconds = 10L }
   }
 
-  private fun checkpoint(pool: Long, created: Long?, deleted: Boolean = false) = rankIndexBlob {
+  private fun checkpoint(
+    pool: Long,
+    created: Long?,
+    deleted: Boolean = false,
+    ranked: Long? = null,
+  ) = rankIndexBlob {
     poolOffset = pool
     blobType = RankIndexBlob.BlobType.SNAPSHOT
     if (created != null) createTime = timestamp { seconds = created }
+    if (ranked != null) snapshotTime = timestamp { seconds = ranked }
     if (deleted) deleteTime = timestamp { seconds = 100L }
   }
 
@@ -58,6 +64,30 @@ class HistoricalAvailabilitySnapshotsTest {
         )
         .isFalse()
     }
+  }
+
+  @Test
+  fun `later replacement of owner snapshot preserves historical basis`() {
+    assertThat(
+        HistoricalAvailabilitySnapshots.hasHistoricalBasis(
+          source(),
+          listOf(checkpoint(0L, 20L)),
+          listOf(checkpoint(0L, 40L, ranked = 15L)),
+        )
+      )
+      .isTrue()
+  }
+
+  @Test
+  fun `replacement of source snapshot does not move the historical boundary`() {
+    assertThat(
+        HistoricalAvailabilitySnapshots.hasHistoricalBasis(
+          source(),
+          listOf(checkpoint(0L, 40L, ranked = 20L)),
+          listOf(checkpoint(0L, 25L)),
+        )
+      )
+      .isFalse()
   }
 
   @Test

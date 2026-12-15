@@ -16,6 +16,7 @@ package org.wfanet.measurement.edpaggregator.vidlabeler
 
 import java.security.MessageDigest
 import java.time.LocalDate
+import java.util.UUID
 import org.wfanet.measurement.api.v2alpha.ModelLineKey
 
 /** Deterministic key derivation for VID-labeled impression outputs. */
@@ -27,6 +28,26 @@ object LabeledImpressionsBlobKeys {
     modelLine: String,
     eventDate: LocalDate,
   ): String = "${prefix.trimEnd('/')}/${forInput(inputBlobUri, modelLine, eventDate)}"
+
+  /** Returns the prefix shared by every immutable data URI of one canonical output. */
+  fun attemptPrefix(canonicalUri: String): String = "$canonicalUri.attempt-"
+
+  /** Returns an immutable data URI within one canonical output's namespace. */
+  fun forAttemptUri(canonicalUri: String, attemptId: UUID): String =
+    "${attemptPrefix(canonicalUri)}$attemptId"
+
+  /** Whether [dataUri] belongs to the exact canonical input output, including legacy data. */
+  fun matchesInputUri(dataUri: String, canonicalUri: String): Boolean {
+    if (dataUri == canonicalUri) return true
+    val prefix = attemptPrefix(canonicalUri)
+    if (!dataUri.startsWith(prefix)) return false
+    val suffix = dataUri.removePrefix(prefix)
+    return try {
+      UUID.fromString(suffix).toString() == suffix
+    } catch (_: IllegalArgumentException) {
+      false
+    }
+  }
 
   /** Returns the absolute done-marker URI for one upload, model line, and event date. */
   fun forDoneUri(

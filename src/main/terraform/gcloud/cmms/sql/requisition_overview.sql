@@ -108,9 +108,15 @@ LEFT JOIN (
         TO_JSON(br.BasicReportDetails).impressionQualificationFilters
       )), 'null') AS ImpressionQualificationFilters,
       JSON_VALUE(TO_JSON(br.BasicReportDetails), '$.title') AS ReportTitle,
-      (SELECT STRING_AGG(JSON_VALUE(rgs, '$.title'), ',') FROM UNNEST(JSON_QUERY_ARRAY(
-        TO_JSON_STRING(TO_JSON(br.BasicReportDetails).resultGroupSpecs)
-      )) AS rgs) AS ResultGroupTitles,
+      -- Titles and metric frequencies list result groups in the same order, with an
+      -- empty entry for a missing title, so each position refers to one result group.
+      NULLIF(ARRAY_TO_STRING(ARRAY(
+        SELECT COALESCE(JSON_VALUE(rgs, '$.title'), '')
+        FROM UNNEST(JSON_QUERY_ARRAY(
+          TO_JSON_STRING(TO_JSON(br.BasicReportDetails).resultGroupSpecs)
+        )) AS rgs WITH OFFSET AS rgs_offset
+        ORDER BY rgs_offset
+      ), ','), '') AS ResultGroupTitles,
       -- metricFrequency is a MetricFrequencySpec message whose selector oneof is
       -- either weekly or total, so report which member each result group sets.
       NULLIF(ARRAY_TO_STRING(ARRAY(

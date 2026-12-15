@@ -37,21 +37,19 @@ object HistoricalAvailabilitySnapshots {
       return false
     if (sourceSnapshots.any { !it.hasCreateTime() }) return false
     val firstSourceCheckpoint =
-      sourceSnapshots
-        .minWithOrNull { a, b -> Timestamps.compare(a.createTime, b.createTime) }
-        ?.createTime
+      sourceSnapshots.map { it.rankingTime() }.minWithOrNull(Timestamps::compare)
     val boundaries =
-      sourceSnapshots
-        .groupBy { it.poolOffset }
-        .mapValues { (_, rows) ->
-          rows.minWith { a, b -> Timestamps.compare(a.createTime, b.createTime) }.createTime
-        }
+      sourceSnapshots.groupBy({ it.poolOffset }, { it.rankingTime() }).mapValues { (_, times) ->
+        times.minWith(Timestamps::compare)
+      }
     return ownerSnapshots.all {
       it.hasCreateTime() &&
         Timestamps.compare(
-          it.createTime,
+          it.rankingTime(),
           boundaries[it.poolOffset] ?: firstSourceCheckpoint ?: source.createTime,
         ) < 0
     }
   }
+
+  private fun RankIndexBlob.rankingTime() = if (hasSnapshotTime()) snapshotTime else createTime
 }

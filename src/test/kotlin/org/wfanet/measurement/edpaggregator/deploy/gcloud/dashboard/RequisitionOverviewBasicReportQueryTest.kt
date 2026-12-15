@@ -62,6 +62,9 @@ class RequisitionOverviewBasicReportQueryTest :
     val endDay: String?,
   )
 
+  /** The comma-separated result group titles and metric frequencies of one output row. */
+  private data class ResultGroups(val titles: String?, val metricFrequencies: String?)
+
   @Test
   fun `start date is read from either report start field`() {
     val rows: Map<String, Struct> = runPushedDownQuery(PERIOD_FIXTURES)
@@ -80,17 +83,27 @@ class RequisitionOverviewBasicReportQueryTest :
   }
 
   @Test
-  fun `metric frequencies list the frequency of each result group in order`() {
-    val rows: Map<String, Struct> = runPushedDownQuery(METRIC_FREQUENCY_FIXTURES)
+  fun `titles and metric frequencies list result groups in the same order`() {
+    val rows: Map<String, Struct> = runPushedDownQuery(RESULT_GROUP_FIXTURES)
 
-    assertThat(rows.mapValues { (_, row) -> row.stringOrNull("ResultGroupMetricFrequencies") })
+    assertThat(
+        rows.mapValues { (_, row) ->
+          ResultGroups(
+            row.stringOrNull("ResultGroupTitles"),
+            row.stringOrNull("ResultGroupMetricFrequencies"),
+          )
+        }
+      )
       .containsExactly(
         WEEKLY_THEN_TOTAL,
-        "weekly,total",
+        ResultGroups("Weekly reach,Total reach", "weekly,total"),
         TOTAL_THEN_WEEKLY,
-        "total,weekly",
+        ResultGroups("Total reach,Weekly reach", "total,weekly"),
+        // An untitled result group keeps its position so titles stay aligned with frequencies.
+        UNTITLED_THEN_TITLED,
+        ResultGroups(",Total reach", "weekly,total"),
         NO_RESULT_GROUPS,
-        null,
+        ResultGroups(null, null),
       )
   }
 
@@ -145,6 +158,7 @@ class RequisitionOverviewBasicReportQueryTest :
 
     private const val WEEKLY_THEN_TOTAL = "weekly-then-total"
     private const val TOTAL_THEN_WEEKLY = "total-then-weekly"
+    private const val UNTITLED_THEN_TITLED = "untitled-then-titled"
     private const val NO_RESULT_GROUPS = "no-result-groups"
 
     private const val DEFAULT_FILTERS = "default-filters"
@@ -217,30 +231,39 @@ class RequisitionOverviewBasicReportQueryTest :
 
     /**
      * BasicReport details keyed by report ID, with result groups using each member of the
-     * `MetricFrequencySpec.selector` oneof in both orders, and none at all.
+     * `MetricFrequencySpec.selector` oneof in both orders, one untitled result group, and none at
+     * all.
      */
-    private val METRIC_FREQUENCY_FIXTURES: Map<String, BasicReportDetails> =
+    private val RESULT_GROUP_FIXTURES: Map<String, BasicReportDetails> =
       mapOf(
         WEEKLY_THEN_TOTAL to
           basicReportDetails {
             resultGroupSpecs += resultGroupSpec {
-              title = "weekly"
+              title = "Weekly reach"
               metricFrequency = WEEKLY
             }
             resultGroupSpecs += resultGroupSpec {
-              title = "total"
+              title = "Total reach"
               metricFrequency = TOTAL
             }
           },
         TOTAL_THEN_WEEKLY to
           basicReportDetails {
             resultGroupSpecs += resultGroupSpec {
-              title = "total"
+              title = "Total reach"
               metricFrequency = TOTAL
             }
             resultGroupSpecs += resultGroupSpec {
-              title = "weekly"
+              title = "Weekly reach"
               metricFrequency = WEEKLY
+            }
+          },
+        UNTITLED_THEN_TITLED to
+          basicReportDetails {
+            resultGroupSpecs += resultGroupSpec { metricFrequency = WEEKLY }
+            resultGroupSpecs += resultGroupSpec {
+              title = "Total reach"
+              metricFrequency = TOTAL
             }
           },
         NO_RESULT_GROUPS to basicReportDetails { title = "no result groups" },
