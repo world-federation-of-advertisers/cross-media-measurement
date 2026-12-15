@@ -19,6 +19,7 @@ package org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db
 import com.google.cloud.ByteArray as GcloudByteArray
 import com.google.cloud.Timestamp
 import com.google.cloud.spanner.Key
+import com.google.cloud.spanner.KeySet
 import com.google.cloud.spanner.Options
 import com.google.cloud.spanner.Struct
 import com.google.cloud.spanner.Value
@@ -204,8 +205,13 @@ class ImpressionScrubPublicationJournal(
         }
         return@run publication.token
       }
-      val rawUri = publication.original.uri.takeUnless { publication.target is Rank }
-      if (txn.hasPendingImpressionScrubPublication(provider, operation, rawUri)) {
+      val hasConflict =
+        if (publication.target is Rank) {
+          txn.hasPendingImpressionScrubPublication(provider, operation)
+        } else {
+          txn.hasPendingPublicationForRawUri(provider, operation, publication.original.uri)
+        }
+      if (hasConflict) {
         throw PublicationFailure(Failure.PUBLICATION_PENDING)
       }
       txn.requireNoHealingPins(provider)
@@ -584,29 +590,39 @@ class ImpressionScrubPublicationJournal(
 
 private const val TABLE = "ImpressionScrubPublication"
 
-/**
- * Checks for unfinished publications before releasing the fence. During raw preparation, restrict
- * the check to the source object name and any rank publication.
- */
+/** Checks for unfinished publications before releasing the fence or preparing a rank map. */
 suspend fun AsyncDatabaseClient.ReadContext.hasPendingImpressionScrubPublication(
   provider: String,
   operation: String,
-  rawUri: String? = null,
 ): Boolean =
   executeQuery(
       statement(
         """
       SELECT PublicationId FROM $TABLE@{FORCE_INDEX=ImpressionScrubPublicationByOperationAndPublishedGeneration}
       WHERE DataProviderResourceId = @provider AND OperationId = @operation
-        AND PublishedGeneration IS NULL
-        AND (@rawUri IS NULL OR OriginalUri = @rawUri OR RankPublication IS NOT NULL)
-      LIMIT 1
+        AND PublishedGeneration IS NULL LIMIT 1
       """
           .trimIndent()
       ) {
         bind("provider").to(provider)
         bind("operation").to(operation)
-        bind("rawUri").to(rawUri)
       }
+    )
+    .firstOrNull() != null
+
+/** Checks two index keys so prepares for different raw objects do not lock the same rows. */
+private suspend fun AsyncDatabaseClient.ReadContext.hasPendingPublicationForRawUri(
+  provider: String,
+  operation: String,
+  rawUri: String,
+): Boolean =
+  readUsingIndex(
+      TABLE,
+      "ImpressionScrubPublicationByPendingPublicationKey",
+      KeySet.newBuilder()
+        .addKey(Key.of(provider, operation, "rank"))
+        .addKey(Key.of(provider, operation, "raw:$rawUri"))
+        .build(),
+      listOf("PublicationId"),
     )
     .firstOrNull() != null
