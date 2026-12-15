@@ -53,6 +53,14 @@ on:
         description: Use the bounded dev impression deletion benchmark worker profile
         type: boolean
         default: false
+      deletion-benchmark-only:
+        description: Limit a dev plan to the deletion benchmark worker
+        type: boolean
+        default: false
+      artifact-image-tag:
+        description: Reuse artifacts from the deployed dev revision
+        type: string
+        default: ""
     outputs:
       work_item_tee_mig_names:
         description: WorkItem-consuming Managed Instance Group names as JSON
@@ -187,7 +195,7 @@ jobs:
     - id: get-artifact-version
       uses: ./.github/actions/get-maven-artifact-version
       with:
-        package-version: ${{ inputs.image-tag }}
+        package-version: ${{ inputs.artifact-image-tag || inputs.image-tag }}
 
     - name: Download Uber JARs using Maven
       id: download-uber-jars
@@ -356,8 +364,10 @@ jobs:
       env:
         TF_VAR_report_trace_operator_members: ${{ secrets.REPORT_TRACE_OPERATOR_MEMBERS_JSON }}
         TF_CLI_ARGS_plan: >-
-          ${{ inputs.kingdom-prerequisites-only
-          && '-target=module.kingdom_default_node_pool -target=module.kingdom.google_spanner_database_iam_member.kingdom_schema_reader'
+          ${{ inputs.deletion-benchmark-only
+          && '-target=module.edp_aggregator.google_storage_bucket_object.impression_scrub_config -target=module.edp_aggregator.module.impression_scrub_tee.google_compute_region_instance_group_manager.mig'
+          || (inputs.kingdom-prerequisites-only
+          && '-target=module.kingdom_default_node_pool -target=module.kingdom.google_spanner_database_iam_member.kingdom_schema_reader')
           || '' }}
         TERRAFORM_SERVICE_ACCOUNT: ${{ fromJSON(steps.cmms-config.outputs.config).TF_SERVICE_ACCOUNT }}
         KINGDOM_SCHEMA_READER_SERVICE_ACCOUNT: ${{ fromJSON(steps.cmms-config.outputs.config).GKE_CONFIG_SERVICE_ACCOUNT }}
@@ -410,6 +420,22 @@ jobs:
         -var="cmms_operator_members=$CMMS_OPERATOR_MEMBERS_JSON"
         -var="trusted_image_signing_fingerprint=$TRUSTED_IMAGE_SIGNING_FINGERPRINT"
         -out=tfplan
+
+    - name: Check the scoped benchmark plan
+      if: inputs.deletion-benchmark-only
+      working-directory: ${{ env.GCLOUD_MODULE_PATH }}
+      run: |
+        set -euo pipefail
+        test "$GCLOUD_PROJECT" = halo-cmm-dev
+        terraform show -json tfplan |
+          jq -e '
+            [.resource_changes[] | select(.mode == "managed" and .change.actions != ["no-op"])] |
+            map({address, actions: .change.actions}) |
+            . as $changes |
+            if all(.[]; .address == "module.edp_aggregator.google_storage_bucket_object.impression_scrub_config[\"fixture\"]"
+                or .address == "module.edp_aggregator.module.impression_scrub_tee[\"fixture\"].google_compute_region_instance_group_manager.mig"
+                or .address == "module.edp_aggregator.module.impression_scrub_tee[\"fixture\"].google_compute_instance_template.confidential_vm_template")
+            then $changes else error("Plan contains resources outside the dev deletion worker") end'
 
     - name: terraform apply
       if: ${{ inputs.apply }}

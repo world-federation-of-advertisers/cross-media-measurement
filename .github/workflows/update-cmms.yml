@@ -89,6 +89,10 @@ on:
       existing-image-tag:
         description: "Tag of existing published images (skips push)"
         type: string
+      benchmark-image-tag:
+        description: "Temporary dev-only override for two signed benchmark component images"
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -115,6 +119,20 @@ jobs:
 
     - name: Check deployment revision
       run: bash .github/workflows/scripts/check-cmms-deployment-revision.sh
+
+    - name: Validate the scoped benchmark deployment
+      if: inputs.benchmark-image-tag != ''
+      env:
+        BENCHMARK_TAG: ${{ inputs.benchmark-image-tag }}
+        ARTIFACT_TAG: ${{ inputs.existing-image-tag }}
+        TARGET_ENV: ${{ inputs.environment }}
+        APPLY: ${{ inputs.apply }}
+        RUN_TESTS: ${{ inputs.run-tests }}
+        SCALE_FILES: ${{ inputs.impression-deletion-scale-files }}
+      run: |
+        set -euo pipefail
+        [[ "$TARGET_ENV" == dev && "$APPLY" == false && "$RUN_TESTS" == false && "$SCALE_FILES" == 0 ]]
+        [[ "$BENCHMARK_TAG" =~ ^[0-9a-f]{40}$ && "$ARTIFACT_TAG" =~ ^[0-9a-f]{40}$ ]]
 
     - name: Select the synthetic deletion test
       id: deletion-fixture
@@ -157,8 +175,63 @@ jobs:
         fi
         printf 'enabled=%s\n' "$enabled" >> "$GITHUB_OUTPUT"
 
+
+  deploy-deletion-benchmark-api:
+    name: Deploy only the dev benchmark Metadata Storage server
+    if: inputs.benchmark-image-tag != '' && inputs.environment == 'dev'
+    needs: [validate-deployment-revision]
+    runs-on: ubuntu-24.04
+    environment: dev
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+    - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+    - id: cmms-config
+      uses: ./.github/actions/load-cmms-environment
+      with:
+        environment: dev
+    - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093
+      with:
+        workload_identity_provider: ${{ fromJSON(steps.cmms-config.outputs.config).WORKLOAD_IDENTITY_PROVIDER }}
+        service_account: ${{ fromJSON(steps.cmms-config.outputs.config).GKE_CONFIG_SERVICE_ACCOUNT }}
+    - uses: google-github-actions/get-gke-credentials@3da1e46a907576cefaa90c484278bb5b259dd395
+      with:
+        cluster_name: kingdom
+        location: ${{ fromJSON(steps.cmms-config.outputs.config).GCLOUD_ZONE }}
+    - name: Roll out the pinned API image
+      env:
+        IMAGE_TAG: ${{ inputs.benchmark-image-tag }}
+      run: |
+        set -euo pipefail
+        deployment=edp-aggregator-internal-api-server-deployment
+        container=edp-aggregator-internal-api-server-container
+        image="ghcr.io/world-federation-of-advertisers/edp-aggregator/internal-api:$IMAGE_TAG"
+        kubectl --namespace=default set image "deployment/$deployment" "$container=$image"
+        kubectl --namespace=default rollout status "deployment/$deployment" --timeout=5m
+        kubectl --namespace=default get "deployment/$deployment" -o json |
+          jq -e --arg image "$image" '.spec.template.spec.containers | any(.image == $image)'
+
+  deploy-deletion-benchmark-worker:
+    name: Apply only the dev benchmark deletion worker configuration
+    if: inputs.benchmark-image-tag != '' && inputs.environment == 'dev'
+    needs: [deploy-deletion-benchmark-api]
+    uses: ./.github/workflows/terraform-cmms-v2.yml
+    secrets: inherit
+    permissions:
+      contents: read
+      id-token: write
+      packages: read
+    with:
+      environment: dev
+      apply: true
+      image-tag: ${{ inputs.benchmark-image-tag }}
+      artifact-image-tag: ${{ inputs.existing-image-tag }}
+      impression-deletion-scale-test: true
+      deletion-benchmark-only: true
+
   publish-images:
-    if: inputs.apply || inputs.impression-deletion-scale-files == 0
+    if: inputs.benchmark-image-tag == '' && (inputs.apply || inputs.impression-deletion-scale-files == 0)
     uses: ./.github/workflows/maybe-push-images.yml
     needs: [validate-deployment-revision]
     secrets: inherit
@@ -183,7 +256,7 @@ jobs:
       image-tag: ${{ needs.publish-images.outputs.image-tag }}
 
   validate-direct-dispatch-config:
-    if: inputs.apply || inputs.impression-deletion-scale-files == 0
+    if: inputs.benchmark-image-tag == '' && (inputs.apply || inputs.impression-deletion-scale-files == 0)
     name: Validate direct-dispatch configuration
     runs-on: ubuntu-24.04
     needs: [validate-deployment-revision]
