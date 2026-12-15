@@ -1249,9 +1249,6 @@ Cloud Monitoring is stateful: every mismatch counts toward its policy, but a Dat
 incident notifies once and re-notifies daily, so further mismatches while it is open do not send
 separate notifications. An incident closes an hour after the last event.
 
-To check the policies in a saved CMMS plan, pass
-`--require-impression-validation-policies PROJECT` to `edpa_observability_plan_test.py`.
-
 ## Config file formats
 
 All examples use generic placeholders. Each file is uploaded to `EDPA_CONFIG_BUCKET`

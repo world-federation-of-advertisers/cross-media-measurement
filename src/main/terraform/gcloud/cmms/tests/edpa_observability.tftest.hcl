@@ -230,8 +230,8 @@ run "reject_foreign_project" {
   expect_failures = [var.edpa_operator_alert_route]
 }
 
-# Nested module values are unknown in these plans; edpa_observability_plan_test.py checks the
-# planned impression validation policies in the -json -verbose output.
+# Nested module values are unknown in these provider-mocked plans, so these runs check that each
+# combination of route and flag plans. Review the policies in the saved CMMS plan before applying.
 run "impression_validation_alerts" {
   command = plan
   plan_options {
