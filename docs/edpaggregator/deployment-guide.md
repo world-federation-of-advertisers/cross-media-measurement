@@ -2758,7 +2758,7 @@ supported, enabled schedule or mode. Use the labels emitted by that job, set
 `enabled_since_seconds` to the time it was enabled, and set `max_age_seconds`
 to the schedule interval plus startup and processing grace. For example, a
 six-hour fallback can use seven hours (25200 seconds) if one hour covers the
-normal runtime and metric delay. Omit schedules that are paused or undeployed.
+normal runtime and metric delay. Omit schedules that are retired or undeployed.
 For an availability monitor reading the bucket root, use an empty string for
 the impression path label. Recovery entries use the CronJob container name
 and the relative impression path; separate jobs may use the same path.
@@ -2784,8 +2784,17 @@ Use the Kubernetes CronJob name as the entry ID (for example,
 and set `max_age_seconds = 90000` (25 hours). Set `labels.container_name` to the
 CronJob's container name (for example, `sync-event-group-activities-edp7-container`)
 and `labels.data_provider_name` to the full Kingdom resource name
-(`dataProviders/<id>`). Remove the entry if you suspend or undeploy the CronJob;
-set a fresh enablement time when you add it back.
+(`dataProviders/<id>`).
+
+For a planned pause of an inventory schedule such as the Event Group Activities
+CronJob, keep its entry and apply `paused = true` before suspending the job. Its
+missed-run alert and Overview signal stop tracking it; other schedules and
+execution-error policies remain active. To resume, unsuspend the job first,
+then apply `paused = false`. This starts a full new completion window (25 hours
+for Event Group Activities). Keep `paused = false` on later applies so Terraform
+retains the resume time. Leave `paused` unset for entries using their original
+deployment timestamp. The inventory setting controls monitoring only; it does
+not change Kubernetes or Cloud Scheduler.
 
 Terraform registers the sync-duration histogram in Cloud Monitoring before the
 first run, so a job that has never completed can still alert. The histogram
