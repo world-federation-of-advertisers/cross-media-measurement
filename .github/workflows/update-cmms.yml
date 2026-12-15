@@ -78,6 +78,10 @@ on:
         description: "Run synthetic impression deletion in dev even when Run tests is disabled"
         type: boolean
         default: false
+      resume-synthetic-deletion:
+        description: "Deploy a compatible fix for a stuck synthetic deletion"
+        type: boolean
+        default: false
       existing-image-tag:
         description: "Tag of existing published images (skips push)"
         type: string
@@ -115,10 +119,19 @@ jobs:
         APPLY: ${{ inputs.apply }}
         RUN_TESTS: ${{ inputs.run-tests }}
         RUN_DEV_DELETION_TEST: ${{ inputs.run-impression-scrub-test }}
+        RESUME_SYNTHETIC_DELETION: ${{ inputs.resume-synthetic-deletion == true }}
       run: |
         set -euo pipefail
         enabled=false
         config=".github/env-configs/$TARGET_ENVIRONMENT/cmms.json"
+        if [[ "$RESUME_SYNTHETIC_DELETION" == true ]]; then
+          if [[ "$APPLY" != true ]] || ! jq -e '.IMPRESSION_DELETION_FIXTURE_ENABLED == "true"' "$config" >/dev/null; then
+            echo "::error::Resuming a synthetic deletion requires Apply and an enabled synthetic deletion fixture."
+            exit 1
+          fi
+          echo 'enabled=false' >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
         if [[ "$RUN_DEV_DELETION_TEST" == true && ( "$TARGET_ENVIRONMENT" != dev || "$APPLY" != true ) ]]; then
           echo "::error::The standalone impression deletion test requires environment=dev and apply=true."
           exit 1
@@ -249,11 +262,16 @@ jobs:
         workload_identity_provider: ${{ fromJSON(steps.cmms-config.outputs.config).WORKLOAD_IDENTITY_PROVIDER }}
         service_account: ${{ fromJSON(steps.cmms-config.outputs.config).TF_SERVICE_ACCOUNT }}
 
-    - name: Verify deletion preview is drained before upgrade
+    - name: Verify preview deletion rollout prerequisites
       if: inputs.apply && (inputs.environment == 'dev' || env.IMPRESSION_DELETION_FIXTURE_ENABLED == 'true')
+      env:
+        RESUME_SYNTHETIC_DELETION: ${{ inputs.resume-synthetic-deletion == true }}
       run: |
-        python3 .github/workflows/scripts/update-cmms/check_impression_scrub_upgrade.py \
-          --project "$GCLOUD_PROJECT" --instance "$SPANNER_INSTANCE"
+        args=(--project "$GCLOUD_PROJECT" --instance "$SPANNER_INSTANCE")
+        if [[ "$RESUME_SYNTHETIC_DELETION" == true ]]; then
+          args+=(--resume-synthetic-deletion)
+        fi
+        python3 .github/workflows/scripts/update-cmms/check_impression_scrub_upgrade.py "${args[@]}"
 
     - name: Pause RequisitionFetcher scheduler
       id: pause

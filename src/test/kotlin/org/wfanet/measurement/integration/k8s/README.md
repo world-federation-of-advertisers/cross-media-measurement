@@ -60,6 +60,19 @@ You can rerun the test on an idle, already deployed dev environment with
 Credentials with access to the fixture bucket, key, and synthetic upload rows
 in EDPA Spanner. Run only one test at a time.
 
+### Recover an interrupted synthetic deletion
+
+If a failed deletion prevents an update in dev, Head, or QA, use **Update CMMS**
+with **Apply** and **Deploy a compatible fix for a stuck synthetic deletion**.
+Select a build that can resume the active request's saved state. This rollout
+skips the synthetic test so the existing deletion can finish first. The preflight
+still blocks unfinished legacy WorkItems and fixture publications or fences that
+do not belong to the active deletion.
+
+After rollout, check the original request and retry its failed WorkItem if it
+needs a retry. Wait for the existing request to succeed, including cleanup,
+before starting another deletion test.
+
 ### Synthetic test identity
 
 The test uses the existing EDPA cloud-test TLS identity (`data_availability_tls`)
