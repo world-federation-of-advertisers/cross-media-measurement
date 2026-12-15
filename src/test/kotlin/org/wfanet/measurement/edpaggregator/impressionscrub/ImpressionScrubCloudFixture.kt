@@ -222,6 +222,27 @@ internal class ImpressionScrubCloudFixture(
     try {
       val rawSeeds = ImpressionScrubFixtureRawSeeds(storage, binding.bucket)
       recoverRawSeeds(rawSeeds, rawUploads, rawFiles)
+      if (scaleFiles > 0) {
+        val remainingFiles =
+          rawFiles
+            .withDeadlineAfter(30, TimeUnit.SECONDS)
+            .listRawImpressionUploadFiles(
+              listRawImpressionUploadFilesRequest {
+                parent = "$PROVIDER/rawImpressionUploads/-"
+                pageSize = 5
+              }
+            )
+        check(
+          remainingFiles.rawImpressionUploadFilesCount == 0 &&
+            remainingFiles.nextPageToken.isEmpty()
+        ) {
+          val registeredVersions =
+            remainingFiles.rawImpressionUploadFilesList.joinToString {
+              "${it.blobUri}#${it.blobGeneration}"
+            }
+          "The scaled deletion fixture still has raw file registrations after cleanup: $registeredVersions"
+        }
+      }
       val controlFiles = mutableListOf<RawImpressionUploadFile>()
       for ((index, date) in DATES.withIndex()) {
         val suffix = if (index == 0) "first" else "second"
