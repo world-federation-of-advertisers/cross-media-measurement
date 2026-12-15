@@ -272,6 +272,7 @@ jobs:
     environment: ${{ inputs.environment }}
     outputs:
       paused-at: ${{ steps.pause.outputs.paused-at }}
+      fetcher-freshness-snooze: ${{ steps.pause.outputs.fetcher-freshness-snooze }}
     steps:
     - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
 
@@ -301,7 +302,7 @@ jobs:
         fi
         python3 .github/workflows/scripts/update-cmms/check_impression_scrub_upgrade.py "${args[@]}"
 
-    - name: Pause RequisitionFetcher scheduler and freshness alert
+    - name: Snooze RequisitionFetcher freshness and pause Scheduler
       id: pause
       if: ${{ inputs.apply && inputs.drain-workers }}
       run: |
@@ -332,25 +333,38 @@ jobs:
           if .nextPageToken or ((.alertPolicies // []) | length > 1)
           then error("Multiple Requisition Fetcher freshness policies matched")
           else .alertPolicies[0].name // "" end' <<< "$response")
-        update_policy() {
-          curl --fail-with-body --silent --show-error --request PATCH \
-            --header "Authorization: Bearer $token" --header 'Content-Type: application/json' \
-            --data "{\"enabled\":$1}" "$endpoint/$policy?updateMask=enabled" |
-            jq -e --argjson enabled "$1" '.enabled == $enabled' > /dev/null
-        }
-        restore_on_failure() {
-          if (( $1 != 0 )); then
-            if [[ "$(scheduler_state)" == "ENABLED" ]]; then
-              update_policy true || echo "::error::Could not restore Fetcher freshness alerts; rerun Update CMMS."
-            else
-              echo "::warning::Fetcher scheduler is not confirmed enabled; leave freshness paused and rerun Update CMMS."
-            fi
-          fi
-        }
         if [[ -n "$policy" ]] && jq -e '.alertPolicies[0].enabled == true' <<< "$response" > /dev/null; then
-          # Terraform gates the policy during quiescence and re-enables it after Scheduler resumes.
-          trap 'restore_on_failure "$?"' EXIT
-          update_policy false
+          display="cmms-fetcher-freshness-$GITHUB_RUN_ID"
+          now=$(date -u +%FT%TZ)
+          existing=$(gcloud monitoring snoozes list --project="$GCLOUD_PROJECT" \
+            --filter='display_name:cmms-fetcher-freshness' --format=json)
+          snooze=$(jq -ce --arg display "$display" --arg policy "$policy" --arg now "$now" '
+            map(select(.displayName | startswith("cmms-fetcher-freshness-"))) |
+            map(select(.displayName == $display or
+              (.criteria.policies == [$policy] and .interval.endTime > $now))) |
+            if length > 1 then error("Multiple Fetcher snoozes match this rollout") else .[0] // {} end' <<< "$existing")
+          if [[ "$snooze" == '{}' ]]; then
+            begins=$(($(date -u +%s) + 20))
+            snooze=$(gcloud monitoring snoozes create --project="$GCLOUD_PROJECT" \
+              --criteria-policies="$policy" --display-name="$display" \
+              --start-time="$(date -u -d "@$begins" +%FT%TZ)" \
+              --end-time="$(date -u -d "@$(($begins + 3 * 3600))" +%FT%TZ)" --format=json)
+          fi
+          # Reuse the first deadline on retries and while a prior rollout snooze is active.
+          name=$(jq -er --arg policy "$policy" '
+            select(.criteria.policies == [$policy] and (.criteria.filter // "") == "") | .name | select(length > 0)' <<< "$snooze")
+          start=$(date -u -d "$(jq -er '.interval.startTime' <<< "$snooze")" +%s)
+          end=$(jq -er '.interval.endTime' <<< "$snooze")
+          now=$(date -u +%s)
+          if (( start - now > 60 || $(date -u -d "$end" +%s) <= now )); then
+            echo "::error::Fetcher freshness snooze is not active. Start a new coordinated rollout."
+            exit 1
+          fi
+          if (( start > now )); then
+            sleep "$((start - now))"
+          fi
+          echo "Fetcher freshness snooze $name expires at $end."
+          echo "fetcher-freshness-snooze=$name" >> "$GITHUB_OUTPUT"
         fi
         if [[ "$state" != "PAUSED" ]]; then
           gcloud scheduler jobs pause "$REQUISITION_FETCHER_SCHEDULER_JOB_NAME" \
@@ -584,7 +598,7 @@ jobs:
       && needs.update-secure-computation.result == 'success'
       && needs.update-edp-aggregator-service.result == 'success' }}
     uses: ./.github/workflows/terraform-cmms-v2.yml
-    needs: [publish-images, update-secure-computation, update-edp-aggregator-service]
+    needs: [publish-images, update-secure-computation, update-edp-aggregator-service, prepare-rollout]
     secrets: inherit
     permissions:
       contents: read
@@ -597,6 +611,7 @@ jobs:
       tee-consumers-enabled: true
       requisition-fetcher-enabled: true
       impression-deletion-scale-test: ${{ inputs.impression-deletion-scale-files > 0 }}
+      fetcher-freshness-snooze: ${{ needs.prepare-rollout.outputs.fetcher-freshness-snooze }}
 
   run-impression-scrub-test:
     name: Test synthetic impression deletion

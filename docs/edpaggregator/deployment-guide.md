@@ -2067,7 +2067,10 @@ In the Terraform root, include `-var-file="$FETCHER_MONITORING_DIR/fetcher.tfvar
 when saving the plan and apply that saved plan. If you wrap the module in your own
 Terraform root, declare `edpa_fetcher_data_providers` as a `set(string)` input and
 forward it to the module. Set `edpa_fetcher_freshness_wait_minutes` in your deployment
-variables to change the wait for both the alert and Overview.
+variables to change the wait for both the alert and Overview. If you resume Cloud Scheduler through
+Terraform outside **Update CMMS**, include one `-replace` per configured provider when planning the
+resume, for example `-replace='module.edp_aggregator.time_static.edpa_fetcher_provider_enabled["dataProviders/ID"]'`
+(adjust the address for your Terraform root). This gives each provider a full new grace window.
 Terraform requires the derived list when enabling either view; an explicitly empty
 list is valid if the deployed config has no providers.
 
@@ -2198,8 +2201,10 @@ open an incident again. Record the policy, subscription IDs, and incident and ex
 
 The opt-in maintenance workflow performs the following order:
 
-1. Disable the Requisition Fetcher freshness alert, then pause its scheduler after image publication
-   and configuration validation. The service-wide HTTP policy stays active.
+1. After image publication and configuration validation, start a three-hour Cloud Monitoring
+   snooze for the enabled Requisition Fetcher freshness policy, then pause its scheduler. The
+   Terraform service account needs `roles/monitoring.snoozeEditor` in the deployment project.
+   The service-wide HTTP policy stays active.
    Record the confirmed pause time; control-plane and Terraform preparation count toward the
    full thirty-minute Scheduler attempt window.
 2. Roll `secure-computation-internal-api-server` and
@@ -2225,16 +2230,17 @@ The opt-in maintenance workflow performs the following order:
 
 The Fetcher freshness policies and Overview use the provider list from the validated
 `requisition-fetcher-config.textproto` and the same `edpa_fetcher_freshness_wait_minutes`
-setting (70 minutes in Dev). A completed pass with no requisitions resets freshness. The
-final Terraform apply starts a full new wait after the scheduler resumes. A normal apply
-while the schedule remains enabled keeps the current clock. The workflow silences the freshness
-alert before pausing Scheduler. Overview can still show freshness from before the pause until
-Terraform applies the paused state. For manual deployments, see
+setting (70 minutes in Dev). A completed pass with no requisitions resets freshness. During the
+pause, the alert policy stays enabled under the snooze and Overview continues to show freshness.
+Activation requires 30 minutes left on the snooze. Terraform starts a full new wait after Scheduler
+resumes, then the workflow ends the snooze. An apply while Scheduler is already enabled keeps the
+current clock. For manual deployments, see
 [the Terraform setup](#step-2--deploy-infrastructure-with-terraform).
 
-If the pause step fails, it restores the previously enabled freshness policy only when the
-scheduler is confirmed enabled. If the step cannot confirm Scheduler state or restore the policy,
-rerun **Update CMMS** to reconcile them.
+If rollout fails, Cloud Monitoring resumes alerting at the original snooze deadline, even if the
+apply stopped immediately after Scheduler resumed. Retrying the same workflow cannot extend its
+snooze. If less than 30 minutes remain, start a new coordinated rollout after expiry to complete the
+deployment. Alert coverage does not depend on that recovery run.
 
 If the workflow fails after pausing RequisitionFetcher but before the final Terraform apply, leave
 RequisitionFetcher and any quiesced TEE consumers paused and rerun the complete **Update CMMS**
@@ -2601,8 +2607,9 @@ routing and legacy alert delivery are independent from this setting.
 Confirm the fallback VID schedule and observe distinct dispatch, health and
 healing series before changing the route. In the saved Terraform plan, check
 that scheduled policies select the expected schedules and that the telemetry
-switch and route produce the intended enabled state. For a paused job, confirm
-its identity is absent from the missed-run query. On the first resume apply,
+switch and route produce the intended enabled state. For an inventory schedule with `paused = true`, confirm its identity is absent from the missed-run
+query. Fetcher is separate: its enabled freshness policy keeps the configured providers during a
+coordinated rollout, and the snooze temporarily suppresses incidents. On the first resume apply,
 Terraform assigns the new timestamp during apply, so the query can be unknown
 at plan time.
 
