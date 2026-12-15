@@ -174,7 +174,7 @@ providers=example-edp
 vid-labeling-config=gs://example-edpa-config/vid-labeling-dispatcher-config.textproto
 input-prefix=gs://example-scrub-input/requests
 max-files-in-parallel=10
-max-finalization-files-in-parallel=1
+max-finalization-files-in-parallel=8
 metadata-inventory-requests-per-second=10
 example-edp.private-stage=gs://example-scrub-output/encrypted-staging
 example-edp.raw-prefix=gs://example-impressions/raw
@@ -190,8 +190,8 @@ serially.
 
 Set `max-finalization-files-in-parallel` to control how many raw replacements
 one finalizer can publish concurrently and how many temporary batch files it can
-delete concurrently. The default is 1. Set it to 8 in the worker configuration
-to allow eight files in flight.
+delete concurrently. The default is 8. Use 1 to publish and clean up one file
+at a time.
 
 Set `metadata-inventory-requests-per-second` to a positive integer to cap the
 Metadata Storage requests that list raw file registrations, including continuation

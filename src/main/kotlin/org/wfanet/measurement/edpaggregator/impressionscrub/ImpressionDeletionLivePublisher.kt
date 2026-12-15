@@ -28,7 +28,7 @@ import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionDeletionMa
 class ImpressionDeletionLivePublisher(
   private val files: ImpressionScrubFiles,
   private val maxFilesInParallel: Int,
-  private val maxPublicationsInParallel: Int = 1,
+  private val maxPublicationsInParallel: Int,
 ) {
   init {
     require(maxFilesInParallel > 0)
