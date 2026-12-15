@@ -71,6 +71,11 @@ verify. Otherwise, fulfilling it divides as for TrusTEE v1:
 | Send it to the Duchy | You |
 | Count your impressions, if you send the optional count | You |
 
+The request header differs from TrusTEE v1. In
+`FulfillRequisitionRequest.Header`, set `trus_tee_v2` instead of `trus_tee`, and
+leave `nonce` and `requisition_fingerprint` unset. The Duchy rejects a TrusTEE
+v1 header for a `MULTI` requisition, even if the frequency vector is valid.
+
 ## Declare the capability
 
 The Kingdom sends TrusTEE v2 requisitions only to EDPs that declare
