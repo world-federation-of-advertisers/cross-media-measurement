@@ -1207,35 +1207,19 @@ queued VID dispatch, and Dashboard Compliance where those policies are deployed.
 CMMS reads managed settings from `src/main/terraform/gcloud/cmms/envs/dev.tfvars`,
 `head.tfvars`, and `qa.tfvars` in the same directory.
 
-To check a saved CMMS plan without sending messages, from the repository root run:
+From the repository root, review the saved CMMS plan before applying it:
 
 ```shell
-terraform -chdir=src/main/terraform/gcloud/cmms show -json tfplan |
-  python3 src/test/terraform/gcloud/cmms/edpa_observability_plan_test.py /dev/stdin \
-    --require-dispatch --require-compliance
+terraform -chdir=src/main/terraform/gcloud/cmms show tfplan
 ```
 
-Omit either flag only when the corresponding component is disabled. When
-checking an approved route, also pass `--expect-channel CHANNEL` once for each
-approved resource name. This checks the plan against the expected route even if
-the route was omitted from the Terraform inputs.
-
-From the CMMS Terraform directory, render the provider-mocked routing plans
-without invoking deployment scripts:
-
-```sh
-terraform test -filter=tests/edpa_observability.tftest.hcl -var-file=envs/dev.tfvars -json -verbose > /tmp/edpa-routing-plans.jsonl
-```
-
-From the repository root, verify that all 17 policies select the expected route
-in the legacy, routed, and opt-out fixture cases:
-
-```sh
-python3 src/test/terraform/gcloud/cmms/edpa_observability_plan_test.py --routing-fixture /tmp/edpa-routing-plans.jsonl
-```
-
-Use the saved-plan check above on the environment's existing Terraform state
-before adding a managed route.
+For each affected alert, compare `notification_channels` with the approved
+channel IDs (or confirm the list is empty for an approved opt-out). Check that
+existing alert policies are not marked for deletion or replacement. Run this
+review against the environment's existing Terraform state before adding a
+managed route. For a plan-only check in Dev, run
+`terraform test -filter=tests/edpa_observability.tftest.hcl -var-file=envs/dev.tfvars`
+from the CMMS Terraform directory. This uses mocked providers.
 
 An approved opt-out still needs an `owner` and a nonempty `opt_out_reason`; omit
 `channels` for that case. An omitted route preserves the legacy channel inputs
