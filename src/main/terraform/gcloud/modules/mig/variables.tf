@@ -86,6 +86,18 @@ variable "min_replicas" {
   nullable    = false
 }
 
+variable "autoscaler_mode" {
+  description = "Use ON for normal autoscaling or ONLY_SCALE_OUT to keep started instances during a long-running operation."
+  type        = string
+  default     = "ON"
+  nullable    = false
+
+  validation {
+    condition     = contains(["ON", "ONLY_SCALE_OUT"], var.autoscaler_mode)
+    error_message = "Choose ON or ONLY_SCALE_OUT for autoscaler_mode."
+  }
+}
+
 variable "machine_type" {
   description = "The machine type to create."
   type        = string

@@ -102,6 +102,19 @@ route as for other EDPA WorkItems. Add this queue to the Control Plane config on
 and worker are ready. The queue accepts
 `type.googleapis.com/wfa.measurement.securecomputation.controlplane.v1alpha.WorkItem.WorkItemParams`.
 
+### Temporarily hold worker capacity for a large deletion
+
+The deletion pool normally scales to zero when idle. As parallel batches
+finish, the number of outstanding messages falls. The group may remove the
+VM doing final publication or cleanup while reducing the pool. The worker
+retries from the publication journal, which can add time waiting for redelivery.
+
+If this delay matters for a scheduled large deletion, set
+`autoscaler_mode = "ONLY_SCALE_OUT"` on its `mig` Terraform module before
+submitting the request. The group can add workers as needed and holds the
+VMs it starts. Restore `"ON"` after the request succeeds so the group can
+scale down again. The hold applies to the whole group, including idle VMs.
+
 ### Manage GCS soft-delete retention
 
 Operators manage soft-deleted copies separately under their market's erasure
