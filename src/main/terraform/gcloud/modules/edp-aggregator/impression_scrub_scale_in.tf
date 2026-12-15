@@ -14,6 +14,8 @@
 
 # The scaled dev fixture opts in to idle-only scale-in. The autoscaler still adds capacity.
 locals {
+  impression_scrub_worker_base_name = "impression-scrub"
+
   impression_scrub_idle_scale_in = {
     for key, fixture in local.impression_scrub_fixture_enabled : key => fixture
     if fixture.scale_test
@@ -33,9 +35,9 @@ resource "google_project_iam_custom_role" "impression_scrub_scale_in" {
   role_id = "impressionScrubScaleIn"
   title   = "Impression deletion worker scale-in"
   permissions = [
+    "compute.autoscalers.get",
     "compute.instanceGroupManagers.get",
     "compute.instanceGroupManagers.update",
-    "compute.instances.getGuestAttributes",
   ]
 }
 
@@ -45,6 +47,36 @@ resource "google_project_iam_member" "impression_scrub_scale_in" {
   project = data.google_project.project.project_id
   role    = google_project_iam_custom_role.impression_scrub_scale_in[each.key].name
   member  = google_service_account.impression_scrub_scale_in[each.key].member
+}
+
+resource "google_project_iam_custom_role" "impression_scrub_drain_request" {
+  for_each = local.impression_scrub_idle_scale_in
+
+  project = data.google_project.project.project_id
+  role_id = "impressionScrubDrainRequest"
+  title   = "Impression deletion worker drain request"
+  permissions = [
+    "compute.instances.get",
+    "compute.instances.getGuestAttributes",
+    "compute.instances.setMetadata",
+  ]
+}
+
+resource "google_project_iam_member" "impression_scrub_drain_request" {
+  for_each = local.impression_scrub_idle_scale_in
+
+  project = data.google_project.project.project_id
+  role    = google_project_iam_custom_role.impression_scrub_drain_request[each.key].name
+  member  = google_service_account.impression_scrub_scale_in[each.key].member
+
+  condition {
+    title = "Deletion benchmark workers"
+    expression = join(" && ", [
+      "resource.type == 'compute.googleapis.com/Instance'",
+      "resource.name.startsWith('projects/${data.google_project.project.project_id}/zones/${data.google_client_config.default.region}-')",
+      "resource.name.extract('/instances/{instance}').startsWith('${local.impression_scrub_worker_base_name}-')",
+    ])
+  }
 }
 
 resource "google_service_account_iam_member" "terraform_impression_scrub_scale_in" {
@@ -80,7 +112,7 @@ resource "google_cloudfunctions2_function" "impression_scrub_scale_in" {
 
   build_config {
     runtime     = "python312"
-    entry_point = "scale_in"
+    entry_point = "scale_in_idle_workers"
 
     source {
       storage_source {

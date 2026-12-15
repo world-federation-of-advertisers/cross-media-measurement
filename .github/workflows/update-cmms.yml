@@ -629,9 +629,16 @@ jobs:
         fi
         if ! jq -e '.properties.metadata.items | from_entries |
           .["enable-guest-attributes"] == "TRUE" and
-          (.["tee-cmd"] | fromjson | index("--idle-scale-in")) != null' \
+          (.["tee-cmd"] | fromjson | index("--coordinated-scale-in")) != null' \
           <<< "$template" > /dev/null; then
           echo "::error::Deploy the drain-enabled deletion worker template before rerunning."
+          exit 1
+        fi
+        controller=$(gcloud functions describe impression-scrub-scale-in \
+          --gen2 --project="$PROJECT" --region="$REGION" --format=json)
+        if ! jq -e '.state == "ACTIVE" and .buildConfig.entryPoint == "scale_in_idle_workers"' \
+          <<< "$controller" > /dev/null; then
+          echo "::error::Deploy the coordinated deletion scale-in controller before rerunning."
           exit 1
         fi
         scheduler_state=$(gcloud scheduler jobs describe impression-scrub-scale-in \

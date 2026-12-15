@@ -184,7 +184,7 @@ module "impression_scrub_tee" {
   enabled                       = var.tee_consumers_enabled
   work_item_consumption_enabled = var.tee_consumers_enabled
   instance_template_name        = "impression-scrub-template"
-  base_instance_name            = "impression-scrub"
+  base_instance_name            = local.impression_scrub_worker_base_name
   managed_instance_group_name   = "impression-scrub-mig"
   subscription_id               = module.impression_scrub_queue[each.key].pubsub_subscription.name
   mig_service_account_name      = "impression-scrub-sa"
@@ -222,7 +222,7 @@ module "impression_scrub_tee" {
     "--subscription-id", module.impression_scrub_queue[each.key].pubsub_subscription.name,
     "--google-project-id", data.google_project.project.project_id,
     "--scrub-storage-config", "gs://${google_storage_bucket_object.impression_scrub_config[each.key].bucket}/${google_storage_bucket_object.impression_scrub_config[each.key].name}",
-    ], each.value.scale_test ? ["--idle-scale-in"] : []
+    ], each.value.scale_test ? ["--coordinated-scale-in"] : []
   )
 }
 

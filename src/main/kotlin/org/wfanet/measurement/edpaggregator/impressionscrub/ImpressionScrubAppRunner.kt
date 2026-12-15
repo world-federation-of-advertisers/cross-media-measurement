@@ -47,7 +47,7 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
   private lateinit var configuration: String
 
   @CommandLine.Option(
-    names = ["--idle-scale-in"],
+    names = ["--coordinated-scale-in"],
     description = ["Let the managed instance group remove this VM after it drains."],
   )
   private var idleScaleIn = false

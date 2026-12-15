@@ -31,60 +31,86 @@ import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItem
 @OptIn(ExperimentalCoroutinesApi::class)
 class IdleScaleInWorkItemReceiverTest {
   @Test
-  fun `an arriving delivery completes before the VM can drain`() = runTest {
+  fun `an idle worker keeps polling until selected and finishes an arriving delivery`() = runTest {
     val clock = TestTimeSource()
     val finishPull = CompletableDeferred<Unit>()
     val finishWork = CompletableDeferred<Unit>()
+    val idleReports = mutableListOf<Boolean>()
+    val drainReports = mutableListOf<String>()
+    var request: String? = null
     var pulls = 0
-    var drainReports = 0
     val receiver =
       IdleScaleInWorkItemReceiver(
         poll = { process ->
           pulls++
-          if (pulls == 1) {
-            finishPull.await()
-            process(MESSAGE)
-            true
-          } else {
-            false
+          when (pulls) {
+            1 -> {
+              clock += 2.seconds
+              false
+            }
+            2 -> {
+              finishPull.await()
+              process(MESSAGE)
+              true
+            }
+            else -> false
           }
         },
-        isDrained = { false },
-        markDrained = { drainReports++ },
+        readDrainRequest = { request },
+        reportIdle = { idleReports.add(it) },
+        markDrained = { drainReports.add(it) },
         idleTimeout = 1.seconds,
         timeSource = clock,
       )
     backgroundScope.launch { receiver.receive { finishWork.await() } }
 
-    runCurrent()
-    clock += 2.seconds
+    advanceTimeBy(2_001)
+    assertThat(idleReports).containsExactly(true)
+    assertThat(pulls).isEqualTo(2)
+    assertThat(drainReports).isEmpty()
+
+    request = "vm:first"
     finishPull.complete(Unit)
     runCurrent()
-    assertThat(pulls).isEqualTo(1)
-    assertThat(drainReports).isEqualTo(0)
+    assertThat(idleReports).containsExactly(true, false).inOrder()
+    assertThat(drainReports).isEmpty()
 
     finishWork.complete(Unit)
     runCurrent()
-    assertThat(drainReports).isEqualTo(0)
-
-    clock += 1.seconds
-    advanceTimeBy(2_001)
-    assertThat(drainReports).isEqualTo(1)
-    val pullsAtDrain = pulls
+    assertThat(drainReports).containsExactly("vm:first")
     advanceTimeBy(5_000)
-    assertThat(pulls).isEqualTo(pullsAtDrain)
+    assertThat(pulls).isEqualTo(2)
+
+    request = null
+    advanceTimeBy(2_001)
+    assertThat(pulls).isGreaterThan(2)
   }
 
   @Test
-  fun `an already drained VM cannot start pulling after restart`() = runTest {
+  fun `a restarted VM verifies its drain request before it starts a pull`() = runTest {
+    var request: String? = "vm:previous"
+    var pulls = 0
+    val drainReports = mutableListOf<String>()
     val receiver =
       IdleScaleInWorkItemReceiver(
-        poll = { error("a drained worker started a pull") },
-        isDrained = { true },
-        markDrained = { error("a drained worker tried to publish again") },
+        poll = {
+          pulls++
+          false
+        },
+        readDrainRequest = { request },
+        reportIdle = { true },
+        markDrained = {
+          drainReports.add(it)
+          drainReports.size > 1
+        },
       )
-    backgroundScope.launch { receiver.receive { error("a drained worker ran a message") } }
-    runCurrent()
+    backgroundScope.launch { receiver.receive { error("the worker unexpectedly ran a message") } }
+    advanceTimeBy(5_000)
+    assertThat(pulls).isEqualTo(0)
+    assertThat(drainReports).containsExactly("vm:previous", "vm:previous")
+    request = null
+    advanceTimeBy(2_001)
+    assertThat(pulls).isEqualTo(1)
   }
 
   companion object {

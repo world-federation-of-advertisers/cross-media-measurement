@@ -33,13 +33,13 @@ import kotlin.time.Duration.Companion.minutes
 import kotlin.time.TimeSource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.runInterruptible
+import kotlinx.coroutines.withTimeoutOrNull
 import org.wfanet.measurement.gcloud.common.await
 import org.wfanet.measurement.gcloud.pubsub.GooglePubSubClient
 import org.wfanet.measurement.queue.MessageConsumer
@@ -49,24 +49,52 @@ import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItem
 /** Uses one synchronous pull at a time so retirement cannot strand a prefetched delivery. */
 class IdleScaleInWorkItemReceiver(
   private val poll: suspend (suspend (QueueMessage<WorkItem>) -> Unit) -> Boolean,
-  private val isDrained: suspend () -> Boolean,
-  private val markDrained: suspend () -> Unit,
+  private val readDrainRequest: suspend () -> String?,
+  private val reportIdle: suspend (Boolean) -> Boolean,
+  private val markDrained: suspend (String) -> Boolean,
   private val idleTimeout: Duration = 2.minutes,
   private val timeSource: TimeSource = TimeSource.Monotonic,
 ) {
   suspend fun receive(process: suspend (QueueMessage<WorkItem>) -> Unit) {
-    // A process restart on a VM that has already drained must not reopen the subscription.
-    if (isDrained()) awaitCancellation()
     var startOfIdle = timeSource.markNow()
+    var idleReported = false
+    var previousRequest: String? = null
+    var acknowledged = false
     while (true) {
-      val received = poll(process)
+      val request = readDrainRequest()
+      if (request != null) {
+        if (request != previousRequest) {
+          previousRequest = request
+          acknowledged = false
+          idleReported = false
+        }
+        // The synchronous pull and any work it received have completed at this point.
+        if (!acknowledged) {
+          acknowledged = markDrained(request)
+        }
+        delay(2_000)
+        continue
+      }
+
+      if (previousRequest != null) {
+        previousRequest = null
+        startOfIdle = timeSource.markNow()
+        reportIdle(false)
+      }
+
+      val received = poll { message ->
+        if (idleReported) {
+          reportIdle(false)
+          idleReported = false
+        }
+        process(message)
+      }
       if (received) {
         startOfIdle = timeSource.markNow()
-      } else if (startOfIdle.elapsedNow() >= idleTimeout) {
-        // This empty pull has finished, and we do not start another one after this point.
-        markDrained()
-        awaitCancellation()
       } else {
+        if (!idleReported && startOfIdle.elapsedNow() >= idleTimeout) {
+          idleReported = reportIdle(true)
+        }
         delay(2_000)
       }
     }
@@ -81,7 +109,8 @@ class IdleScaleInWorkItemReceiver(
       val drainState = VmDrainState()
       return IdleScaleInWorkItemReceiver(
         SingleWorkItemPoller(client, projectId, subscriptionId)::poll,
-        drainState::isDrained,
+        drainState::readDrainRequest,
+        drainState::reportIdle,
         drainState::markDrained,
       )
     }
@@ -98,22 +127,17 @@ internal class SingleWorkItemPoller(
 ) {
   private val subscription = ProjectSubscriptionName.format(projectId, subscriptionId)
   private val request =
-    PullRequest.newBuilder()
-      .setSubscription(subscription)
-      .setMaxMessages(1)
-      // An idle worker must receive a completed empty reply before it can leave the queue.
-      .setReturnImmediately(true)
-      .build()
+    PullRequest.newBuilder().setSubscription(subscription).setMaxMessages(1).build()
 
-  /**
-   * Returns true after handling a delivery or if this pull could not establish that the queue was
-   * empty.
-   */
+  /** Returns true after handling a delivery or when pulling work encountered an error. */
   suspend fun poll(process: suspend (QueueMessage<WorkItem>) -> Unit): Boolean {
     val subscriber = client.subscriptionAdminClient.value
     val delivery =
       try {
-        subscriber.pullCallable().futureCall(request).await().receivedMessagesList.singleOrNull()
+        // Bound a long pull so an idle VM can check for a drain selection without a new message.
+        withTimeoutOrNull(15_000) {
+          subscriber.pullCallable().futureCall(request).await().receivedMessagesList.singleOrNull()
+        }
       } catch (e: ApiException) {
         logger.log(Level.WARNING, "Unable to pull work from $subscription", e)
         delay(1_000)
@@ -153,7 +177,7 @@ internal class SingleWorkItemPoller(
                 AcknowledgeRequest.newBuilder()
                   .setSubscription(subscription)
                   .addAckIds(delivery.ackId)
-                  .build(),
+                  .build()
               )
           }
 
@@ -182,39 +206,73 @@ internal class SingleWorkItemPoller(
   }
 }
 
-/** Publishes only a local VM's drain state through the Compute Engine metadata server. */
+/** Reads controller requests and reports worker state through the local metadata server. */
 internal class VmDrainState {
   private val client = HttpClient.newBuilder().connectTimeout(JavaDuration.ofSeconds(5)).build()
+  private var cachedInstanceId: String? = null
 
-  suspend fun isDrained(): Boolean {
-    val response = request(DRAIN_URI, "GET", HttpRequest.BodyPublishers.noBody())
-    return when (response.statusCode()) {
-      200 -> true
-      404 -> false
-      else -> error("Unable to read the VM drain state (HTTP ${response.statusCode()})")
+  suspend fun readDrainRequest(): String? {
+    val instanceId = instanceId()
+    while (true) {
+      try {
+        val response = request(REQUEST_URI, "GET", HttpRequest.BodyPublishers.noBody())
+        when (response.statusCode()) {
+          200 -> {
+            val value = response.body()
+            val phase = value.substringBefore(':')
+            val token = value.substringAfter(':', "")
+            return token.takeIf {
+              (phase == "drain" || phase == "remove") && it.startsWith("$instanceId:")
+            }
+          }
+          404 -> return null
+          else ->
+            logger.warning("Unable to read the VM drain request (HTTP ${response.statusCode()})")
+        }
+      } catch (e: IOException) {
+        logger.log(Level.WARNING, "Unable to read the VM drain request", e)
+      }
+      // A failed read cannot revoke a drain request that the worker has acknowledged.
+      delay(2_000)
     }
   }
 
-  suspend fun markDrained() {
-    val instance = request(INSTANCE_ID_URI, "GET", HttpRequest.BodyPublishers.noBody())
-    check(instance.statusCode() == 200 && instance.body().trim().toULongOrNull() != null) {
+  suspend fun reportIdle(idle: Boolean): Boolean =
+    publishState(if (idle) "idle:${instanceId()}" else "busy")
+
+  suspend fun markDrained(token: String): Boolean {
+    val published = publishState("drained:$token")
+    if (published) {
+      logger.info("Stopped receiving WorkItems and confirmed the VM drain request")
+    }
+    return published
+  }
+
+  private suspend fun instanceId(): String {
+    val cached = cachedInstanceId
+    if (cached != null) {
+      return cached
+    }
+    val response = request(INSTANCE_ID_URI, "GET", HttpRequest.BodyPublishers.noBody())
+    val instanceId = response.body().trim()
+    check(response.statusCode() == 200 && instanceId.toULongOrNull() != null) {
       "Unable to read the VM instance ID"
     }
-    val marker = HttpRequest.BodyPublishers.ofString(instance.body().trim())
-    while (true) {
-      try {
-        val response = request(DRAIN_URI, "PUT", marker)
-        if (response.statusCode() in 200..299) {
-          logger.info("Stopped receiving WorkItems and marked the VM ready for scale-in")
-          return
-        }
-        logger.warning("Unable to publish the VM drain state (HTTP ${response.statusCode()})")
-      } catch (e: IOException) {
-        logger.log(Level.WARNING, "Unable to publish the VM drain state", e)
+    cachedInstanceId = instanceId
+    return instanceId
+  }
+
+  private suspend fun publishState(state: String): Boolean {
+    try {
+      val response = request(STATE_URI, "PUT", HttpRequest.BodyPublishers.ofString(state))
+      if (response.statusCode() in 200..299) {
+        return true
       }
-      // Once a write has been attempted, stay drained even if the response was lost.
-      delay(5_000)
+      logger.warning("Unable to publish the VM scale-in state (HTTP ${response.statusCode()})")
+    } catch (e: IOException) {
+      logger.log(Level.WARNING, "Unable to publish the VM scale-in state", e)
     }
+    return false
   }
 
   private suspend fun request(
@@ -237,6 +295,8 @@ internal class VmDrainState {
     val logger: Logger = Logger.getLogger(VmDrainState::class.java.name)
     const val INSTANCE_METADATA = "http://metadata.google.internal/computeMetadata/v1/instance"
     val INSTANCE_ID_URI: URI = URI.create("$INSTANCE_METADATA/id")
-    val DRAIN_URI: URI = URI.create("$INSTANCE_METADATA/guest-attributes/edpa-worker/drained")
+    val REQUEST_URI: URI = URI.create("$INSTANCE_METADATA/attributes/edpa-worker-drain-request")
+    val STATE_URI: URI =
+      URI.create("$INSTANCE_METADATA/guest-attributes/edpa-worker/scale-in-state")
   }
 }
