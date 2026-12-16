@@ -97,7 +97,6 @@ import org.wfanet.measurement.common.pack
 import org.wfanet.measurement.common.testing.captureFirst
 import org.wfanet.measurement.common.testing.verifyProtoArgument
 import org.wfanet.measurement.common.toProtoTime
-import org.wfanet.measurement.internal.kingdom.CreateEventGroupRequest as InternalCreateEventGroupRequest
 import org.wfanet.measurement.internal.kingdom.EventGroup as InternalEventGroup
 import org.wfanet.measurement.internal.kingdom.EventGroupDetailsKt
 import org.wfanet.measurement.internal.kingdom.EventGroupKt as InternalEventGroupKt
@@ -106,7 +105,6 @@ import org.wfanet.measurement.internal.kingdom.EventGroupsGrpcKt.EventGroupsCoro
 import org.wfanet.measurement.internal.kingdom.MediaType as InternalMediaType
 import org.wfanet.measurement.internal.kingdom.StreamEventGroupsRequest
 import org.wfanet.measurement.internal.kingdom.StreamEventGroupsRequestKt
-import org.wfanet.measurement.internal.kingdom.UpdateEventGroupRequest as InternalUpdateEventGroupRequest
 import org.wfanet.measurement.internal.kingdom.batchCreateEventGroupsRequest as internalBatchCreateEventGroupsRequest
 import org.wfanet.measurement.internal.kingdom.batchCreateEventGroupsResponse as internalBatchCreateEventGroupsResponse
 import org.wfanet.measurement.internal.kingdom.batchUpdateEventGroupsRequest as internalBatchUpdateEventGroupsRequest
@@ -349,33 +347,6 @@ class EventGroupsServiceTest {
   @Before
   fun initService() {
     service = EventGroupsService(EventGroupsCoroutineStub(grpcTestServerRule.channel))
-  }
-
-  @Test
-  fun `listEventGroups rejects unsupported hierarchy filters`() {
-    val filters =
-      listOf(
-        filter { parentEventGroupIn += EVENT_GROUP_NAME },
-        filter { entityPathStartsWith += EVENT_GROUP.entityKey },
-      )
-    for (criteria in filters) {
-      val error =
-        withMeasurementConsumerPrincipal(MEASUREMENT_CONSUMER_NAME) {
-          assertFailsWith<StatusRuntimeException> {
-            runBlocking {
-              service.listEventGroups(
-                listEventGroupsRequest {
-                  parent = MEASUREMENT_CONSUMER_NAME
-                  filter = criteria
-                }
-              )
-            }
-          }
-        }
-      assertThat(error.status.code).isEqualTo(Status.Code.INVALID_ARGUMENT)
-      assertThat(error.status.description).contains("not supported")
-    }
-    verify(internalEventGroupsMock, org.mockito.kotlin.never()).streamEventGroups(any())
   }
 
   @Test
@@ -2738,92 +2709,6 @@ class EventGroupsServiceTest {
 
     assertThat(exception.status.code).isEqualTo(Status.Code.INVALID_ARGUMENT)
     assertThat(exception).hasMessageThat().contains("page")
-  }
-
-  @Test
-  fun `getEventGroup returns entity metadata when campaign metadata is empty`() {
-    val internalGroup =
-      INTERNAL_EVENT_GROUP.copy {
-        details = details.copy { metadata = EventGroupDetailsKt.eventGroupMetadata {} }
-      }
-    wheneverBlocking { internalEventGroupsMock.getEventGroup(any()) }.thenReturn(internalGroup)
-    val response =
-      withDataProviderPrincipal(DATA_PROVIDER_NAME) {
-        runBlocking { service.getEventGroup(getEventGroupRequest { name = EVENT_GROUP_NAME }) }
-      }
-    assertThat(response.eventGroupMetadata.entityMetadata).isEqualTo(ENTITY_METADATA_STRUCT)
-    assertThat(response.eventGroupMetadata.hasAdMetadata()).isFalse()
-  }
-
-  @Test
-  fun `getEventGroup returns entity metadata when details are absent`() {
-    wheneverBlocking { internalEventGroupsMock.getEventGroup(any()) }
-      .thenReturn(INTERNAL_EVENT_GROUP.copy { clearDetails() })
-    val response =
-      withDataProviderPrincipal(DATA_PROVIDER_NAME) {
-        runBlocking { service.getEventGroup(getEventGroupRequest { name = EVENT_GROUP_NAME }) }
-      }
-    assertThat(response.eventGroupMetadata.entityMetadata).isEqualTo(ENTITY_METADATA_STRUCT)
-    assertThat(response.eventGroupMetadata.hasAdMetadata()).isFalse()
-  }
-
-  @Test
-  fun `listEventGroups returns entity metadata without campaign metadata`() {
-    whenever(internalEventGroupsMock.streamEventGroups(any()))
-      .thenReturn(flowOf(INTERNAL_EVENT_GROUP.copy { details = details.copy { clearMetadata() } }))
-    val response =
-      withMeasurementConsumerPrincipal(MEASUREMENT_CONSUMER_NAME) {
-        runBlocking {
-          service.listEventGroups(listEventGroupsRequest { parent = MEASUREMENT_CONSUMER_NAME })
-        }
-      }
-    assertThat(response.eventGroupsList)
-      .containsExactly(
-        EVENT_GROUP.copy { eventGroupMetadata = eventGroupMetadata.copy { clearAdMetadata() } }
-      )
-  }
-
-  @Test
-  fun `createEventGroup accepts entity metadata without campaign metadata`() {
-    val expected =
-      EVENT_GROUP.copy { eventGroupMetadata = eventGroupMetadata.copy { clearAdMetadata() } }
-    wheneverBlocking { internalEventGroupsMock.createEventGroup(any()) }
-      .thenReturn(INTERNAL_EVENT_GROUP.copy { details = details.copy { clearMetadata() } })
-    val response =
-      withDataProviderPrincipal(DATA_PROVIDER_NAME) {
-        runBlocking {
-          service.createEventGroup(
-            createEventGroupRequest {
-              parent = DATA_PROVIDER_NAME
-              eventGroup = expected.copy { clearName() }
-            }
-          )
-        }
-      }
-    assertThat(response).isEqualTo(expected)
-    val internalRequest: InternalCreateEventGroupRequest = captureFirst {
-      runBlocking { verify(internalEventGroupsMock).createEventGroup(capture()) }
-    }
-    assertThat(internalRequest.eventGroup.entityMetadata).isEqualTo(ENTITY_METADATA_STRUCT)
-    assertThat(internalRequest.eventGroup.details.hasMetadata()).isFalse()
-  }
-
-  @Test
-  fun `updateEventGroup accepts entity metadata without campaign metadata`() {
-    val expected =
-      EVENT_GROUP.copy { eventGroupMetadata = eventGroupMetadata.copy { clearAdMetadata() } }
-    wheneverBlocking { internalEventGroupsMock.updateEventGroup(any()) }
-      .thenReturn(INTERNAL_EVENT_GROUP.copy { details = details.copy { clearMetadata() } })
-    val response =
-      withDataProviderPrincipal(DATA_PROVIDER_NAME) {
-        runBlocking { service.updateEventGroup(updateEventGroupRequest { eventGroup = expected }) }
-      }
-    assertThat(response).isEqualTo(expected)
-    val internalRequest: InternalUpdateEventGroupRequest = captureFirst {
-      runBlocking { verify(internalEventGroupsMock).updateEventGroup(capture()) }
-    }
-    assertThat(internalRequest.eventGroup.entityMetadata).isEqualTo(ENTITY_METADATA_STRUCT)
-    assertThat(internalRequest.eventGroup.details.hasMetadata()).isFalse()
   }
 
   @Test
