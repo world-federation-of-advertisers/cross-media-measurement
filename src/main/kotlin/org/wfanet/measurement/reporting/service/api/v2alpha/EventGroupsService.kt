@@ -278,7 +278,7 @@ class EventGroupsService(
                       }
                   }
               }
-              EventGroupMetadata.SelectorCase.SELECTOR_NOT_SET -> Unit
+              EventGroupMetadata.SelectorCase.SELECTOR_NOT_SET -> error("metadata not set")
             }
             if (source.eventGroupMetadata.hasEntityMetadata()) {
               entityMetadata = source.eventGroupMetadata.entityMetadata

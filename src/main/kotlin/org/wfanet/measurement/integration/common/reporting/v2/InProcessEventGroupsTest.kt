@@ -18,8 +18,6 @@ package org.wfanet.measurement.integration.common.reporting.v2
 
 import com.google.common.truth.Truth.assertThat
 import com.google.protobuf.ByteString
-import com.google.protobuf.struct
-import com.google.protobuf.value
 import com.google.type.Date
 import com.google.type.copy
 import com.google.type.date
@@ -69,7 +67,6 @@ import org.wfanet.measurement.api.v2alpha.eventGroup as cmmsEventGroup
 import org.wfanet.measurement.api.v2alpha.eventGroupActivity
 import org.wfanet.measurement.api.v2alpha.eventGroupMetadata as cmmsEventGroupMetadata
 import org.wfanet.measurement.api.v2alpha.event_templates.testing.v1.TestEvent
-import org.wfanet.measurement.api.v2alpha.getEventGroupRequest as cmmsGetEventGroupRequest
 import org.wfanet.measurement.api.v2alpha.updateEventGroupActivityRequest
 import org.wfanet.measurement.api.v2alpha.updateEventGroupRequest
 import org.wfanet.measurement.common.crypto.subjectKeyIdentifier
@@ -583,62 +580,6 @@ abstract class InProcessEventGroupsTest(
       val cmmsNames = response.eventGroupsList.map { it.cmmsEventGroup }
       assertThat(cmmsNames).contains(legacyEventGroup.name)
       assertThat(cmmsNames).doesNotContain(adGroupEventGroup.name)
-    }
-
-  @Test
-  fun `entity metadata without campaign metadata survives storage and public reads`(): Unit =
-    runBlocking {
-      val metadata = struct {
-        fields["brand"] = value { stringValue = "Entity-only brand" }
-        fields["amount"] = value { numberValue = 7.5 }
-      }
-      val credentials = TrustedPrincipalCallCredentials(reportingRule.dataProvider1Name)
-      val created =
-        cmmsEventGroupsStub
-          .withCallCredentials(credentials)
-          .createEventGroup(
-            createEventGroupRequest {
-              parent = reportingRule.dataProvider1Name
-              eventGroup = cmmsEventGroup {
-                measurementConsumer = reportingRule.measurementConsumerName
-                eventGroupReferenceId = "entity-only"
-                eventGroupMetadata = cmmsEventGroupMetadata { entityMetadata = metadata }
-              }
-            }
-          )
-      val stored =
-        cmmsEventGroupsStub
-          .withCallCredentials(credentials)
-          .getEventGroup(cmmsGetEventGroupRequest { name = created.name })
-      assertThat(stored.eventGroupMetadata.hasAdMetadata()).isFalse()
-      assertThat(stored.eventGroupMetadata.entityMetadata).isEqualTo(metadata)
-      val reporting = eventGroupsStub.withCallCredentials(callCredentials)
-      val read =
-        reporting.getEventGroup(
-          getEventGroupRequest { name = toReportingEventGroupName(created.name) }
-        )
-      assertThat(read.eventGroupMetadata.hasAdMetadata()).isFalse()
-      assertThat(read.eventGroupMetadata.entityMetadata).isEqualTo(metadata)
-      val listed =
-        reporting
-          .listEventGroups(
-            listEventGroupsRequest {
-              parent = reportingRule.measurementConsumerName
-              structuredFilter =
-                ListEventGroupsRequestKt.filter {
-                  updatedAfter = created.updateTime.toInstant().minusNanos(1).toProtoTime()
-                }
-              orderBy =
-                ListEventGroupsRequestKt.orderBy {
-                  field = ListEventGroupsRequest.OrderBy.Field.UPDATE_TIME
-                }
-            }
-          )
-          .eventGroupsList
-          .single()
-      assertThat(listed.eventGroupMetadata.hasAdMetadata()).isFalse()
-      assertThat(listed.eventGroupMetadata.entityMetadata).isEqualTo(metadata)
-      assertThat(listed.updateTime).isEqualTo(created.updateTime)
     }
 
   @Test

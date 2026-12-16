@@ -21,10 +21,8 @@ import com.google.cloud.storage.BlobInfo
 import com.google.cloud.storage.Storage
 import com.google.cloud.storage.StorageOptions
 import com.google.common.truth.Truth.assertThat
-import com.google.protobuf.struct
 import com.google.protobuf.timestamp
 import com.google.protobuf.util.JsonFormat
-import com.google.protobuf.value
 import com.google.type.interval
 import java.time.Duration
 import java.time.Instant
@@ -220,21 +218,6 @@ class EventGroupSyncScaleTest {
           reportingEventGroups.associateBy(ReportingEventGroup::getCmmsEventGroup)
         )
       assertThat(reportingEventGroups).hasSize(TARGET_EVENT_GROUP_COUNT)
-      val expectedMetadata =
-        bootstrap.input
-          .filter { it.state != SourceEventGroup.State.DELETED }
-          .associate { it.eventGroupReferenceId to it.eventGroupMetadata.entityMetadata }
-          .toMutableMap()
-      for (group in mutation.input) {
-        if (group.state == SourceEventGroup.State.DELETED)
-          expectedMetadata.remove(group.eventGroupReferenceId)
-        else expectedMetadata[group.eventGroupReferenceId] = group.eventGroupMetadata.entityMetadata
-      }
-      for (group in reportingEventGroups) {
-        assertThat(group.eventGroupMetadata.hasEntityMetadata()).isTrue()
-        assertThat(group.eventGroupMetadata.entityMetadata)
-          .isEqualTo(expectedMetadata.getValue(group.eventGroupReferenceId))
-      }
       assertThat(reportingEventGroups.map(ReportingEventGroup::getEventGroupReferenceId))
         .containsExactlyElementsIn(mutation.expectedActiveReferenceIds)
       assertThat(reportingEventGroups.map(ReportingEventGroup::getCmmsDataProvider).toSet())
@@ -324,10 +307,6 @@ class EventGroupSyncScaleTest {
             brand = BRAND_NAME
             campaign = campaignName
           }
-        }
-        entityMetadata = struct {
-          fields["entity_id"] = value { stringValue = entityId }
-          fields["campaign_name"] = value { stringValue = campaignName }
         }
       }
       entityKey = entityKey {
