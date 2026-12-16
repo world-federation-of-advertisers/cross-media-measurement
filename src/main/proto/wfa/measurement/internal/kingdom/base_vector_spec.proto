@@ -23,8 +23,8 @@ option java_multiple_files = true;
 
 // Events that a base vector of a `Measurement` of type `MULTI` covers.
 message BaseVectorSpec {
-  // External IDs of the `EventGroup`s, which belong to the `DataProvider` of the
-  // base vector.
+  // External IDs of `EventGroup`s that belong to the `DataProvider` of the base
+  // vector.
   repeated fixed64 external_event_group_ids = 1;
 
   // Time interval over which events of every `EventGroup` are collected.
