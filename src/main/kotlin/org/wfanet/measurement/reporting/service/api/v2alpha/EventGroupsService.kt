@@ -298,7 +298,7 @@ class EventGroupsService(
 
   companion object {
     private const val DEFAULT_PAGE_SIZE = 50
-    private const val MAX_PAGE_SIZE = 1000
+    private const val MAX_PAGE_SIZE = 2_000
 
     /** Overhead to allow for RPC deadlines in milliseconds. */
     private const val RPC_DEADLINE_OVERHEAD_MILLIS = 100L

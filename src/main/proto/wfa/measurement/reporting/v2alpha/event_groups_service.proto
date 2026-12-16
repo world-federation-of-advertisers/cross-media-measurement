@@ -75,8 +75,8 @@ message ListEventGroupsRequest {
 
   // The maximum number of `EventGroup`s to return. The service may return fewer
   // than this value. If unspecified, at most 50 `EventGroup`s will be
-  // returned. The maximum value is 1000; values above 1000 will be coerced to
-  // 1000.
+  // returned. The maximum value is 2000; values above 2000 will be coerced to
+  // 2000.
   int32 page_size = 2 [(google.api.field_behavior) = OPTIONAL];
 
   // A token from a previous call, specified to retrieve the next page. See

@@ -795,6 +795,78 @@ class EventGroupsServiceTest {
   }
 
   @Test
+  fun `listEventGroups returns a full 2000 group update-time page and continues`() {
+    val lower = Instant.parse("2026-01-01T00:00:00Z")
+    val groups =
+      (0..MAX_PAGE_SIZE).map { index ->
+        val id =
+          java.nio.ByteBuffer.allocate(Long.SIZE_BYTES)
+            .putLong(index.toLong() + 1)
+            .array()
+            .base64UrlEncode()
+        CMMS_EVENT_GROUP.copy {
+          name = CmmsEventGroupKey(DATA_PROVIDER_ID, id).toName()
+          updateTime = lower.plusSeconds(1).plusNanos(index.toLong()).toProtoTime()
+          state = if (index % 2 == 0) CmmsEventGroup.State.ACTIVE else CmmsEventGroup.State.DELETED
+        }
+      }
+    wheneverBlocking { cmmsEventGroupsMock.listEventGroups(any()) } doReturn
+      cmmsListEventGroupsResponse {
+        eventGroups += groups.take(MAX_PAGE_SIZE)
+        nextPageToken = "large-page-end"
+      } doReturn
+      cmmsListEventGroupsResponse { eventGroups += groups.last() }
+    val request = listEventGroupsRequest {
+      parent = MEASUREMENT_CONSUMER_NAME
+      pageSize = MAX_PAGE_SIZE
+      showDeleted = true
+      structuredFilter =
+        ListEventGroupsRequestKt.filter {
+          updatedAfter = lower.toProtoTime()
+          updatedBefore = lower.plusSeconds(86_400).toProtoTime()
+        }
+      orderBy =
+        ListEventGroupsRequestKt.orderBy {
+          field = ListEventGroupsRequest.OrderBy.Field.UPDATE_TIME
+        }
+    }
+    withPrincipalAndScopes(PRINCIPAL, SCOPES) {
+      runBlocking {
+        val firstPage = service.listEventGroups(request)
+        assertThat(firstPage.eventGroupsCount).isEqualTo(2_000)
+        assertThat(firstPage.nextPageToken).isEqualTo("large-page-end")
+        assertThat(firstPage.eventGroupsList.map { it.cmmsEventGroup })
+          .containsExactlyElementsIn(groups.take(MAX_PAGE_SIZE).map { it.name })
+          .inOrder()
+        assertThat(firstPage.eventGroupsList.map { it.state.name })
+          .containsExactlyElementsIn(groups.take(MAX_PAGE_SIZE).map { it.state.name })
+          .inOrder()
+        assertThat(firstPage.eventGroupsList.map { it.updateTime })
+          .containsExactlyElementsIn(groups.take(MAX_PAGE_SIZE).map { it.updateTime })
+          .inOrder()
+        val lastPage = service.listEventGroups(request.copy { pageToken = firstPage.nextPageToken })
+        assertThat(lastPage.eventGroupsCount).isEqualTo(1)
+        assertThat(lastPage.eventGroupsList.single().cmmsEventGroup).isEqualTo(groups.last().name)
+        assertThat(lastPage.eventGroupsList.single().updateTime).isEqualTo(groups.last().updateTime)
+        assertThat(lastPage.nextPageToken).isEmpty()
+      }
+    }
+    val requests = org.mockito.kotlin.argumentCaptor<CmmsListEventGroupsRequest>()
+    runBlocking {
+      org.mockito.kotlin
+        .verify(cmmsEventGroupsMock, org.mockito.kotlin.times(2))
+        .listEventGroups(requests.capture())
+    }
+    assertThat(requests.allValues.map { it.pageSize }).containsExactly(2_000, 2_000)
+    assertThat(requests.allValues.map { it.pageToken })
+      .containsExactly("", "large-page-end")
+      .inOrder()
+    assertThat(requests.allValues.map { it.showDeleted }).containsExactly(true, true)
+    assertThat(requests.allValues.map { it.filter.updatedAfter })
+      .containsExactly(request.structuredFilter.updatedAfter, request.structuredFilter.updatedAfter)
+  }
+
+  @Test
   fun `listEventGroups use max page_size when page_size is too big`() {
     val response =
       withPrincipalAndScopes(PRINCIPAL, SCOPES) {
@@ -994,7 +1066,7 @@ class EventGroupsServiceTest {
 
   companion object {
     private const val DEFAULT_PAGE_SIZE = 50
-    private const val MAX_PAGE_SIZE = 1000
+    private const val MAX_PAGE_SIZE = 2_000
 
     private const val API_AUTHENTICATION_KEY = "nR5QPN7ptx"
     private val CONFIG = measurementConsumerConfig { apiKey = API_AUTHENTICATION_KEY }
