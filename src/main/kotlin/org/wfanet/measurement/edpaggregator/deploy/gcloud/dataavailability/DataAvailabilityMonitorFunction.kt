@@ -195,6 +195,40 @@ internal constructor(
         ImpressionMetadataServiceCoroutineStub(channel)
       }
 
+    val spuriousDeletionScopes =
+      if (spuriousLookbackDays == null) {
+        emptyMap()
+      } else {
+        val configsInStorageRoot =
+          monitorConfigs.configsList.filter {
+            it.dataProviderName == config.dataProviderName &&
+              (!fileSystemPath.isNullOrEmpty() ||
+                it.storage.gcs.bucketName == config.storage.gcs.bucketName)
+          }
+        activeModelLines.associateWith { key ->
+          val modelLine = key.toName()
+          val siblings =
+            configsInStorageRoot.filter { peer ->
+              peer.modelLineConfigsList.any { it.modelLine == modelLine }
+            }
+          // A legacy key may be outside every known path. Assign it to one enabled
+          // check, preferring the widest lookback so no eligible old record is missed.
+          val fallback =
+            siblings
+              .filter { it.spuriousDeletionLookbackDays > 0 }
+              .minWith(
+                compareByDescending<DataAvailabilityMonitorConfig> {
+                    it.spuriousDeletionLookbackDays
+                  }
+                  .thenBy { it.edpImpressionPath }
+              )
+          DataAvailabilityMonitor.SpuriousDeletionScope(
+            siblings.mapTo(mutableSetOf()) { it.edpImpressionPath },
+            fallback.edpImpressionPath,
+          )
+        }
+      }
+
     val monitor =
       DataAvailabilityMonitor(
         storageClient = storageClient,
@@ -205,6 +239,7 @@ internal constructor(
         dataProviderName = config.dataProviderName.ifEmpty { null },
         storageRoot =
           if (fileSystemPath.isNullOrEmpty()) "gs://${config.storage.gcs.bucketName}" else null,
+        spuriousDeletionScopes = spuriousDeletionScopes,
       )
 
     val unprocessedDoneThreshold: Duration =

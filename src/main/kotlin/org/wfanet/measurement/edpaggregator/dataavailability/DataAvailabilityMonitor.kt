@@ -79,6 +79,7 @@ class DataAvailabilityMonitor(
   private val dataProviderName: String?,
   private val clock: () -> Instant = { Instant.now() },
   private val storageRoot: String? = null,
+  private val spuriousDeletionScopes: Map<ModelLineKey, SpuriousDeletionScope> = emptyMap(),
 ) {
   init {
     require(!edpImpressionPath.startsWith("/")) { "edpImpressionPath cannot start with a slash" }
@@ -89,6 +90,18 @@ class DataAvailabilityMonitor(
     require(monitoringWindows.keys.all { it in activeModelLineNames }) {
       "Every monitored cutover model line must be present in activeModelLines"
     }
+  }
+
+  /** Configured impression paths in this bucket and a single owner for unrecognized paths. */
+  data class SpuriousDeletionScope(val impressionPaths: Set<String>, val fallbackPath: String) {
+    fun owner(blobKey: String, modelLineId: String): String =
+      impressionPaths
+        .asSequence()
+        .filter { path ->
+          if (path.isEmpty()) blobKey.startsWith("model-line/$modelLineId/")
+          else blobKey.startsWith("$path/")
+        }
+        .maxByOrNull(String::length) ?: fallbackPath
   }
 
   /** Inclusive storage-date boundaries over which a model line is required. */
@@ -475,7 +488,7 @@ class DataAvailabilityMonitor(
         unprocessedDoneDates = unprocessedDoneDates.filter(window::contains),
         unpublishedAvailabilityDates = unpublishedAvailabilityDates.filter(window::contains),
         healthyDates = healthyDates.filter(window::contains),
-        spuriousDeletionCountsByDate = spuriousDeletionCountsByDate?.filterKeys(window::contains),
+        // Spurious deletions use the separate deletion lookback, not the delivery window.
       )
     }
   }
@@ -546,7 +559,17 @@ class DataAvailabilityMonitor(
       check(entry.state == V1AlphaImpressionMetadata.State.DELETED) {
         "ListImpressionMetadata returned ${entry.state} for a DELETED state filter"
       }
-      val blobKey = SelectedStorageClient.parseBlobUri(entry.blobUri).key
+      val blobUri = SelectedStorageClient.parseBlobUri(entry.blobUri)
+      if (
+        storageRoot != null && (blobUri.scheme != "gs" || "gs://${blobUri.bucket}" != storageRoot)
+      ) {
+        return@collect
+      }
+      val blobKey = blobUri.key
+      val scope = spuriousDeletionScopes[modelLineKey]
+      if (scope != null && scope.owner(blobKey, modelLineId) != edpImpressionPath) {
+        return@collect
+      }
       val blob = storageClient.getBlob(blobKey)
       blob?.let {
         spuriousCount++
@@ -703,6 +726,13 @@ class DataAvailabilityMonitor(
         status.modelLineKey.toName(),
         storageRoot,
       )
+    status.spuriousDeletionCount?.let {
+      DataAvailabilityMonitorMetrics.spuriousDeletionCount.set(it.toLong(), labels)
+      DataAvailabilityMonitorMetrics.spuriousDeletionCheckTime.set(
+        clock().toEpochMilli(),
+        labels.toBuilder().put("check_result", if (it > 0) "findings" else "clean").build(),
+      )
+    }
     status.staleDays?.let {
       DataAvailabilityMonitorMetrics.providerStaleDays.set(it.toLong(), labels)
     }
