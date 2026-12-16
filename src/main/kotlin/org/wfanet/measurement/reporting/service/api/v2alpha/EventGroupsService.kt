@@ -123,6 +123,13 @@ class EventGroupsService(
       }
 
     authorization.check(request.parent, LIST_EVENT_GROUPS_PERMISSIONS)
+    grpcRequire(
+      !request.structuredFilter.hasUpdatedAfter() &&
+        !request.structuredFilter.hasUpdatedBefore() &&
+        !request.showDeleted
+    ) {
+      "Update-time filtering and show_deleted are not supported yet"
+    }
 
     val deadline: Deadline =
       Context.current().deadline
@@ -303,6 +310,9 @@ private fun ListEventGroupsRequest.OrderBy.toCmmsOrderBy(): CmmsListEventGroupsR
           CmmsListEventGroupsRequest.OrderBy.Field.FIELD_UNSPECIFIED
         ListEventGroupsRequest.OrderBy.Field.DATA_AVAILABILITY_START_TIME ->
           CmmsListEventGroupsRequest.OrderBy.Field.DATA_AVAILABILITY_START_TIME
+        ListEventGroupsRequest.OrderBy.Field.UPDATE_TIME ->
+          throw Status.INVALID_ARGUMENT.withDescription("Update-time ordering is not supported yet")
+            .asRuntimeException()
         ListEventGroupsRequest.OrderBy.Field.UNRECOGNIZED -> error("Unrecognized OrderBy.Field")
       }
     descending = source.descending

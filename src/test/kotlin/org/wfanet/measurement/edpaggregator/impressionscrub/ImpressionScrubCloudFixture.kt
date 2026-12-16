@@ -27,13 +27,20 @@ import com.google.type.Date
 import io.grpc.Status
 import io.grpc.StatusException
 import java.io.File
+import java.nio.file.Files
 import java.security.MessageDigest
 import java.time.Duration
 import java.time.LocalDate
 import java.util.Properties
+import java.util.SplittableRandom
 import java.util.UUID
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 import java.util.logging.Logger
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.withTimeout
@@ -41,6 +48,7 @@ import org.apache.hadoop.conf.Configuration
 import org.apache.hadoop.fs.Path
 import org.apache.parquet.example.data.simple.SimpleGroupFactory
 import org.apache.parquet.hadoop.example.ExampleParquetWriter
+import org.apache.parquet.schema.MessageType
 import org.apache.parquet.schema.MessageTypeParser
 import org.wfanet.measurement.common.crypto.SigningCerts
 import org.wfanet.measurement.common.grpc.buildMutualTlsChannel
@@ -52,10 +60,12 @@ import org.wfanet.measurement.edpaggregator.v1alpha.RankIndexBlob
 import org.wfanet.measurement.edpaggregator.v1alpha.RankIndexBlob.BlobType
 import org.wfanet.measurement.edpaggregator.v1alpha.RankIndexBlobServiceGrpcKt.RankIndexBlobServiceCoroutineStub
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUpload
+import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadFile
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadFileServiceGrpcKt.RawImpressionUploadFileServiceCoroutineStub
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadModelLine.FailureReason
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadModelLineServiceGrpcKt.RawImpressionUploadModelLineServiceCoroutineStub
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadServiceGrpcKt.RawImpressionUploadServiceCoroutineStub
+import org.wfanet.measurement.edpaggregator.v1alpha.batchCreateRawImpressionUploadFilesRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.createRankIndexBlobRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.createRawImpressionUploadFileRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.createRawImpressionUploadModelLineRequest
@@ -85,7 +95,22 @@ internal class ImpressionScrubCloudFixture(
 ) {
 
   /** Prepares the dedicated Terraform fixture bucket, provisioned with soft delete disabled. */
-  suspend fun seed(storage: Storage, fixture: Properties, directory: File): String {
+  data class SeededRun(
+    val id: String,
+    val scaleFiles: List<ScaleFile>,
+    val controlFiles: List<RawImpressionUploadFile>,
+  )
+
+  data class ScaleFile(val index: Int, val registration: RawImpressionUploadFile)
+
+  suspend fun seed(
+    storage: Storage,
+    fixture: Properties,
+    directory: File,
+    scaleFiles: Int = 0,
+  ): SeededRun {
+    require(scaleFiles == 0 || binding == ImpressionScrubCloudFixtureBinding.DEV)
+    require(scaleFiles == 0 || scaleFiles in 500..20_000)
     require(fixture.getProperty("metadata-target") == binding.catalog)
     require(fixture.getProperty("secure-computation-target") == binding.controlPlane)
     val workerConfig =
@@ -95,6 +120,16 @@ internal class ImpressionScrubCloudFixture(
         }
       }
     binding.verifyWorkerStorageBinding(workerConfig)
+    val batchSize = if (scaleFiles == 0) "1" else "50"
+    check(workerConfig.getProperty("max-files-per-batch") == batchSize) {
+      "Deploy the fixture with the selected test's worker profile"
+    }
+    if (scaleFiles > 0) {
+      check(workerConfig.getProperty("max-files-in-parallel") == "20")
+      check(workerConfig.getProperty("max-finalization-files-in-parallel") == "8") {
+        "Deploy the benchmark profile with eight finalization files in parallel"
+      }
+    }
     val bucket = checkNotNull(storage.get(binding.bucket))
     check(bucket.labels?.get("edpa-scrub-fixture") == "true")
     check(bucket.versioningEnabled() == true) { "The synthetic fixture requires Object Versioning" }
@@ -111,10 +146,8 @@ internal class ImpressionScrubCloudFixture(
           file("metadata-cert-collection-file"),
         ),
       )
-    val rawUploads =
-      RawImpressionUploadServiceCoroutineStub(channel).withDeadlineAfter(30, TimeUnit.SECONDS)
-    val rawFiles =
-      RawImpressionUploadFileServiceCoroutineStub(channel).withDeadlineAfter(30, TimeUnit.SECONDS)
+    val rawUploads = RawImpressionUploadServiceCoroutineStub(channel)
+    val rawFiles = RawImpressionUploadFileServiceCoroutineStub(channel)
     val rankBlobs =
       RankIndexBlobServiceCoroutineStub(channel).withDeadlineAfter(30, TimeUnit.SECONDS)
     val modelLines =
@@ -150,7 +183,6 @@ internal class ImpressionScrubCloudFixture(
         "message impressions { required binary event_id (STRING); required binary rank_user_id (STRING); " +
           "optional int64 reference_bucket (UINT_64); }"
       )
-    val groups = SimpleGroupFactory(schema)
     val liveRows =
       listOf(
         Triple("event-to-erase", erasedUser, selectedBucket),
@@ -163,24 +195,13 @@ internal class ImpressionScrubCloudFixture(
         if (archived)
           liveRows + Triple("archive-only-$date", "archive-only-$runId", selectedBucket + 3)
         else liveRows
-      val parquet = File(directory, "synthetic-$date-$version.parquet")
-      ExampleParquetWriter.builder(Path(parquet.toURI()))
-        .withType(schema)
-        .withConf(config)
-        .withExtraMetaData(mapOf("event_date" to date.toString()))
-        .build()
-        .use { writer ->
-          for ((eventId, userId, bucket) in rows) {
-            writer.write(
-              groups
-                .newGroup()
-                .append("event_id", eventId)
-                .append("rank_user_id", userId)
-                .append("reference_bucket", bucket)
-            )
-          }
-        }
-      return parquet.readBytes()
+      return writeParquet(
+        File(directory, "synthetic-$date-$version.parquet"),
+        config,
+        schema,
+        date,
+        rows.asSequence(),
+      )
     }
 
     fun create(
@@ -201,6 +222,7 @@ internal class ImpressionScrubCloudFixture(
     try {
       val rawSeeds = ImpressionScrubFixtureRawSeeds(storage, binding.bucket)
       recoverRawSeeds(rawSeeds, rawUploads, rawFiles)
+      val controlFiles = mutableListOf<RawImpressionUploadFile>()
       for ((index, date) in DATES.withIndex()) {
         val suffix = if (index == 0) "first" else "second"
         val raw = "raw/$date/$runId.parquet"
@@ -210,42 +232,49 @@ internal class ImpressionScrubCloudFixture(
         val doneName = seedPlan.doneName
         val done = create(doneName, "synthetic fixture".encodeToByteArray(), seedPlan = seedPlan)
         val upload =
-          rawUploads.createRawImpressionUpload(
-            createRawImpressionUploadRequest {
-              parent = PROVIDER
-              requestId = id()
-              rawImpressionUpload = rawImpressionUpload {
-                doneBlobUri = uri(doneName)
-                doneBlobGeneration = done.generation
+          rawUploads
+            .withDeadlineAfter(30, TimeUnit.SECONDS)
+            .createRawImpressionUpload(
+              createRawImpressionUploadRequest {
+                parent = PROVIDER
+                requestId = id()
+                rawImpressionUpload = rawImpressionUpload {
+                  doneBlobUri = uri(doneName)
+                  doneBlobGeneration = done.generation
+                }
               }
-            }
-          )
+            )
         val registration =
-          rawFiles.createRawImpressionUploadFile(
-            createRawImpressionUploadFileRequest {
-              parent = upload.name
-              requestId = id()
-              rawImpressionUploadFile = rawImpressionUploadFile {
-                blobUri = uri(raw)
-                blobGeneration = published.generation
-                sizeBytes = published.size
-                eventDate =
-                  Date.newBuilder()
-                    .setYear(date.year)
-                    .setMonth(date.monthValue)
-                    .setDay(date.dayOfMonth)
-                    .build()
+          rawFiles
+            .withDeadlineAfter(30, TimeUnit.SECONDS)
+            .createRawImpressionUploadFile(
+              createRawImpressionUploadFileRequest {
+                parent = upload.name
+                requestId = id()
+                rawImpressionUploadFile = rawImpressionUploadFile {
+                  blobUri = uri(raw)
+                  blobGeneration = published.generation
+                  sizeBytes = published.size
+                  eventDate =
+                    Date.newBuilder()
+                      .setYear(date.year)
+                      .setMonth(date.monthValue)
+                      .setDay(date.dayOfMonth)
+                      .build()
+                }
               }
+            )
+        rawUploads
+          .withDeadlineAfter(30, TimeUnit.SECONDS)
+          .markRawImpressionUploadRegistrationComplete(
+            markRawImpressionUploadRegistrationCompleteRequest {
+              name = upload.name
+              etag = upload.etag
+              requestId = id()
             }
           )
-        rawUploads.markRawImpressionUploadRegistrationComplete(
-          markRawImpressionUploadRegistrationCompleteRequest {
-            name = upload.name
-            etag = upload.etag
-            requestId = id()
-          }
-        )
         rawSeeds.finish(seedPlan)
+        controlFiles += registration
         fixture.setProperty("raw-impressions-" + suffix, uri(raw))
         fixture.setProperty("raw-registration-" + suffix, registration.name)
 
@@ -301,10 +330,173 @@ internal class ImpressionScrubCloudFixture(
       val firstControl = create(control, "archived synthetic control".encodeToByteArray())
       create(control, "live synthetic control".encodeToByteArray(), firstControl.generation)
       fixture.setProperty("unrelated-object", uri(control))
+      val load =
+        if (scaleFiles == 0) emptyList()
+        else
+          seedScale(
+            storage,
+            rawSeeds,
+            directory,
+            runId,
+            config,
+            schema,
+            erasedUser,
+            selectedBucket,
+            scaleFiles,
+            rawUploads,
+            rawFiles,
+          )
       println("Prepared synthetic impression scrub fixture run $runId")
-      return runId
+      return SeededRun(runId, load, controlFiles)
     } finally {
       channel.shutdownNow()
+    }
+  }
+
+  private fun writeParquet(
+    parquet: File,
+    config: Configuration,
+    schema: MessageType,
+    date: LocalDate,
+    rows: Sequence<Triple<String, String, Long>>,
+  ): ByteArray {
+    val groups = SimpleGroupFactory(schema)
+    try {
+      ExampleParquetWriter.builder(Path(parquet.toURI()))
+        .withType(schema)
+        .withConf(Configuration(config))
+        .withExtraMetaData(mapOf("event_date" to date.toString()))
+        .build()
+        .use { writer ->
+          for ((eventId, userId, bucket) in rows) {
+            writer.write(
+              groups
+                .newGroup()
+                .append("event_id", eventId)
+                .append("rank_user_id", userId)
+                .append("reference_bucket", bucket)
+            )
+          }
+        }
+      return parquet.readBytes()
+    } finally {
+      Files.deleteIfExists(parquet.toPath())
+    }
+  }
+
+  private suspend fun seedScale(
+    storage: Storage,
+    rawSeeds: ImpressionScrubFixtureRawSeeds,
+    directory: File,
+    runId: String,
+    config: Configuration,
+    schema: MessageType,
+    erasedUser: String,
+    selectedBucket: Long,
+    fileCount: Int,
+    uploads: RawImpressionUploadServiceCoroutineStub,
+    files: RawImpressionUploadFileServiceCoroutineStub,
+  ): List<ScaleFile> {
+    val bytesWritten = AtomicLong()
+    val writers = Dispatchers.IO.limitedParallelism(4)
+    val date = SCALE_DATE
+    val eventDate =
+      Date.newBuilder().setYear(date.year).setMonth(date.monthValue).setDay(date.dayOfMonth).build()
+    return buildList {
+      for ((chunk, indexes) in
+        (0 until fileCount).chunked(ImpressionScrubFixtureRawSeeds.SCALE_BATCH_SIZE).withIndex()) {
+        val seedPlan = rawSeeds.beginScale(runId, chunk, indexes.size)
+        val objects = coroutineScope {
+          indexes
+            .zip(seedPlan.rawNames)
+            .map { (index, name) ->
+              async(writers) {
+                val random = SplittableRandom(index.toLong())
+                val matches = scaleMatches(index)
+                val rows = sequence {
+                  for (row in 0 until SCALE_ROWS) {
+                    val id = random.nextLong().toULong().toString(16)
+                    yield(
+                      if (row < matches) Triple("$index-$row", erasedUser, selectedBucket)
+                      else Triple("$index-$row", "keep-$id", random.nextLong(4_000_000_000L))
+                    )
+                  }
+                }
+                val bytes =
+                  writeParquet(File(directory, "load-$index.parquet"), config, schema, date, rows)
+                check(bytesWritten.addAndGet(bytes.size.toLong()) <= 500L * 1024 * 1024 * 1024) {
+                  "The synthetic run reached its 500 GiB input limit"
+                }
+                storage.create(
+                  BlobInfo.newBuilder(binding.bucket, name)
+                    .setMetadata(seedPlan.ownershipMetadata)
+                    .build(),
+                  bytes,
+                  Storage.BlobTargetOption.doesNotExist(),
+                )
+              }
+            }
+            .awaitAll()
+        }
+        val done =
+          storage.create(
+            BlobInfo.newBuilder(binding.bucket, seedPlan.doneName)
+              .setMetadata(seedPlan.ownershipMetadata)
+              .build(),
+            byteArrayOf(),
+            Storage.BlobTargetOption.doesNotExist(),
+          )
+        val upload =
+          uploads
+            .withDeadlineAfter(30, TimeUnit.SECONDS)
+            .createRawImpressionUpload(
+              createRawImpressionUploadRequest {
+                parent = PROVIDER
+                requestId = id()
+                rawImpressionUpload = rawImpressionUpload {
+                  doneBlobUri = uri(done.name)
+                  doneBlobGeneration = done.generation
+                }
+              }
+            )
+        val response =
+          files
+            .withDeadlineAfter(30, TimeUnit.SECONDS)
+            .batchCreateRawImpressionUploadFiles(
+              batchCreateRawImpressionUploadFilesRequest {
+                parent = upload.name
+                for (blob in objects) {
+                  requests += createRawImpressionUploadFileRequest {
+                    parent = upload.name
+                    requestId = id()
+                    rawImpressionUploadFile = rawImpressionUploadFile {
+                      blobUri = uri(blob.name)
+                      blobGeneration = blob.generation
+                      sizeBytes = blob.size
+                      this.eventDate = eventDate
+                    }
+                  }
+                }
+              }
+            )
+        uploads
+          .withDeadlineAfter(30, TimeUnit.SECONDS)
+          .markRawImpressionUploadRegistrationComplete(
+            markRawImpressionUploadRegistrationCompleteRequest {
+              name = upload.name
+              etag = upload.etag
+              requestId = id()
+            }
+          )
+        rawSeeds.finish(seedPlan)
+        val registered = response.rawImpressionUploadFilesList.associateBy { it.blobUri }
+        addAll(
+          indexes.zip(objects).map { (index, blob) ->
+            ScaleFile(index, registered.getValue(uri(blob.name)))
+          }
+        )
+        println("Seeded ${size}/$fileCount benchmark files, ${bytesWritten.get()} bytes")
+      }
     }
   }
 
@@ -337,23 +529,26 @@ internal class ImpressionScrubCloudFixture(
         spanner.getDatabaseClient(
           DatabaseId.of(binding.project, binding.spannerInstance, "edp-aggregator")
         )
-      database.readWriteTransaction().run { transaction ->
-        transaction.executeUpdate(
-          Statement.newBuilder(
-              "DELETE FROM RawImpressionUpload " +
-                "WHERE DataProviderResourceId = @provider AND DoneBlobUri IN UNNEST(@doneUris)"
-            )
-            .bind("provider")
-            .to(PROVIDER.substringAfter('/'))
-            .bind("doneUris")
-            .toStringArray(doneNames.map(::uri))
-            .build()
-        )
-      }
+      database.executePartitionedUpdate(
+        Statement.newBuilder(
+            "DELETE FROM RawImpressionUpload " +
+              "WHERE DataProviderResourceId = @provider AND " +
+              "(DoneBlobUri IN UNNEST(@doneUris) OR STARTS_WITH(DoneBlobUri, @scaleDonePrefix))"
+          )
+          .bind("provider")
+          .to(PROVIDER.substringAfter('/'))
+          .bind("doneUris")
+          .toStringArray(doneNames.map(::uri))
+          .bind("scaleDonePrefix")
+          .to(uri("fixture-done/scale/$runId/"))
+          .build()
+      )
     }
     val exactNames =
       (doneNames + DATES.map { "raw/$it/$runId.parquet" } + "controls/$runId").toSet()
-    for (prefix in exactNames + "ranks/$runId/") {
+    val prefixes =
+      setOf("ranks/$runId/", "raw/$SCALE_DATE/scale/$runId/", "fixture-done/scale/$runId/")
+    for (prefix in exactNames + prefixes) {
       val blobs =
         storage
           .list(
@@ -363,7 +558,7 @@ internal class ImpressionScrubCloudFixture(
           )
           .iterateAll()
       for (blob in blobs) {
-        if (blob.name == prefix || prefix == "ranks/$runId/") {
+        if (blob.name == prefix || prefix in prefixes) {
           storage.delete(blob.blobId, Storage.BlobSourceOption.generationMatch(blob.generation))
         }
       }
@@ -382,13 +577,15 @@ internal class ImpressionScrubCloudFixture(
         var token = ""
         do {
           val page =
-            uploads.listRawImpressionUploads(
-              listRawImpressionUploadsRequest {
-                parent = PROVIDER
-                pageSize = 100
-                pageToken = token
-              }
-            )
+            uploads
+              .withDeadlineAfter(30, TimeUnit.SECONDS)
+              .listRawImpressionUploads(
+                listRawImpressionUploadsRequest {
+                  parent = PROVIDER
+                  pageSize = 100
+                  pageToken = token
+                }
+              )
           addAll(page.rawImpressionUploadsList)
           token = page.nextPageToken
         } while (token.isNotEmpty())
@@ -409,14 +606,16 @@ internal class ImpressionScrubCloudFixture(
         var token = ""
         do {
           val page =
-            files.listRawImpressionUploadFiles(
-              listRawImpressionUploadFilesRequest {
-                parent = upload.name
-                pageSize = 100
-                pageToken = token
-                showDeleted = true
-              }
-            )
+            files
+              .withDeadlineAfter(30, TimeUnit.SECONDS)
+              .listRawImpressionUploadFiles(
+                listRawImpressionUploadFilesRequest {
+                  parent = upload.name
+                  pageSize = 100
+                  pageToken = token
+                  showDeleted = true
+                }
+              )
           for (file in page.rawImpressionUploadFilesList) {
             pins.getOrPut(file.blobUri) { mutableSetOf() }.add(file.blobGeneration)
           }
@@ -430,13 +629,15 @@ internal class ImpressionScrubCloudFixture(
     for (upload in incomplete) {
       // A sealed upload cannot accept a late file registration. The catalog
       // is read again after sealing, before any GCS versions are removed.
-      uploads.markRawImpressionUploadRegistrationComplete(
-        markRawImpressionUploadRegistrationCompleteRequest {
-          name = upload.name
-          etag = upload.etag
-          requestId = id()
-        }
-      )
+      uploads
+        .withDeadlineAfter(30, TimeUnit.SECONDS)
+        .markRawImpressionUploadRegistrationComplete(
+          markRawImpressionUploadRegistrationCompleteRequest {
+            name = upload.name
+            etag = upload.etag
+            requestId = id()
+          }
+        )
     }
     rawSeeds.apply(
       if (incomplete.isEmpty()) cleanup else rawSeeds.inspect(plans, registeredVersions())
@@ -528,6 +729,16 @@ internal class ImpressionScrubCloudFixture(
 
   companion object {
     private val DATES = listOf(LocalDate.of(2026, 1, 1), LocalDate.of(2026, 1, 2))
+    private val SCALE_DATE = LocalDate.parse(ImpressionScrubFixtureRawSeeds.SCALE_DATE)
+    const val SCALE_ROWS = 100_000
+
+    fun scaleMatches(index: Int): Int =
+      when (index % 10) {
+        in 0..5 -> 0
+        in 6..8 -> 1
+        else -> 25
+      }
+
     private const val CLEANUP_PREFIX = "fixture-verified-cleanups/"
     private val logger = Logger.getLogger(ImpressionScrubCloudFixture::class.java.name)
 

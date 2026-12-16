@@ -48,6 +48,10 @@ on:
         description: "Run synthetic impression deletion in dev even when Run tests is disabled"
         type: boolean
         default: false
+      impression-deletion-scale-files:
+        description: "Opt-in dev deletion benchmark file count (0 disables it; 500 is a pilot)"
+        type: number
+        default: 0
   workflow_dispatch:
     inputs:
       environment:
@@ -78,6 +82,10 @@ on:
         description: "Run synthetic impression deletion in dev even when Run tests is disabled"
         type: boolean
         default: false
+      impression-deletion-scale-files:
+        description: "Opt-in dev deletion benchmark file count (0 disables it; 500 is a pilot)"
+        type: number
+        default: 0
       resume-synthetic-deletion:
         description: "Deploy a compatible fix for a stuck synthetic deletion"
         type: boolean
@@ -119,11 +127,31 @@ jobs:
         APPLY: ${{ inputs.apply }}
         RUN_TESTS: ${{ inputs.run-tests }}
         RUN_DEV_DELETION_TEST: ${{ inputs.run-impression-scrub-test }}
+        SCALE_FILES: ${{ inputs.impression-deletion-scale-files }}
         RESUME_SYNTHETIC_DELETION: ${{ inputs.resume-synthetic-deletion == true }}
       run: |
         set -euo pipefail
         enabled=false
         config=".github/env-configs/$TARGET_ENVIRONMENT/cmms.json"
+        if [[ "$SCALE_FILES" != 0 ]]; then
+          if [[ ! "$SCALE_FILES" =~ ^[0-9]{3,5}$ ]] || (( 10#$SCALE_FILES < 500 || 10#$SCALE_FILES > 20000 )); then
+            echo "::error::Choose 500–20,000 benchmark files or 0 to disable the benchmark."
+            exit 1
+          fi
+          if [[ "$RUN_DEV_DELETION_TEST" == true ]]; then
+            echo "::error::Run the small test before the benchmark in a separate dev deployment."
+            exit 1
+          fi
+          RUN_DEV_DELETION_TEST=true
+        fi
+        if [[ "$RUN_DEV_DELETION_TEST" == true && "$TARGET_ENVIRONMENT" != dev ]]; then
+          echo "::error::Standalone impression deletion tests require environment=dev."
+          exit 1
+        fi
+        if [[ "$RUN_DEV_DELETION_TEST" == true && "$SCALE_FILES" == 0 && "$APPLY" != true ]]; then
+          echo "::error::The standalone small impression deletion test requires apply=true."
+          exit 1
+        fi
         if [[ "$RESUME_SYNTHETIC_DELETION" == true ]]; then
           if [[ "$APPLY" != true ]] || ! jq -e '.IMPRESSION_DELETION_FIXTURE_ENABLED == "true"' "$config" >/dev/null; then
             echo "::error::Resuming a synthetic deletion requires Apply and an enabled synthetic deletion fixture."
@@ -132,11 +160,7 @@ jobs:
           echo 'enabled=false' >> "$GITHUB_OUTPUT"
           exit 0
         fi
-        if [[ "$RUN_DEV_DELETION_TEST" == true && ( "$TARGET_ENVIRONMENT" != dev || "$APPLY" != true ) ]]; then
-          echo "::error::The standalone impression deletion test requires environment=dev and apply=true."
-          exit 1
-        fi
-        if [[ "$APPLY" == true && ( "$RUN_TESTS" == true || "$RUN_DEV_DELETION_TEST" == true ) ]]; then
+        if [[ "$SCALE_FILES" != 0 || ( "$APPLY" == true && ( "$RUN_TESTS" == true || "$RUN_DEV_DELETION_TEST" == true ) ) ]]; then
           if jq -e '.IMPRESSION_DELETION_FIXTURE_ENABLED == "true"' "$config" >/dev/null; then
             enabled=true
           elif [[ "$RUN_DEV_DELETION_TEST" == true ]]; then
@@ -147,6 +171,7 @@ jobs:
         printf 'enabled=%s\n' "$enabled" >> "$GITHUB_OUTPUT"
 
   publish-images:
+    if: inputs.apply || inputs.impression-deletion-scale-files == 0
     uses: ./.github/workflows/maybe-push-images.yml
     needs: [validate-deployment-revision]
     secrets: inherit
@@ -171,6 +196,7 @@ jobs:
       image-tag: ${{ needs.publish-images.outputs.image-tag }}
 
   validate-direct-dispatch-config:
+    if: inputs.apply || inputs.impression-deletion-scale-files == 0
     name: Validate direct-dispatch configuration
     runs-on: ubuntu-24.04
     needs: [validate-deployment-revision]
@@ -538,19 +564,21 @@ jobs:
       image-tag: ${{ needs.publish-images.outputs.image-tag }}
       tee-consumers-enabled: true
       requisition-fetcher-enabled: true
+      impression-deletion-scale-test: ${{ inputs.impression-deletion-scale-files > 0 }}
 
   run-impression-scrub-test:
     name: Test synthetic impression deletion
     if: >-
-      ${{ !cancelled() && inputs.apply
-      && needs.terraform.result == 'success'
-      && needs.update-edp-aggregator-service.result == 'success'
-      && needs.update-secure-computation.result == 'success'
-      && needs.validate-deployment-revision.outputs.run-impression-deletion-test == 'true' }}
+      ${{ !cancelled()
+      && needs.validate-deployment-revision.outputs.run-impression-deletion-test == 'true'
+      && ((!inputs.apply && inputs.impression-deletion-scale-files > 0)
+          || (inputs.apply && needs.terraform.result == 'success'
+              && needs.update-edp-aggregator-service.result == 'success'
+              && needs.update-secure-computation.result == 'success')) }}
     needs: [validate-deployment-revision, terraform, update-edp-aggregator-service, update-secure-computation]
     runs-on: ubuntu-24.04
     environment: ${{ inputs.environment }}
-    timeout-minutes: 45
+    timeout-minutes: ${{ inputs.impression-deletion-scale-files > 0 && 300 || 45 }}
     permissions:
       contents: read
       id-token: write
@@ -579,10 +607,39 @@ jobs:
         printf 'build --remote_header=x-buildbuddy-api-key=%s\n' "$BUILDBUDDY_API_KEY" > auth.bazelrc
         printf 'common --config=ci\n' > ~/.bazelrc
 
+    - name: Verify the deployed benchmark VM profile
+      if: ${{ inputs.impression-deletion-scale-files > 0 }}
+      env:
+        PROJECT: ${{ fromJSON(steps.cmms-config.outputs.config).GCLOUD_PROJECT }}
+        REGION: ${{ fromJSON(steps.cmms-config.outputs.config).GCLOUD_REGION }}
+      run: |
+        set -euo pipefail
+        group=$(gcloud compute instance-groups managed describe impression-scrub-mig \
+          --project="$PROJECT" --region="$REGION" --format=json)
+        if ! jq -e '.autoscaler.autoscalingPolicy.maxNumReplicas == 10' <<< "$group" > /dev/null; then
+          echo "::error::Deploy the ten-VM deletion benchmark profile first."
+          exit 1
+        fi
+        template=$(jq -er '.instanceTemplate | split("/") | last' <<< "$group")
+        machine=$(gcloud compute instance-templates describe "$template" \
+          --project="$PROJECT" --format='value(properties.machineType)')
+        if [[ "$machine" != n2d-highmem-8 ]]; then
+          echo "::error::The deployed deletion benchmark profile must use n2d-highmem-8."
+          exit 1
+        fi
+        gcloud compute instance-groups managed wait-until impression-scrub-mig \
+          --project="$PROJECT" --region="$REGION" --version-target-reached --timeout=600
+
     - name: Seed and verify the synthetic deletion fixture
       env:
         FIXTURE_ENVIRONMENT: ${{ inputs.environment }}
-      run: tools/edpa-impression-scrub-dev test "$FIXTURE_ENVIRONMENT"
+        SCALE_FILES: ${{ inputs.impression-deletion-scale-files }}
+      run: |
+        if (( SCALE_FILES > 0 )); then
+          tools/edpa-impression-scrub-dev scale "$SCALE_FILES"
+        else
+          tools/edpa-impression-scrub-dev test "$FIXTURE_ENVIRONMENT"
+        fi
 
   update-aggregator-duchy:
     if: >-

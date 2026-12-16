@@ -726,6 +726,7 @@ module "edp_aggregator" {
   impression_deletion_fixture = var.impression_deletion_fixture_enabled ? {
     metadata_target           = var.metadata_storage_public_api_target
     secure_computation_target = var.secure_computation_public_api_target
+    scale_test                = var.impression_deletion_scale_test
   } : null
 
   tee_consumers_enabled                                 = var.tee_consumers_enabled
