@@ -173,7 +173,7 @@ internal fun frequencyVectorCap(
  *   carries alongside the frequency vector; UNSPECIFIED sends no count, leaving the TEE to derive
  *   one from the vector
  * @param trusTeeV2MaxFrequencyPerUser the per-user clip under NOISED; null clips dynamically
- * @param omitTrusTeeV2ClippingMetric whether this data provider opts out of raw clipping telemetry
+ * @param enableTrusTeeV2ClippingMetric whether this data provider opts in to raw clipping telemetry
  */
 class DefaultFulfillerSelector(
   private val requisitionsStub: RequisitionsGrpcKt.RequisitionsCoroutineStub,
@@ -195,11 +195,11 @@ class DefaultFulfillerSelector(
   private val trusTeeV2MaxFrequencyPerUser: Int?,
   private val logMeasurementValues: Boolean,
   private val metrics: ResultsFulfillerMetrics,
-  private val omitTrusTeeV2ClippingMetric: Boolean = false,
+  private val enableTrusTeeV2ClippingMetric: Boolean,
 ) : FulfillerSelector {
 
   override val tracksTrusTeeV2Clipping: Boolean =
-    !omitTrusTeeV2ClippingMetric &&
+    enableTrusTeeV2ClippingMetric &&
       trusTeeV2ImpressionCountMode == TrusTeeV2Config.ImpressionCountMode.UNNOISED
 
   init {
@@ -246,15 +246,14 @@ class DefaultFulfillerSelector(
         resultMinimumThresholds
       }
 
-    fun sampling(): FrequencyVectorSampling =
+    fun sampledFrequencyData(): ByteArray =
       FrequencyVectorSampling(
-        populationSpec,
-        measurementSpec,
-        resultMinimumThresholdsForFrequencyVector,
-        frequencyVectorCap(impressionCapMode, overrideImpressionMaxFrequencyPerUser),
-      )
-
-    fun sampledFrequencyData(): ByteArray = sampling().sample(frequencyDataBytes)
+          populationSpec,
+          measurementSpec,
+          resultMinimumThresholdsForFrequencyVector,
+          frequencyVectorCap(impressionCapMode, overrideImpressionMaxFrequencyPerUser),
+        )
+        .sample(frequencyDataBytes)
 
     return if (requisition.protocolConfig.protocolsList.any { it.hasDirect() }) {
       val totalUncappedImpressions = frequencyVector.getTotalUncappedImpressions()
@@ -277,19 +276,10 @@ class DefaultFulfillerSelector(
             "fulfillment is thresholded in the attested image, which carries its own values."
         )
       }
-      val vectorSampling = sampling()
-      // This metric describes only the raw clipped sample, so use the provider's thresholds
-      // independently of any thresholds applied to the combined result in TrusTEE v2.
-      val clippingStats =
-        if (tracksTrusTeeV2Clipping) {
-          frequencyVector.clippingStats(vectorSampling.primaryRange, vectorSampling.wrappedRange)
-        } else {
-          null
-        }
       TrusTeeMeasurementFulfiller(
         requisition,
         requisitionSpec.nonce,
-        vectorSampling.sample(frequencyDataBytes),
+        sampledFrequencyData(),
         requisitionFulfillmentStubMap,
         requisitionsStub,
         requisitionsThrottler,
@@ -305,13 +295,11 @@ class DefaultFulfillerSelector(
           )
         },
         onFulfilled =
-          clippingStats
-            ?.takeIf {
-              it.impressions > 0L &&
-                it.vids >= (resultMinimumThresholds?.minUsers ?: 0) &&
-                it.impressions >= (resultMinimumThresholds?.minImpressions ?: 0)
-            }
-            ?.let { stats -> { metrics.frequencyVectorImpressionsClipped.add(stats.impressions) } },
+          if (tracksTrusTeeV2Clipping) {
+            { recordClippingMetric(frequencyVector) }
+          } else {
+            null
+          },
       )
     } else if (requisition.protocolConfig.protocolsList.any { it.hasTrusTee() }) {
       val trusTeeProtocolConfig =
@@ -403,6 +391,17 @@ class DefaultFulfillerSelector(
       }
     } else {
       throw IllegalArgumentException("Protocol not supported for ${requisition.name}")
+    }
+  }
+
+  private fun recordClippingMetric(frequencyVector: StripedByteFrequencyVector) {
+    val stats = frequencyVector.takeClippingStats() ?: return
+    // These thresholds apply to the clipped contribution from this EDP's base vector.
+    if (
+      stats.vids >= (resultMinimumThresholds?.minUsers ?: 0) &&
+        stats.impressions >= (resultMinimumThresholds?.minImpressions ?: 0)
+    ) {
+      metrics.frequencyVectorImpressionsClipped.add(stats.impressions)
     }
   }
 

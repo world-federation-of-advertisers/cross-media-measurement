@@ -135,6 +135,7 @@ object ResultsFulfillerTestHelper {
         trusTeeV2MaxFrequencyPerUser = null,
         logMeasurementValues = false,
         metrics = metrics,
+        enableTrusTeeV2ClippingMetric = false,
       )
     for (uri in groupedBlobs) {
       val group =

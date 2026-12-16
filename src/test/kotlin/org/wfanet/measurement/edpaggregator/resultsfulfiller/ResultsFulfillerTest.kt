@@ -1114,6 +1114,7 @@ class ResultsFulfillerTest {
         trusTeeV2MaxFrequencyPerUser = null,
         logMeasurementValues = false,
         metrics = metrics,
+        enableTrusTeeV2ClippingMetric = false,
       )
 
     // Load grouped requisitions from storage
@@ -1666,6 +1667,7 @@ class ResultsFulfillerTest {
         trusTeeV2MaxFrequencyPerUser = null,
         logMeasurementValues = false,
         metrics = metrics,
+        enableTrusTeeV2ClippingMetric = false,
       )
 
     // Load grouped requisitions from storage
@@ -1813,6 +1815,7 @@ class ResultsFulfillerTest {
         trusTeeV2MaxFrequencyPerUser = null,
         logMeasurementValues = false,
         metrics = metrics,
+        enableTrusTeeV2ClippingMetric = false,
       )
 
     // Load grouped requisitions from storage
@@ -1955,6 +1958,7 @@ class ResultsFulfillerTest {
           trusTeeV2MaxFrequencyPerUser = null,
           logMeasurementValues = false,
           metrics = metrics,
+          enableTrusTeeV2ClippingMetric = false,
         )
 
       // Load grouped requisitions from storage
@@ -2108,6 +2112,7 @@ class ResultsFulfillerTest {
           trusTeeV2MaxFrequencyPerUser = null,
           logMeasurementValues = false,
           metrics = metrics,
+          enableTrusTeeV2ClippingMetric = false,
         )
 
       // Load grouped requisitions from storage
@@ -2249,6 +2254,7 @@ class ResultsFulfillerTest {
           trusTeeV2MaxFrequencyPerUser = null,
           logMeasurementValues = false,
           metrics = metrics,
+          enableTrusTeeV2ClippingMetric = false,
         )
 
       // Load grouped requisitions from storage
@@ -2388,6 +2394,7 @@ class ResultsFulfillerTest {
         trusTeeV2MaxFrequencyPerUser = null,
         logMeasurementValues = false,
         metrics = metrics,
+        enableTrusTeeV2ClippingMetric = false,
       )
 
     val resultsFulfiller =
@@ -2513,6 +2520,7 @@ class ResultsFulfillerTest {
         trusTeeV2MaxFrequencyPerUser = null,
         logMeasurementValues = false,
         metrics = metrics,
+        enableTrusTeeV2ClippingMetric = false,
       )
 
     // Load grouped requisitions from storage
@@ -2630,6 +2638,7 @@ class ResultsFulfillerTest {
         trusTeeV2MaxFrequencyPerUser = null,
         logMeasurementValues = false,
         metrics = metrics,
+        enableTrusTeeV2ClippingMetric = false,
       )
 
     val groupedRequisitions = loadGroupedRequisitions(requisitionsTmpPath)
@@ -2769,6 +2778,7 @@ class ResultsFulfillerTest {
         trusTeeV2MaxFrequencyPerUser = null,
         logMeasurementValues = false,
         metrics = metrics,
+        enableTrusTeeV2ClippingMetric = false,
       )
 
     // Load grouped requisitions from storage
@@ -2888,6 +2898,7 @@ class ResultsFulfillerTest {
         trusTeeV2MaxFrequencyPerUser = null,
         logMeasurementValues = false,
         metrics = metrics,
+        enableTrusTeeV2ClippingMetric = false,
       )
 
     // Load grouped requisitions from storage
@@ -3005,6 +3016,7 @@ class ResultsFulfillerTest {
         trusTeeV2MaxFrequencyPerUser = null,
         logMeasurementValues = false,
         metrics = metrics,
+        enableTrusTeeV2ClippingMetric = false,
       )
 
     // Load grouped requisitions from storage
@@ -3130,6 +3142,7 @@ class ResultsFulfillerTest {
           trusTeeV2MaxFrequencyPerUser = null,
           logMeasurementValues = false,
           metrics = metrics,
+          enableTrusTeeV2ClippingMetric = false,
         )
 
       val groupedRequisitions = loadGroupedRequisitions(requisitionsTmpPath)
@@ -3271,6 +3284,7 @@ class ResultsFulfillerTest {
         trusTeeV2MaxFrequencyPerUser = null,
         logMeasurementValues = false,
         metrics = metrics,
+        enableTrusTeeV2ClippingMetric = false,
       )
 
     val groupedRequisitions = loadGroupedRequisitions(requisitionsTmpPath)
@@ -3456,6 +3470,7 @@ class ResultsFulfillerTest {
         trusTeeV2MaxFrequencyPerUser = null,
         logMeasurementValues = logMeasurementValues,
         metrics = metrics,
+        enableTrusTeeV2ClippingMetric = false,
       )
 
     val groupedRequisitions = loadGroupedRequisitions(requisitionsTmpPath)
@@ -3680,6 +3695,7 @@ class ResultsFulfillerTest {
           trusTeeV2MaxFrequencyPerUser = null,
           logMeasurementValues = false,
           metrics = metrics,
+          enableTrusTeeV2ClippingMetric = false,
         )
 
       val groupedRequisitions = loadGroupedRequisitions(requisitionsTmpPath)
@@ -3796,6 +3812,7 @@ class ResultsFulfillerTest {
           trusTeeV2MaxFrequencyPerUser = null,
           logMeasurementValues = false,
           metrics = metrics,
+          enableTrusTeeV2ClippingMetric = false,
         )
 
       val groupedRequisitions = loadGroupedRequisitions(requisitionsTmpPath)
@@ -3910,6 +3927,7 @@ class ResultsFulfillerTest {
           trusTeeV2MaxFrequencyPerUser = null,
           logMeasurementValues = false,
           metrics = metrics,
+          enableTrusTeeV2ClippingMetric = false,
         )
 
       // Load grouped requisitions from storage
@@ -4046,6 +4064,7 @@ class ResultsFulfillerTest {
           trusTeeV2MaxFrequencyPerUser = null,
           logMeasurementValues = false,
           metrics = metrics,
+          enableTrusTeeV2ClippingMetric = false,
         )
 
       // Load grouped requisitions from storage
@@ -4180,6 +4199,7 @@ class ResultsFulfillerTest {
         trusTeeV2MaxFrequencyPerUser = null,
         logMeasurementValues = false,
         metrics = metrics,
+        enableTrusTeeV2ClippingMetric = false,
       )
 
     val groupedRequisitions = loadGroupedRequisitions(requisitionsTmpPath)
@@ -4385,6 +4405,7 @@ class ResultsFulfillerTest {
         trusTeeV2MaxFrequencyPerUser = null,
         logMeasurementValues = false,
         metrics = metrics,
+        enableTrusTeeV2ClippingMetric = false,
       )
 
     // Load grouped requisitions from storage
@@ -4517,6 +4538,7 @@ class ResultsFulfillerTest {
         trusTeeV2MaxFrequencyPerUser = null,
         logMeasurementValues = false,
         metrics = metrics,
+        enableTrusTeeV2ClippingMetric = false,
       )
 
     // Load grouped requisitions from storage
@@ -4587,7 +4609,7 @@ class ResultsFulfillerTest {
     trusTeeV2ImpressionCountMode: ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
     trusTeeV2MaxFrequencyPerUser: Int? = null,
     logMeasurementValues: Boolean = false,
-    omitTrusTeeV2ClippingMetric: Boolean = false,
+    enableTrusTeeV2ClippingMetric: Boolean,
   ): TrusTeeFulfillment {
     val impressionsTmpPath = Files.createTempDirectory(null).toFile()
     val metadataTmpPath = Files.createTempDirectory(null).toFile()
@@ -4670,7 +4692,7 @@ class ResultsFulfillerTest {
         trusTeeV2MaxFrequencyPerUser = trusTeeV2MaxFrequencyPerUser,
         logMeasurementValues = logMeasurementValues,
         metrics = metrics,
-        omitTrusTeeV2ClippingMetric = omitTrusTeeV2ClippingMetric,
+        enableTrusTeeV2ClippingMetric = enableTrusTeeV2ClippingMetric,
       )
 
     val groupedRequisitions = loadGroupedRequisitions(requisitionsTmpPath)
@@ -4713,6 +4735,7 @@ class ResultsFulfillerTest {
           resultMinimumThresholds = null,
           vidCounts = skewedVidCounts,
           logMeasurementValues = true,
+          enableTrusTeeV2ClippingMetric = true,
         )
       assertThat(collectMetrics().map { it.name })
         .doesNotContain("edpa.results_fulfiller.frequency_vector_impressions_clipped")
@@ -4807,6 +4830,7 @@ class ResultsFulfillerTest {
         resultMinimumThresholds = ResultMinimumThresholds(minUsers = 2, minImpressions = 74),
         vidCounts = twoClippedVidCounts,
         trusTeeV2ImpressionCountMode = ImpressionCountMode.UNNOISED,
+        enableTrusTeeV2ClippingMetric = true,
       )
 
     val details = decryptFulfillmentDetails(fulfillment)
@@ -4824,21 +4848,20 @@ class ResultsFulfillerTest {
   }
 
   @Test
-  fun `runWork omits threshold-eligible raw clipping when a TrusTeeV2 data provider opts out`() =
-    runBlocking {
-      val fulfillment =
-        fulfillTrusTeeV2Requisition(
-          TRUSTEE_V2_REQUISITION,
-          resultMinimumThresholds = ResultMinimumThresholds(minUsers = 2, minImpressions = 74),
-          vidCounts = twoClippedVidCounts,
-          trusTeeV2ImpressionCountMode = ImpressionCountMode.UNNOISED,
-          omitTrusTeeV2ClippingMetric = true,
-        )
+  fun `runWork keeps clipping telemetry off in UNNOISED mode without opt-in`() = runBlocking {
+    val fulfillment =
+      fulfillTrusTeeV2Requisition(
+        TRUSTEE_V2_REQUISITION,
+        resultMinimumThresholds = ResultMinimumThresholds(minUsers = 2, minImpressions = 74),
+        vidCounts = twoClippedVidCounts,
+        trusTeeV2ImpressionCountMode = ImpressionCountMode.UNNOISED,
+        enableTrusTeeV2ClippingMetric = false,
+      )
 
-      assertThat(decryptFulfillmentDetails(fulfillment).impression.value).isEqualTo(460L)
-      assertThat(collectMetrics().map { it.name })
-        .doesNotContain("edpa.results_fulfiller.frequency_vector_impressions_clipped")
-    }
+    assertThat(decryptFulfillmentDetails(fulfillment).impression.value).isEqualTo(460L)
+    assertThat(collectMetrics().map { it.name })
+      .doesNotContain("edpa.results_fulfiller.frequency_vector_impressions_clipped")
+  }
 
   @Test
   fun `runWork omits raw clipping below the EDP minimum users threshold`() = runBlocking {
@@ -4847,6 +4870,7 @@ class ResultsFulfillerTest {
       resultMinimumThresholds = ResultMinimumThresholds(minUsers = 3, minImpressions = 74),
       vidCounts = twoClippedVidCounts,
       trusTeeV2ImpressionCountMode = ImpressionCountMode.UNNOISED,
+      enableTrusTeeV2ClippingMetric = true,
     )
 
     // The full vector has 130 VIDs, but only two contributed to the clipped value.
@@ -4861,6 +4885,7 @@ class ResultsFulfillerTest {
       resultMinimumThresholds = ResultMinimumThresholds(minUsers = 2, minImpressions = 75),
       vidCounts = twoClippedVidCounts,
       trusTeeV2ImpressionCountMode = ImpressionCountMode.UNNOISED,
+      enableTrusTeeV2ClippingMetric = true,
     )
 
     assertThat(collectMetrics().map { it.name })
@@ -4875,6 +4900,7 @@ class ResultsFulfillerTest {
         resultMinimumThresholds = null,
         vidCounts = skewedVidCounts,
         trusTeeV2ImpressionCountMode = ImpressionCountMode.NOISED,
+        enableTrusTeeV2ClippingMetric = true,
         trusTeeV2MaxFrequencyPerUser = 3,
         logMeasurementValues = true,
       )
@@ -4895,6 +4921,7 @@ class ResultsFulfillerTest {
       resultMinimumThresholds = null,
       vidCounts = skewedVidCounts,
       trusTeeV2ImpressionCountMode = ImpressionCountMode.NOISED,
+      enableTrusTeeV2ClippingMetric = true,
       logMeasurementValues = true,
     )
 
@@ -4910,6 +4937,7 @@ class ResultsFulfillerTest {
       fulfillTrusTeeV2Requisition(
         TRUSTEE_V2_REQUISITION,
         ResultMinimumThresholds(minUsers = 100_000, minImpressions = 100_000),
+        enableTrusTeeV2ClippingMetric = false,
       )
 
     assertThat(fulfillment.requests[0].header.hasTrusTeeV2()).isTrue()
@@ -4918,7 +4946,7 @@ class ResultsFulfillerTest {
   }
 
   @Test
-  fun `runWork counts only sampled impressions clipped from a fulfilled TrusTeeV2 vector`() =
+  fun `runWork counts clipping across the base vector independent of VID sampling`() =
     runBlocking<Unit> {
       val sampleSize = POPULATION_SPEC_SIZE / 2
       val indexMap = MODEL_LINE_INFO.vidIndexMap
@@ -4937,9 +4965,10 @@ class ResultsFulfillerTest {
       val fulfillment =
         fulfillTrusTeeV2Requisition(
           requisition,
-          resultMinimumThresholds = null,
+          resultMinimumThresholds = ResultMinimumThresholds(minUsers = 2, minImpressions = 246),
           vidCounts = mapOf(inSample to 200, outsideSample to 300),
           trusTeeV2ImpressionCountMode = ImpressionCountMode.UNNOISED,
+          enableTrusTeeV2ClippingMetric = true,
           logMeasurementValues = false,
         )
 
@@ -4954,8 +4983,7 @@ class ResultsFulfillerTest {
           .points
           .single()
           .value
-      assertThat(clippedImpressions).isEqualTo(73L)
-      assertThat(frequencies.sumOf { it.toLong() } + clippedImpressions).isEqualTo(200L)
+      assertThat(clippedImpressions).isEqualTo(246L)
     }
 
   @Test
@@ -5037,6 +5065,7 @@ class ResultsFulfillerTest {
           trusTeeV2MaxFrequencyPerUser = null,
           logMeasurementValues = false,
           metrics = metrics,
+          enableTrusTeeV2ClippingMetric = false,
         )
 
       // Load grouped requisitions from storage
@@ -5152,6 +5181,7 @@ class ResultsFulfillerTest {
           trusTeeV2MaxFrequencyPerUser = null,
           logMeasurementValues = false,
           metrics = metrics,
+          enableTrusTeeV2ClippingMetric = false,
         )
 
       val groupedReqs = groupedRequisitions {
@@ -5267,6 +5297,7 @@ class ResultsFulfillerTest {
         trusTeeV2MaxFrequencyPerUser = null,
         logMeasurementValues = false,
         metrics = metrics,
+        enableTrusTeeV2ClippingMetric = false,
       )
 
     val groupedReqs = groupedRequisitions {
@@ -5763,6 +5794,8 @@ class ResultsFulfillerTest {
         trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
         trusTeeV2MaxFrequencyPerUser = null,
         logMeasurementValues = false,
+        metrics = metrics,
+        enableTrusTeeV2ClippingMetric = false,
       )
 
     val validationMetricReader = InMemoryMetricReader.create()
@@ -6045,6 +6078,7 @@ class ResultsFulfillerTest {
         trusTeeV2MaxFrequencyPerUser = null,
         logMeasurementValues = false,
         metrics = metrics,
+        enableTrusTeeV2ClippingMetric = false,
       )
     val resultsFulfiller =
       ResultsFulfiller(
@@ -6418,6 +6452,7 @@ class ResultsFulfillerTest {
         trusTeeV2MaxFrequencyPerUser = null,
         logMeasurementValues = false,
         metrics = metrics,
+        enableTrusTeeV2ClippingMetric = false,
       )
     }
   }
@@ -6445,6 +6480,7 @@ class ResultsFulfillerTest {
         trusTeeV2MaxFrequencyPerUser = null,
         logMeasurementValues = false,
         metrics = metrics,
+        enableTrusTeeV2ClippingMetric = false,
       )
     }
   }
@@ -6474,6 +6510,7 @@ class ResultsFulfillerTest {
           trusTeeV2MaxFrequencyPerUser = null,
           logMeasurementValues = false,
           metrics = metrics,
+          enableTrusTeeV2ClippingMetric = false,
         )
 
       val frequencyVector = StripedByteFrequencyVector(POPULATION_SPEC_SIZE)
@@ -6512,6 +6549,7 @@ class ResultsFulfillerTest {
           trusTeeV2MaxFrequencyPerUser = null,
           logMeasurementValues = false,
           metrics = metrics,
+          enableTrusTeeV2ClippingMetric = false,
         )
 
       val frequencyVector = StripedByteFrequencyVector(POPULATION_SPEC_SIZE)
@@ -6550,6 +6588,7 @@ class ResultsFulfillerTest {
           trusTeeV2MaxFrequencyPerUser = null,
           logMeasurementValues = false,
           metrics = metrics,
+          enableTrusTeeV2ClippingMetric = false,
         )
 
       val frequencyVector = StripedByteFrequencyVector(POPULATION_SPEC_SIZE)
@@ -6593,6 +6632,7 @@ class ResultsFulfillerTest {
           trusTeeV2MaxFrequencyPerUser = null,
           logMeasurementValues = false,
           metrics = metrics,
+          enableTrusTeeV2ClippingMetric = false,
         )
 
       val frequencyVector = StripedByteFrequencyVector(POPULATION_SPEC_SIZE)
@@ -6633,6 +6673,7 @@ class ResultsFulfillerTest {
           trusTeeV2MaxFrequencyPerUser = null,
           logMeasurementValues = false,
           metrics = metrics,
+          enableTrusTeeV2ClippingMetric = false,
         )
 
       val frequencyVector = StripedByteFrequencyVector(POPULATION_SPEC_SIZE)
@@ -6672,6 +6713,7 @@ class ResultsFulfillerTest {
           trusTeeV2MaxFrequencyPerUser = null,
           logMeasurementValues = false,
           metrics = metrics,
+          enableTrusTeeV2ClippingMetric = false,
         )
 
       val frequencyVector = StripedByteFrequencyVector(POPULATION_SPEC_SIZE)
@@ -6707,6 +6749,7 @@ class ResultsFulfillerTest {
           trusTeeV2MaxFrequencyPerUser = null,
           logMeasurementValues = false,
           metrics = metrics,
+          enableTrusTeeV2ClippingMetric = false,
         )
 
       val frequencyVector = StripedByteFrequencyVector(POPULATION_SPEC_SIZE)

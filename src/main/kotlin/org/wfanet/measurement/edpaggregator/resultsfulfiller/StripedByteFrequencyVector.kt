@@ -17,8 +17,8 @@
 package org.wfanet.measurement.edpaggregator.resultsfulfiller
 
 import java.util.BitSet
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
-import org.wfanet.measurement.computation.SampledIndexRanges
 
 /**
  * Thread-safe, memory-efficient frequency vector using striped byte arrays.
@@ -36,23 +36,25 @@ class StripedByteFrequencyVector
 private constructor(
   val size: Int,
   val stripeCount: Int,
-  private val clippedBySample: Map<SampledIndexRanges, AtomicLong>,
+  private val trackClippedImpressions: Boolean,
 ) {
   constructor(
     size: Int,
     stripeCount: Int = DEFAULT_STRIPE_COUNT,
-  ) : this(size, stripeCount, emptyMap())
+  ) : this(size, stripeCount, trackClippedImpressions = false)
 
   companion object {
     private const val DEFAULT_STRIPE_COUNT = 1024
     private const val MAX_VALUE = Byte.MAX_VALUE.toInt()
 
-    /** Creates a vector with one byte-overflow counter per distinct sample. */
-    fun trackingClippedImpressions(
-      size: Int,
-      samples: Collection<SampledIndexRanges>,
-    ): StripedByteFrequencyVector =
-      StripedByteFrequencyVector(size, DEFAULT_STRIPE_COUNT, samples.associateWith { AtomicLong() })
+    /** Creates a vector that counts impressions and distinct VIDs lost to byte saturation. */
+    fun trackingClippedImpressions(size: Int): StripedByteFrequencyVector =
+      StripedByteFrequencyVector(size, DEFAULT_STRIPE_COUNT, trackClippedImpressions = true)
+  }
+
+  private class StripeClipping {
+    var impressions = 0L
+    val vids = BitSet()
   }
 
   // same as ceil(size / stripeCount) to avoid losing the last stripe
@@ -60,10 +62,10 @@ private constructor(
   private val stripeSize = (size + stripeCount - 1) / stripeCount
   private val data = ByteArray(size)
   private val locks = Array(stripeCount) { Any() }
-  // Lazy per-stripe bit sets distinguish VIDs that lost impressions from VIDs with exactly 127.
-  // Each bit set is protected by the same lock as its frequency data.
-  private val clippedVidsByStripe =
-    arrayOfNulls<BitSet>(if (clippedBySample.isEmpty()) 0 else stripeCount)
+  // Each tracker is allocated on the first overflow and uses the stripe's frequency lock.
+  private val clippingByStripe =
+    arrayOfNulls<StripeClipping>(if (trackClippedImpressions) stripeCount else 0)
+  private val clippingStatsTaken = AtomicBoolean(false)
 
   /** Counter for total impressions without any capping, used for uncapped direct measurements. */
   private val totalUncappedImpressions = AtomicLong(0L)
@@ -85,7 +87,7 @@ private constructor(
       val current = data[index].toInt()
       if (current < MAX_VALUE) {
         data[index] = (current + 1).toByte()
-      } else if (clippedBySample.isNotEmpty()) {
+      } else if (trackClippedImpressions) {
         recordClippedImpressions(index, stripe, 1L)
       }
     }
@@ -105,51 +107,33 @@ private constructor(
   /** The impressions discarded by byte saturation and the distinct VIDs they came from. */
   data class ClippingStats(val impressions: Long, val vids: Int)
 
-  /** Returns the clipping totals for a tracked sample after event processing has completed. */
-  fun clippingStats(primaryRange: IntRange, wrappedRange: IntRange): ClippingStats? {
-    val impressions =
-      clippedBySample[SampledIndexRanges(primaryRange, wrappedRange)]?.get() ?: return null
-    if (impressions == 0L) return ClippingStats(0, 0)
-    val overlap =
-      maxOf(primaryRange.first, wrappedRange.first)..minOf(primaryRange.last, wrappedRange.last)
-    val vids =
-      countClippedVids(primaryRange) - countClippedVids(overlap) + countClippedVids(wrappedRange)
-    return ClippingStats(impressions, vids)
-  }
+  /**
+   * Claims the clipping totals once per vector after event processing has completed.
+   *
+   * A vector shared by multiple requisitions contributes to telemetry only once.
+   */
+  fun takeClippingStats(): ClippingStats? {
+    if (!trackClippedImpressions || !clippingStatsTaken.compareAndSet(false, true)) return null
 
-  private fun countClippedVids(range: IntRange): Int {
-    val start = maxOf(0, range.first)
-    val end = minOf(size - 1, range.last)
-    if (start > end) return 0
-    var count = 0
-    for (stripe in getStripe(start)..getStripe(end)) {
-      val stripeStart = stripe * stripeSize
-      val firstBit = maxOf(0, start - stripeStart)
-      val lastBit = minOf(stripeSize - 1, end - stripeStart)
+    var impressions = 0L
+    var vids = 0
+    for (stripe in clippingByStripe.indices) {
       synchronized(locks[stripe]) {
-        val bits = clippedVidsByStripe[stripe] ?: return@synchronized
-        var bit = bits.nextSetBit(firstBit)
-        while (bit >= 0 && bit <= lastBit) {
-          count++
-          bit = bits.nextSetBit(bit + 1)
-        }
+        val clipping = clippingByStripe[stripe] ?: return@synchronized
+        impressions += clipping.impressions
+        vids += clipping.vids.cardinality()
       }
     }
-    return count
+    return if (impressions > 0L) ClippingStats(impressions, vids) else null
   }
 
-  private fun mutableClippedVids(stripe: Int): BitSet =
-    clippedVidsByStripe[stripe] ?: BitSet().also { clippedVidsByStripe[stripe] = it }
+  private fun mutableStripeClipping(stripe: Int): StripeClipping =
+    clippingByStripe[stripe] ?: StripeClipping().also { clippingByStripe[stripe] = it }
 
   private fun recordClippedImpressions(index: Int, stripe: Int, count: Long) {
-    var tracked = false
-    for ((sample, counter) in clippedBySample) {
-      if (index in sample.primaryRange || index in sample.wrappedRange) {
-        counter.addAndGet(count)
-        tracked = true
-      }
-    }
-    if (tracked) mutableClippedVids(stripe).set(index - stripe * stripeSize)
+    val clipping = mutableStripeClipping(stripe)
+    clipping.impressions += count
+    clipping.vids.set(index - stripe * stripeSize)
   }
 
   /**
@@ -165,17 +149,15 @@ private constructor(
    *
    * @param other The other frequency vector to merge into this one
    * @return This frequency vector after merging
-   * @throws IllegalArgumentException if sizes differ or the other vector lacks a tracked sample
+   * @throws IllegalArgumentException if sizes differ or this vector tracks clipping and the other
+   *   does not
    */
   fun merge(other: StripedByteFrequencyVector): StripedByteFrequencyVector {
     require(size == other.size) {
       "Cannot merge frequency vectors of different sizes: $size != ${other.size}"
     }
-    require(other.clippedBySample.keys.containsAll(clippedBySample.keys)) {
-      "Cannot merge untracked clipping into a tracked sample"
-    }
-    for ((sample, counter) in clippedBySample) {
-      counter.addAndGet(other.clippedBySample.getValue(sample).get())
+    require(!trackClippedImpressions || other.trackClippedImpressions) {
+      "Cannot merge an untracked vector into a vector that tracks clipping"
     }
 
     // Merge uncapped impressions counter
@@ -184,16 +166,20 @@ private constructor(
     // Process each stripe with appropriate locking
     for (stripe in 0 until stripeCount) {
       synchronized(locks[stripe]) {
-        if (clippedBySample.isNotEmpty()) {
+        if (trackClippedImpressions) {
           // Both tracking vectors use the default stripe layout.
-          other.clippedVidsByStripe[stripe]?.let { mutableClippedVids(stripe).or(it) }
+          other.clippingByStripe[stripe]?.let { source ->
+            val destination = mutableStripeClipping(stripe)
+            destination.impressions += source.impressions
+            destination.vids.or(source.vids)
+          }
         }
         val start = stripe * stripeSize
         val end = minOf(start + stripeSize, size)
         for (i in start until end) {
           val sum = data[i].toInt() + other.data[i].toInt()
           data[i] = minOf(sum, MAX_VALUE).toByte()
-          if (sum > MAX_VALUE && clippedBySample.isNotEmpty()) {
+          if (sum > MAX_VALUE && trackClippedImpressions) {
             recordClippedImpressions(i, stripe, (sum - MAX_VALUE).toLong())
           }
         }

@@ -25,7 +25,6 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.junit.runners.JUnit4
-import org.wfanet.measurement.computation.SampledIndexRanges
 
 @RunWith(JUnit4::class)
 class StripedByteFrequencyVectorTest {
@@ -74,32 +73,21 @@ class StripedByteFrequencyVectorTest {
   }
 
   @Test
-  fun `clippingStats keeps separate impression and VID counts for overlapping samples`() {
-    val wrapped = SampledIndexRanges(8..9, 0..2)
-    val middle = SampledIndexRanges(1..5, IntRange.EMPTY)
-    val vector = StripedByteFrequencyVector.trackingClippedImpressions(10, listOf(wrapped, middle))
+  fun `clipping stats count excess impressions and can be claimed only once`() {
+    val vector = StripedByteFrequencyVector.trackingClippedImpressions(10)
     repeat(127) { vector.increment(8) }
     repeat(130) { vector.increment(9) }
     repeat(129) { vector.increment(1) }
-    repeat(148) { vector.increment(4) }
-    repeat(180) { vector.increment(7) }
 
-    assertThat(vector.clippingStats(8..9, 0..2))
+    assertThat(vector.takeClippingStats())
       .isEqualTo(StripedByteFrequencyVector.ClippingStats(impressions = 5L, vids = 2))
-    assertThat(vector.clippingStats(1..5, IntRange.EMPTY))
-      .isEqualTo(StripedByteFrequencyVector.ClippingStats(impressions = 23L, vids = 2))
+    assertThat(vector.takeClippingStats()).isNull()
   }
 
   @Test
   fun `merge retains clipped impressions and deduplicates their VIDs`() {
-    val samples =
-      listOf(
-        SampledIndexRanges(1..2, IntRange.EMPTY),
-        SampledIndexRanges(2..2, IntRange.EMPTY),
-        SampledIndexRanges(6..6, IntRange.EMPTY),
-      )
-    val first = StripedByteFrequencyVector.trackingClippedImpressions(10, samples)
-    val second = StripedByteFrequencyVector.trackingClippedImpressions(10, samples)
+    val first = StripedByteFrequencyVector.trackingClippedImpressions(10)
+    val second = StripedByteFrequencyVector.trackingClippedImpressions(10)
     repeat(128) { first.increment(2) }
     repeat(129) { second.increment(2) }
     repeat(64) { first.increment(1) }
@@ -108,13 +96,9 @@ class StripedByteFrequencyVectorTest {
 
     first.merge(second)
 
-    assertThat(first.clippingStats(2..2, IntRange.EMPTY))
-      .isEqualTo(StripedByteFrequencyVector.ClippingStats(impressions = 130L, vids = 1))
-    // VID 1 adds one more clipped impression: its two input counts of 64 sum to 128.
-    assertThat(first.clippingStats(1..2, IntRange.EMPTY))
-      .isEqualTo(StripedByteFrequencyVector.ClippingStats(impressions = 131L, vids = 2))
-    assertThat(first.clippingStats(6..6, IntRange.EMPTY))
-      .isEqualTo(StripedByteFrequencyVector.ClippingStats(impressions = 3L, vids = 1))
+    // VID 2 loses 130 impressions, VID 1 loses one, and VID 6 loses three.
+    assertThat(first.takeClippingStats())
+      .isEqualTo(StripedByteFrequencyVector.ClippingStats(impressions = 134L, vids = 3))
   }
 
   @Test

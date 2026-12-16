@@ -88,8 +88,8 @@ import org.wfanet.measurement.storage.SelectedStorageClient
  * @param createImpressionValidationClient creates the client for `DataProvider` impression-query
  *   endpoints, on first use by a WorkItem whose `ResultsFulfillerParams` set
  *   `impression_validation`.
- * @param dataProvidersOmittingTrusTeeV2ClippingMetric DataProvider resource names that opt out of
- *   raw clipping telemetry.
+ * @param dataProvidersWithTrusTeeV2ClippingMetric DataProvider resource names that opt in to raw
+ *   clipping telemetry.
  * @constructor Initializes the application with all required dependencies for result fulfillment.
  */
 class ResultsFulfillerApp(
@@ -116,7 +116,7 @@ class ResultsFulfillerApp(
   private val createImpressionValidationClient: () -> ValidationCloudFunctionClient = {
     ValidationCloudFunctionClient()
   },
-  private val dataProvidersOmittingTrusTeeV2ClippingMetric: Set<String> = emptySet(),
+  private val dataProvidersWithTrusTeeV2ClippingMetric: Set<String>,
 ) :
   BaseTeeApplication(
     subscriptionId = subscriptionId,
@@ -258,8 +258,8 @@ class ResultsFulfillerApp(
         trusTeeV2MaxFrequencyPerUser = fulfillerParams.trusTeeV2Config.maxFrequencyPerUserOrNull,
         logMeasurementValues = logMeasurementValues,
         metrics = metrics,
-        omitTrusTeeV2ClippingMetric =
-          fulfillerParams.dataProvider in dataProvidersOmittingTrusTeeV2ClippingMetric,
+        enableTrusTeeV2ClippingMetric =
+          fulfillerParams.dataProvider in dataProvidersWithTrusTeeV2ClippingMetric,
       )
     val modelLineInfoMapWithAliases =
       if (fulfillerParams.modelLineMapMap.isEmpty()) {
