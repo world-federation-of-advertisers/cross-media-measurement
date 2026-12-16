@@ -740,6 +740,13 @@ class EdpAggregatorReportingIntegrationTest {
             metricSet.nonCumulative.reach.toDouble(),
             expected.nonCumulative.reach,
           )
+        if (midpoint(expected.nonCumulative.reach) > 0.0) {
+          // A suppressed result reads as zero, which the expected range may admit.
+          expect
+            .withMessage("$prefix non-cumulative reach of a week that reaches someone")
+            .that(metricSet.nonCumulative.reach)
+            .isGreaterThan(0L)
+        }
 
         comparisons +=
           MetricComparison(
