@@ -1800,3 +1800,33 @@ module "vid_labeling_dispatch_monitoring" {
   dead_letter_subscription_id = each.value.dead_letter_subscription.name
   notification_channels       = var.vid_labeling_healing_alert_notification_channels
 }
+
+# These metric descriptors may be in the state of an environment that another branch deployed.
+# Terraform forgets them instead of deleting them, since it lacks permission to delete them.
+removed {
+  from = google_monitoring_metric_descriptor.availability_recovery_errors
+  lifecycle {
+    destroy = false
+  }
+}
+
+removed {
+  from = google_monitoring_metric_descriptor.event_group_activity_sync_latency
+  lifecycle {
+    destroy = false
+  }
+}
+
+removed {
+  from = google_monitoring_metric_descriptor.requisition_fetcher_latency
+  lifecycle {
+    destroy = false
+  }
+}
+
+removed {
+  from = google_monitoring_metric_descriptor.vid_labeling_scheduled_last_success
+  lifecycle {
+    destroy = false
+  }
+}
