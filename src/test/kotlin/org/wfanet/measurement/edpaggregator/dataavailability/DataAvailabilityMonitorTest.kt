@@ -19,6 +19,7 @@ package org.wfanet.measurement.edpaggregator.dataavailability
 import com.google.common.truth.Truth.assertThat
 import com.google.protobuf.ByteString
 import io.opentelemetry.api.GlobalOpenTelemetry
+import io.opentelemetry.api.common.AttributeKey
 import io.opentelemetry.sdk.OpenTelemetrySdk
 import io.opentelemetry.sdk.metrics.SdkMeterProvider
 import io.opentelemetry.sdk.metrics.data.MetricData
@@ -26,6 +27,7 @@ import io.opentelemetry.sdk.metrics.export.MetricReader
 import io.opentelemetry.sdk.metrics.export.PeriodicMetricReader
 import io.opentelemetry.sdk.testing.exporter.InMemoryMetricExporter
 import java.io.File
+import java.io.IOException
 import java.time.Duration
 import java.time.Instant
 import java.time.LocalDate
@@ -2006,7 +2008,7 @@ class DataAvailabilityMonitorTest {
               DataAvailabilityMonitor.MonitoringWindow(startDate = LocalDate.of(2026, 3, 13))
           ),
         impressionMetadataStub = null,
-        dataProviderName = null,
+        dataProviderName = DATA_PROVIDER_NAME,
       )
 
     val status =
@@ -2023,6 +2025,14 @@ class DataAvailabilityMonitorTest {
 
     assertThat(status.gapDates).containsExactly(LocalDate.of(2026, 3, 13))
     assertThat(status.earliestDate).isEqualTo(LocalDate.of(2026, 3, 14))
+    val metric = collectMetrics().single { it.name == "edpa.data_availability.monitor_gap_dates" }
+    val gapPoint = metric.longGaugeData.points.single()
+    assertThat(gapPoint.value).isEqualTo(1L)
+    assertThat(gapPoint.attributes.get(AttributeKey.stringKey("data_provider_name")))
+      .isEqualTo(DATA_PROVIDER_NAME)
+    assertThat(gapPoint.attributes.get(MODEL_LINE_ATTR)).isEqualTo(MODEL_LINE_A.toName())
+    assertThat(gapPoint.attributes.get(DataAvailabilityMonitorMetrics.EDP_IMPRESSION_PATH_ATTR))
+      .isEqualTo(EDP_IMPRESSION_PATH)
   }
 
   @Test
@@ -2062,5 +2072,246 @@ class DataAvailabilityMonitorTest {
     assertThat(status.isStale).isFalse()
     assertThat(status.gapDates).isEmpty()
     assertThat(status.latestDate).isEqualTo(LocalDate.of(2026, 3, 14))
+    val overdue = collectMetrics().single { it.name == "edpa.data_availability.upload_overdue" }
+    assertThat(overdue.longGaugeData.points.single().value).isEqualTo(0L)
+  }
+
+  @Test
+  fun `closed model line does not page even when its last delivery was overdue`(): Unit =
+    runBlocking {
+      val storage = createStorageClient()
+      val lastDelivery = "2026-03-10"
+      val cutoff = LocalDate.of(2026, 3, 14)
+      ensureDirectories(MODEL_LINE_A.modelLineId, lastDelivery)
+      createDataFile(storage, MODEL_LINE_A.modelLineId, lastDelivery)
+      createDoneBlob(storage, MODEL_LINE_A.modelLineId, lastDelivery)
+      val monitor =
+        DataAvailabilityMonitor(
+          storageClient = storage,
+          edpImpressionPath = EDP_IMPRESSION_PATH,
+          activeModelLines = setOf(MODEL_LINE_A),
+          monitoringWindows =
+            mapOf(
+              MODEL_LINE_A.toName() to
+                DataAvailabilityMonitor.MonitoringWindow(endDateInclusive = cutoff)
+            ),
+          impressionMetadataStub = null,
+          dataProviderName = DATA_PROVIDER_NAME,
+        )
+
+      for ((date, expected) in listOf(cutoff to 1L, cutoff.plusDays(1) to 0L)) {
+        metricExporter.reset()
+        val status =
+          monitor
+            .checkFullStatus(
+              maxStaleDays = 3,
+              timeZone = TIME_ZONE,
+              clock = { date },
+              unprocessedDoneThreshold = Duration.ofHours(24),
+              spuriousDeletionLookbackDays = null,
+            )
+            .statuses
+            .single()
+        assertThat(status.isStale).isTrue()
+        val overdue = collectMetrics().single { it.name == "edpa.data_availability.upload_overdue" }
+        assertThat(overdue.longGaugeData.points.single().value).isEqualTo(expected)
+      }
+    }
+
+  @Test
+  fun `flags a never delivered replacement only after its cutover delivery grace`(): Unit =
+    runBlocking {
+      val replacement = MODEL_LINE_A
+      val closed = MODEL_LINE_B
+      val scheduled = ModelLineKey("provider1", "suite1", "modelLineC")
+      val monitor =
+        DataAvailabilityMonitor(
+          storageClient = createStorageClient(),
+          edpImpressionPath = EDP_IMPRESSION_PATH,
+          activeModelLines = setOf(replacement, closed, scheduled),
+          monitoringWindows =
+            mapOf(
+              replacement.toName() to
+                DataAvailabilityMonitor.MonitoringWindow(startDate = TODAY.minusDays(3)),
+              closed.toName() to
+                DataAvailabilityMonitor.MonitoringWindow(endDateInclusive = TODAY.minusDays(1)),
+              scheduled.toName() to
+                DataAvailabilityMonitor.MonitoringWindow(startDate = TODAY.plusDays(4)),
+            ),
+          impressionMetadataStub = null,
+          dataProviderName = DATA_PROVIDER_NAME,
+        )
+
+      suspend fun checkMetrics(date: LocalDate): Collection<MetricData> {
+        metricExporter.reset()
+        monitor.checkFullStatus(
+          maxStaleDays = 3,
+          timeZone = TIME_ZONE,
+          clock = { date },
+          unprocessedDoneThreshold = Duration.ofHours(24),
+          spuriousDeletionLookbackDays = null,
+        )
+        return collectMetrics()
+      }
+
+      fun countsByModelLine(
+        metrics: Collection<MetricData>,
+        metricName: String,
+      ): Map<String?, Long> =
+        metrics
+          .single { it.name == "edpa.data_availability.$metricName" }
+          .longGaugeData
+          .points
+          .associate { it.attributes.get(MODEL_LINE_ATTR) to it.value }
+
+      val dayAfterCutover = checkMetrics(TODAY.minusDays(2))
+      assertThat(countsByModelLine(dayAfterCutover, "monitor_gap_dates"))
+        .containsEntry(replacement.toName(), 1L)
+      assertThat(countsByModelLine(dayAfterCutover, "monitor_overdue_gap_dates"))
+        .containsEntry(replacement.toName(), 0L)
+
+      val atDeadline = checkMetrics(TODAY)
+      assertThat(countsByModelLine(atDeadline, "no_completed_upload"))
+        .containsExactly(replacement.toName(), 0L, closed.toName(), 0L, scheduled.toName(), 0L)
+      assertThat(countsByModelLine(atDeadline, "monitor_gap_dates"))
+        .containsEntry(replacement.toName(), 3L)
+      assertThat(countsByModelLine(atDeadline, "monitor_overdue_gap_dates"))
+        .containsEntry(replacement.toName(), 0L)
+
+      val afterDeadline = checkMetrics(TODAY.plusDays(1))
+      assertThat(countsByModelLine(afterDeadline, "no_completed_upload"))
+        .containsExactly(replacement.toName(), 1L, closed.toName(), 0L, scheduled.toName(), 0L)
+      assertThat(countsByModelLine(afterDeadline, "monitor_gap_dates"))
+        .containsEntry(replacement.toName(), 4L)
+      assertThat(countsByModelLine(afterDeadline, "monitor_overdue_gap_dates"))
+        .containsEntry(replacement.toName(), 1L)
+    }
+
+  @Test
+  fun `checks separate a never delivered model line from days since its latest completed upload`() =
+    runBlocking {
+      val storageClient = createStorageClient()
+      val date = TODAY.minusDays(3).toString()
+      ensureDirectories(MODEL_LINE_B.modelLineId, date)
+      createDataFile(storageClient, MODEL_LINE_B.modelLineId, date)
+      createDoneBlob(storageClient, MODEL_LINE_B.modelLineId, date)
+
+      val monitor =
+        DataAvailabilityMonitor(
+          storageClient = storageClient,
+          edpImpressionPath = EDP_IMPRESSION_PATH,
+          activeModelLines = setOf(MODEL_LINE_A, MODEL_LINE_B),
+          impressionMetadataStub = null,
+          dataProviderName = "dataProviders/example",
+        )
+      monitor.checkFullStatus(
+        maxStaleDays = 3,
+        timeZone = TIME_ZONE,
+        clock = { TODAY },
+        unprocessedDoneThreshold = Duration.ofHours(24),
+        spuriousDeletionLookbackDays = null,
+      )
+      val metrics = collectMetrics()
+      val noUpload =
+        metrics
+          .single { it.name == "edpa.data_availability.no_completed_upload" }
+          .longGaugeData
+          .points
+      assertThat(
+          noUpload.associate {
+            it.attributes.get(DataAvailabilityMonitorMetrics.MODEL_LINE_ATTR) to it.value
+          }
+        )
+        .containsExactly(MODEL_LINE_A.toName(), 1L, MODEL_LINE_B.toName(), 0L)
+      val stale =
+        metrics
+          .single { it.name == "edpa.data_availability.latest_completed_upload_stale_days" }
+          .longGaugeData
+          .points
+          .single()
+      assertThat(stale.value).isEqualTo(3L)
+      assertThat(stale.attributes.get(DataAvailabilityMonitorMetrics.MODEL_LINE_ATTR))
+        .isEqualTo(MODEL_LINE_B.toName())
+
+      val overdue =
+        metrics
+          .single { it.name == "edpa.data_availability.upload_overdue" }
+          .longGaugeData
+          .points
+          .single()
+      assertThat(overdue.value).isEqualTo(0L)
+      assertThat(overdue.attributes.get(DataAvailabilityMonitorMetrics.MODEL_LINE_ATTR))
+        .isEqualTo(MODEL_LINE_B.toName())
+
+      monitor.checkFullStatus(
+        maxStaleDays = 3,
+        timeZone = TIME_ZONE,
+        clock = { TODAY.plusDays(1) },
+        unprocessedDoneThreshold = Duration.ofHours(24),
+        spuriousDeletionLookbackDays = null,
+      )
+      metricExporter.reset()
+      val newlyOverdue =
+        collectMetrics()
+          .single { it.name == "edpa.data_availability.upload_overdue" }
+          .longGaugeData
+          .points
+          .single()
+      assertThat(newlyOverdue.value).isEqualTo(1L)
+      assertThat(newlyOverdue.attributes.get(DataAvailabilityMonitorMetrics.MODEL_LINE_ATTR))
+        .isEqualTo(MODEL_LINE_B.toName())
+    }
+
+  @Test
+  fun `records successful failed and unattempted model lines at their actual check boundary`():
+    Unit = runBlocking {
+    val delegate = createStorageClient()
+    val backendFailure = IOException("Model B storage listing failed")
+    val storage =
+      object : StorageClient by delegate {
+        override suspend fun listBlobKeysAndPrefixes(prefix: String): Flow<String> {
+          if (prefix.endsWith("/${MODEL_LINE_B.modelLineId}/")) throw backendFailure
+          return delegate.listBlobKeysAndPrefixes(prefix)
+        }
+      }
+    val third = ModelLineKey("provider1", "suite1", "modelLineC")
+    val now = Instant.parse("2026-03-16T12:00:00Z")
+    val monitor =
+      DataAvailabilityMonitor(
+        storageClient = storage,
+        edpImpressionPath = EDP_IMPRESSION_PATH,
+        activeModelLines = setOf(MODEL_LINE_A, MODEL_LINE_B, third),
+        impressionMetadataStub = null,
+        dataProviderName = DATA_PROVIDER_NAME,
+        clock = { now },
+        storageRoot = "gs://first-bucket",
+      )
+
+    assertThat(
+        assertFailsWith<IOException> {
+          monitor.checkFullStatus(
+            3,
+            TIME_ZONE,
+            Duration.ofHours(24),
+            spuriousDeletionLookbackDays = null,
+          )
+        }
+      )
+      .hasMessageThat()
+      .isEqualTo(backendFailure.message)
+    val metrics = collectMetrics().associateBy { it.name }
+    val outcome = AttributeKey.stringKey("outcome")
+    assertThat(
+        metrics.getValue("edpa.data_availability.monitor_runs").longSumData.points.map {
+          assertThat(it.attributes.get(DataAvailabilityMonitorMetrics.STORAGE_ROOT_ATTR))
+            .isEqualTo("gs://first-bucket")
+          it.attributes.get(MODEL_LINE_ATTR) to it.attributes.get(outcome)
+        }
+      )
+      .containsExactly(MODEL_LINE_A.toName() to "success", MODEL_LINE_B.toName() to "error")
+    val lastSuccess =
+      metrics.getValue("edpa.data_availability.monitor_last_success").longGaugeData.points.single()
+    assertThat(lastSuccess.attributes.get(MODEL_LINE_ATTR)).isEqualTo(MODEL_LINE_A.toName())
+    assertThat(lastSuccess.value).isEqualTo(now.epochSecond)
   }
 }
