@@ -21,16 +21,17 @@ import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.EmptyCoroutineContext
 import org.wfanet.measurement.api.v2alpha.DataProviderKey
 import org.wfanet.measurement.common.grpc.asRuntimeException
+import org.wfanet.measurement.common.grpc.errorInfo
 import org.wfanet.measurement.edpaggregator.service.Errors
 import org.wfanet.measurement.edpaggregator.service.InvalidFieldValueException
 import org.wfanet.measurement.edpaggregator.service.RequiredFieldNotSetException
+import org.wfanet.measurement.edpaggregator.service.internal.Errors as InternalErrors
 import org.wfanet.measurement.edpaggregator.v1alpha.AdvanceImpressionDeletionRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.CreateImpressionDeletionRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.GetImpressionDeletionRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionDeletion
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionDeletionServiceGrpcKt.ImpressionDeletionServiceCoroutineImplBase
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubParams
-import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubRequestParams
 import org.wfanet.measurement.internal.edpaggregator.AdvanceImpressionDeletionRequest as InternalAdvanceRequest
 import org.wfanet.measurement.internal.edpaggregator.CreateImpressionDeletionRequest as InternalCreateRequest
 import org.wfanet.measurement.internal.edpaggregator.GetImpressionDeletionRequest as InternalGetRequest
@@ -79,21 +80,12 @@ class ImpressionDeletionService(
         ImpressionScrubParams.InputFormat.EDP_KMS -> ImpressionDeletionDetails.InputFormat.EDP_KMS
         else -> invalidField("impression_deletion.input_file.format")
       }
-    val archiveAction =
-      when (deletion.archivedFilesAction) {
-        ImpressionScrubRequestParams.ArchivedFilesAction.PURGE_ARCHIVED_FILES ->
-          ImpressionDeletionDetails.ArchivedFilesAction.PURGE_ARCHIVED_FILES
-        ImpressionScrubRequestParams.ArchivedFilesAction.DELETE_ARCHIVED_FILES ->
-          ImpressionDeletionDetails.ArchivedFilesAction.DELETE_ARCHIVED_FILES
-        else -> invalidField("impression_deletion.archived_files_action")
-      }
     val details =
       ImpressionDeletionDetails.newBuilder()
         .setReferenceBucketColumn(deletion.referenceBucketColumn)
         .setRequestFileUri(file.uri)
         .setRequestFileGeneration(file.generation)
         .setInputFormat(inputFormat)
-        .setArchivedFilesAction(archiveAction)
         .setPurgeRankMaps(deletion.purgeRankMaps)
         .build()
 
@@ -126,10 +118,18 @@ class ImpressionDeletionService(
     val state =
       when (request.targetState) {
         ImpressionDeletion.State.APPLYING -> InternalDeletion.State.APPLYING
+        ImpressionDeletion.State.RANKS_CLEANED -> InternalDeletion.State.RANKS_CLEANED
         ImpressionDeletion.State.SUCCEEDED -> InternalDeletion.State.SUCCEEDED
         ImpressionDeletion.State.REJECTED -> InternalDeletion.State.REJECTED
         else -> invalidField("target_state")
       }
+    val attemptField = "work_item_attempt_number"
+    if (state != InternalDeletion.State.REJECTED) {
+      if (!request.hasWorkItemAttemptNumber()) missingField(attemptField)
+      if (request.workItemAttemptNumber <= 0) invalidField(attemptField)
+    } else if (request.hasWorkItemAttemptNumber()) {
+      invalidField(attemptField)
+    }
     return translate(Operation.ADVANCE) {
       internal
         .advanceImpressionDeletion(
@@ -137,6 +137,11 @@ class ImpressionDeletionService(
             .setKey(key)
             .setTargetState(state)
             .setEtag(request.etag)
+            .apply {
+              if (request.hasWorkItemAttemptNumber()) {
+                setWorkItemAttemptNumber(request.workItemAttemptNumber)
+              }
+            }
             .build()
         )
         .toPublic()
@@ -156,6 +161,15 @@ class ImpressionDeletionService(
     try {
       block()
     } catch (e: StatusException) {
+      val info = e.errorInfo
+      val superseded =
+        e.status.code == Status.Code.ABORTED &&
+          info?.domain == InternalErrors.DOMAIN &&
+          info.reason == InternalErrors.IMPRESSION_DELETION_ATTEMPT_SUPERSEDED
+      val healingInProgress =
+        operation == Operation.CREATE &&
+          info?.domain == InternalErrors.DOMAIN &&
+          info.reason == InternalErrors.UPLOAD_HEALING_IN_PROGRESS
       val status =
         when (e.status.code) {
           Status.Code.INVALID_ARGUMENT ->
@@ -165,11 +179,18 @@ class ImpressionDeletionService(
           Status.Code.ALREADY_EXISTS ->
             Status.ALREADY_EXISTS.withDescription("Deletion ID is already in use")
           Status.Code.ABORTED ->
-            Status.ABORTED.withDescription("Impression deletion changed; reread and retry")
+            Status.ABORTED.withDescription(
+              if (superseded) "A different WorkItem attempt owns this deletion transition"
+              else "Impression deletion changed; reread and retry"
+            )
           Status.Code.FAILED_PRECONDITION ->
             Status.FAILED_PRECONDITION.withDescription(
-              if (operation == Operation.CREATE) "The DataProvider has an unfinished deletion"
-              else "The requested deletion transition is not allowed"
+              when {
+                healingInProgress ->
+                  "Finish the DataProvider's pending correction or upload healing, then retry deletion"
+                operation == Operation.CREATE -> "The DataProvider has an unfinished deletion"
+                else -> "The requested deletion transition is not allowed"
+              }
             )
           Status.Code.UNAVAILABLE -> Status.UNAVAILABLE
           Status.Code.DEADLINE_EXCEEDED -> Status.DEADLINE_EXCEEDED
@@ -180,10 +201,15 @@ class ImpressionDeletionService(
         when (e.status.code) {
           Status.Code.NOT_FOUND -> Errors.Reason.IMPRESSION_DELETION_NOT_FOUND
           Status.Code.ALREADY_EXISTS -> Errors.Reason.IMPRESSION_DELETION_ALREADY_EXISTS
-          Status.Code.ABORTED -> Errors.Reason.ETAG_MISMATCH
+          Status.Code.ABORTED ->
+            if (superseded) Errors.Reason.IMPRESSION_DELETION_ATTEMPT_SUPERSEDED
+            else Errors.Reason.ETAG_MISMATCH
           Status.Code.FAILED_PRECONDITION ->
-            if (operation == Operation.CREATE) Errors.Reason.IMPRESSION_DELETION_IN_PROGRESS
-            else Errors.Reason.IMPRESSION_DELETION_STATE_INVALID
+            when {
+              healingInProgress -> Errors.Reason.UPLOAD_HEALING_IN_PROGRESS
+              operation == Operation.CREATE -> Errors.Reason.IMPRESSION_DELETION_IN_PROGRESS
+              else -> Errors.Reason.IMPRESSION_DELETION_STATE_INVALID
+            }
           else -> null
         }
       if (reason == null) throw status.asRuntimeException()
@@ -235,18 +261,11 @@ class ImpressionDeletionService(
         ImpressionDeletionDetails.InputFormat.EDP_KMS -> ImpressionScrubParams.InputFormat.EDP_KMS
         else -> error("Stored impression deletion has no input format")
       }
-    val archiveAction =
-      when (details.archivedFilesAction) {
-        ImpressionDeletionDetails.ArchivedFilesAction.PURGE_ARCHIVED_FILES ->
-          ImpressionScrubRequestParams.ArchivedFilesAction.PURGE_ARCHIVED_FILES
-        ImpressionDeletionDetails.ArchivedFilesAction.DELETE_ARCHIVED_FILES ->
-          ImpressionScrubRequestParams.ArchivedFilesAction.DELETE_ARCHIVED_FILES
-        else -> error("Stored impression deletion has no archives action")
-      }
     val phase =
       when (state) {
         InternalDeletion.State.PREPARING -> ImpressionDeletion.State.PREPARING
         InternalDeletion.State.APPLYING -> ImpressionDeletion.State.APPLYING
+        InternalDeletion.State.RANKS_CLEANED -> ImpressionDeletion.State.RANKS_CLEANED
         InternalDeletion.State.SUCCEEDED -> ImpressionDeletion.State.SUCCEEDED
         InternalDeletion.State.REJECTED -> ImpressionDeletion.State.REJECTED
         else -> error("Stored impression deletion has no state")
@@ -265,7 +284,6 @@ class ImpressionDeletionService(
           .setGeneration(details.requestFileGeneration)
           .setFormat(format)
       )
-      .setArchivedFilesAction(archiveAction)
       .setPurgeRankMaps(details.purgeRankMaps)
       .setState(phase)
       .setCreateTime(createTime)

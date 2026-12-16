@@ -11,6 +11,7 @@ kt_jvm_library(
     name = "db",
     srcs = [
         "DataAvailabilitySyncLease.kt",
+        "ImpressionDeletion.kt",
         "ImpressionMetadata.kt",
         "ImpressionScrubPublicationJournal.kt",
         "PoolAssignmentJob.kt",

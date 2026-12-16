@@ -49,6 +49,10 @@ on:
         description: Prepare Kingdom node capacity and schema-read permission before API rollout
         type: boolean
         default: false
+      impression-deletion-scale-test:
+        description: Use the bounded dev impression deletion benchmark worker profile
+        type: boolean
+        default: false
     outputs:
       work_item_tee_mig_names:
         description: WorkItem-consuming Managed Instance Group names as JSON
@@ -81,11 +85,38 @@ jobs:
       if: ${{ fromJSON(github.run_attempt) > 1 }}
       run: bash .github/workflows/scripts/check-cmms-deployment-revision.sh
 
+    - name: Validate and mask private report-trace operators
+      env:
+        REPORT_TRACE_OPERATOR_MEMBERS_JSON: ${{ secrets.REPORT_TRACE_OPERATOR_MEMBERS_JSON }}
+      run: |
+        if [[ -z "$REPORT_TRACE_OPERATOR_MEMBERS_JSON" ]]; then
+          echo "::error::Set REPORT_TRACE_OPERATOR_MEMBERS_JSON. Use {} for no private report-trace operators."
+          exit 1
+        fi
+
+        if ! jq -es '
+          length == 1 and (.[0] | type == "object" and all(to_entries[];
+            (.key | test("^operator-[1-9][0-9]*$")) and
+            (.value | type == "string" and length > 0)))
+        ' \
+          <<< "$REPORT_TRACE_OPERATOR_MEMBERS_JSON" >/dev/null 2>&1; then
+          echo "::error::REPORT_TRACE_OPERATOR_MEMBERS_JSON must map opaque aliases such as operator-1 to IAM principals."
+          exit 1
+        fi
+
+        jq -r '.[] | "::add-mask::" + .' <<< "$REPORT_TRACE_OPERATOR_MEMBERS_JSON"
+
     - name: Load CMMS environment configuration
       id: cmms-config
       uses: ./.github/actions/load-cmms-environment
       with:
         environment: ${{ inputs.environment }}
+
+    - name: Validate the benchmark profile
+      if: inputs.impression-deletion-scale-test && inputs.environment != 'dev'
+      run: |
+        echo "::error::The impression deletion benchmark is supported only in dev."
+        exit 1
 
     - name: Write auth.bazelrc
       env:
@@ -323,6 +354,7 @@ jobs:
 
     - name: terraform plan
       env:
+        TF_VAR_report_trace_operator_members: ${{ secrets.REPORT_TRACE_OPERATOR_MEMBERS_JSON }}
         TF_CLI_ARGS_plan: >-
           ${{ inputs.kingdom-prerequisites-only
           && '-target=module.kingdom_default_node_pool -target=module.kingdom.google_spanner_database_iam_member.kingdom_schema_reader'
@@ -362,7 +394,8 @@ jobs:
         -var="dashboard_compliance_uber_jar_path=${{ steps.download-uber-jars.outputs.dashboard_compliance_check_source_path }}"
         -var="meta_impression_query_uber_jar_path=${{ steps.download-meta-impression-query.outputs.jar_path }}"
         -var="image_tag=$IMAGE_TAG"
-        -var="impression_scrub_dev_fixture_enabled=$IMPRESSION_SCRUB_DEV_FIXTURE_ENABLED"
+        -var="impression_deletion_fixture_enabled=$IMPRESSION_DELETION_FIXTURE_ENABLED"
+        -var="impression_deletion_scale_test=${{ inputs.impression-deletion-scale-test }}"
         -var="tee_consumers_enabled=${{ inputs.tee-consumers-enabled }}"
         -var="requisition_fetcher_enabled=${{ inputs.requisition-fetcher-enabled }}"
         -var="requisition_fetcher_scheduler_job_name=$REQUISITION_FETCHER_SCHEDULER_JOB_NAME"

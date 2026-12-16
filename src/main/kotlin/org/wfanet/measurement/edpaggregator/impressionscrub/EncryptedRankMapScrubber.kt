@@ -28,7 +28,7 @@ import org.wfanet.measurement.storage.ConditionalOperationStorageClient
 import org.wfanet.measurement.storage.StorageClient
 
 /**
- * Removes selected event fingerprints while preserving their neighbors' rank and last-seen date.
+ * Removes selected user ID fingerprints while preserving their neighbors' rank and last-seen date.
  */
 class EncryptedRankMapScrubber(private val kmsClient: KmsClient) {
   suspend fun stage(
@@ -40,6 +40,7 @@ class EncryptedRankMapScrubber(private val kmsClient: KmsClient) {
     encryptedDek: EncryptedDek,
     fingerprints: Set<UserIdDigest>,
     outputKey: String = inputKey,
+    stagingUploads: ImpressionScrubAttempt.StagingUploads? = null,
   ): ByteString? {
     if (fingerprints.isEmpty()) return null
     val source = RankIndexStore(inputStorage, kmsClient)
@@ -50,7 +51,7 @@ class EncryptedRankMapScrubber(private val kmsClient: KmsClient) {
 
     val output =
       EncryptedStorage.buildEncryptedMesosStorageClient(
-        StagingWriter(stagingStorage, stagingKey, outputKey),
+        StagingWriter(stagingStorage, stagingKey, outputKey, stagingUploads),
         kmsClient,
         encryptedDek.kekUri,
         encryptedDek,
@@ -68,7 +69,7 @@ class EncryptedRankMapScrubber(private val kmsClient: KmsClient) {
     val actual = MessageDigest.getInstance("SHA-256")
     staged.read().collect {
       check(!RankIndexMap.parseFrom(it).contains(fingerprints)) {
-        "A staged rank map still contains a matching event fingerprint"
+        "A staged rank map still contains a matching user ID fingerprint"
       }
       actual.update(it.asReadOnlyByteBuffer())
     }
@@ -123,10 +124,14 @@ class EncryptedRankMapScrubber(private val kmsClient: KmsClient) {
     private val backing: ConditionalOperationStorageClient,
     private val stagingKey: String,
     private val finalKey: String,
+    private val stagingUploads: ImpressionScrubAttempt.StagingUploads?,
   ) : ConditionalOperationStorageClient {
     override suspend fun writeBlob(blobKey: String, content: Flow<ByteString>): StorageClient.Blob {
       check(blobKey == finalKey)
-      return backing.writeBlobIfNotFound(stagingKey, content)
+      val acknowledge = stagingUploads?.begin()
+      val blob = backing.writeBlobIfNotFound(stagingKey, content)
+      acknowledge?.invoke()
+      return blob
     }
 
     override suspend fun getBlob(blobKey: String) = unsupported()

@@ -14,17 +14,22 @@
 
 package org.wfanet.measurement.edpaggregator.impressionscrub
 
+import com.google.api.client.http.HttpResponseException
 import com.google.cloud.storage.BlobId
 import com.google.cloud.storage.Storage
 import com.google.cloud.storage.StorageException
 import com.google.crypto.tink.KmsClient
+import com.google.gson.JsonParseException
+import com.google.gson.JsonParser
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.nio.ByteBuffer
 import java.security.GeneralSecurityException
+import javax.crypto.AEADBadTagException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import org.wfanet.measurement.common.KmsHttpErrors
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubParams.InputFormat
 import org.wfanet.measurement.storage.SelectedStorageClient
 
@@ -71,15 +76,49 @@ class StagedImpressionScrubIdFile(
       }
       return@withContext when (request.inputFormat) {
         InputFormat.PLAINTEXT -> bytes.toByteArray()
-        InputFormat.EDP_KMS ->
+        InputFormat.EDP_KMS -> {
+          val aead = kmsClient.getAead(kekUri)
           try {
-            kmsClient.getAead(kekUri).decrypt(bytes.toByteArray(), byteArrayOf())
-          } catch (_: GeneralSecurityException) {
-            throw IllegalArgumentException("Could not decrypt the ID file using the EDP key")
+            aead.decrypt(bytes.toByteArray(), byteArrayOf())
+          } catch (e: GeneralSecurityException) {
+            // Tink wraps Cloud KMS HTTP failures in GeneralSecurityException. Only bad input can
+            // release the EDP's active request; outages, quotas and key configuration must retry.
+            val kmsError = KmsHttpErrors.findHttpResponse(e)
+            if (e is AEADBadTagException || kmsError?.isInvalidCiphertext() == true) {
+              throw IllegalArgumentException("Could not decrypt the ID file using the EDP key")
+            }
+            throw e
           }
+        }
         else -> throw IllegalArgumentException("Unsupported ID file format")
       }
     }
+
+  private fun HttpResponseException.isInvalidCiphertext(): Boolean {
+    if (statusCode != 400) return false
+    val body = content ?: return false
+    val parsed =
+      try {
+        JsonParser.parseString(body)
+      } catch (_: JsonParseException) {
+        return false
+      }
+    if (!parsed.isJsonObject) return false
+    val root = parsed.asJsonObject
+    // The HTTP client may expose either the full body or the extracted error object.
+    val nested = root.get("error")
+    val error = if (nested?.isJsonObject == true) nested.asJsonObject else root
+    val status = error.get("status")
+    if (status?.isJsonPrimitive != true || status.asString != "INVALID_ARGUMENT") return false
+    // Cloud KMS also uses INVALID_ARGUMENT for transport integrity (CRC32C) errors.
+    // Only classify an explicit ciphertext failure as permanent.
+    val message = error.get("message")
+    return message?.isJsonPrimitive == true &&
+      message.asString
+        .trim()
+        .trimEnd('.')
+        .equals("Decryption failed: the ciphertext is invalid", ignoreCase = true)
+  }
 
   companion object {
     /** Direct Cloud KMS encryption allows up to 64 KiB of plaintext plus ciphertext framing. */
