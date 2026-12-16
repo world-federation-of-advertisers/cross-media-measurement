@@ -73,13 +73,16 @@ fun SystemComputation.toKingdomComputationDetails(): KingdomComputationDetails {
     measurementSpec = source.measurementSpec
     measurement = source.measurement
     participantCount = source.computationParticipantsCount
-    measurementPublicKey =
-      when (publicApiVersion) {
-        Version.V2_ALPHA -> {
-          val measurementSpec = MeasurementSpec.parseFrom(source.measurementSpec)
-          measurementSpec.measurementPublicKey.toDuchyEncryptionPublicKey(publicApiVersion)
+    when (publicApiVersion) {
+      Version.V2_ALPHA -> {
+        val measurementSpec = MeasurementSpec.parseFrom(source.measurementSpec)
+        // The result of a multi-measurement is not encrypted.
+        if (!measurementSpec.hasMulti()) {
+          measurementPublicKey =
+            measurementSpec.measurementPublicKey.toDuchyEncryptionPublicKey(publicApiVersion)
         }
       }
+    }
   }
 }
 
