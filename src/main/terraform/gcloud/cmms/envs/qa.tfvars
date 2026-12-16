@@ -62,6 +62,8 @@ data_watcher_delete_work_item_config_file_path = "envs/qa/data-watcher-delete-wo
 
 meta_impression_query_ad_account_id_metadata_key = "ad_account_id"
 
+edpa_fetcher_freshness_wait_minutes = 70
+
 # The shared GKE deployment runs this EDP7 sync daily at 06:00 UTC in preview.
 edpa_scheduled_job_inventory = {
   # Weekly at 06:00 UTC Sunday. Track both configured paths with one day of grace.
