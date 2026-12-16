@@ -5,6 +5,7 @@ package(
         "//src/main/kotlin/org/wfanet/measurement/access/deploy/gcloud/spanner:__pkg__",
         "//src/main/kotlin/org/wfanet/measurement/kingdom/deploy/gcloud/server:__pkg__",
         "//src/test/kotlin/org/wfanet/measurement/access/deploy/gcloud/spanner:__pkg__",
+        "//src/test/kotlin/org/wfanet/measurement/kingdom/deploy/gcloud/server:__pkg__",
     ],
 )
 
