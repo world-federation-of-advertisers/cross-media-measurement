@@ -201,6 +201,24 @@ class VidLabelingMonitorMetrics(meter: Meter = Instrumentation.meter) {
       .ofLongs()
       .build()
 
+  /** Whether the current crawl found an upload hygiene issue, keyed by provider. */
+  val uploadHygieneIssuesGauge: LongGauge =
+    meter
+      .gaugeBuilder("edpa.vid_labeling_monitor.upload_hygiene_issues")
+      .setDescription("1 if the completed crawl found an upload hygiene issue, else 0")
+      .setUnit("1")
+      .ofLongs()
+      .build()
+
+  /** Wall-clock time of the crawl result, independent of exporter flushes. */
+  val uploadHygieneCheckTimeGauge: LongGauge =
+    meter
+      .gaugeBuilder("edpa.vid_labeling_monitor.upload_hygiene_check_time")
+      .setDescription("Unix time of the latest upload hygiene crawl result")
+      .setUnit("ms")
+      .ofLongs()
+      .build()
+
   /**
    * `1` when the data-quality crawl threw this run and the gauges above hold stale values from a
    * previous run; `0` when the crawl completed and those gauges are fresh. Keyed by
