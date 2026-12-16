@@ -175,3 +175,6 @@ databaseChangeLog:
   - include:
       file: bound-upload-healing-read-payloads.sql
       relativeToChangeLogFile: true
+  - include:
+      file: index-impression-scrub-pending-object-keys.sql
+      relativeToChangeLogFile: true

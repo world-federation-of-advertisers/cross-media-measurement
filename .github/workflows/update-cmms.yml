@@ -45,9 +45,13 @@ on:
         type: boolean
         required: true
       run-impression-scrub-test:
-        description: "Run the synthetic EDPA scrub acceptance test in dev"
+        description: "Run synthetic impression deletion in dev even when Run tests is disabled"
         type: boolean
         default: false
+      impression-deletion-scale-files:
+        description: "Opt-in dev deletion benchmark file count (0 disables it; 500 is a pilot)"
+        type: number
+        default: 0
   workflow_dispatch:
     inputs:
       environment:
@@ -75,7 +79,15 @@ on:
         type: boolean
         default: false
       run-impression-scrub-test:
-        description: "Run the synthetic EDPA scrub acceptance test in dev"
+        description: "Run synthetic impression deletion in dev even when Run tests is disabled"
+        type: boolean
+        default: false
+      impression-deletion-scale-files:
+        description: "Opt-in dev deletion benchmark file count (0 disables it; 500 is a pilot)"
+        type: number
+        default: 0
+      resume-synthetic-deletion:
+        description: "Deploy a compatible fix for a stuck synthetic deletion"
         type: boolean
         default: false
       existing-image-tag:
@@ -89,6 +101,8 @@ jobs:
   validate-deployment-revision:
     name: Validate deployment revision
     runs-on: ubuntu-24.04
+    outputs:
+      run-impression-deletion-test: ${{ steps.deletion-fixture.outputs.enabled }}
     steps:
     - name: Validate HMSS inputs
       env:
@@ -106,26 +120,58 @@ jobs:
     - name: Check deployment revision
       run: bash .github/workflows/scripts/check-cmms-deployment-revision.sh
 
-    - name: Check impression scrub acceptance prerequisites
-      if: inputs.run-impression-scrub-test
+    - name: Select the synthetic deletion test
+      id: deletion-fixture
       env:
         TARGET_ENVIRONMENT: ${{ inputs.environment }}
         APPLY: ${{ inputs.apply }}
+        RUN_TESTS: ${{ inputs.run-tests }}
+        RUN_DEV_DELETION_TEST: ${{ inputs.run-impression-scrub-test }}
+        SCALE_FILES: ${{ inputs.impression-deletion-scale-files }}
+        RESUME_SYNTHETIC_DELETION: ${{ inputs.resume-synthetic-deletion == true }}
       run: |
-        if [[ "$TARGET_ENVIRONMENT" != dev || "$APPLY" != true ]]; then
-          echo "::error::The impression scrub acceptance test requires environment=dev and apply=true."
+        set -euo pipefail
+        enabled=false
+        config=".github/env-configs/$TARGET_ENVIRONMENT/cmms.json"
+        if [[ "$SCALE_FILES" != 0 ]]; then
+          if [[ ! "$SCALE_FILES" =~ ^[0-9]{3,5}$ ]] || (( 10#$SCALE_FILES < 500 || 10#$SCALE_FILES > 20000 )); then
+            echo "::error::Choose 500–20,000 benchmark files or 0 to disable the benchmark."
+            exit 1
+          fi
+          if [[ "$RUN_DEV_DELETION_TEST" == true ]]; then
+            echo "::error::Run the small test before the benchmark in a separate dev deployment."
+            exit 1
+          fi
+          RUN_DEV_DELETION_TEST=true
+        fi
+        if [[ "$RUN_DEV_DELETION_TEST" == true && "$TARGET_ENVIRONMENT" != dev ]]; then
+          echo "::error::Standalone impression deletion tests require environment=dev."
           exit 1
         fi
-        if ! jq -e '.IMPRESSION_SCRUB_DEV_FIXTURE_ENABLED == "true"' .github/env-configs/dev/cmms.json > /dev/null; then
-          echo "::error::The impression scrub fixture is disabled in this revision."
+        if [[ "$RUN_DEV_DELETION_TEST" == true && "$SCALE_FILES" == 0 && "$APPLY" != true ]]; then
+          echo "::error::The standalone small impression deletion test requires apply=true."
           exit 1
         fi
-        if ! jq -e '.EDPA_DELETION_SUBMITTER_ENABLED == "true"' .github/env-configs/dev/cmms.json > /dev/null; then
-          echo "::error::Set EDPA_DELETION_SUBMITTER_ENABLED to true in the dev CMMS config before running the impression deletion acceptance test."
-          exit 1
+        if [[ "$RESUME_SYNTHETIC_DELETION" == true ]]; then
+          if [[ "$APPLY" != true ]] || ! jq -e '.IMPRESSION_DELETION_FIXTURE_ENABLED == "true"' "$config" >/dev/null; then
+            echo "::error::Resuming a synthetic deletion requires Apply and an enabled synthetic deletion fixture."
+            exit 1
+          fi
+          echo 'enabled=false' >> "$GITHUB_OUTPUT"
+          exit 0
         fi
+        if [[ "$SCALE_FILES" != 0 || ( "$APPLY" == true && ( "$RUN_TESTS" == true || "$RUN_DEV_DELETION_TEST" == true ) ) ]]; then
+          if jq -e '.IMPRESSION_DELETION_FIXTURE_ENABLED == "true"' "$config" >/dev/null; then
+            enabled=true
+          elif [[ "$RUN_DEV_DELETION_TEST" == true ]]; then
+            echo "::error::The synthetic impression deletion fixture is disabled in this revision."
+            exit 1
+          fi
+        fi
+        printf 'enabled=%s\n' "$enabled" >> "$GITHUB_OUTPUT"
 
   publish-images:
+    if: inputs.apply || inputs.impression-deletion-scale-files == 0
     uses: ./.github/workflows/maybe-push-images.yml
     needs: [validate-deployment-revision]
     secrets: inherit
@@ -150,6 +196,7 @@ jobs:
       image-tag: ${{ needs.publish-images.outputs.image-tag }}
 
   validate-direct-dispatch-config:
+    if: inputs.apply || inputs.impression-deletion-scale-files == 0
     name: Validate direct-dispatch configuration
     runs-on: ubuntu-24.04
     needs: [validate-deployment-revision]
@@ -241,11 +288,18 @@ jobs:
         workload_identity_provider: ${{ fromJSON(steps.cmms-config.outputs.config).WORKLOAD_IDENTITY_PROVIDER }}
         service_account: ${{ fromJSON(steps.cmms-config.outputs.config).TF_SERVICE_ACCOUNT }}
 
-    - name: Verify deletion preview is drained before upgrade
-      if: inputs.environment == 'dev' && inputs.apply
+    - name: Verify preview deletion rollout prerequisites
+      if: >-
+        ${{ inputs.apply && (inputs.environment == 'dev'
+        || fromJSON(steps.cmms-config.outputs.config).IMPRESSION_DELETION_FIXTURE_ENABLED == 'true') }}
+      env:
+        RESUME_SYNTHETIC_DELETION: ${{ inputs.resume-synthetic-deletion == true }}
       run: |
-        python3 .github/workflows/scripts/update-cmms/check_impression_scrub_upgrade.py \
-          --project "$GCLOUD_PROJECT" --instance "$SPANNER_INSTANCE"
+        args=(--project "$GCLOUD_PROJECT" --instance "$SPANNER_INSTANCE")
+        if [[ "$RESUME_SYNTHETIC_DELETION" == true ]]; then
+          args+=(--resume-synthetic-deletion)
+        fi
+        python3 .github/workflows/scripts/update-cmms/check_impression_scrub_upgrade.py "${args[@]}"
 
     - name: Pause RequisitionFetcher scheduler
       id: pause
@@ -510,24 +564,32 @@ jobs:
       image-tag: ${{ needs.publish-images.outputs.image-tag }}
       tee-consumers-enabled: true
       requisition-fetcher-enabled: true
+      impression-deletion-scale-test: ${{ inputs.impression-deletion-scale-files > 0 }}
 
   run-impression-scrub-test:
-    name: Test the synthetic impression scrub lane
-    if: inputs.environment == 'dev' && inputs.apply && inputs.run-impression-scrub-test
-    needs: [terraform, update-edp-aggregator-service, update-secure-computation]
+    name: Test synthetic impression deletion
+    if: >-
+      ${{ !cancelled()
+      && needs.validate-deployment-revision.outputs.run-impression-deletion-test == 'true'
+      && ((!inputs.apply && inputs.impression-deletion-scale-files > 0)
+          || (inputs.apply && needs.terraform.result == 'success'
+              && needs.update-edp-aggregator-service.result == 'success'
+              && needs.update-secure-computation.result == 'success')) }}
+    needs: [validate-deployment-revision, terraform, update-edp-aggregator-service, update-secure-computation]
     runs-on: ubuntu-24.04
-    environment: dev
+    environment: ${{ inputs.environment }}
+    timeout-minutes: ${{ inputs.impression-deletion-scale-files > 0 && 300 || 45 }}
     permissions:
       contents: read
       id-token: write
     steps:
     - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
 
-    - name: Load dev settings
+    - name: Load CMMS environment configuration
       id: cmms-config
       uses: ./.github/actions/load-cmms-environment
       with:
-        environment: dev
+        environment: ${{ inputs.environment }}
 
     - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
       with:
@@ -545,8 +607,39 @@ jobs:
         printf 'build --remote_header=x-buildbuddy-api-key=%s\n' "$BUILDBUDDY_API_KEY" > auth.bazelrc
         printf 'common --config=ci\n' > ~/.bazelrc
 
-    - name: Seed the fixture and verify the archive options
-      run: tools/edpa-impression-scrub-dev test
+    - name: Verify the deployed benchmark VM profile
+      if: ${{ inputs.impression-deletion-scale-files > 0 }}
+      env:
+        PROJECT: ${{ fromJSON(steps.cmms-config.outputs.config).GCLOUD_PROJECT }}
+        REGION: ${{ fromJSON(steps.cmms-config.outputs.config).GCLOUD_REGION }}
+      run: |
+        set -euo pipefail
+        group=$(gcloud compute instance-groups managed describe impression-scrub-mig \
+          --project="$PROJECT" --region="$REGION" --format=json)
+        if ! jq -e '.autoscaler.autoscalingPolicy.maxNumReplicas == 10' <<< "$group" > /dev/null; then
+          echo "::error::Deploy the ten-VM deletion benchmark profile first."
+          exit 1
+        fi
+        template=$(jq -er '.instanceTemplate | split("/") | last' <<< "$group")
+        machine=$(gcloud compute instance-templates describe "$template" \
+          --project="$PROJECT" --format='value(properties.machineType)')
+        if [[ "$machine" != n2d-highmem-8 ]]; then
+          echo "::error::The deployed deletion benchmark profile must use n2d-highmem-8."
+          exit 1
+        fi
+        gcloud compute instance-groups managed wait-until impression-scrub-mig \
+          --project="$PROJECT" --region="$REGION" --version-target-reached --timeout=600
+
+    - name: Seed and verify the synthetic deletion fixture
+      env:
+        FIXTURE_ENVIRONMENT: ${{ inputs.environment }}
+        SCALE_FILES: ${{ inputs.impression-deletion-scale-files }}
+      run: |
+        if (( SCALE_FILES > 0 )); then
+          tools/edpa-impression-scrub-dev scale "$SCALE_FILES"
+        else
+          tools/edpa-impression-scrub-dev test "$FIXTURE_ENVIRONMENT"
+        fi
 
   update-aggregator-duchy:
     if: >-
@@ -908,12 +1001,12 @@ jobs:
 
   send-slack-notification:
     uses: ./.github/workflows/slack-nightly-build-notification.yml
-    needs: [ publish-images, run-tests, run-meta-impression-query-test, run-edpa-cloud-test, run-event-group-sync-scale-test, run-edpa-reporting-integration-test, run-dashboard-isolation-test, run-dashboard-compliance-check, update-secure-computation, scan-images ]
+    needs: [ validate-deployment-revision, publish-images, run-tests, run-meta-impression-query-test, run-edpa-cloud-test, run-impression-scrub-test, run-event-group-sync-scale-test, run-edpa-reporting-integration-test, run-dashboard-isolation-test, run-dashboard-compliance-check, update-secure-computation, scan-images ]
     secrets: inherit
     if: ${{ !cancelled() && startsWith(github.ref, 'refs/tags/nightly/') && github.actor == 'github-actions[bot]' }}
     with:
       nightly-build-tag: ${{ github.ref_name }}
-      successfully-deployed: ${{ needs.publish-images.result == 'success' && needs.run-tests.result == 'success' && needs.run-edpa-cloud-test.result == 'success' && (inputs.environment == 'dev' || needs.run-event-group-sync-scale-test.result == 'success') && needs.run-edpa-reporting-integration-test.result == 'success' && needs.run-dashboard-isolation-test.result == 'success' && needs.run-dashboard-compliance-check.result == 'success' && needs.run-meta-impression-query-test.result == 'success' && needs.update-secure-computation.result == 'success' && needs.scan-images.result == 'success' }}
+      successfully-deployed: ${{ needs.publish-images.result == 'success' && needs.run-tests.result == 'success' && needs.run-edpa-cloud-test.result == 'success' && (needs.validate-deployment-revision.outputs.run-impression-deletion-test != 'true' || needs.run-impression-scrub-test.result == 'success') && (inputs.environment == 'dev' || needs.run-event-group-sync-scale-test.result == 'success') && needs.run-edpa-reporting-integration-test.result == 'success' && needs.run-dashboard-isolation-test.result == 'success' && needs.run-dashboard-compliance-check.result == 'success' && needs.run-meta-impression-query-test.result == 'success' && needs.update-secure-computation.result == 'success' && needs.scan-images.result == 'success' }}
 
   report-incomplete-rollout:
     if: ${{ always() && inputs.apply && inputs.drain-workers && needs.prepare-rollout.outputs.paused-at != '' && needs.terraform.result != 'success' }}

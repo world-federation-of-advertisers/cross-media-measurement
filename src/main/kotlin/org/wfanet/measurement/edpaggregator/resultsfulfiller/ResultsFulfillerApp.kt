@@ -43,6 +43,8 @@ import org.wfanet.measurement.edpaggregator.v1alpha.RequisitionMetadataServiceGr
 import org.wfanet.measurement.edpaggregator.v1alpha.ResultsFulfillerParams
 import org.wfanet.measurement.edpaggregator.v1alpha.ResultsFulfillerParams.NoiseParams.NoiseType
 import org.wfanet.measurement.edpaggregator.v1alpha.ResultsFulfillerParams.StorageParams
+import org.wfanet.measurement.edpaggregator.validation.EdpValidationMetrics
+import org.wfanet.measurement.edpaggregator.validation.ValidationCloudFunctionClient
 import org.wfanet.measurement.queue.QueueSubscriber
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItem
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItem.WorkItemParams
@@ -82,6 +84,10 @@ import org.wfanet.measurement.storage.SelectedStorageClient
  *   methods without a dedicated per-method limit (`GetRequisition` and `ListRequisitions` each have
  *   their own).
  * @param metrics Metrics recorder for telemetry.
+ * @param impressionValidationMetrics metrics of impression validation, shared by every WorkItem.
+ * @param createImpressionValidationClient creates the client for `DataProvider` impression-query
+ *   endpoints, on first use by a WorkItem whose `ResultsFulfillerParams` set
+ *   `impression_validation`.
  * @constructor Initializes the application with all required dependencies for result fulfillment.
  */
 class ResultsFulfillerApp(
@@ -104,6 +110,10 @@ class ResultsFulfillerApp(
   private val kingdomThrottler: Throttler,
   private val metrics: ResultsFulfillerMetrics,
   private val logMeasurementValues: Boolean,
+  private val impressionValidationMetrics: EdpValidationMetrics = EdpValidationMetrics(),
+  private val createImpressionValidationClient: () -> ValidationCloudFunctionClient = {
+    ValidationCloudFunctionClient()
+  },
 ) :
   BaseTeeApplication(
     subscriptionId = subscriptionId,
@@ -289,8 +299,32 @@ class ResultsFulfillerApp(
         wholeBlobEntityTypes = fulfillerParams.wholeBlobEntityTypesList.toSet(),
         eventGroupReferenceIdEntityKeyMapping = eventGroupReferenceIdEntityKeyMapping,
         metrics = metrics,
+        impressionValidator = impressionValidatorFor(fulfillerParams),
       )
       .fulfillRequisitions()
+  }
+
+  private val impressionValidationClient: ValidationCloudFunctionClient by lazy {
+    createImpressionValidationClient()
+  }
+
+  /**
+   * Returns the impression validator for a WorkItem, or `null` if its [fulfillerParams] do not set
+   * `impression_validation`.
+   */
+  private fun impressionValidatorFor(
+    fulfillerParams: ResultsFulfillerParams
+  ): RequisitionImpressionValidator? {
+    val impressionValidation =
+      ResultsFulfillerParamsValidator.impressionValidationWithDefaults(fulfillerParams)
+        ?: return null
+    return RequisitionImpressionValidator.fromParams(
+      dataProvider = fulfillerParams.dataProvider,
+      impressionValidation = impressionValidation,
+      client = impressionValidationClient,
+      metrics = impressionValidationMetrics,
+      logMeasurementValues = logMeasurementValues,
+    )
   }
 
   /**

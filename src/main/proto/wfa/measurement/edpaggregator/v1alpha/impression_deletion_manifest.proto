@@ -31,69 +31,33 @@ message ImpressionDeletionPlanManifest {
   // Maximum number of batch lanes this plan can run concurrently.
   int32 max_concurrent_batches = 3;
 
-  // Number of immutable inventory chunks in the sealed plan.
-  int32 inventory_chunk_count = 4;
+  // Identifies plans whose inventory covers all exact registrations.
+  // The preview inventory count used this tag with a different wire type.
+  message RegisteredInventory {}
 
-  // Whether the plan requires clearing every configured identity on a matching
-  // row.
-  bool clears_all_identities = 5;
+  // Present only on plans written from exact file registrations.
+  RegisteredInventory registered_inventory = 4;
 }
 
 // Private immutable inventory for one batch, containing no impression values.
 message ImpressionDeletionBatchManifest {
-  // Identifies one exact Cloud Storage generation after batch sizing.
-  message Generation {
-    // Cloud Storage generation number.
-    int64 number = 1;
-
-    // Whether Cloud Storage has soft-deleted this generation.
-    bool soft_deleted = 3;
-  }
-
-  // The live and archived generations at one Cloud Storage URI.
-  message FileFamily {
+  // Exact Cloud Storage version recorded by Metadata Storage.
+  message RegisteredFile {
     // Cloud Storage URI without a generation suffix.
     string uri = 1;
 
-    // Current live generation, if there is one.
-    Generation live = 2;
-
-    // Noncurrent or soft-deleted generations included in the batch.
-    repeated Generation archived = 3;
-
-    // Impression date in days since the Unix epoch, if known.
-    optional int64 event_epoch_day = 4;
-
-    // Archived generations still referenced by a raw-file registration.
-    repeated int64 pinned_archived_generations = 5;
+    // Generation recorded for this file.
+    int64 generation = 2;
   }
 
   // Zero-based batch index in the sealed plan.
   int32 index = 1;
 
-  // Object families assigned to this batch.
-  repeated FileFamily families = 2;
+  // Registered file versions assigned to this batch.
+  repeated RegisteredFile files = 2;
 }
 
-// A contiguous piece of the raw inventory in Cloud Storage name order.
-message ImpressionDeletionInventoryChunk {
-  // Object family paired with its assigned batch.
-  message IndexedFamily {
-    // The live and archived generations at this URI.
-    ImpressionDeletionBatchManifest.FileFamily family = 1;
-
-    // Zero-based index of the batch containing this family.
-    int32 batch_index = 2;
-  }
-
-  // Zero-based inventory chunk index.
-  int32 index = 1;
-
-  // Object families and batch assignments in inventory order.
-  repeated IndexedFamily families = 2;
-}
-
-// Private receipt written after every generation in a batch has been checked.
+// Private record of a batch attempt, or a completion receipt with no failures.
 message ImpressionDeletionBatchReceipt {
   // Identifies the exact source and its verified replacement.
   message StagedReplacement {
@@ -118,5 +82,10 @@ message ImpressionDeletionBatchReceipt {
 
   // Whether staged replacements cleared every configured identity on matching
   // rows.
-  bool clears_all_identities = 4;
+  bool clears_all_identities = 3;
+
+  // Exact files that still need to be processed. Only partial progress records
+  // contain failures. Every other file in the batch has a verified replacement
+  // or was checked and found to have no match.
+  repeated ImpressionDeletionBatchManifest.RegisteredFile failed_files = 4;
 }

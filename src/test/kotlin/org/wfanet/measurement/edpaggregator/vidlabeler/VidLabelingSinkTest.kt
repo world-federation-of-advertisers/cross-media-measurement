@@ -1369,11 +1369,7 @@ class VidLabelingSinkTest {
       }
       val originalChecksum = rankStore.writeBlob("ranks-original", dek, flowOf(rankMap))
       val scrubber = ParquetReferenceBucketScrubber(conf, conf)
-      val fingerprints = mutableSetOf<UserIdDigest>()
-      scrubber.collectRankFingerprints(source, "reference", setOf("42"), setOf(key)) { _, digest ->
-        fingerprints += digest
-      }
-      assertThat(fingerprints).containsExactly(rankDigest)
+      val fingerprints = setOf(rankDigest)
       assertThat(scrubber.stage(source, cleared, "reference", setOf("42"))).isTrue()
       val cleanedChecksum =
         checkNotNull(

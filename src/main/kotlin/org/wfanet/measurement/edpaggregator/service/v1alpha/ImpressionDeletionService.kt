@@ -32,7 +32,6 @@ import org.wfanet.measurement.edpaggregator.v1alpha.GetImpressionDeletionRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionDeletion
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionDeletionServiceGrpcKt.ImpressionDeletionServiceCoroutineImplBase
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubParams
-import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubRequestParams
 import org.wfanet.measurement.internal.edpaggregator.AdvanceImpressionDeletionRequest as InternalAdvanceRequest
 import org.wfanet.measurement.internal.edpaggregator.CreateImpressionDeletionRequest as InternalCreateRequest
 import org.wfanet.measurement.internal.edpaggregator.GetImpressionDeletionRequest as InternalGetRequest
@@ -81,21 +80,12 @@ class ImpressionDeletionService(
         ImpressionScrubParams.InputFormat.EDP_KMS -> ImpressionDeletionDetails.InputFormat.EDP_KMS
         else -> invalidField("impression_deletion.input_file.format")
       }
-    val archiveAction =
-      when (deletion.archivedFilesAction) {
-        ImpressionScrubRequestParams.ArchivedFilesAction.PURGE_ARCHIVED_FILES ->
-          ImpressionDeletionDetails.ArchivedFilesAction.PURGE_ARCHIVED_FILES
-        ImpressionScrubRequestParams.ArchivedFilesAction.DELETE_ARCHIVED_FILES ->
-          ImpressionDeletionDetails.ArchivedFilesAction.DELETE_ARCHIVED_FILES
-        else -> invalidField("impression_deletion.archived_files_action")
-      }
     val details =
       ImpressionDeletionDetails.newBuilder()
         .setReferenceBucketColumn(deletion.referenceBucketColumn)
         .setRequestFileUri(file.uri)
         .setRequestFileGeneration(file.generation)
         .setInputFormat(inputFormat)
-        .setArchivedFilesAction(archiveAction)
         .setPurgeRankMaps(deletion.purgeRankMaps)
         .build()
 
@@ -271,14 +261,6 @@ class ImpressionDeletionService(
         ImpressionDeletionDetails.InputFormat.EDP_KMS -> ImpressionScrubParams.InputFormat.EDP_KMS
         else -> error("Stored impression deletion has no input format")
       }
-    val archiveAction =
-      when (details.archivedFilesAction) {
-        ImpressionDeletionDetails.ArchivedFilesAction.PURGE_ARCHIVED_FILES ->
-          ImpressionScrubRequestParams.ArchivedFilesAction.PURGE_ARCHIVED_FILES
-        ImpressionDeletionDetails.ArchivedFilesAction.DELETE_ARCHIVED_FILES ->
-          ImpressionScrubRequestParams.ArchivedFilesAction.DELETE_ARCHIVED_FILES
-        else -> error("Stored impression deletion has no archives action")
-      }
     val phase =
       when (state) {
         InternalDeletion.State.PREPARING -> ImpressionDeletion.State.PREPARING
@@ -302,7 +284,6 @@ class ImpressionDeletionService(
           .setGeneration(details.requestFileGeneration)
           .setFormat(format)
       )
-      .setArchivedFilesAction(archiveAction)
       .setPurgeRankMaps(details.purgeRankMaps)
       .setState(phase)
       .setCreateTime(createTime)
