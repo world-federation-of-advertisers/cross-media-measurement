@@ -27,7 +27,7 @@ import org.wfanet.measurement.common.commandLineMain
 import org.wfanet.measurement.common.grpc.CommonServer
 import org.wfanet.measurement.common.grpc.ServiceFlags
 import org.wfanet.measurement.common.parseTextProto
-import org.wfanet.measurement.common.spanner.serveWithSpanner
+import org.wfanet.measurement.common.spanner.SpannerServer
 import org.wfanet.measurement.config.AuthorityKeyToPrincipalMap
 import org.wfanet.measurement.config.access.PermissionsConfig
 import org.wfanet.measurement.gcloud.spanner.SpannerFlags
@@ -36,7 +36,11 @@ import picocli.CommandLine
 private const val SERVER_NAME = "AccessInternalApiServer"
 
 @CommandLine.Command(name = SERVER_NAME)
-class InternalApiServer : Runnable {
+class InternalApiServer
+internal constructor(
+  private val spannerServer: SpannerServer = SpannerServer(),
+  private val onServerStarted: (CommonServer) -> Unit = {},
+) : Runnable {
   @CommandLine.Mixin private lateinit var serverFlags: CommonServer.Flags
   @CommandLine.Mixin private lateinit var serviceFlags: ServiceFlags
   @CommandLine.Mixin private lateinit var spannerFlags: SpannerFlags
@@ -70,7 +74,7 @@ class InternalApiServer : Runnable {
 
     runBlocking {
       val shutdownGracePeriod = Duration.ofSeconds(serverFlags.shutdownGracePeriodSeconds.toLong())
-      spannerFlags.serveWithSpanner(shutdownGracePeriod) { databaseClient ->
+      spannerServer.serve(spannerFlags, shutdownGracePeriod) { databaseClient ->
         val services: List<BindableService> =
           InternalApiServices.build(
               databaseClient,
@@ -81,7 +85,9 @@ class InternalApiServer : Runnable {
             .toList()
         val server = CommonServer.fromFlags(serverFlags, SERVER_NAME, services)
 
-        server.start().blockUntilShutdown()
+        server.start()
+        onServerStarted(server)
+        server.blockUntilShutdown()
       }
     }
   }

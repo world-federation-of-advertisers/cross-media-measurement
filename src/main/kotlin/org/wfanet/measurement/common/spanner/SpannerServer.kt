@@ -15,6 +15,7 @@
 package org.wfanet.measurement.common.spanner
 
 import com.google.cloud.spanner.DatabaseId
+import com.google.cloud.spanner.Spanner
 import java.time.Duration
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -25,30 +26,46 @@ import org.wfanet.measurement.gcloud.spanner.SpannerParams
 import org.wfanet.measurement.gcloud.spanner.buildSpanner
 import org.wfanet.measurement.gcloud.spanner.getAsyncDatabaseClient
 
-private val logger = Logger.getLogger("org.wfanet.measurement.common.spanner.SpannerServer")
 private val SPANNER_CLOSE_GRACE_PERIOD = Duration.ofSeconds(5)
 
-/** Runs [serve] with a ready database client, keeping Spanner open until the server stops. */
-suspend fun SpannerParams.serveWithSpanner(
-  shutdownGracePeriod: Duration,
-  serve: suspend (AsyncDatabaseClient) -> Unit,
+/** Serves gRPC with a ready Spanner client that stays open until the server stops. */
+class SpannerServer(
+  private val openSpanner: (SpannerParams) -> Spanner = { params ->
+    buildSpanner(params.projectName, params.emulatorHost, params.asyncThreadPoolSize)
+  },
+  private val addShutdownHook: (Thread) -> Unit = Runtime.getRuntime()::addShutdownHook,
+  private val removeShutdownHook: (Thread) -> Boolean = Runtime.getRuntime()::removeShutdownHook,
+  private val closeLatch: () -> CountDownLatch = { CountDownLatch(1) },
 ) {
-  val databaseId = DatabaseId.of(projectName, instanceName, databaseName)
-  serveWithSpanner(
-    shutdownGracePeriod,
-    openSpanner = { buildSpanner(projectName, emulatorHost, asyncThreadPoolSize) },
-  ) { spanner ->
-    val client = spanner.getAsyncDatabaseClient(databaseId)
-    try {
-      logger.info { "Waiting for Spanner connection to $databaseId to be ready..." }
-      client.waitUntilReady(readyTimeout)
-      logger.info { "Spanner connection to $databaseId ready" }
-    } catch (e: TimeoutCancellationException) {
-      logger.severe { "Timed out waiting for Spanner to be ready" }
-      throw e
-    }
+  suspend fun serve(
+    params: SpannerParams,
+    shutdownGracePeriod: Duration,
+    serve: suspend (AsyncDatabaseClient) -> Unit,
+  ) {
+    val databaseId = DatabaseId.of(params.projectName, params.instanceName, params.databaseName)
+    serveWithSpanner(
+      shutdownGracePeriod,
+      openSpanner = { openSpanner(params) },
+      addShutdownHook = addShutdownHook,
+      removeShutdownHook = removeShutdownHook,
+      spannerClosed = closeLatch(),
+    ) { spanner ->
+      val client = spanner.getAsyncDatabaseClient(databaseId)
+      try {
+        logger.info { "Waiting for Spanner connection to $databaseId to be ready..." }
+        client.waitUntilReady(params.readyTimeout)
+        logger.info { "Spanner connection to $databaseId ready" }
+      } catch (e: TimeoutCancellationException) {
+        logger.severe { "Timed out waiting for Spanner to be ready" }
+        throw e
+      }
 
-    serve(client)
+      serve(client)
+    }
+  }
+
+  companion object {
+    private val logger = Logger.getLogger(SpannerServer::class.java.name)
   }
 }
 
@@ -58,9 +75,9 @@ internal suspend fun <T : AutoCloseable> serveWithSpanner(
   openSpanner: () -> T,
   addShutdownHook: (Thread) -> Unit = Runtime.getRuntime()::addShutdownHook,
   removeShutdownHook: (Thread) -> Boolean = Runtime.getRuntime()::removeShutdownHook,
+  spannerClosed: CountDownLatch = CountDownLatch(1),
   serve: suspend (T) -> Unit,
 ) {
-  val spannerClosed = CountDownLatch(1)
   // CommonServer drains gRPC in its own JVM hook. Keep the JVM alive while the serving
   // thread waits for the server to stop and closes Spanner.
   val shutdownHook =

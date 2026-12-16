@@ -19,7 +19,7 @@ import java.time.Duration
 import kotlinx.coroutines.runBlocking
 import org.wfanet.measurement.common.commandLineMain
 import org.wfanet.measurement.common.identity.RandomIdGenerator
-import org.wfanet.measurement.common.spanner.serveWithSpanner
+import org.wfanet.measurement.common.spanner.SpannerServer
 import org.wfanet.measurement.gcloud.spanner.SpannerFlags
 import org.wfanet.measurement.kingdom.deploy.common.server.KingdomDataServer
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.SpannerDataServices
@@ -45,7 +45,7 @@ class SpannerKingdomDataServer : KingdomDataServer() {
     private set
 
   override fun run() = runBlocking {
-    spannerFlags.serveWithSpanner(shutdownGracePeriod) { client ->
+    SpannerServer().serve(spannerFlags, shutdownGracePeriod) { client ->
       val clock = Clock.systemUTC()
       run(
         SpannerDataServices(
