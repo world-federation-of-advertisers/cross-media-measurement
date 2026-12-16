@@ -185,7 +185,7 @@ class ResultsFulfillerAppRunner : BaseTeeAppRunner() {
     names = ["--pipeline-read-concurrency"],
     description =
       [
-        "Maximum number of impression blobs read and DEK-decrypted concurrently. Bounds the " +
+        "Maximum concurrent metadata reads or impression-blob reads and DEK decryptions. Bounds " +
           "outbound Cloud Storage and Cloud KMS fan-out so a work item cannot exhaust Cloud NAT " +
           "ports or overwhelm KMS."
       ],

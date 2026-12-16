@@ -22,3 +22,10 @@ filegroup(
         "//src:vid_labeling_deployment_test_files",
     ],
 )
+
+filegroup(
+    name = "kingdom_rollout_test_files",
+    testonly = True,
+    srcs = [".github/workflows/configure-kingdom.yml"],
+    visibility = ["//src/test/python/wfa/measurement/tools:__pkg__"],
+)

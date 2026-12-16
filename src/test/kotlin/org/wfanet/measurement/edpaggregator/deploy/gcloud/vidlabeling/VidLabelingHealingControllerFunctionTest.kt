@@ -71,6 +71,7 @@ import org.wfanet.measurement.common.grpc.toServerTlsContext
 import org.wfanet.measurement.common.pack
 import org.wfanet.measurement.common.toProtoTime
 import org.wfanet.measurement.config.edpaggregator.StorageParamsKt.gcsStorage
+import org.wfanet.measurement.config.edpaggregator.VidLabelingConfigKt.referenceBuckets
 import org.wfanet.measurement.config.edpaggregator.storageParams
 import org.wfanet.measurement.config.edpaggregator.transportLayerSecurityParams
 import org.wfanet.measurement.config.edpaggregator.vidLabelingConfig
@@ -329,6 +330,7 @@ class VidLabelingHealingControllerFunctionTest {
         certCollectionFilePath = secrets.resolve("kingdom_root.pem").toString()
       }
       val config = vidLabelingConfig {
+        referenceBuckets = referenceBuckets {}
         dataProvider = provider
         edpImpressionPath = "edp/provider"
         rawImpressionMetadataStorageConnection = tls

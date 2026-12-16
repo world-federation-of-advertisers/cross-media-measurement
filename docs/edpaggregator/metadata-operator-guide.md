@@ -112,27 +112,25 @@ memory to `4GiB`; the generic HTTP module defaults to `512MB`.
 | `KINGDOM_EVENT_GROUP_REQUEST_INTERVAL` | env var | `50ms` | Minimum interval between Kingdom `getEventGroup` RPCs (called during grouping). |
 | `KINGDOM_LIST_REQUEST_INTERVAL` | env var | `250ms` | Process-scoped minimum interval between application-level Kingdom `ListRequisitions` calls, shared across providers. |
 | `PAGE_SIZE` | env var | `50` | Starting page size for `listRequisitions`. Halved and retried only for identified oversized gRPC responses (surfaced by the `page_size_reductions` metric), down to a floor of 1. |
-| function timeout | terraform `timeout_seconds` | `600s` | How long a single invocation may run. **Must exceed `FLUSH_INTERVAL`** so at least one drain happens. Max for an HTTP-triggered gen2 function is **3600s (60m)**. |
-| max instances | terraform `max_instances` | `1` | Concurrency cap. `1` prevents overlapping invocations from processing the same `UNFULFILLED` requisitions. |
+| function timeout | terraform `timeout_seconds` | `1740s` | HTTP response timeout. Keep it above `FLUSH_INTERVAL` and below the Scheduler attempt deadline (`1800s` in Halo-managed environments). A timeout does not terminate application work. |
+| max instances | terraform `max_instances` | `1` | With instance concurrency 1, limits admitted HTTP requests. It is not a durable lock against work continuing after a response timeout. |
 | function memory | terraform `memory` on the HTTP Cloud Function module | `4GiB` for the requisition-fetcher | Container allocation, shared by heap, direct buffers, thread stacks, and other JVM overhead. The generic module default remains `512MB`. |
 | JVM heap | `JAVA_TOOL_OPTIONS` in CMMS | `-Xmx2G` (2 GiB) | Heap ceiling. Tune `MAX_TOTAL_BUFFERED_BYTES` below the available heap after allowing for unpacked protobuf objects and other live data. |
 | JVM direct memory | `JAVA_TOOL_OPTIONS` in CMMS | `-XX:MaxDirectMemorySize=256M` (256 MiB) | Separate ceiling for direct buffers, including gRPC transport buffers. It consumes container memory outside the heap. |
 
 ### The timeout / drain / schedule relationship
 
-These three values interact and must be set together:
+Keep the flush interval below the HTTP timeout so periodic drains can run.
+Halo-managed environments use a 1,740-second HTTP timeout and a 1,800-second
+Scheduler attempt deadline. Scheduler caps HTTP attempts at 30 minutes; do not
+raise the function timeout toward the gen2 60-minute maximum on this path.
 
-- **`FLUSH_INTERVAL` < `timeout_seconds`** — otherwise the function is killed
-  before the first drain and the periodic-drain mechanism is inert (the whole
-  run degrades to "buffer, then final-drain at the end").
-- **`timeout_seconds` vs. the Cloud Scheduler interval** — at the default 600s
-  timeout under a 15-minute schedule, a run always finishes before the next is
-  triggered, so overlap is structurally impossible. If you raise the timeout
-  above the schedule interval (e.g. 3600s in production), that no longer holds:
-  overlap protection then rests **entirely on `max_instances = 1`** (a busy
-  instance makes a concurrent scheduler fire a no-op). In that case, also widen
-  the scheduler interval to exceed the expected drain time so it isn't firing
-  rejected requests mid-drain.
+Cloud Scheduler serializes executions of one job, delaying its next scheduled
+start while an attempt is running. A five-minute schedule keeps small workloads
+responsive without requiring a wider interval for long attempts. Direct test
+triggers and retries are separate invocation paths. A response timeout does not
+stop application work, and instance concurrency alone does not prove a scan
+has finished. Requisition grouping and dispatch must remain idempotent.
 
 ### Production sizing
 
@@ -143,8 +141,10 @@ buffers; queued work, the active group, and decrypted protobufs also use heap.
 A data provider with a large
 `UNFULFILLED` backlog may need further tuning:
 
-- **Timeout**: raise `timeout_seconds` toward **3600s** (the gen2 HTTP maximum)
-  so a large backlog can drain in one run.
+- **Timeout**: keep the HTTP timeout below the Scheduler attempt deadline,
+  which is capped at 1,800 seconds. For backlogs that exceed this window, reduce
+  per-scan work and inspect RPC pacing and database latency instead of increasing
+  the timeout past the Scheduler limit.
 - **Memory vs. buffer cap**: `MAX_TOTAL_BUFFERED_BYTES` bounds serialized
   buffered data; unpacked protobuf objects use additional heap. Increasing only
   the container's `memory` allocation does not raise the heap or direct-memory
@@ -193,7 +193,7 @@ throttled RPCs). The costs that actually scale with the 5,000 total are:
 | Failure | Trigger | Consequence | Recovery |
 |---------|---------|-------------|----------|
 | **OOM** | Unpacked buffers exhaust the JVM heap, or process memory exceeds the container allocation | Invocation fails or instance is killed mid-run | Requisitions are retried next run. Lower `MAX_TOTAL_BUFFERED_BYTES` for heap pressure; a larger heap requires raising the CMMS `-Xmx` ceiling and function `memory` together. Check direct and native allocations for container OOM kills. |
-| **Timeout** | Run exceeds `timeout_seconds` (large backlog, serial decrypt) | Instance killed mid-drain | Completed groups are consistent; incomplete work re-fetched next run. Fix by raising `timeout_seconds` toward 3600s. |
+| **Timeout** | Run exceeds `timeout_seconds` (large backlog, serial decrypt) | HTTP response ends; application work may continue | Completed groups are consistent; incomplete work is retried idempotently. Keep the HTTP timeout below the Scheduler attempt deadline and investigate slow scans. |
 | **Oversized metadata batch** | A single group exceeds the Spanner mutation limit | `BatchCreate` fails every run → wedge | Prevented by `MAX_REQUISITIONS_PER_GROUP` chunking; do not raise it past the safe bound. |
 | **Queue RPC failure** | Metadata service is unavailable or a row update conflicts | No WorkItem is created for the partially queued group | The next invocation lists the group, queues the remaining `STORED` rows, and then dispatches it. |
 | **WorkItem RPC failure** | Secure Computation API is unavailable, or the create response is lost | Every row remains `QUEUED`; the WorkItem may or may not exist | The next invocation gets the deterministic WorkItem name before retrying create. An existing item and an `ALREADY_EXISTS` race are success. |
@@ -327,7 +327,7 @@ RequisitionFetcher (prefix `edpa.requisition_fetcher.`):
 | `recovery_rebuilds` / `recovery_skipped_incomplete` | Blob-recovery outcomes for STORED-but-missing blobs | `recovery_skipped_incomplete` climbing on the same group → a blob is lost and not re-buildable from the current stream |
 | `page_size_reductions` | Adaptive `listRequisitions` page-size halvings | Frequent reductions → Kingdom responses near the gRPC message limit |
 | `storage_writes` / `storage_fails` | Grouped-requisition blobs written to / failed to write to GCS | Any sustained `storage_fails` → GCS write problem (permissions, quota, outage) blocking dispatch |
-| `fetch_latency` | Latency from fetch start to storage completion per run | Rising toward the function timeout → approaching the timeout-kill threshold; raise `timeout_seconds` |
+| `fetch_latency` | Latency from fetch start to storage completion per run | Rising toward the HTTP timeout → investigate scan work and RPC latency; keep the timeout below the Scheduler attempt deadline |
 
 There is not currently a dedicated WorkItem-dispatch metric. For the handoff,
 inspect `RequisitionMetadata.State` / `WorkItem` and the RequisitionFetcher logs;
@@ -352,8 +352,10 @@ Check metrics and traces before grepping logs — see the
 
 ### Fetcher times out (504) or is killed mid-run
 
-- Large `UNFULFILLED` backlog + serial processing. Raise `timeout_seconds`
-  toward 3600s and confirm `FLUSH_INTERVAL` < timeout so drains still fire.
+- Large `UNFULFILLED` backlog or slow RPCs can exceed the HTTP timeout.
+  Keep `FLUSH_INTERVAL` below that timeout and the timeout below Scheduler’s
+  attempt deadline (maximum 1,800 seconds). Investigate scan size, database
+  latency, and RPC pacing; a 504 does not prove the handler has stopped.
 - Confirm it is not a stale-token artifact of a long wait — see the
   [capacity-vs-auth failure mode](report-debugging-guide.md#capacity-exhaustion-masquerading-as-auth-failures).
 
@@ -398,12 +400,12 @@ Check metrics and traces before grepping logs — see the
 |---------|-------------------------|
 | Periodic drain never happens | Raise `timeout_seconds` above `FLUSH_INTERVAL` |
 | OOM | Lower `MAX_TOTAL_BUFFERED_BYTES`; a larger heap requires raising CMMS `-Xmx` and function `memory` together |
-| Timeout on large backlog | Raise `timeout_seconds` toward 3600s; widen scheduler interval |
+| Timeout on large backlog | Inspect scan work and RPC latency; keep HTTP timeout below Scheduler’s 1,800s maximum |
 | Too many `buffer_splits` | Raise `MAX_TOTAL_BUFFERED_BYTES` within heap headroom, or lengthen `FLUSH_INTERVAL` |
 | Metadata RPCs too slow | Lower `METADATA_REQUEST_INTERVAL` (if the service can take the load) |
 | WorkItem API RPCs too slow | Lower `CONTROL_PLANE_REQUEST_INTERVAL` (if the Control Plane can take the load) |
 | Requisitions remain `STORED` / `QUEUED` | Check RequisitionFetcher queue/dispatch logs and the deterministic `WorkItem` value |
-| Overlapping runs | Ensure `max_instances = 1` |
+| Overlapping runs | Check direct triggers, timeouts, and idempotency; instance concurrency is not a durable lock |
 | `BatchCreate` mutation-limit failure | Keep `MAX_REQUISITIONS_PER_GROUP` at its safe default |
 
 ### Kingdom listing rate limits

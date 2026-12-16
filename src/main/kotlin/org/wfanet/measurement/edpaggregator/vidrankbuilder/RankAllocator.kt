@@ -158,12 +158,12 @@ class RankAllocator(
           if (hasLastSeen) LastSeenDayBytes.read(lastSeenDays, i * LastSeenDayBytes.WIDTH)
           else eventDay
         loadEntry(
-          EventIdDigestBytes.readHi(fps, off),
-          EventIdDigestBytes.readLo(fps, off + 8),
+          UserIdDigestBytes.readHi(fps, off),
+          UserIdDigestBytes.readLo(fps, off + 8),
           record.getRanks(i),
           day,
         )
-        off += EventIdDigestBytes.WIDTH
+        off += UserIdDigestBytes.WIDTH
       }
     }
   }

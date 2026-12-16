@@ -120,7 +120,7 @@ class SubpoolFingerprintsAccumulator {
 
   /**
    * Streams [subpoolId]'s fingerprints as packed 12-byte chunks (8-byte high + 4-byte low big-
-   * endian, matching [Bytes12IntMap] / `EventIdDigest`), each holding at most [chunkFingerprints]
+   * endian, matching [Bytes12IntMap] / `UserIdDigest`), each holding at most [chunkFingerprints]
    * fingerprints. Only one chunk is held in memory at a time. Order is unspecified (open-addressing
    * iteration order). Drain-phase only: call after all [add]s have completed.
    */

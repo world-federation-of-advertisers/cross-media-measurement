@@ -19,9 +19,12 @@ import com.google.cloud.spanner.Key
 import com.google.cloud.spanner.Options
 import com.google.cloud.spanner.Statement
 import com.google.cloud.spanner.Struct
+import com.google.cloud.spanner.Type
 import com.google.cloud.spanner.Value
+import com.google.protobuf.Timestamp
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.toList
 import org.wfanet.measurement.common.singleOrNullIfEmpty
 import org.wfanet.measurement.edpaggregator.service.internal.RawImpressionUploadFileNotFoundException
 import org.wfanet.measurement.edpaggregator.service.internal.RawImpressionUploadNotFoundException
@@ -44,9 +47,12 @@ data class RawImpressionUploadFileResult(
   val rawImpressionUploadFile: RawImpressionUploadFile,
   val rawImpressionUploadId: Long,
   val fileId: Long,
+  val createBlobUri: String,
+  val createBlobGeneration: Long,
+  val createSizeBytes: Long,
 )
 
-private const val BASE_SQL =
+private const val SELECT_FILE =
   """
   SELECT
     RawImpressionUploadFile.DataProviderResourceId,
@@ -55,13 +61,26 @@ private const val BASE_SQL =
     RawImpressionUploadFile.FileResourceId,
     RawImpressionUploadFile.CreateRequestId,
     RawImpressionUploadFile.BlobUri,
+    COALESCE(RawImpressionUploadFile.CreateBlobUri, RawImpressionUploadFile.BlobUri) AS CreateBlobUri,
     RawImpressionUploadFile.BlobGeneration,
+    RawImpressionUploadFile.SourceBlobCreateTime,
+    RawImpressionUploadFile.ReplacementSourceBlobUri,
+    RawImpressionUploadFile.ReplacementSourceBlobGeneration,
     RawImpressionUploadFile.SizeBytes,
+    COALESCE(RawImpressionUploadFile.CreateBlobGeneration, RawImpressionUploadFile.BlobGeneration)
+      AS CreateBlobGeneration,
+    COALESCE(RawImpressionUploadFile.CreateSizeBytes, RawImpressionUploadFile.SizeBytes)
+      AS CreateSizeBytes,
     RawImpressionUploadFile.EventDate,
     RawImpressionUploadFile.CreateTime,
     RawImpressionUploadFile.UpdateTime,
     RawImpressionUploadFile.DeleteTime,
     RawImpressionUpload.RawImpressionUploadResourceId,
+  """
+
+private const val BASE_SQL =
+  """
+  $SELECT_FILE
   FROM
     RawImpressionUploadFile
     JOIN RawImpressionUpload USING (DataProviderResourceId, RawImpressionUploadId)
@@ -198,6 +217,51 @@ suspend fun AsyncDatabaseClient.ReadContext.getUploadFilesByResourceIds(
   }
 }
 
+/** Finds server-owned replacement proofs for exact versions retained by upload healing. */
+suspend fun AsyncDatabaseClient.ReadContext.findRetainedReplacementFiles(
+  provider: String,
+  doneBlobUri: String,
+  files: List<RawImpressionUploadFile>,
+): List<RawImpressionUploadFile> {
+  if (files.isEmpty()) return emptyList()
+  val versionType =
+    Type.struct(
+      Type.StructField.of("Uri", Type.string()),
+      Type.StructField.of("Generation", Type.int64()),
+    )
+  return executeQuery(
+      statement(
+        """
+        $BASE_SQL
+        JOIN UNNEST(@versions) AS version ON RawImpressionUploadFile.BlobUri = version.Uri
+          AND RawImpressionUploadFile.BlobGeneration = version.Generation
+        WHERE RawImpressionUploadFile.DataProviderResourceId = @provider
+          AND RawImpressionUpload.DoneBlobUri = @doneBlobUri
+          AND RawImpressionUploadFile.DeleteTime IS NULL
+          AND RawImpressionUploadFile.ReplacementSourceBlobUri IS NOT NULL
+        """
+          .trimIndent()
+      ) {
+        bind("provider").to(provider)
+        bind("doneBlobUri").to(doneBlobUri)
+        bind("versions")
+          .toStructArray(
+            versionType,
+            files.map { file ->
+              Struct.newBuilder()
+                .set("Uri")
+                .to(file.blobUri)
+                .set("Generation")
+                .to(file.blobGeneration)
+                .build()
+            },
+          )
+      }
+    )
+    .map { buildRawImpressionUploadFileResult(it).rawImpressionUploadFile }
+    .toList()
+}
+
 /** Checks whether an upload file with the given numeric ID exists. */
 suspend fun AsyncDatabaseClient.ReadContext.rawImpressionUploadFileExists(
   dataProviderResourceId: String,
@@ -222,6 +286,8 @@ fun AsyncDatabaseClient.TransactionContext.insertRawImpressionUploadFile(
   eventDate: com.google.type.Date,
   createRequestId: String,
   blobGeneration: Long,
+  sourceBlobCreateTime: Timestamp?,
+  replacementSource: RawImpressionUploadFile.ReplacementSource? = null,
 ) {
   bufferInsertMutation("RawImpressionUploadFile") {
     set("DataProviderResourceId").to(dataProviderResourceId)
@@ -231,6 +297,11 @@ fun AsyncDatabaseClient.TransactionContext.insertRawImpressionUploadFile(
     set("CreateRequestId").to(createRequestId)
     set("BlobUri").to(blobUri)
     set("BlobGeneration").to(blobGeneration)
+    set("SourceBlobCreateTime").to(sourceBlobCreateTime?.toGcloudTimestamp())
+    if (replacementSource != null) {
+      set("ReplacementSourceBlobUri").to(replacementSource.blobUri)
+      set("ReplacementSourceBlobGeneration").to(replacementSource.blobGeneration)
+    }
     set("SizeBytes").to(sizeBytes)
     set("EventDate").to(eventDate.toCloudDate())
     set("CreateTime").to(Value.COMMIT_TIMESTAMP)
@@ -267,9 +338,21 @@ fun AsyncDatabaseClient.ReadContext.readRawImpressionUploadFiles(
   limit: Int,
   showDeleted: Boolean,
   after: ListRawImpressionUploadFilesPageToken.After? = null,
+  pageEnd: Timestamp? = null,
 ): Flow<RawImpressionUploadFileResult> {
   val sql: String = buildString {
-    appendLine(BASE_SQL.trimIndent())
+    if (pageEnd == null) {
+      appendLine(BASE_SQL.trimIndent())
+    } else {
+      appendLine(
+        """
+        $SELECT_FILE
+        FROM RawImpressionUploadFile@{FORCE_INDEX=RawImpressionUploadFileByProviderAndCreateTime}
+        JOIN RawImpressionUpload USING (DataProviderResourceId, RawImpressionUploadId)
+        """
+          .trimIndent()
+      )
+    }
 
     val conjuncts: MutableList<String> =
       mutableListOf("RawImpressionUploadFile.DataProviderResourceId = @dataProviderResourceId")
@@ -295,6 +378,11 @@ fun AsyncDatabaseClient.ReadContext.readRawImpressionUploadFiles(
       if (filter.createTimeIn.hasEndTime()) {
         conjuncts.add("RawImpressionUploadFile.CreateTime < @createTimeEnd")
       }
+    }
+
+    if (pageEnd != null) {
+      conjuncts.add("RawImpressionUploadFile.CreateTime <= @pageEnd")
+      if (after != null) conjuncts.add("RawImpressionUploadFile.CreateTime >= @afterCreateTime")
     }
 
     if (after != null) {
@@ -344,6 +432,8 @@ fun AsyncDatabaseClient.ReadContext.readRawImpressionUploadFiles(
         }
       }
 
+      if (pageEnd != null) bind("pageEnd").to(pageEnd.toGcloudTimestamp())
+
       if (after != null) {
         bind("afterCreateTime").to(after.createTime.toGcloudTimestamp())
         bind("afterRawImpressionUploadResourceId").to(after.rawImpressionUploadResourceId)
@@ -354,6 +444,56 @@ fun AsyncDatabaseClient.ReadContext.readRawImpressionUploadFiles(
   return executeQuery(query, Options.tag("action=readRawImpressionUploadFiles")).map { row ->
     buildRawImpressionUploadFileResult(row)
   }
+}
+
+/**
+ * Bounds a provider-wide page using the creation-time index. Include the entire boundary timestamp
+ * in the second read so it can preserve the existing resource-ID ordering for ties.
+ */
+suspend fun AsyncDatabaseClient.ReadContext.findProviderUploadFilePageEnd(
+  dataProviderResourceId: String,
+  filter: ListRawImpressionUploadFilesRequest.Filter,
+  limit: Int,
+  showDeleted: Boolean,
+  after: ListRawImpressionUploadFilesPageToken.After?,
+): Timestamp? {
+  val sql = buildString {
+    appendLine(
+      """
+      SELECT MAX(CreateTime) AS PageEnd
+      FROM (
+        SELECT CreateTime
+        FROM RawImpressionUploadFile@{FORCE_INDEX=RawImpressionUploadFileByProviderAndCreateTime}
+        WHERE DataProviderResourceId = @dataProviderResourceId
+      """
+        .trimIndent()
+    )
+    if (!showDeleted) appendLine("AND DeleteTime IS NULL")
+    if (filter.createTimeIn.hasStartTime()) appendLine("AND CreateTime >= @createTimeStart")
+    if (filter.createTimeIn.hasEndTime()) appendLine("AND CreateTime < @createTimeEnd")
+    if (after != null) appendLine("AND CreateTime > @afterCreateTime")
+    appendLine("ORDER BY CreateTime, RawImpressionUploadId, FileId LIMIT @limit)")
+  }
+  val query =
+    statement(sql) {
+      bind("dataProviderResourceId").to(dataProviderResourceId)
+      bind("limit").to(limit.toLong())
+      if (filter.createTimeIn.hasStartTime()) {
+        bind("createTimeStart").to(filter.createTimeIn.startTime.toGcloudTimestamp())
+      }
+      if (filter.createTimeIn.hasEndTime()) {
+        bind("createTimeEnd").to(filter.createTimeIn.endTime.toGcloudTimestamp())
+      }
+      if (after != null) {
+        bind("afterCreateTime").to(after.createTime.toGcloudTimestamp())
+      }
+    }
+  val result =
+    checkNotNull(
+      executeQuery(query, Options.tag("action=findProviderUploadFilePageEnd")).singleOrNullIfEmpty()
+    )
+  return if (result.isNull("PageEnd")) after?.createTime
+  else result.getTimestamp("PageEnd").toProto()
 }
 
 private fun com.google.type.Date.toCloudDate(): Date = Date.fromYearMonthDay(year, month, day)
@@ -368,6 +508,16 @@ private fun buildRawImpressionUploadFileResult(struct: Struct): RawImpressionUpl
       if (!struct.isNull("BlobGeneration")) {
         blobGeneration = struct.getLong("BlobGeneration")
       }
+      if (!struct.isNull("SourceBlobCreateTime")) {
+        sourceBlobCreateTime = struct.getTimestamp("SourceBlobCreateTime").toProto()
+      }
+      if (!struct.isNull("ReplacementSourceBlobUri")) {
+        replacementSource =
+          RawImpressionUploadFile.ReplacementSource.newBuilder()
+            .setBlobUri(struct.getString("ReplacementSourceBlobUri"))
+            .setBlobGeneration(struct.getLong("ReplacementSourceBlobGeneration"))
+            .build()
+      }
       sizeBytes = struct.getLong("SizeBytes")
       eventDate = struct.getDate("EventDate").toProtoDate()
       createTime = struct.getTimestamp("CreateTime").toProto()
@@ -378,5 +528,8 @@ private fun buildRawImpressionUploadFileResult(struct: Struct): RawImpressionUpl
     },
     struct.getLong("RawImpressionUploadId"),
     struct.getLong("FileId"),
+    struct.getString("CreateBlobUri"),
+    if (struct.isNull("CreateBlobGeneration")) 0L else struct.getLong("CreateBlobGeneration"),
+    struct.getLong("CreateSizeBytes"),
   )
 }

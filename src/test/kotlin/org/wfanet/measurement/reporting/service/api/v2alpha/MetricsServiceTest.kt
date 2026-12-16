@@ -95,6 +95,7 @@ import org.mockito.kotlin.wheneverBlocking
 import org.wfanet.measurement.access.client.v1alpha.Authorization
 import org.wfanet.measurement.access.client.v1alpha.testing.Authentication.withPrincipalAndScopes
 import org.wfanet.measurement.access.client.v1alpha.testing.PrincipalMatcher.Companion.hasPrincipal
+import org.wfanet.measurement.access.v1alpha.CheckPermissionsRequest
 import org.wfanet.measurement.access.v1alpha.CheckPermissionsResponse
 import org.wfanet.measurement.access.v1alpha.PermissionsGrpcKt
 import org.wfanet.measurement.access.v1alpha.checkPermissionsResponse
@@ -6131,6 +6132,128 @@ class MetricsServiceTest {
               }
           }
         }
+    }
+  }
+
+  @Test
+  fun `simultaneous createMetric calls share the Kingdom concurrency limit`() = runBlocking {
+    assertSharedKingdomConcurrency()
+  }
+
+  @Test
+  fun `createMetric and getMetric share the Kingdom concurrency limit`() = runBlocking {
+    assertSharedKingdomConcurrency(secondIsGet = true)
+  }
+
+  @Test
+  fun `failed Kingdom call releases capacity for another Metrics RPC`() = runBlocking {
+    assertSharedKingdomConcurrency(firstFails = true)
+  }
+
+  @Test
+  fun `cancelled Kingdom call releases capacity for another Metrics RPC`() = runBlocking {
+    assertSharedKingdomConcurrency(cancelFirst = true)
+  }
+
+  @OptIn(ExperimentalCoroutinesApi::class)
+  private suspend fun assertSharedKingdomConcurrency(
+    secondIsGet: Boolean = false,
+    firstFails: Boolean = false,
+    cancelFirst: Boolean = false,
+  ) {
+    val request = pendingMetricWithMeasurements(1)
+    wheneverBlocking {
+      permissionsServiceMock.checkPermissions(hasPrincipal(PRINCIPAL.name))
+    } doSuspendableAnswer
+      {
+        val request = it.arguments[0] as CheckPermissionsRequest
+        checkPermissionsResponse { permissions += request.permissionsList }
+      }
+    whenever(internalMetricsMock.batchGetMetrics(any()))
+      .thenReturn(
+        internalBatchGetMetricsResponse {
+          metrics += pendingInternalMetricWithMeasurements(1, linked = true)
+        }
+      )
+    val firstStarted = CompletableDeferred<Unit>()
+    val secondPrepared = CompletableDeferred<Unit>()
+    val releaseFirst = CompletableDeferred<Unit>()
+    val calls = CopyOnWriteArrayList<String>()
+    val client = kingdomMeasurementClientMock()
+    var prepared = 0
+    whenever(client.withCallCredentials(any())).thenAnswer {
+      if (++prepared == 2) secondPrepared.complete(Unit)
+      client
+    }
+    whenever(client.batchCreateMeasurements(any(), any())).doSuspendableAnswer {
+      val batch = it.arguments[0] as BatchCreateMeasurementsRequest
+      calls += "create"
+      if (calls.size == 1) {
+        firstStarted.complete(Unit)
+        releaseFirst.await()
+        if (firstFails) throw Status.FAILED_PRECONDITION.asException()
+      }
+      acknowledgedMeasurements(batch)
+    }
+    whenever(client.batchGetMeasurements(any(), any())).doSuspendableAnswer {
+      calls += "get"
+      val batch = it.arguments[0] as BatchGetMeasurementsRequest
+      batchGetMeasurementsResponse {
+        measurements +=
+          batch.namesList.map { requested ->
+            PENDING_UNION_ALL_REACH_MEASUREMENT.copy { name = requested }
+          }
+      }
+    }
+    service =
+      createService(
+        variancesMock,
+        logMeasurementValues = false,
+        kingdomMeasurementBatchConcurrency = 1,
+        kingdomMeasurementCreateBatchSize = 1,
+        kingdomMeasurementGetBatchSize = 1,
+        kingdomMeasurementsStub = client,
+      )
+    val scheduler = TestCoroutineScheduler()
+    supervisorScope {
+      val context =
+        StandardTestDispatcher(scheduler) + GrpcContextElement(authenticatedGrpcContext())
+      val first = async(context) { service.createMetric(request) }
+      driveUntil(scheduler, firstStarted, "first Kingdom create", first)
+      val second =
+        async(context) {
+          if (secondIsGet) {
+            service.getMetric(getMetricRequest { name = PENDING_INCREMENTAL_REACH_METRIC.name })
+          } else {
+            service.createMetric(request.copy { metricId = "second" })
+          }
+        }
+      try {
+        driveUntil(scheduler, secondPrepared, "second Metrics RPC prepared", second)
+        // The second RPC has reached the Kingdom client but must wait for the shared permit.
+        assertThat(calls).containsExactly("create")
+        assertThat(second.isCompleted).isFalse()
+        if (cancelFirst) first.cancel() else releaseFirst.complete(Unit)
+        driveUntil(scheduler, first, "first Metrics RPC completion")
+        if (cancelFirst) {
+          assertFailsWith<CancellationException> { first.await() }
+        } else if (firstFails) {
+          val failure = assertFailsWith<StatusRuntimeException> { first.await() }
+          assertThat(failure.status.code).isEqualTo(Status.Code.FAILED_PRECONDITION)
+        } else {
+          assertThat(first.await().state).isEqualTo(Metric.State.RUNNING)
+        }
+        driveUntil(scheduler, second, "second Metrics RPC completion")
+        assertThat(second.await().state).isEqualTo(Metric.State.RUNNING)
+        assertThat(calls).containsExactly("create", if (secondIsGet) "get" else "create").inOrder()
+      } finally {
+        first.cancel()
+        second.cancel()
+        releaseFirst.complete(Unit)
+        scheduler.advanceUntilIdle()
+        first.join()
+        second.join()
+      }
     }
   }
 

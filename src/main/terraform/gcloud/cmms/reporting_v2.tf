@@ -24,12 +24,12 @@ module "reporting_v2_cluster" {
 module "reporting_v2_default_node_pool" {
   source = "../modules/node-pool"
 
-  # Leave room for replacements while the old pods remain available.
+  # Leave room for API replacements while report-processing jobs are active.
   name            = "default"
   cluster         = module.reporting_v2_cluster.cluster
   service_account = module.common.cluster_service_account
   machine_type    = "e2-custom-2-4096"
-  max_node_count  = 5
+  max_node_count  = 7
 }
 
 module "reporting_v2" {
@@ -44,6 +44,40 @@ module "reporting_v2" {
   report_trace_observability_projects       = var.report_trace_observability_projects
   vid_labeling_trace_operators              = var.vid_labeling_trace_operators
   vid_labeling_trace_observability_projects = var.vid_labeling_trace_observability_projects
+}
+
+locals {
+  report_trace_operator_principals = {
+    for source, members in {
+      configured = var.report_trace_operators
+      private    = values(var.report_trace_operator_members)
+      } : source => [
+      for member in members : (
+        can(regex("(?i)^(user|group|serviceAccount|domain):", member)) ? lower(member) : member
+      )
+    ]
+  }
+}
+
+resource "google_service_account_iam_member" "report_trace_operator_token_creator" {
+  for_each = nonsensitive(toset(keys(var.report_trace_operator_members)))
+
+  service_account_id = "projects/${data.google_client_config.default.project}/serviceAccounts/${module.reporting_v2.report_trace_operator_service_account_email}"
+  role               = "roles/iam.serviceAccountTokenCreator"
+  member             = var.report_trace_operator_members[each.value]
+
+  lifecycle {
+    precondition {
+      condition = (
+        length(distinct(local.report_trace_operator_principals.private)) == length(var.report_trace_operator_members)
+        && length(setintersection(
+          local.report_trace_operator_principals.private,
+          local.report_trace_operator_principals.configured,
+        )) == 0
+      )
+      error_message = "Each private report-trace principal must appear once and must not also appear in report_trace_operators."
+    }
+  }
 }
 
 resource "google_compute_address" "reporting_v2alpha" {

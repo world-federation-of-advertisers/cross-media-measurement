@@ -166,8 +166,8 @@ message MarkPoolAssignmentJobSucceededRequest {
   // A request ID provided by the client to ensure idempotency.
   string request_id = 5;
 
-  // DEK that encrypts this shard's SubpoolFingerprints blobs; persisted on the
-  // job.
+  // DEK for this shard's SubpoolFingerprints blobs. Required when pool_offsets
+  // is nonempty; otherwise the finalizer may reuse a persisted shard key.
   EncryptedDek encrypted_dek = 6;
 
   // Subpool offsets discovered by this shard during Phase 0; unioned across
@@ -175,8 +175,8 @@ message MarkPoolAssignmentJobSucceededRequest {
   repeated int64 pool_offsets = 7;
 
   // Latest event date (UTC) among the impressions this shard wrote; reduced to
-  // a maximum across shards by the service. Unset for a shard that wrote no
-  // impressions.
+  // a maximum across shards by the service. Required when pool_offsets is
+  // nonempty and omitted otherwise.
   google.type.Date max_event_date = 8;
 }
 
@@ -185,21 +185,23 @@ message MarkPoolAssignmentJobSucceededResponse {
   // The updated PoolAssignmentJob.
   PoolAssignmentJob pool_assignment_job = 1;
 
-  // Present when this is the last shard to complete for the
-  // (upload, model line). Contains the pool offsets discovered
-  // during Phase 0, used to create RankerJob rows and trigger
-  // Phase 1.
+  // Present when this is the last shard to complete for the upload and model
+  // line. Contains ranking inputs when any ranked memberships were found.
   LastShardResult last_shard_result = 2;
 
-  // Result of the last shard completing. Present only when the
-  // last-shard mark resulted in non-empty cross-shard work; omitted
-  // if no shard wrote impressions.
+  // Whether this job was the final shard to succeed for the upload and model
+  // line, including when no ranked memberships were discovered. A retry with
+  // the same request ID preserves the original final-shard decision.
+  bool last_shard = 3;
+
+  // Original result of the final shard completing. Present even when empty;
+  // an empty result starts direct labeling instead of ranking.
   message LastShardResult {
     // The pool offsets discovered during Phase 0.
     repeated int64 pool_offsets = 1;
 
     // The maximum event date (UTC) across all shards. Always set on the
-    // last-shard result.
+    // last-shard result when pool_offsets is nonempty.
     google.type.Date max_event_date = 2;
   }
 }

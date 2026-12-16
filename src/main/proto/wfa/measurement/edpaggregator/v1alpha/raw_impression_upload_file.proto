@@ -70,6 +70,27 @@ message RawImpressionUploadFile {
     (google.api.field_behavior) = IMMUTABLE
   ];
 
+  // The verified Cloud Storage creation time of the original file generation.
+  // A replacement retains this time. Absent if the source time is unverified.
+  google.protobuf.Timestamp source_blob_create_time = 9 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.field_behavior) = IMMUTABLE
+  ];
+
+  // Server-verified origin of a file replaced by impression deletion. The
+  // current blob_uri and blob_generation identify the replacement to read.
+  ReplacementSource replacement_source = 10
+      [(google.api.field_behavior) = OUTPUT_ONLY];
+
+  // Identifies the original file version that the replacement represents.
+  message ReplacementSource {
+    // URI of the original registered file before any replacement.
+    string blob_uri = 1 [(google.api.field_behavior) = OUTPUT_ONLY];
+
+    // Exact generation of the original registered file.
+    int64 blob_generation = 2 [(google.api.field_behavior) = OUTPUT_ONLY];
+  }
+
   // The timestamp when this file was created.
   google.protobuf.Timestamp create_time = 3
       [(google.api.field_behavior) = OUTPUT_ONLY];

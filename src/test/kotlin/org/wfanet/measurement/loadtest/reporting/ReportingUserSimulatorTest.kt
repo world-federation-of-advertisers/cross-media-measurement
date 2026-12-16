@@ -64,7 +64,26 @@ class ReportingUserSimulatorTest {
     }
   }
 
-  private suspend fun createReport(simulator: ReportingUserSimulator) =
+  @Test
+  fun `create deadline override applies to only one POST`(): Unit = runTest {
+    withSimulator { simulator, calls ->
+      createReport(simulator, createTimeoutOverride = Duration.ofSeconds(3))
+      createReport(simulator)
+      assertThat(calls)
+        .containsExactly(
+          ObservedCall("POST", Duration.ofSeconds(3).toNanos(), 3000),
+          ObservedCall("GET", Duration.ofSeconds(20).toNanos(), 10_000),
+          ObservedCall("POST", Duration.ofSeconds(1).toNanos(), 1000),
+          ObservedCall("GET", Duration.ofSeconds(20).toNanos(), 10_000),
+        )
+        .inOrder()
+    }
+  }
+
+  private suspend fun createReport(
+    simulator: ReportingUserSimulator,
+    createTimeoutOverride: Duration? = null,
+  ) =
     simulator.createBasicReportOverEventGroups(
       runId = "timeout-test",
       reportTitle = "timeout test",
@@ -74,6 +93,7 @@ class ReportingUserSimulatorTest {
       reportStart = LocalDate.of(2025, 1, 1),
       reportEnd = LocalDate.of(2025, 1, 2),
       qualificationFilters = emptyList(),
+      createTimeoutOverride = createTimeoutOverride,
       buildResultGroupSpecs = { emptyList() },
     )
 

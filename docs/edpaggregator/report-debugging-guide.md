@@ -162,6 +162,13 @@ project IDs in `report_trace_observability_projects`. Terraform grants the
 service account read access to Reporting Spanner and Postgres, Cloud Logging,
 and Cloud Trace; it does not grant mutation access to Reporting storage.
 
+For the Halo dev, head, and QA deployments, set the
+`REPORT_TRACE_OPERATOR_MEMBERS_JSON` environment secret to a JSON object
+mapping stable, opaque aliases such as `operator-1` to IAM principals. Terraform
+shows the aliases in plan output. Declare each principal once across the
+secret and `report_trace_operators`. Use `{}` for an environment with no private
+grants.
+
 After applying Terraform, create impersonated Application Default Credentials
 and read the exact Cloud SQL IAM username from the outputs:
 
@@ -1306,8 +1313,16 @@ is stuck in `PENDING_COMPUTATION`, check the TrusTee mill MIG instance logs
   Causes: a misconfigured WIF provider, an unsigned or signature-mismatched mill
   image, `debug_mode` disallowed in the attestation condition, or the wrong
   impersonated service account.
-- `Failed to get DEK keyset ...` / `Failed to decrypt requisition data ...` — wrong
-  KEK URI or the decrypter service account lacks `cloudkms.cryptoKeyDecrypter`.
+- `Failed to decrypt DEK keyset ...` / `Failed to decrypt requisition data ...` —
+  inspect the underlying cause: the KEK URI may be wrong, the decrypter service
+  account may lack `cloudkms.cryptoKeyDecrypter`, or the ciphertext may be invalid.
+- Wrapped KMS HTTP **429/502/503/504** errors during client initialization or DEK
+  decryption trigger the mill's bounded computation-stage retries with backoff.
+  HTTP **500** is excluded because a generic server error does not establish a
+  temporary failure. Other rejected requests and cryptographic errors without a
+  retryable HTTP cause remain permanent failures. EDPA uses the same KMS HTTP
+  policy for DEK unwrapping, retrying only before emitting the first event batch
+  to prevent double-counting.
 - On the EDPA side (results-fulfiller, before it even ships), a TrusTEE requisition
   needs the re-encryption key mapping: `TrusTeeParams.kek_uri_to_key_name` in
   `ResultsFulfillerParams` (the `edp7-trustee-reencryption-key` mechanism) and a

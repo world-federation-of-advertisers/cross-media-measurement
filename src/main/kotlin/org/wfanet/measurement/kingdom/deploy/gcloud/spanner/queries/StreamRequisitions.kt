@@ -55,7 +55,11 @@ class StreamRequisitions(requestFilter: StreamRequisitionsRequest.Filter, limit:
       conjuncts.add("ExternalDataProviderId = @$EXTERNAL_DATA_PROVIDER_ID")
       bind(EXTERNAL_DATA_PROVIDER_ID).to(filter.externalDataProviderId)
     }
-    if (filter.statesValueList.isNotEmpty()) {
+    if (filter.statesValueList.size == 1) {
+      // Equality fixes the state prefix of the pagination index, so the scan can stop at LIMIT.
+      conjuncts.add("Requisitions.State = @$STATE")
+      bind(STATE).to(filter.statesValueList.single().toLong())
+    } else if (filter.statesValueList.isNotEmpty()) {
       conjuncts.add("Requisitions.State IN UNNEST(@$STATES)")
       bind(STATES).toInt64Array(filter.statesList)
     }
@@ -100,6 +104,7 @@ class StreamRequisitions(requestFilter: StreamRequisitionsRequest.Filter, limit:
     const val EXTERNAL_MEASUREMENT_CONSUMER_ID = "externalMeasurementConsumerId"
     const val EXTERNAL_MEASUREMENT_ID = "externalMeasurementId"
     const val EXTERNAL_DATA_PROVIDER_ID = "externalDataProviderId"
+    const val STATE = "state"
     const val STATES = "states"
     const val UPDATE_TIME = "updateTime"
     const val UPDATED_AFTER = "updatedAfter"

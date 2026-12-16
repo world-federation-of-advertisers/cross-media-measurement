@@ -25,9 +25,13 @@ import com.google.crypto.tink.aead.AeadConfig
 import com.google.crypto.tink.streamingaead.StreamingAeadConfig
 import com.google.protobuf.ByteString
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.test.assertFailsWith
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.asFlow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -38,6 +42,9 @@ import org.junit.runner.RunWith
 import org.junit.runners.JUnit4
 import org.wfanet.measurement.common.crypto.tink.testing.FakeKmsClient
 import org.wfanet.measurement.edpaggregator.v1alpha.EncryptedDek
+import org.wfanet.measurement.storage.BlobChangedException
+import org.wfanet.measurement.storage.ConditionalOperationStorageClient
+import org.wfanet.measurement.storage.StorageClient
 import org.wfanet.measurement.storage.testing.InMemoryStorageClient
 
 @RunWith(JUnit4::class)
@@ -101,6 +108,249 @@ class SubpoolFingerprintsStoreTest {
     }
     return set
   }
+
+  @Test
+  fun `attempt input lookup reads a legacy shard with its persisted DEK`() =
+    runBlocking<Unit> {
+      val store = SubpoolFingerprintsStore(storageClient, kmsClient)
+      val dek = store.generateDek(kekUri)
+      val legacy =
+        SubpoolFingerprintsStore.shardSubpoolKey("maps", "uploads/up", "modelLines/ml", 0, 7L)
+      val attempt =
+        SubpoolFingerprintsStore.shardSubpoolKey("maps", "uploads/up", "modelLines/ml", 0, 7L, dek)
+      store.writeBlob(legacy, dek, 7L, flowOf(pack(listOf(fp(0x11)))))
+      val mergedDek = store.generateDek(kekUri)
+      store.mergeSubpool(
+        listOf(SubpoolFingerprintsStore.SubpoolBlob(attempt, dek)),
+        "merged",
+        mergedDek,
+        Semaphore(1),
+      )
+      assertThat(readAll(store, "merged", mergedDek)).isEqualTo(pack(listOf(fp(0x11))))
+    }
+
+  @Test
+  fun `conditional shard write leaves winning ciphertext and DEK unchanged`() =
+    runBlocking<Unit> {
+      val store = SubpoolFingerprintsStore(storageClient, kmsClient)
+      val winner = store.generateDek(kekUri)
+      val loser = store.generateDek(kekUri)
+      val expected = pack(listOf(fp(0x11)))
+      store.writeBlob("shard", winner, 7L, flowOf(expected))
+      val ciphertext = checkNotNull(storageClient.getBlob("shard")).read().toList()
+      assertFailsWith<BlobChangedException> {
+        store.writeBlob("shard", loser, 7L, flowOf(pack(listOf(fp(0x22)))))
+      }
+      assertThat(checkNotNull(storageClient.getBlob("shard")).read().toList()).isEqualTo(ciphertext)
+      assertThat(readAll(store, "shard", winner)).isEqualTo(expected)
+    }
+
+  @Test
+  fun `different wrapped DEKs isolate shard attempts while persisted bytes reconstruct the key`() =
+    runBlocking<Unit> {
+      val store = SubpoolFingerprintsStore(storageClient, kmsClient)
+      val winner = store.generateDek(kekUri)
+      val loser = store.generateDek(kekUri)
+      val upload = "dataProviders/dp/rawImpressionUploads/up"
+      val model = "modelProviders/mp/modelSuites/ms/modelLines/ml"
+      val winnerKey = SubpoolFingerprintsStore.shardSubpoolKey("maps", upload, model, 0, 7L, winner)
+      val loserKey = SubpoolFingerprintsStore.shardSubpoolKey("maps", upload, model, 0, 7L, loser)
+      assertThat(loserKey).isNotEqualTo(winnerKey)
+      assertThat(
+          SubpoolFingerprintsStore.shardSubpoolKey(
+            "maps",
+            upload,
+            model,
+            0,
+            7L,
+            EncryptedDek.parseFrom(winner.toByteString()),
+          )
+        )
+        .isEqualTo(winnerKey)
+      store.writeBlob(winnerKey, winner, 7L, flowOf(pack(listOf(fp(0x11)))))
+      store.writeBlob(loserKey, loser, 7L, flowOf(pack(listOf(fp(0x22)))))
+      assertThat(readAll(store, winnerKey, winner)).isEqualTo(pack(listOf(fp(0x11))))
+      assertThat(readAll(store, loserKey, loser)).isEqualTo(pack(listOf(fp(0x22))))
+    }
+
+  @Test
+  fun `a failed merge leaves the final key empty and a retry ignores a partial legacy blob`() =
+    runBlocking<Unit> {
+      val writer = SubpoolFingerprintsStore(storageClient, kmsClient)
+      val shardDek = writer.generateDek(kekUri)
+      val mergedDek = writer.generateDek(kekUri)
+      val prefix = pack(listOf(fp(0x11)))
+      val suffix = pack(listOf(fp(0x22)))
+      val legacyKey = "maps/upload/up/modelLine/ml/merged/subpoolOffset/7"
+      val finalKey =
+        SubpoolFingerprintsStore.mergedSubpoolKey("maps", "uploads/up", "modelLines/ml", 7L)
+      writer.writeBlob("input", shardDek, 7L, flowOf(prefix, suffix))
+      writer.writeBlob(legacyKey, mergedDek, 7L, flowOf(prefix))
+
+      var failDuringWrite = true
+      val failingClient =
+        object : ConditionalOperationStorageClient by storageClient {
+          override suspend fun writeBlobIfNotFound(
+            blobKey: String,
+            content: Flow<ByteString>,
+          ): StorageClient.Blob =
+            storageClient.writeBlobIfNotFound(
+              blobKey,
+              content.onEach {
+                if (failDuringWrite) {
+                  failDuringWrite = false
+                  throw java.io.IOException("input failed before commit")
+                }
+              },
+            )
+        }
+      val store = SubpoolFingerprintsStore(failingClient, kmsClient)
+      val inputs = listOf(SubpoolFingerprintsStore.SubpoolBlob("input", shardDek))
+      assertFailsWith<java.io.IOException> {
+        store.mergeSubpool(inputs, finalKey, mergedDek, Semaphore(1))
+      }
+      assertThat(storageClient.getBlob(finalKey)).isNull()
+
+      store.mergeSubpool(inputs, finalKey, mergedDek, Semaphore(1))
+
+      assertThat(readAll(writer, legacyKey, mergedDek)).isEqualTo(prefix)
+      assertThat(readAll(writer, finalKey, mergedDek)).isEqualTo(prefix.concat(suffix))
+    }
+
+  @Test
+  fun `pool assigning retry adopts the completed merge without reading or writing payload`() =
+    runBlocking<Unit> {
+      val writer = SubpoolFingerprintsStore(storageClient, kmsClient)
+      val dek = writer.generateDek(kekUri)
+      val expected = pack(listOf(fp(0x11)))
+      writer.writeBlob("merged", dek, 7L, flowOf(expected))
+      val firstGeneration = storageClient.getFreshnessToken("merged")
+      val metadataOnlyClient =
+        object : ConditionalOperationStorageClient by storageClient {
+          override suspend fun getBlob(blobKey: String): StorageClient.Blob? {
+            check(blobKey == "merged") { "completed merge must not read shard inputs" }
+            val blob = storageClient.getBlob(blobKey) ?: return null
+            return object : StorageClient.Blob by blob {
+              override fun read(): Flow<ByteString> = error("merged payload must not be read")
+            }
+          }
+
+          override suspend fun writeBlobIfNotFound(
+            blobKey: String,
+            content: Flow<ByteString>,
+          ): StorageClient.Blob = error("completed merge must not be written again")
+        }
+      SubpoolFingerprintsStore(metadataOnlyClient, kmsClient)
+        .mergeSubpool(
+          listOf(SubpoolFingerprintsStore.SubpoolBlob("input", dek)),
+          "merged",
+          dek,
+          Semaphore(1),
+        )
+
+      assertThat(storageClient.getFreshnessToken("merged")).isEqualTo(firstGeneration)
+      assertThat(readAll(writer, "merged", dek)).isEqualTo(expected)
+    }
+
+  @Test
+  fun `late finalizer cannot change the winner after its final phase check`() =
+    runBlocking<Unit> {
+      val writer = SubpoolFingerprintsStore(storageClient, kmsClient)
+      val dek = writer.generateDek(kekUri)
+      val winner = pack(listOf(fp(0x11)))
+      val loser = pack(listOf(fp(0x22)))
+      writer.writeBlob("input", dek, 7L, flowOf(loser))
+      var poolAssigning = true
+      var winningGeneration: String? = null
+      val interruptedWriter =
+        object : ConditionalOperationStorageClient by storageClient {
+          override suspend fun writeBlobIfNotFound(
+            blobKey: String,
+            content: Flow<ByteString>,
+          ): StorageClient.Blob {
+            // Finish consuming the loser's stream, including its final POOL_ASSIGNING check.
+            val lateBytes = content.toList()
+            writer.writeBlob(blobKey, dek, 7L, flowOf(winner))
+            winningGeneration = checkNotNull(storageClient.getFreshnessToken(blobKey))
+            poolAssigning = false
+            return storageClient.writeBlobIfNotFound(blobKey, lateBytes.asFlow())
+          }
+        }
+      SubpoolFingerprintsStore(interruptedWriter, kmsClient).mergeSubpool(
+        listOf(SubpoolFingerprintsStore.SubpoolBlob("input", dek)),
+        "merged",
+        dek,
+        Semaphore(1),
+      ) {
+        poolAssigning
+      }
+
+      assertThat(winningGeneration).isNotNull()
+      assertThat(storageClient.getFreshnessToken("merged")).isEqualTo(winningGeneration)
+      assertThat(readAll(writer, "merged", dek)).isEqualTo(winner)
+    }
+
+  @Test
+  fun `runs with the same leaf IDs publish separate decryptable merges`() =
+    runBlocking<Unit> {
+      val store = SubpoolFingerprintsStore(storageClient, kmsClient)
+      val upload = "dataProviders/dp/rawImpressionUploads/up"
+      val poolOffset = 7L
+      val modelLine = "modelProviders/mp/modelSuites/first/modelLines/shared"
+      val runs =
+        listOf(
+          upload to modelLine,
+          upload to "modelProviders/mp/modelSuites/second/modelLines/shared",
+          upload to "modelProviders/other/modelSuites/first/modelLines/shared",
+          "dataProviders/other/rawImpressionUploads/up" to modelLine,
+        )
+
+      val merged =
+        runs.mapIndexed { index, (uploadName, lineName) ->
+          val shardDek = store.generateDek(kekUri)
+          val mergedDek = store.generateDek(kekUri)
+          val shardKey =
+            SubpoolFingerprintsStore.shardSubpoolKey(
+              "maps",
+              uploadName,
+              lineName,
+              0,
+              poolOffset,
+              shardDek,
+            )
+          val finalKey =
+            SubpoolFingerprintsStore.mergedSubpoolKey("maps", uploadName, lineName, poolOffset)
+          val fingerprints = pack(listOf(fp(index + 1)))
+          store.writeBlob(shardKey, shardDek, poolOffset, flowOf(fingerprints))
+
+          store.mergeSubpool(
+            listOf(SubpoolFingerprintsStore.SubpoolBlob(shardKey, shardDek)),
+            finalKey,
+            mergedDek,
+            Semaphore(1),
+          )
+
+          Triple(finalKey, mergedDek, fingerprints)
+        }
+
+      for ((key, dek, expectedFingerprints) in merged) {
+        assertThat(readAll(store, key, dek)).isEqualTo(expectedFingerprints)
+      }
+    }
+
+  @Test
+  fun `phase can advance between the first lookup and the phase read`() =
+    runBlocking<Unit> {
+      val store = SubpoolFingerprintsStore(storageClient, kmsClient)
+      val dek = store.generateDek(kekUri)
+      val winner = pack(listOf(fp(0x11)))
+      store.mergeSubpool(emptyList(), "merged", dek, Semaphore(1)) {
+        store.writeBlob("merged", dek, 7L, flowOf(winner))
+        false
+      }
+
+      assertThat(readAll(store, "merged", dek)).isEqualTo(winner)
+    }
 
   @Test
   fun `writeBlob writes one record per chunk and readBlob round-trips`() = runBlocking {
@@ -198,7 +448,7 @@ class SubpoolFingerprintsStoreTest {
     // Absent blob -> 0 so the forward rank build falls back to MIN_CAPACITY.
     assertThat(store.blobSize("shard-0/subpool-7", dek)).isEqualTo(0L)
     store.writeBlob("shard-0/subpool-7", dek, 7L, flowOf(pack(listOf(fp(0x11), fp(0x22)))))
-    // Present blob -> a positive byte size the caller divides by EventIdDigestBytes.WIDTH to
+    // Present blob -> a positive byte size the caller divides by UserIdDigestBytes.WIDTH to
     // estimate the fingerprint count.
     assertThat(store.blobSize("shard-0/subpool-7", dek)).isGreaterThan(0L)
   }
@@ -221,7 +471,9 @@ class SubpoolFingerprintsStoreTest {
     assertThat(
         SubpoolFingerprintsStore.mergedSubpoolKey("maps/", upload, modelLine, poolOffset = 7L)
       )
-      .isEqualTo("maps/upload/abc-123/modelLine/ml1/merged/subpoolOffset/7")
+      .isEqualTo(
+        "maps/upload/abc-123/modelLine/ml1/merged-complete/df0646c4f855602f8d3ad2e283449da391a652c00f4ad085da50662d5a15ff42/subpoolOffset/7"
+      )
   }
 
   /**

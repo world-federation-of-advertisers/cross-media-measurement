@@ -31,7 +31,9 @@ import org.wfanet.measurement.edpaggregator.vidlabeler.utils.ActiveWindow
  * 2. drops it if its event timestamp falls outside the model line's [activeWindow] (the per-model-
  *    line time filter the reader deliberately leaves to the sink),
  * 3. runs [labeler] in pool-emit mode to resolve the subpool offset(s), and
- * 4. records `(subpool, fingerprint)` for each offset, keyed by the event's `EventIdDigest`.
+ * 4. records `(subpool, fingerprint)` for each offset, keyed by the event's `UserIdDigest` (the
+ *    digest of the model line's user ID). An event without a user ID records nothing and counts as
+ *    [unrouted], so Phase 2 labels it on the hash path.
  *
  * The accumulator, mapper and labeler are shared and concurrency-safe, so one stateless sink
  * instance can back every blob in a `streamBlobs` run; [processBatch] is invoked concurrently.
@@ -71,7 +73,7 @@ class SubpoolAssignmentSink(
   val droppedOutsideWindow: Long
     get() = droppedOutsideWindowCounter.get()
 
-  /** Events the labeler routed to no subpool (hash-fallback path). */
+  /** Events without a user ID or that the labeler routed to no subpool (hash-fallback path). */
   val unrouted: Long
     get() = unroutedCounter.get()
 
@@ -90,12 +92,15 @@ class SubpoolAssignmentSink(
         droppedInBatch++
         continue
       }
+      val digest = event.digest
+      if (digest == null) {
+        unroutedInBatch++
+        continue
+      }
       // Hand each primitive pool offset straight to the accumulator (no boxed List<Long>); the
       // return count says whether the event routed anywhere.
       val routed =
-        labeler.emit(input) { offset ->
-          accumulator.add(offset, event.digest.high, event.digest.low)
-        }
+        labeler.emit(input) { offset -> accumulator.add(offset, digest.high, digest.low) }
       if (routed == 0) {
         // Per-event logging is intentionally avoided on this hot path (potentially billions of
         // events); the aggregate [unrouted] tally and OTel counter carry the signal instead.

@@ -14,6 +14,7 @@
 
 package org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner
 
+import com.google.cloud.Timestamp
 import com.google.cloud.spanner.Mutation
 import com.google.cloud.spanner.Value
 import com.google.common.truth.Truth.assertThat
@@ -34,6 +35,7 @@ import org.junit.ClassRule
 import org.junit.Rule
 import org.junit.Test
 import org.wfanet.measurement.common.IdGenerator
+import org.wfanet.measurement.common.grpc.errorInfo
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.testing.Schemata
 import org.wfanet.measurement.edpaggregator.service.internal.testing.RawImpressionUploadModelLineServiceTest
 import org.wfanet.measurement.gcloud.spanner.AsyncDatabaseClient
@@ -52,6 +54,7 @@ import org.wfanet.measurement.internal.edpaggregator.RawImpressionUploadModelLin
 import org.wfanet.measurement.internal.edpaggregator.RawImpressionUploadState
 import org.wfanet.measurement.internal.edpaggregator.UploadHealingOperation
 import org.wfanet.measurement.internal.edpaggregator.VidLabelingEvictionFenceState
+import org.wfanet.measurement.internal.edpaggregator.copy
 import org.wfanet.measurement.internal.edpaggregator.createRawImpressionUploadModelLineRequest
 import org.wfanet.measurement.internal.edpaggregator.getRawImpressionUploadModelLineRequest
 import org.wfanet.measurement.internal.edpaggregator.markRawImpressionUploadModelLineAvailabilitySyncingRequest
@@ -955,6 +958,17 @@ class SpannerRawImpressionUploadModelLineServiceTest : RawImpressionUploadModelL
     }
 
   @Test
+  fun `memoized healing uses the original time of a replaced owner snapshot`(): Unit = runBlocking {
+    verifyHistoricalAvailabilityAdmission(
+      sourceSnapshot = true,
+      newer = true,
+      overlap = false,
+      expected = true,
+      historySnapshotTime = Timestamp.parseTimestamp("2026-01-01T00:00:00Z"),
+    )
+  }
+
+  @Test
   fun `memoized healing still rejects historical overlapping output`(): Unit = runBlocking {
     verifyHistoricalAvailabilityAdmission(
       sourceSnapshot = true,
@@ -1098,6 +1112,7 @@ class SpannerRawImpressionUploadModelLineServiceTest : RawImpressionUploadModelL
     priorHealing: Boolean = false,
     priorState: UploadHealingOperation.State? = null,
     returnedPriorId: String = "prior",
+    historySnapshotTime: Timestamp? = null,
   ) {
     val source: RawImpressionUploadModelLine
     if (sourceSnapshot || newer) {
@@ -1107,7 +1122,11 @@ class SpannerRawImpressionUploadModelLineServiceTest : RawImpressionUploadModelL
       source = rawImpressionUploadModelLine {}
     }
     val history = registeredModel("history", "gs://input/history")
-    addHistoricalCheckpoint("history", poolOffset = if (missingSourcePool) 1L else 0L)
+    addHistoricalCheckpoint(
+      "history",
+      poolOffset = if (missingSourcePool) 1L else 0L,
+      snapshotTime = historySnapshotTime,
+    )
     syncing(labeling(history))
     if (priorHealing) {
       spannerDatabase.databaseClient.write(
@@ -1229,6 +1248,7 @@ class SpannerRawImpressionUploadModelLineServiceTest : RawImpressionUploadModelL
     upload: String,
     deleted: Boolean = false,
     poolOffset: Long = 0L,
+    snapshotTime: Timestamp? = null,
   ) {
     spannerDatabase.databaseClient.write(
       listOf(
@@ -1244,6 +1264,7 @@ class SpannerRawImpressionUploadModelLineServiceTest : RawImpressionUploadModelL
           set("EncryptedDek").to(Value.protoMessage(EncryptedDek.getDefaultInstance()))
           set("MaxEventDate").to(com.google.cloud.Date.fromYearMonthDay(2026, 1, 5))
           set("BlobChecksum").to(com.google.cloud.ByteArray.copyFrom(ByteArray(32)))
+          if (snapshotTime != null) set("SnapshotTime").to(snapshotTime)
           set("CreateTime").to(Value.COMMIT_TIMESTAMP)
           set("UpdateTime").to(Value.COMMIT_TIMESTAMP)
           if (deleted) set("DeleteTime").to(Value.COMMIT_TIMESTAMP)
@@ -1296,6 +1317,18 @@ class SpannerRawImpressionUploadModelLineServiceTest : RawImpressionUploadModelL
   }
 
   @Test
+  fun `ordinary partial retry ignores an older basis replaced after its checkpoint`(): Unit =
+    runBlocking {
+      val failed = failedRanking(withSnapshot = true)
+      historicalSnapshotOwner(
+        RawImpressionUploadModelLineState.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_COMPLETED,
+        snapshotTime = Timestamp.parseTimestamp("2026-01-01T00:00:00Z"),
+      )
+      assertThat(retryRanking(failed).state)
+        .isEqualTo(RawImpressionUploadModelLineState.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_RANKING)
+    }
+
+  @Test
   fun `ordinary partial retry ignores deleted newer basis`(): Unit = runBlocking {
     val failed = failedRanking(withSnapshot = true)
     historicalSnapshotOwner(
@@ -1336,6 +1369,7 @@ class SpannerRawImpressionUploadModelLineServiceTest : RawImpressionUploadModelL
     state: RawImpressionUploadModelLineState,
     poolOffset: Long = 0L,
     deleted: Boolean = false,
+    snapshotTime: Timestamp? = null,
   ) {
     val owner = registeredModel("newer", "gs://input/newer", eventDay = 6)
     setParentUploadState(
@@ -1373,6 +1407,7 @@ class SpannerRawImpressionUploadModelLineServiceTest : RawImpressionUploadModelL
           set("EncryptedDek").to(Value.protoMessage(EncryptedDek.getDefaultInstance()))
           set("MaxEventDate").to(com.google.cloud.Date.fromYearMonthDay(2026, 1, 6))
           set("BlobChecksum").to(com.google.cloud.ByteArray.copyFrom(ByteArray(32)))
+          if (snapshotTime != null) set("SnapshotTime").to(snapshotTime)
           set("CreateTime").to(Value.COMMIT_TIMESTAMP)
           set("UpdateTime").to(Value.COMMIT_TIMESTAMP)
           if (deleted) set("DeleteTime").to(Value.COMMIT_TIMESTAMP)
@@ -1395,6 +1430,209 @@ class SpannerRawImpressionUploadModelLineServiceTest : RawImpressionUploadModelL
         )
         .single()
         .getLong("RawImpressionUploadModelLineId")
+    }
+
+  private suspend fun emptyPoolAssignment(
+    upload: String,
+    completed: Boolean = true,
+    withJobs: Boolean = true,
+    unfinished: Boolean = false,
+    offsets: List<Long> = emptyList(),
+    withDate: Boolean = false,
+  ): RawImpressionUploadModelLine {
+    val model = registeredModel(upload, "gs://input/$upload")
+    val pool =
+      newService(IdGenerator.Default)
+        .markRawImpressionUploadModelLinePoolAssigning(
+          markRawImpressionUploadModelLinePoolAssigningRequest {
+            dataProviderResourceId = testProvider
+            rawImpressionUploadResourceId = upload
+            rawImpressionUploadModelLineResourceId = model.rawImpressionUploadModelLineResourceId
+            etag = model.etag
+            requestId = UUID.randomUUID().toString()
+          }
+        )
+    if (withJobs) addPoolAssignmentEvidence(upload)
+    val mutations = mutableListOf<Mutation>()
+    if (unfinished) {
+      mutations +=
+        Mutation.newUpdateBuilder("PoolAssignmentJob")
+          .set("DataProviderResourceId")
+          .to(testProvider)
+          .set("RawImpressionUploadId")
+          .to(uploadIdsByResourceId.getValue(upload))
+          .set("PoolAssignmentJobId")
+          .to(1L)
+          .set("State")
+          .to(Value.protoEnum(PoolAssignmentState.POOL_ASSIGNMENT_STATE_CREATED))
+          .build()
+    }
+    mutations +=
+      Mutation.newUpdateBuilder("RawImpressionUploadModelLine")
+        .apply {
+          set("DataProviderResourceId").to(testProvider)
+          set("RawImpressionUploadId").to(uploadIdsByResourceId.getValue(upload))
+          set("RawImpressionUploadModelLineId").to(readModelId(pool))
+          set("PoolOffsets").toInt64Array(offsets)
+          if (completed) {
+            set("PoolAssignmentComplete").to(true)
+          }
+          if (withDate) {
+            set("MaxEventDate").to(com.google.cloud.Date.fromYearMonthDay(2026, 1, 5))
+          }
+          set("UpdateTime").to(Value.COMMIT_TIMESTAMP)
+        }
+        .build()
+    spannerDatabase.databaseClient.write(mutations)
+    return newService(IdGenerator.Default)
+      .getRawImpressionUploadModelLine(
+        getRawImpressionUploadModelLineRequest {
+          dataProviderResourceId = testProvider
+          rawImpressionUploadResourceId = upload
+          rawImpressionUploadModelLineResourceId = pool.rawImpressionUploadModelLineResourceId
+        }
+      )
+  }
+
+  @Test
+  fun `markRawImpressionUploadModelLineLabeling skips ranking after completed empty pool assignment`() =
+    runBlocking {
+      val pool = emptyPoolAssignment("empty-pool")
+      val labeled = labeling(pool)
+      assertThat(labeled.state)
+        .isEqualTo(
+          RawImpressionUploadModelLineState.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_LABELING
+        )
+      assertThat(getParentUploadState(testProvider, "empty-pool"))
+        .isEqualTo(RawImpressionUploadState.RAW_IMPRESSION_UPLOAD_STATE_ACTIVE)
+    }
+
+  @Test
+  fun `markRawImpressionUploadModelLineLabeling rejects completion supported only by another model`() =
+    runBlocking {
+      val pool = emptyPoolAssignment("wrong-model-pool")
+      spannerDatabase.databaseClient.write(
+        listOf(
+          Mutation.newUpdateBuilder("PoolAssignmentJob")
+            .set("DataProviderResourceId")
+            .to(testProvider)
+            .set("RawImpressionUploadId")
+            .to(uploadIdsByResourceId.getValue("wrong-model-pool"))
+            .set("PoolAssignmentJobId")
+            .to(1L)
+            .set("CmmsModelLine")
+            .to("$testModel-other")
+            .build()
+        )
+      )
+      val error = assertFailsWith<StatusRuntimeException> { labeling(pool) }
+      assertThat(error.status.code).isEqualTo(Status.Code.FAILED_PRECONDITION)
+    }
+
+  @Test
+  fun `markRawImpressionUploadModelLineLabeling ignores unfinished jobs for another model`() =
+    runBlocking {
+      val pool = emptyPoolAssignment("other-unfinished-pool")
+      spannerDatabase.databaseClient.write(
+        listOf(
+          insertMutation("PoolAssignmentJob") {
+            set("DataProviderResourceId").to(testProvider)
+            set("RawImpressionUploadId").to(uploadIdsByResourceId.getValue("other-unfinished-pool"))
+            set("PoolAssignmentJobId").to(2L)
+            set("PoolAssignmentJobResourceId").to("other-model-pool")
+            set("CmmsModelLine").to("$testModel-other")
+            set("ShardIndex").to(0L)
+            set("State").to(Value.protoEnum(PoolAssignmentState.POOL_ASSIGNMENT_STATE_CREATED))
+            set("CreateTime").to(Value.COMMIT_TIMESTAMP)
+            set("UpdateTime").to(Value.COMMIT_TIMESTAMP)
+          }
+        )
+      )
+      assertThat(labeling(pool).state)
+        .isEqualTo(
+          RawImpressionUploadModelLineState.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_LABELING
+        )
+    }
+
+  @Test
+  fun `markRawImpressionUploadModelLineLabeling rejects absent pool jobs`() = runBlocking {
+    val pool = emptyPoolAssignment("absent-pool", withJobs = false)
+    val error = assertFailsWith<StatusRuntimeException> { labeling(pool) }
+    assertThat(error.status.code).isEqualTo(Status.Code.FAILED_PRECONDITION)
+  }
+
+  @Test
+  fun `markRawImpressionUploadModelLineLabeling rejects unfinished pool assignment`() =
+    runBlocking {
+      val pool = emptyPoolAssignment("unfinished-pool", unfinished = true)
+      val error = assertFailsWith<StatusRuntimeException> { labeling(pool) }
+      assertThat(error.status.code).isEqualTo(Status.Code.FAILED_PRECONDITION)
+    }
+
+  @Test
+  fun `markRawImpressionUploadModelLineLabeling rejects missing pool completion evidence`() =
+    runBlocking {
+      val pool = emptyPoolAssignment("no-pool-completion", completed = false)
+      val error = assertFailsWith<StatusRuntimeException> { labeling(pool) }
+      assertThat(error.status.code).isEqualTo(Status.Code.FAILED_PRECONDITION)
+      assertThat(error.errorInfo?.reason).isEqualTo("POOL_ASSIGNMENT_NOT_READY")
+    }
+
+  @Test
+  fun `markRawImpressionUploadModelLineLabeling rejects required ranked memberships`() =
+    runBlocking {
+      val pool = emptyPoolAssignment("ranked-pool", offsets = listOf(7L), withDate = true)
+      val error = assertFailsWith<StatusRuntimeException> { labeling(pool) }
+      assertThat(error.status.code).isEqualTo(Status.Code.FAILED_PRECONDITION)
+    }
+
+  @Test
+  fun `markRawImpressionUploadModelLineLabeling rejects pool offsets without an event date`() =
+    runBlocking {
+      val pool = emptyPoolAssignment("offsets-only-pool", offsets = listOf(7L))
+      val error = assertFailsWith<StatusRuntimeException> { labeling(pool) }
+      assertThat(error.status.code).isEqualTo(Status.Code.FAILED_PRECONDITION)
+    }
+
+  @Test
+  fun `markRawImpressionUploadModelLineLabeling rejects empty offsets with a ranked event date`() =
+    runBlocking {
+      val pool = emptyPoolAssignment("invalid-empty-pool", withDate = true)
+      val error = assertFailsWith<StatusRuntimeException> { labeling(pool) }
+      assertThat(error.status.code).isEqualTo(Status.Code.FAILED_PRECONDITION)
+    }
+
+  @Test
+  fun `markRawImpressionUploadModelLineLabeling accepts completion without encryption material`() =
+    runBlocking {
+      val pool = emptyPoolAssignment("no-encryption-material")
+      assertThat(pool.hasEncryptedMergedDek()).isFalse()
+      assertThat(labeling(pool).state)
+        .isEqualTo(
+          RawImpressionUploadModelLineState.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_LABELING
+        )
+    }
+
+  @Test
+  fun `markRawImpressionUploadModelLineLabeling preserves the empty completion CAS`() =
+    runBlocking {
+      val pool = emptyPoolAssignment("stale-empty-pool")
+      val error =
+        assertFailsWith<StatusRuntimeException> { labeling(pool.copy { etag = "stale-etag" }) }
+      assertThat(error.status.code).isEqualTo(Status.Code.ABORTED)
+    }
+
+  @Test
+  fun `markRawImpressionUploadModelLineLabeling respects an eviction fence for empty completion`() =
+    runBlocking {
+      val pool = emptyPoolAssignment("fenced-empty-pool")
+      setEvictionFence(
+        testProvider,
+        "other-operation",
+        VidLabelingEvictionFenceState.VID_LABELING_EVICTION_FENCE_STATE_EVICTING,
+      )
+      val error = assertFailsWith<StatusRuntimeException> { labeling(pool) }
+      assertThat(error.status.code).isEqualTo(Status.Code.FAILED_PRECONDITION)
     }
 
   companion object {

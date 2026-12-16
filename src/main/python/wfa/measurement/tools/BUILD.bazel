@@ -14,3 +14,9 @@ py_binary(
     srcs = ["aws_web_identity.py"],
     main = "aws_web_identity.py",
 )
+
+py_library(
+    name = "kingdom_node_capacity",
+    srcs = ["kingdom_node_capacity.py"],
+    imports = ["."],
+)

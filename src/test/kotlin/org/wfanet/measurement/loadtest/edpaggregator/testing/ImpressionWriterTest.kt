@@ -549,7 +549,7 @@ class ImpressionWriterTest {
 
   @Test
   fun `writeLabeledImpressionData retries each transient KMS unwrapping failure`() = runTest {
-    for (code in listOf(429, 500, 502, 503, 504)) {
+    for (code in listOf(429, 502, 503, 504)) {
       val aead = FailingAead(kmsHttpFailure(code), failuresRemaining = 1)
       val written =
         writeAndReadImpressions(
@@ -568,7 +568,7 @@ class ImpressionWriterTest {
 
   @Test
   fun `writeLabeledImpressionData retries each transient KMS key wrapping failure`() = runTest {
-    for (code in listOf(429, 500, 502, 503, 504)) {
+    for (code in listOf(429, 502, 503, 504)) {
       val aead = FailingAead(kmsHttpFailure(code), failuresRemaining = 1, failEncrypt = true)
       val written =
         writeAndReadImpressions(
@@ -585,19 +585,22 @@ class ImpressionWriterTest {
   }
 
   @Test
-  fun `writeLabeledImpressionData does not retry permission failures`() = runTest {
-    val failure = kmsHttpFailure(403)
-    val aead = FailingAead(failure, failuresRemaining = Int.MAX_VALUE)
+  fun `writeLabeledImpressionData does not retry rejected or generic KMS HTTP failures`() =
+    runTest {
+      for (code in listOf(400, 401, 403, 404, 500)) {
+        val failure = kmsHttpFailure(code)
+        val aead = FailingAead(failure, failuresRemaining = Int.MAX_VALUE)
 
-    val thrown =
-      assertFailsWith<GeneralSecurityException> {
-        writeAndReadImpressions("", emptyList(), false, aead)
+        val thrown =
+          assertFailsWith<GeneralSecurityException> {
+            writeAndReadImpressions("", emptyList(), false, aead)
+          }
+
+        assertThat(thrown).isSameInstanceAs(failure)
+        assertThat(aead.decryptCalls).isEqualTo(1)
+        assertNoImpressionsWritten()
       }
-
-    assertThat(thrown).isSameInstanceAs(failure)
-    assertThat(aead.decryptCalls).isEqualTo(1)
-    assertNoImpressionsWritten()
-  }
+    }
 
   @Test
   fun `writeLabeledImpressionData does not retry invalid encrypted keys`() = runTest {

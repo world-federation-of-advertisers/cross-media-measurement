@@ -27,21 +27,4 @@ object ModelLineEventTemplateVersions {
     }
     return version
   }
-
-  /** Resolves the version for consumers that still configure historical lines explicitly. */
-  fun resolve(modelLine: ModelLine, configuredVersion: Int?): Int {
-    require(configuredVersion == null || configuredVersion > 0) {
-      "Configured event_template_version must be positive for ${modelLine.name}"
-    }
-    if (modelLine.hasEventTemplateVersion()) {
-      val version = resolve(modelLine)
-      require(configuredVersion == null || configuredVersion == version) {
-        "Configured event_template_version does not match repository version for ${modelLine.name}"
-      }
-      return version
-    }
-    return requireNotNull(configuredVersion) {
-      "event_template_version missing from repository and local configuration for ${modelLine.name}"
-    }
-  }
 }

@@ -52,3 +52,15 @@ kt_jvm_test(
         "@wfa_common_jvm//imports/kotlin/com/google/type:datetime_kt_jvm_proto",
     ],
 )
+
+kt_jvm_test(
+    name = "KmsHttpErrorsTest",
+    srcs = ["KmsHttpErrorsTest.kt"],
+    test_class = "org.wfanet.measurement.common.KmsHttpErrorsTest",
+    deps = [
+        "//imports/java/com/google/api/client/http",
+        "//src/main/kotlin/org/wfanet/measurement/common:kms_http_errors",
+        "@wfa_common_jvm//imports/java/com/google/common/truth",
+        "@wfa_common_jvm//imports/java/org/junit",
+    ],
+)

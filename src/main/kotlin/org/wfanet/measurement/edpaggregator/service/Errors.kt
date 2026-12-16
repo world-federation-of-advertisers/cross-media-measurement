@@ -28,11 +28,39 @@ import org.wfanet.measurement.internal.edpaggregator.RequisitionMetadataState as
 object Errors {
   const val DOMAIN = "edpaggregator.halo-cmm.org"
 
+  /** Rebuilds the allowlisted internal deletion conflict as a public error. */
+  fun translateImpressionDeletionInProgress(exception: StatusException): StatusRuntimeException? {
+    val code = exception.status.code
+    val detail = exception.errorInfo ?: return null
+    if (
+      code !in setOf(Status.Code.ABORTED, Status.Code.FAILED_PRECONDITION) ||
+        detail.domain != InternalErrors.DOMAIN ||
+        detail.reason != InternalErrors.IMPRESSION_DELETION_IN_PROGRESS
+    ) {
+      return null
+    }
+    return CommonErrors.buildStatusRuntimeException(
+      code,
+      "Wait for the DataProvider's impression deletion to finish",
+      errorInfo {
+        domain = DOMAIN
+        reason = Reason.IMPRESSION_DELETION_IN_PROGRESS.name
+      },
+    )
+  }
+
   enum class Reason {
     IMPRESSION_METADATA_NOT_FOUND,
     IMPRESSION_METADATA_ALREADY_EXISTS,
     RAW_IMPRESSION_UPLOAD_NOT_FOUND,
     RAW_IMPRESSION_UPLOAD_FILE_NOT_FOUND,
+    IMPRESSION_DELETION_NOT_FOUND,
+    IMPRESSION_DELETION_ALREADY_EXISTS,
+    IMPRESSION_DELETION_IN_PROGRESS,
+    UPLOAD_HEALING_IN_PROGRESS,
+    IMPRESSION_DELETION_STATE_INVALID,
+    IMPRESSION_DELETION_ATTEMPT_SUPERSEDED,
+    IMPRESSION_DELETION_PROVIDER_OUT_OF_SCOPE,
     REQUISITION_METADATA_NOT_FOUND,
     REQUISITION_METADATA_NOT_FOUND_BY_CMMS_REQUISITION,
     REQUISITION_METADATA_ALREADY_EXISTS,
@@ -43,6 +71,8 @@ object Errors {
     ETAG_MISMATCH,
     REQUIRED_FIELD_NOT_SET,
     INVALID_FIELD_VALUE,
+    POOL_ASSIGNMENT_NOT_READY,
+    PRECONDITION_FAILED,
   }
 
   enum class Metadata(val key: String) {
@@ -59,6 +89,7 @@ object Errors {
     RAW_IMPRESSION_UPLOAD("rawImpressionUpload"),
     RAW_IMPRESSION_UPLOAD_FILE("rawImpressionUploadFile"),
     FIELD_NAME("fieldName"),
+    CMMS_MODEL_LINE("cmmsModelLine"),
   }
 }
 
@@ -417,3 +448,47 @@ class RawImpressionUploadFileNotFoundException(fileResourceName: String, cause: 
     }
   }
 }
+
+/** Pool-assignment evidence does not yet permit direct labeling. */
+class PoolAssignmentNotReadyException(
+  uploadResourceName: String,
+  cmmsModelLine: String,
+  cause: Throwable? = null,
+) :
+  ServiceException(
+    Errors.Reason.POOL_ASSIGNMENT_NOT_READY,
+    "Pool assignment is not ready for direct labeling",
+    mapOf(
+      Errors.Metadata.RAW_IMPRESSION_UPLOAD to uploadResourceName,
+      Errors.Metadata.CMMS_MODEL_LINE to cmmsModelLine,
+    ),
+    cause,
+  ) {
+  companion object : Factory<PoolAssignmentNotReadyException>() {
+    override val reason: Errors.Reason
+      get() = Errors.Reason.POOL_ASSIGNMENT_NOT_READY
+
+    override fun fromInternal(
+      internalMetadata: Map<InternalErrors.Metadata, String>,
+      cause: Throwable,
+    ): PoolAssignmentNotReadyException =
+      PoolAssignmentNotReadyException(
+        RawImpressionUploadKey(
+            internalMetadata.getValue(InternalErrors.Metadata.DATA_PROVIDER_RESOURCE_ID),
+            internalMetadata.getValue(InternalErrors.Metadata.RAW_IMPRESSION_UPLOAD_RESOURCE_ID),
+          )
+          .toName(),
+        internalMetadata.getValue(InternalErrors.Metadata.CMMS_MODEL_LINE),
+        cause,
+      )
+  }
+}
+
+/** Safe public translation of an unclassified internal precondition failure. */
+class PreconditionFailedException(cause: Throwable? = null) :
+  ServiceException(
+    Errors.Reason.PRECONDITION_FAILED,
+    "Request precondition failed",
+    emptyMap(),
+    cause,
+  )

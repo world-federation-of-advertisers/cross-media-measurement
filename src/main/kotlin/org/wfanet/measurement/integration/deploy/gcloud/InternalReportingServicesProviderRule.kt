@@ -16,15 +16,19 @@
 
 package org.wfanet.measurement.integration.deploy.gcloud
 
+import com.google.protobuf.Descriptors
 import kotlin.coroutines.EmptyCoroutineContext
 import org.junit.runner.Description
 import org.junit.runners.model.Statement
 import org.wfanet.measurement.api.v2alpha.event_templates.testing.TestEvent
 import org.wfanet.measurement.common.RandomIdGenerator
+import org.wfanet.measurement.common.db.r2dbc.DatabaseClient
 import org.wfanet.measurement.common.db.r2dbc.postgres.testing.PostgresDatabaseProviderRule
 import org.wfanet.measurement.common.testing.ProviderRule
+import org.wfanet.measurement.config.reporting.ImpressionQualificationFilterConfig
 import org.wfanet.measurement.gcloud.spanner.testing.SpannerDatabaseAdmin
 import org.wfanet.measurement.gcloud.spanner.testing.SpannerEmulatorDatabaseRule
+import org.wfanet.measurement.internal.reporting.v2.ReportResultsGrpcKt.ReportResultsCoroutineImplBase
 import org.wfanet.measurement.reporting.deploy.v2.common.service.DataServices
 import org.wfanet.measurement.reporting.deploy.v2.common.service.Services
 import org.wfanet.measurement.reporting.deploy.v2.gcloud.spanner.testing.Schemata.REPORTING_CHANGELOG_PATH
@@ -34,31 +38,70 @@ class InternalReportingServicesProviderRule(
   emulatorDatabaseAdmin: SpannerDatabaseAdmin,
   private val postgresDatabaseProvider: PostgresDatabaseProviderRule,
   private val impressionQualificationFilterMapping: ImpressionQualificationFilterMapping,
+  private val eventMessageDescriptor: Descriptors.Descriptor = TestEvent.getDescriptor(),
 ) : ProviderRule<Services> {
+  constructor(
+    emulatorDatabaseAdmin: SpannerDatabaseAdmin,
+    postgresDatabaseProvider: PostgresDatabaseProviderRule,
+    impressionQualificationFilterConfig: ImpressionQualificationFilterConfig,
+    eventMessageDescriptor: Descriptors.Descriptor,
+  ) : this(
+    emulatorDatabaseAdmin,
+    postgresDatabaseProvider,
+    ImpressionQualificationFilterMapping(
+      impressionQualificationFilterConfig,
+      eventMessageDescriptor,
+    ),
+    eventMessageDescriptor,
+  )
+
   private val spannerDatabase =
     SpannerEmulatorDatabaseRule(emulatorDatabaseAdmin, REPORTING_CHANGELOG_PATH)
 
+  private lateinit var postgresClient: DatabaseClient
   private lateinit var services: Services
 
   override val value
     get() = services
 
+  /** Builds a report-results server for the same database using a different descriptor. */
+  fun createReportResultsService(
+    impressionQualificationFilterConfig: ImpressionQualificationFilterConfig,
+    eventMessageDescriptor: Descriptors.Descriptor,
+  ): ReportResultsCoroutineImplBase =
+    checkNotNull(
+      createServices(
+          ImpressionQualificationFilterMapping(
+            impressionQualificationFilterConfig,
+            eventMessageDescriptor,
+          ),
+          eventMessageDescriptor,
+        )
+        .reportResultsService
+    )
+
+  private fun createServices(
+    mapping: ImpressionQualificationFilterMapping,
+    descriptor: Descriptors.Descriptor,
+  ): Services =
+    DataServices.create(
+      RandomIdGenerator(),
+      postgresClient,
+      spannerDatabase.databaseClient,
+      mapping,
+      descriptor,
+      disableMetricsReuse = false,
+      validateInsertBasicReport = true,
+      validateCreateReportingSet = true,
+      EmptyCoroutineContext,
+    )
+
   override fun apply(base: Statement, description: Description): Statement {
     val statement =
       object : Statement() {
         override fun evaluate() {
-          services =
-            DataServices.create(
-              RandomIdGenerator(),
-              postgresDatabaseProvider.createDatabase(),
-              spannerDatabase.databaseClient,
-              impressionQualificationFilterMapping,
-              TestEvent.getDescriptor(),
-              disableMetricsReuse = false,
-              validateInsertBasicReport = true,
-              validateCreateReportingSet = true,
-              EmptyCoroutineContext,
-            )
+          postgresClient = postgresDatabaseProvider.createDatabase()
+          services = createServices(impressionQualificationFilterMapping, eventMessageDescriptor)
           base.evaluate()
         }
       }

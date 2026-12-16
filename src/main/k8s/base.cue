@@ -369,6 +369,7 @@ objects: [ for objectSet in objectSets for object in objectSet {object}]
 		type?:           "ClusterIP" | "LoadBalancer"
 		loadBalancerIP?: string | null
 		loadBalancerSourceRanges?: [...string]
+		externalTrafficPolicy?: "Cluster" | "Local"
 	}
 }
 
@@ -430,7 +431,8 @@ objects: [ for objectSet in objectSets for object in objectSet {object}]
 	restartPolicy?: "Always" | "Never" | "OnFailure"
 	containers: [ for _, container in _containers {container}]
 	volumes: [ for _, volume in _volumes {volume}]
-	serviceAccountName?: string
+	terminationGracePeriodSeconds?: int64 & >=0
+	serviceAccountName?:            string
 	nodeSelector?: [_=string]: string
 	topologySpreadConstraints?: [...{
 		maxSkew:           int & >=1
@@ -601,8 +603,9 @@ objects: [ for objectSet in objectSets for object in objectSet {object}]
 		annotations: system: _system
 	}
 	spec: {
-		replicas?: int32
-		selector:  #LabelSelector & {
+		replicas?:                int32
+		progressDeadlineSeconds?: int32 & >0
+		selector:                 #LabelSelector & {
 			matchLabels: app: _name + "-app"
 		}
 		template: #PodTemplateSpec & {

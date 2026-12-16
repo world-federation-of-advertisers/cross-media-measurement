@@ -1,0 +1,34 @@
+load("@wfa_rules_kotlin_jvm//kotlin:defs.bzl", "kt_jvm_test")
+
+kt_jvm_test(
+    name = "PooledPostgresDatabaseClientTest",
+    srcs = ["PooledPostgresDatabaseClientTest.kt"],
+    tags = ["no-remote-exec"],
+    test_class = "org.wfanet.measurement.reporting.deploy.v2.gcloud.server.PooledPostgresDatabaseClientTest",
+    runtime_deps = ["@wfa_common_jvm//imports/java/org/postgresql:j2dbc"],
+    deps = [
+        "//imports/java/io/r2dbc/pool",
+        "@wfa_common_jvm//imports/java/com/google/common/truth",
+        "@wfa_common_jvm//imports/java/io/r2dbc",
+        "@wfa_common_jvm//imports/java/org/junit",
+        "@wfa_common_jvm//imports/java/org/testcontainers/postgresql",
+        "@wfa_common_jvm//imports/java/reactor:core",
+        "@wfa_common_jvm//imports/kotlin/kotlinx/coroutines:core",
+        "@wfa_common_jvm//imports/kotlin/kotlinx/coroutines/reactive",
+        "@wfa_common_jvm//src/main/kotlin/org/wfanet/measurement/common/db/r2dbc",
+        "@wfa_common_jvm//src/main/kotlin/org/wfanet/measurement/common/db/r2dbc/postgres",
+    ],
+)
+
+kt_jvm_test(
+    name = "GCloudInternalReportingServerFlagsTest",
+    srcs = ["GCloudInternalReportingServerFlagsTest.kt"],
+    test_class = "org.wfanet.measurement.reporting.deploy.v2.gcloud.server.GCloudInternalReportingServerFlagsTest",
+    deps = [
+        "//src/main/kotlin/org/wfanet/measurement/reporting/deploy/v2/gcloud/server:gcloud_internal_reporting_server",
+        "@wfa_common_jvm//imports/java/com/google/common/truth",
+        "@wfa_common_jvm//imports/java/org/junit",
+        "@wfa_common_jvm//imports/java/picocli",
+        "@wfa_common_jvm//src/main/kotlin/org/wfanet/measurement/common",
+    ],
+)

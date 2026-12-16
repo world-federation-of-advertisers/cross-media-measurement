@@ -17,7 +17,6 @@
 package org.wfanet.measurement.reporting.deploy.v2.common
 
 import com.google.protobuf.DescriptorProtos
-import com.google.protobuf.Descriptors
 import com.google.protobuf.ExtensionRegistry
 import com.google.protobuf.TypeRegistry
 import java.io.File
@@ -50,42 +49,42 @@ class EventMessageFlags {
     private set
 
   val eventDescriptor: EventMessageDescriptor by lazy {
-    val eventDescriptor: Descriptors.Descriptor =
-      checkNotNull(
-        buildTypeRegistry(eventMessageDescriptorSetFiles)
-          .getDescriptorForTypeUrl(eventMessageTypeUrl)
-      ) {
-        "--event-message-type-url is invalid"
-      }
-
-    EventMessageDescriptor(eventDescriptor)
-  }
-
-  private fun buildTypeRegistry(descriptorSetFiles: List<File>): TypeRegistry {
-    val descriptorSets: List<DescriptorProtos.FileDescriptorSet> =
-      descriptorSetFiles.map {
-        it.inputStream().use { input ->
-          DescriptorProtos.FileDescriptorSet.parseFrom(input, EXTENSION_REGISTRY)
-        }
-      }
-
-    return TypeRegistry.newBuilder()
-      .add(ProtoReflection.buildDescriptors(descriptorSets, KNOWN_TYPES))
-      .build()
-  }
-
-  companion object {
-    private val KNOWN_TYPES =
-      ProtoReflection.WELL_KNOWN_TYPES +
-        EventAnnotationsProto.getDescriptor() +
-        MediaTypeProto.getDescriptor()
-
-    private val EXTENSION_REGISTRY =
-      ExtensionRegistry.newInstance()
-        .apply {
-          add(EventAnnotationsProto.eventTemplate)
-          add(EventAnnotationsProto.templateField)
-        }
-        .unmodifiable
+    loadEventMessageDescriptor(eventMessageTypeUrl, eventMessageDescriptorSetFiles)
   }
 }
+
+/** Loads the annotated event message descriptor used by Reporting tools and services. */
+fun loadEventMessageDescriptor(
+  eventMessageTypeUrl: String,
+  descriptorSetFiles: List<File>,
+): EventMessageDescriptor =
+  EventMessageDescriptor(
+    checkNotNull(
+      buildTypeRegistry(descriptorSetFiles).getDescriptorForTypeUrl(eventMessageTypeUrl)
+    ) {
+      "--event-message-type-url is invalid"
+    }
+  )
+
+private fun buildTypeRegistry(descriptorSetFiles: List<File>): TypeRegistry {
+  val descriptorSets: List<DescriptorProtos.FileDescriptorSet> =
+    descriptorSetFiles.map {
+      it.inputStream().use { input ->
+        DescriptorProtos.FileDescriptorSet.parseFrom(input, EXTENSION_REGISTRY)
+      }
+    }
+
+  return TypeRegistry.newBuilder()
+    .add(ProtoReflection.buildDescriptors(descriptorSets, KNOWN_TYPES))
+    .build()
+}
+
+private val KNOWN_TYPES =
+  ProtoReflection.WELL_KNOWN_TYPES +
+    EventAnnotationsProto.getDescriptor() +
+    MediaTypeProto.getDescriptor()
+
+private val EXTENSION_REGISTRY =
+  ExtensionRegistry.newInstance()
+    .also { EventAnnotationsProto.registerAllExtensions(it) }
+    .unmodifiable
