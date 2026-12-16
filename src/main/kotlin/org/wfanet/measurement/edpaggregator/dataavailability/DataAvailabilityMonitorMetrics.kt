@@ -101,6 +101,24 @@ object DataAvailabilityMonitorMetrics {
         "{date}",
       )
 
+  /** Total dated and undated deletions found by the latest completed, enabled check. */
+  val spuriousDeletionCount: LongGauge
+    get() =
+      gauge(
+        "monitor_spurious_deletion_count",
+        "Spurious deletions found by the availability monitor",
+        "{resource}",
+      )
+
+  /** Wall-clock time of the check, independent of how often the exporter flushes. */
+  val spuriousDeletionCheckTime: LongGauge
+    get() =
+      gauge(
+        "monitor_spurious_deletion_check_time",
+        "Unix time of the completed spurious deletion check",
+        "ms",
+      )
+
   val noCompletedUpload: LongGauge
     get() = gauge("no_completed_upload", "Active model line has no completed upload", "1")
 
