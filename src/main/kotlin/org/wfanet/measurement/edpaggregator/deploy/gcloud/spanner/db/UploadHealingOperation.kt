@@ -40,6 +40,7 @@ import org.wfanet.measurement.gcloud.spanner.statement
 import org.wfanet.measurement.internal.edpaggregator.LabeledOutputManifest
 import org.wfanet.measurement.internal.edpaggregator.ListUploadHealingOperationsPageToken
 import org.wfanet.measurement.internal.edpaggregator.ListUploadHealingOperationsRequest
+import org.wfanet.measurement.internal.edpaggregator.ListUploadHealingStepsPageToken
 import org.wfanet.measurement.internal.edpaggregator.RawImpressionUploadCorrectionCandidate
 import org.wfanet.measurement.internal.edpaggregator.RawImpressionUploadModelLineRecoveryAction
 import org.wfanet.measurement.internal.edpaggregator.UploadHealingOperation
@@ -107,6 +108,44 @@ suspend fun AsyncDatabaseClient.ReadContext.hasVidLabelingHealingDispatchGate(
     .firstOrNull() != null
 }
 
+/** Returns whether a healing plan has started, even if it has since released its fence. */
+suspend fun AsyncDatabaseClient.ReadContext.hasExecutingUploadHealingOperation(
+  provider: String
+): Boolean {
+  val states =
+    listOf(
+        UploadHealingOperation.State.UPLOAD_HEALING_OPERATION_STATE_APPROVED,
+        UploadHealingOperation.State.UPLOAD_HEALING_OPERATION_STATE_DRAINING,
+        UploadHealingOperation.State.UPLOAD_HEALING_OPERATION_STATE_EVICTING,
+        UploadHealingOperation.State.UPLOAD_HEALING_OPERATION_STATE_REPLAYING,
+        UploadHealingOperation.State.UPLOAD_HEALING_OPERATION_STATE_RECOVERING,
+        UploadHealingOperation.State.UPLOAD_HEALING_OPERATION_STATE_AVAILABILITY_HANDOFF_PENDING,
+      )
+      .map { it.number.toLong() }
+  return executeQuery(
+      statement(
+        """
+        SELECT UploadHealingOperationId
+        FROM UploadHealingOperation
+        WHERE DataProviderResourceId = @provider
+          AND (State IN UNNEST(@states) OR (State = @attention AND ResumeState IN UNNEST(@states)))
+        LIMIT 1
+        """
+          .trimIndent()
+      ) {
+        bind("provider").to(provider)
+        bind("states").toInt64Array(states)
+        bind("attention")
+          .to(
+            UploadHealingOperation.State.UPLOAD_HEALING_OPERATION_STATE_NEEDS_ATTENTION.number
+              .toLong()
+          )
+      },
+      Options.tag("action=hasExecutingUploadHealingOperation"),
+    )
+    .firstOrNull() != null
+}
+
 /** Returns whether an unplanned correction still gates ordinary input. */
 suspend fun AsyncDatabaseClient.ReadContext.hasPendingVidLabelingCorrection(
   dataProviderResourceId: String
@@ -122,10 +161,11 @@ suspend fun AsyncDatabaseClient.ReadContext.hasPendingVidLabelingCorrection(
     )
     .firstOrNull() != null
 
-/** Reads an upload-healing operation and all of its ordered steps. */
+/** Reads an upload-healing operation, optionally with its ordered steps. */
 suspend fun AsyncDatabaseClient.ReadContext.findUploadHealingOperation(
   dataProviderResourceId: String,
   uploadHealingOperationId: String,
+  excludeSteps: Boolean = false,
 ): UploadHealingOperationResult? {
   val operationSql =
     """
@@ -159,40 +199,9 @@ suspend fun AsyncDatabaseClient.ReadContext.findUploadHealingOperation(
       )
       .singleOrNullIfEmpty() ?: return null
 
-  val stepSql =
-    """
-    SELECT
-      UploadHealingStepId,
-      SequenceNumber,
-      SourceRawImpressionUploadResourceId,
-      RawImpressionUploadModelLineResourceId,
-      CmmsModelLine,
-      Memoized,
-      RecoveryAction,
-      RecoveryPredecessorRawImpressionUploadResourceId,
-      RecoveryTarget,
-      RawImpressionUploadCorrectionCandidateId,
-      LabeledOutputManifest,
-      EvictionCompleteTime,
-      RecoveryStartTime,
-      RecoveryDoneBlobGeneration,
-      ReplacementRawImpressionUploadResourceId,
-      CompleteTime,
-      UpdateTime,
-    FROM UploadHealingStep
-    WHERE DataProviderResourceId = @dataProviderResourceId
-      AND UploadHealingOperationId = @uploadHealingOperationId
-    ORDER BY SequenceNumber, UploadHealingStepId
-    """
-      .trimIndent()
   val stepRows =
-    executeQuery(
-        statement(stepSql) {
-          bind("dataProviderResourceId").to(dataProviderResourceId)
-          bind("uploadHealingOperationId").to(uploadHealingOperationId)
-        }
-      )
-      .toList()
+    if (excludeSteps) emptyList()
+    else readUploadHealingStepRows(dataProviderResourceId, uploadHealingOperationId).toList()
   return buildUploadHealingOperationResult(operationRow, stepRows)
 }
 
@@ -237,9 +246,10 @@ suspend fun AsyncDatabaseClient.ReadContext.findUploadHealingOperationByMutation
   return buildUploadHealingOperationResult(
     operationRow,
     readUploadHealingStepRows(
-      dataProviderResourceId,
-      operationRow.getString("UploadHealingOperationId"),
-    ),
+        dataProviderResourceId,
+        operationRow.getString("UploadHealingOperationId"),
+      )
+      .toList(),
   )
 }
 
@@ -299,19 +309,39 @@ fun AsyncDatabaseClient.ReadContext.readUploadHealingOperations(
       }
     }
   return executeQuery(query, Options.tag("action=readUploadHealingOperations")).map { row ->
-    buildUploadHealingOperationResult(
-      row,
-      readUploadHealingStepRows(dataProviderResourceId, row.getString("UploadHealingOperationId")),
-    )
+    buildUploadHealingOperationResult(row, emptyList())
   }
 }
 
-private suspend fun AsyncDatabaseClient.ReadContext.readUploadHealingStepRows(
+suspend fun AsyncDatabaseClient.ReadContext.findUploadHealingStep(
   dataProviderResourceId: String,
   uploadHealingOperationId: String,
-): List<Struct> {
-  val sql =
-    """
+  stepId: Long,
+): UploadHealingStep? =
+  readUploadHealingStepRows(dataProviderResourceId, uploadHealingOperationId, stepId = stepId)
+    .singleOrNullIfEmpty()
+    ?.let(::buildUploadHealingStep)
+
+/** Reads a bounded page of steps in the same order as the legacy operation response. */
+fun AsyncDatabaseClient.ReadContext.readUploadHealingSteps(
+  dataProviderResourceId: String,
+  uploadHealingOperationId: String,
+  limit: Int,
+  after: ListUploadHealingStepsPageToken?,
+): Flow<UploadHealingStep> =
+  readUploadHealingStepRows(dataProviderResourceId, uploadHealingOperationId, limit, after)
+    .map(::buildUploadHealingStep)
+
+private fun AsyncDatabaseClient.ReadContext.readUploadHealingStepRows(
+  dataProviderResourceId: String,
+  uploadHealingOperationId: String,
+  limit: Int? = null,
+  after: ListUploadHealingStepsPageToken? = null,
+  stepId: Long? = null,
+): Flow<Struct> {
+  val sql = buildString {
+    appendLine(
+      """
     SELECT
       UploadHealingStepId,
       SequenceNumber,
@@ -333,16 +363,31 @@ private suspend fun AsyncDatabaseClient.ReadContext.readUploadHealingStepRows(
     FROM UploadHealingStep
     WHERE DataProviderResourceId = @dataProviderResourceId
       AND UploadHealingOperationId = @uploadHealingOperationId
-    ORDER BY SequenceNumber, UploadHealingStepId
     """
-      .trimIndent()
-  return executeQuery(
-      statement(sql) {
-        bind("dataProviderResourceId").to(dataProviderResourceId)
-        bind("uploadHealingOperationId").to(uploadHealingOperationId)
-      }
+        .trimIndent()
     )
-    .toList()
+    if (after != null) {
+      appendLine(
+        "AND (SequenceNumber > @sequence OR " +
+          "(SequenceNumber = @sequence AND UploadHealingStepId > @stepId))"
+      )
+    }
+    if (stepId != null) appendLine("AND UploadHealingStepId = @stepId")
+    appendLine("ORDER BY SequenceNumber, UploadHealingStepId")
+    if (limit != null) appendLine("LIMIT @limit")
+  }
+  return executeQuery(
+    statement(sql) {
+      bind("dataProviderResourceId").to(dataProviderResourceId)
+      bind("uploadHealingOperationId").to(uploadHealingOperationId)
+      if (after != null) {
+        bind("sequence").to(after.sequenceNumber)
+        bind("stepId").to(after.uploadHealingStepId)
+      }
+      if (limit != null) bind("limit").to(limit.toLong())
+      if (stepId != null) bind("stepId").to(stepId)
+    }
+  )
 }
 
 /** Buffers one operation and all of its steps in the caller's transaction. */

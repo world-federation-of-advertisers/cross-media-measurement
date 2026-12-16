@@ -15,7 +15,6 @@
 package org.wfanet.measurement.edpaggregator.impressionscrub
 
 import com.google.common.truth.Truth.assertThat
-import java.time.LocalDate
 import java.util.Properties
 import kotlin.test.assertFailsWith
 import kotlinx.coroutines.flow.asFlow
@@ -25,78 +24,31 @@ import org.junit.Test
 
 class ImpressionScrubBatchPlannerTest {
   @Test
-  fun `keeps versions together and groups interleaved file families by event day`() =
+  fun `caps the number of files without skipping any exact generations`() =
     runBlocking<Unit> {
-      val a = family("a", FIRST_DATE)
-      val b = family("b", SECOND_DATE)
-      val c = family("c", FIRST_DATE)
-      val d = family("d", SECOND_DATE)
-      val retired = family("retired", null)
-      val planner = ImpressionScrubBatchPlanner(ImpressionScrubBatchLimits(maxFilesPerBatch = 2))
-
-      val batches = planner.plan(listOf(a, b, c, d, retired).asFlow()).toList()
-
-      assertThat(batches)
-        .containsExactly(
-          ImpressionScrubBatch(0, FIRST_DATE, listOf(a, c)),
-          ImpressionScrubBatch(1, SECOND_DATE, listOf(b, d)),
-          ImpressionScrubBatch(2, null, listOf(retired)),
-        )
+      // Many registered generations may reuse the same object name.
+      val files = (1L..1200L).map { registeredFile("a", it) }
+      val batches =
+        ImpressionScrubBatchPlanner(ImpressionScrubBatchLimits()).plan(files.asFlow()).toList()
+      assertThat(batches.map { it.files.size }).containsExactly(500, 500, 200).inOrder()
+      assertThat(batches.flatMap { it.files })
+        .containsExactlyElementsIn(files.map { it.version })
         .inOrder()
     }
 
   @Test
-  fun `counts archived sizes and isolates a family over the byte budget`() =
+  fun `uses registered sizes and isolates an oversized file`() =
     runBlocking<Unit> {
-      val a = family("a", FIRST_DATE, 4)
-      val b = family("b", FIRST_DATE, 3)
-      val oversized = family("large", FIRST_DATE, 15)
-      val c = family("c", FIRST_DATE, 3)
-      val planner = ImpressionScrubBatchPlanner(ImpressionScrubBatchLimits(maxBytesPerBatch = 10))
-
-      val batches = planner.plan(listOf(a, b, oversized, c).asFlow()).toList()
-
-      assertThat(batches.map { it.families })
-        .containsExactly(listOf(a), listOf(b), listOf(oversized), listOf(c))
-        .inOrder()
-    }
-
-  @Test
-  fun `retains archive metadata but only budgets the generations staging can read`() =
-    runBlocking<Unit> {
-      val a = family("a", FIRST_DATE, 2)
-      val largeArchive = ImpressionScrubFileFamily.Generation(3, 30)
-      val b = family("b", FIRST_DATE, 1).copy(archived = listOf(largeArchive))
-      val softDeleted = largeArchive.copy(isSoftDeleted = true)
-      val c = family("c", FIRST_DATE, 1).copy(archived = listOf(softDeleted))
-      val limits = ImpressionScrubBatchLimits(maxBytesPerBatch = 5)
-
-      assertThat(
-          ImpressionScrubBatchPlanner(limits, keepArchives = false)
-            .plan(listOf(a, b, c).asFlow())
-            .toList()
-            .map { it.families }
-        )
-        .containsExactly(listOf(a, b, c))
-      assertThat(
-          ImpressionScrubBatchPlanner(limits).plan(listOf(a, c).asFlow()).toList().map {
-            it.families
-          }
-        )
-        .containsExactly(listOf(a, c))
-    }
-
-  @Test
-  fun `flushes the oldest date when the open batch limit is reached`() =
-    runBlocking<Unit> {
-      val families = (0L..32L).map { family("file-$it", FIRST_DATE.plusDays(it)) }
-      val repeated = family("another-first-date-file", FIRST_DATE)
-      val planner = ImpressionScrubBatchPlanner(ImpressionScrubBatchLimits())
-
-      val batches = planner.plan((families + repeated).asFlow()).toList()
-
-      assertThat(batches.map { it.families })
-        .containsExactlyElementsIn((families + repeated).map { listOf(it) })
+      val a = registeredFile("a", 1, 4)
+      val b = registeredFile("b", 2, 3)
+      val oversized = registeredFile("large", 3, 15)
+      val c = registeredFile("c", 4, 3)
+      val batches =
+        ImpressionScrubBatchPlanner(ImpressionScrubBatchLimits(maxBytesPerBatch = 10))
+          .plan(listOf(a, b, oversized, c).asFlow())
+          .toList()
+      assertThat(batches.map { it.files })
+        .containsExactly(listOf(a.version, b.version), listOf(oversized.version), listOf(c.version))
         .inOrder()
     }
 
@@ -119,16 +71,9 @@ class ImpressionScrubBatchPlannerTest {
     }
   }
 
-  private companion object {
-    private val FIRST_DATE = LocalDate.of(2026, 1, 1)
-    private val SECOND_DATE = FIRST_DATE.plusDays(1)
-
-    fun family(key: String, date: LocalDate?, bytes: Long = 2): ImpressionScrubFileFamily =
-      ImpressionScrubFileFamily(
-        "gs://impressions/raw/$key.parquet",
-        date,
-        if (date == null) null else ImpressionScrubFileFamily.Generation(5, bytes),
-        listOf(ImpressionScrubFileFamily.Generation(2, bytes)),
-      )
-  }
+  private fun registeredFile(key: String, generation: Long, sizeBytes: Long = 1) =
+    RegisteredImpressionFile(
+      ScrubObjectVersion("gs://fixture/raw/$key.parquet", generation),
+      sizeBytes,
+    )
 }

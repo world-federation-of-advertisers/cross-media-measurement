@@ -1763,12 +1763,14 @@ class EventProcessingIntegrationTest {
           collectionIntervals = emptyList(),
           eventGroupReferenceId = "ref/campaign",
           entityKey = labeledImpressionEntityKey("campaign", "entity/campaign"),
+          entityKeyFromEventGroup = true,
         ),
         eventGroupKey("eventGroups/ad"),
         ResolvedEventGroup(
           collectionIntervals = emptyList(),
           eventGroupReferenceId = null,
           entityKey = labeledImpressionEntityKey("ad", "ad-1"),
+          entityKeyFromEventGroup = true,
         ),
       )
     assertThat(resolvedEventGroups.mappedEntityType).isEqualTo("campaign")
@@ -1811,6 +1813,7 @@ class EventProcessingIntegrationTest {
           collectionIntervals = emptyList(),
           eventGroupReferenceId = "campaign",
           entityKey = labeledImpressionEntityKey("campaign", "campaign"),
+          entityKeyFromEventGroup = true,
         )
       )
   }
