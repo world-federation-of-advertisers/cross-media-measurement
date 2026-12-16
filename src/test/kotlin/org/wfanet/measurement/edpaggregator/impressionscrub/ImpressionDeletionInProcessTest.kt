@@ -598,7 +598,7 @@ class ImpressionDeletionInProcessTest {
       ImpressionDeletionFinalizer(
         this,
         this,
-        ImpressionDeletionLivePublisher(this, 2),
+        ImpressionDeletionLivePublisher(this, 2, maxPublicationsInParallel = 1),
         mapOf(
           "dataProviders/edp" to mapOf(MODEL_LINE to rankKeyColumn, OTHER_MODEL_LINE to "other_id")
         ),

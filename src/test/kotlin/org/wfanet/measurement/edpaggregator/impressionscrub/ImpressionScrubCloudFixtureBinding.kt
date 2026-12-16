@@ -14,45 +14,43 @@
 
 package org.wfanet.measurement.edpaggregator.impressionscrub
 
+import java.io.File
 import java.util.Properties
 
-/** The only deployment where this test is allowed to remove stored archives. */
-internal object ImpressionScrubCloudFixtureBinding {
-  const val BUCKET = "halo-cmm-dev-edpa-scrub-fixture"
-  private const val PROVIDER_ID = "edpa-scrub-cloud-fixture"
-  const val PROVIDER = "dataProviders/$PROVIDER_ID"
-  const val MODEL_LINE =
-    "modelProviders/scrub-fixture/modelSuites/scrub-fixture/modelLines/scrub-target"
-  const val KEK =
-    "gcp-kms://projects/halo-cmm-dev/locations/global/keyRings/edpa-impression-deletion-fixture/cryptoKeys/impressions"
-  const val CATALOG = "system.edp-aggregator.dev.halo-cmm.org:8443"
-  const val CONTROL_PLANE = "v1alpha.secure-computation.dev.halo-cmm.org:8443"
-  const val CONFIG_BUCKET = "edpa-configs-storage-dev-bucket"
-  const val CONFIG_OBJECT = "impression-scrub-fixture.properties"
-  const val CONFIG_URI = "gs://$CONFIG_BUCKET/$CONFIG_OBJECT"
+/** Restricts destructive cloud tests to the provisioned synthetic Halo fixtures. */
+internal enum class ImpressionScrubCloudFixtureBinding(
+  val environment: String,
+  val spannerInstance: String,
+) {
+  DEV("dev", "dev-instance"),
+  HEAD("head", "halo-cmms"),
+  QA("qa", "halo-cmms");
+
+  val project = "halo-cmm-$environment"
+  val bucket = "$project-edpa-scrub-fixture"
+  val kek =
+    "gcp-kms://projects/$project/locations/global/keyRings/edpa-impression-deletion-fixture/cryptoKeys/impressions"
+  val catalog = "system.edp-aggregator.$environment.halo-cmm.org:8443"
+  val controlPlane = "v1alpha.secure-computation.$environment.halo-cmm.org:8443"
+  val configBucket = "edpa-configs-storage-$environment-bucket"
+  val configUri
+    get() = "gs://$configBucket/$CONFIG_OBJECT"
 
   private val credentials =
-    setOf(
-      "cert-file",
-      "key-file",
-      "cert-collection-file",
-      "metadata-cert-collection-file",
-      "deletion-submitter-cert-file",
-      "deletion-submitter-key-file",
-    )
+    setOf("cert-file", "key-file", "cert-collection-file", "metadata-cert-collection-file")
 
   fun seedSettings(input: Properties): Properties {
     require(input.stringPropertyNames() == credentials) {
-      "Cloud acceptance accepts only TLS credential file paths for the provisioned dev fixture"
+      "Cloud acceptance accepts only TLS credential file paths for the provisioned synthetic fixture"
     }
     require(credentials.all { !input.getProperty(it).isNullOrBlank() }) {
-      "Cloud acceptance requires all six TLS credential file paths"
+      "Cloud acceptance requires all four TLS credential file paths"
     }
     return Properties().apply {
       for (name in credentials) setProperty(name, input.getProperty(name))
-      setProperty("metadata-target", CATALOG)
-      setProperty("secure-computation-target", CONTROL_PLANE)
-      setProperty("scrub-storage-config", CONFIG_URI)
+      setProperty("metadata-target", catalog)
+      setProperty("secure-computation-target", controlPlane)
+      setProperty("scrub-storage-config", configUri)
     }
   }
 
@@ -60,16 +58,39 @@ internal object ImpressionScrubCloudFixtureBinding {
     val required =
       mapOf(
         "providers" to PROVIDER_ID,
-        "input-prefix" to "gs://$BUCKET/requests",
-        "$PROVIDER_ID.raw-prefix" to "gs://$BUCKET/raw",
-        "$PROVIDER_ID.private-stage" to "gs://$BUCKET/private-stage",
-        "synthetic-fixture-kms-key" to KEK,
+        "input-prefix" to "gs://$bucket/requests",
+        "$PROVIDER_ID.raw-prefix" to "gs://$bucket/raw",
+        "$PROVIDER_ID.private-stage" to "gs://$bucket/private-stage",
+        "$PROVIDER_ID.synthetic-fixture-kms-key" to kek,
       )
-    val optional = mapOf("$PROVIDER_ID.rank-prefix" to "gs://$BUCKET/ranks")
+    val optional = mapOf("$PROVIDER_ID.rank-prefix" to "gs://$bucket/ranks")
     for ((name, expected) in required + optional.filterKeys(config::containsKey)) {
       check(config.getProperty(name) == expected) {
         "Worker storage configuration has an unexpected $name for the synthetic fixture"
       }
     }
+  }
+
+  companion object {
+    private const val PROVIDER_ID = "edpa-scrub-cloud-fixture"
+    const val PROVIDER = "dataProviders/$PROVIDER_ID"
+    const val CONFIG_OBJECT = "impression-scrub-fixture.properties"
+    const val MODEL_LINE =
+      "modelProviders/scrub-fixture/modelSuites/scrub-fixture/modelLines/scrub-target"
+
+    fun writeCliTrustBundle(destination: File, controlPlaneRoots: File, metadataRoots: File) {
+      // Conscrypt stops loading certificates at the first blank line.
+      destination.writeText(
+        sequenceOf(controlPlaneRoots, metadataRoots)
+          .flatMap { it.readText().lineSequence() }
+          .filter(String::isNotBlank)
+          .joinToString(separator = "\n", postfix = "\n")
+      )
+    }
+
+    fun forEnvironment(environment: String): ImpressionScrubCloudFixtureBinding =
+      requireNotNull(entries.find { it.environment == environment }) {
+        "Unknown synthetic deletion fixture environment: $environment"
+      }
   }
 }
