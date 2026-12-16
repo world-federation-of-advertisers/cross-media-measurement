@@ -394,9 +394,6 @@ class RequisitionReader private constructor(override val builder: Statement.Buil
       if (measurementDetails.hasReportingMetadata()) {
         reportingMetadata = measurementDetails.reportingMetadata
       }
-      if (measurementDetails.hasMeasurementPublicKey()) {
-        measurementPublicKey = measurementDetails.measurementPublicKey
-      }
       state = struct.getProtoEnum("MeasurementState", Measurement.State::forNumber)
       dataProvidersCount = dataProviderCount
       createTime = struct.getTimestamp("CreateTime").toProto()

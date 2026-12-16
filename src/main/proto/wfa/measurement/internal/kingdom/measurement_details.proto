@@ -53,24 +53,6 @@ message MeasurementDetails {
   // Metadata about the use of the `Measurement` in the Reporting system. Set
   // only for a `Measurement` of type `MULTI`.
   ReportingMetadata reporting_metadata = 12;
-
-  // Public key of the `MeasurementConsumer` for the `Measurement`. Set only for
-  // a `Measurement` of type `MULTI`.
-  EncryptionPublicKey measurement_public_key = 13;
-}
-
-// Public key for encryption.
-message EncryptionPublicKey {
-  // Format of `data`.
-  enum Format {
-    FORMAT_UNSPECIFIED = 0;
-    // Serialized Tink `Keyset`.
-    TINK_KEYSET = 1;
-  }
-  Format format = 1;
-
-  // Format-specific key data.
-  bytes data = 2;
 }
 
 // Interval of the VID sampling space, within [0.0, 1.0].

@@ -134,7 +134,6 @@ import org.wfanet.measurement.internal.kingdom.TrusTeeParams
 import org.wfanet.measurement.internal.kingdom.baseVectorSpec
 import org.wfanet.measurement.internal.kingdom.certificate as internalCertificate
 import org.wfanet.measurement.internal.kingdom.copy
-import org.wfanet.measurement.internal.kingdom.encryptionPublicKey as internalEncryptionPublicKey
 import org.wfanet.measurement.internal.kingdom.fulfillRequisitionRequest as internalFulfillRequisitionRequest
 import org.wfanet.measurement.internal.kingdom.honestMajorityShareShuffleParams
 import org.wfanet.measurement.internal.kingdom.liquidLegionsV2Params
@@ -1639,7 +1638,6 @@ class RequisitionsServiceTest {
       }
 
     private val MULTI_MEASUREMENT_SPEC = measurementSpec {
-      measurementPublicKey = MEASUREMENT_SPEC.measurementPublicKey
       multi = MeasurementSpecKt.multiMeasurementSpec {}
       vidSamplingInterval = MeasurementSpecKt.vidSamplingInterval { width = 1.0f }
       modelLine =
@@ -1657,7 +1655,6 @@ class RequisitionsServiceTest {
     }
 
     private val PLAINTEXT_REQUISITION_SPEC = requisitionSpec {
-      measurementPublicKey = MEASUREMENT_SPEC.measurementPublicKey
       events =
         RequisitionSpecKt.events {
           eventGroups +=
@@ -1694,7 +1691,6 @@ class RequisitionsServiceTest {
             reportingMetadata = internalReportingMetadata {
               report = MULTI_MEASUREMENT_SPEC.reportingMetadata.report
             }
-            measurementPublicKey = internalEncryptionPublicKey { data = UPDATE_TIME.toByteString() }
             protocolConfig = internalProtocolConfig {
               trusTeeV2 = InternalProtocolConfig.TrusTeeV2.getDefaultInstance()
             }

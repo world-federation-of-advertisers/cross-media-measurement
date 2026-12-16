@@ -128,7 +128,6 @@ import org.wfanet.measurement.common.toProtoTime
 import org.wfanet.measurement.internal.kingdom.Account as InternalAccount
 import org.wfanet.measurement.internal.kingdom.Certificate as InternalCertificate
 import org.wfanet.measurement.internal.kingdom.DifferentialPrivacyParams as InternalDifferentialPrivacyParams
-import org.wfanet.measurement.internal.kingdom.EncryptionPublicKey as InternalEncryptionPublicKey
 import org.wfanet.measurement.internal.kingdom.EventGroup as InternalEventGroup
 import org.wfanet.measurement.internal.kingdom.Exchange as InternalExchange
 import org.wfanet.measurement.internal.kingdom.ExchangeStep as InternalExchangeStep
@@ -162,7 +161,6 @@ import org.wfanet.measurement.internal.kingdom.VectorSet as InternalVectorSet
 import org.wfanet.measurement.internal.kingdom.VidFilter as InternalVidFilter
 import org.wfanet.measurement.internal.kingdom.VidFilterKt as InternalVidFilterKt
 import org.wfanet.measurement.internal.kingdom.duchyProtocolConfig
-import org.wfanet.measurement.internal.kingdom.encryptionPublicKey as internalEncryptionPublicKey
 import org.wfanet.measurement.internal.kingdom.exchangeWorkflow
 import org.wfanet.measurement.internal.kingdom.measurement as internalMeasurement
 import org.wfanet.measurement.internal.kingdom.measurementDetails as internalMeasurementDetails
@@ -1149,7 +1147,6 @@ private fun InternalMeasurement.toMultiMeasurement(): Measurement.MultiMeasureme
                   MultiMeasurementSpecs.buildRequisitionSpec(
                     externalDataProviderId,
                     baseVector.spec,
-                    source.details.measurementPublicKey,
                   )
               }
           }
@@ -1163,12 +1160,10 @@ private fun InternalMeasurement.toMultiMeasurement(): Measurement.MultiMeasureme
  * Converts a public [Measurement] of type `MULTI` to an [InternalMeasurement] for creation.
  *
  * @param modelLineKey the key of the `MeasurementSpec`'s model line
- * @param internalMeasurementPublicKey the `MeasurementSpec`'s measurement public key
  */
 fun Measurement.toInternalMultiMeasurement(
   measurementConsumerCertificateKey: MeasurementConsumerCertificateKey,
   modelLineKey: ModelLineKey,
-  internalMeasurementPublicKey: InternalEncryptionPublicKey,
   internalBaseVectors: List<InternalMeasurement.BaseVector>,
   internalProtocolConfig: InternalProtocolConfig,
 ): InternalMeasurement {
@@ -1196,7 +1191,6 @@ fun Measurement.toInternalMultiMeasurement(
       if (source.unsignedMeasurementSpec.hasReportingMetadata()) {
         reportingMetadata = source.unsignedMeasurementSpec.reportingMetadata.toInternal()
       }
-      measurementPublicKey = internalMeasurementPublicKey
     }
   }
 }
@@ -1213,26 +1207,6 @@ private fun MeasurementSpec.ReportingMetadata.toInternal(): InternalReportingMet
   }
 }
 
-/**
- * Converts this [EncryptionPublicKey] to an [InternalEncryptionPublicKey].
- *
- * @throws IllegalArgumentException if the format is unrecognized
- */
-fun EncryptionPublicKey.toInternal(): InternalEncryptionPublicKey {
-  val source = this
-  return internalEncryptionPublicKey {
-    @Suppress("WHEN_ENUM_CAN_BE_NULL_IN_JAVA") // Protobuf enum fields are never null.
-    format =
-      when (source.format) {
-        EncryptionPublicKey.Format.TINK_KEYSET -> InternalEncryptionPublicKey.Format.TINK_KEYSET
-        EncryptionPublicKey.Format.FORMAT_UNSPECIFIED ->
-          InternalEncryptionPublicKey.Format.FORMAT_UNSPECIFIED
-        EncryptionPublicKey.Format.UNRECOGNIZED ->
-          throw IllegalArgumentException("EncryptionPublicKey format is unrecognized")
-      }
-    data = source.data
-  }
-}
 
 /** Converts an internal [DataProviderValue] to a public [DataProviderEntry.Value]. */
 fun DataProviderValue.toDataProviderEntryValue(

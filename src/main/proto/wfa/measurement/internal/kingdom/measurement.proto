@@ -258,10 +258,6 @@ message Requisition {
     // only for a `Measurement` of type `MULTI`.
     ReportingMetadata reporting_metadata = 12;
 
-    // Public key of the `MeasurementConsumer` for the `Measurement`. Set only
-    // for a `Measurement` of type `MULTI`.
-    EncryptionPublicKey measurement_public_key = 13;
-
     // The protocol config used in this measurement.
     ProtocolConfig protocol_config = 5;
 

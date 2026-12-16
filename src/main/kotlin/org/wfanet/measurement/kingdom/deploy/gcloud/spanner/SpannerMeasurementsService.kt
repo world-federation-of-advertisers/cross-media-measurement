@@ -147,9 +147,6 @@ class SpannerMeasurementsService(
     grpcRequire(measurement.details.hasVidSamplingInterval()) {
       "vid_sampling_interval unspecified"
     }
-    grpcRequire(measurement.details.hasMeasurementPublicKey()) {
-      "measurement_public_key unspecified"
-    }
     grpcRequire(measurement.baseVectorsList.isNotEmpty()) { "base_vectors unspecified" }
     val indexes: List<Int> = measurement.baseVectorsList.map { it.vectorIndex }.sorted()
     grpcRequire(indexes == indexes.indices.toList()) {

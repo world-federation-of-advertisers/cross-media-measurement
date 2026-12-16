@@ -454,7 +454,6 @@ private fun InternalRequisition.toRequisition(): Requisition {
             MultiMeasurementSpecs.buildRequisitionSpec(
               externalDataProviderId,
               details.baseVectorSpec,
-              parentMeasurement.measurementPublicKey,
             )
         }
     } else {

@@ -15,20 +15,16 @@
 package org.wfanet.measurement.kingdom.service.api.v2alpha
 
 import org.wfanet.measurement.api.v2alpha.DataProviderKey
-import org.wfanet.measurement.api.v2alpha.EncryptionPublicKey
 import org.wfanet.measurement.api.v2alpha.EventGroupKey
 import org.wfanet.measurement.api.v2alpha.MeasurementSpec
 import org.wfanet.measurement.api.v2alpha.MeasurementSpecKt
 import org.wfanet.measurement.api.v2alpha.ModelLineKey
 import org.wfanet.measurement.api.v2alpha.RequisitionSpec
 import org.wfanet.measurement.api.v2alpha.RequisitionSpecKt
-import org.wfanet.measurement.api.v2alpha.encryptionPublicKey
 import org.wfanet.measurement.api.v2alpha.measurementSpec
 import org.wfanet.measurement.api.v2alpha.requisitionSpec
 import org.wfanet.measurement.common.identity.externalIdToApiId
-import org.wfanet.measurement.common.pack
 import org.wfanet.measurement.internal.kingdom.BaseVectorSpec as InternalBaseVectorSpec
-import org.wfanet.measurement.internal.kingdom.EncryptionPublicKey as InternalEncryptionPublicKey
 import org.wfanet.measurement.internal.kingdom.Measurement as InternalMeasurement
 import org.wfanet.measurement.internal.kingdom.ModelLineKey as InternalModelLineKey
 import org.wfanet.measurement.internal.kingdom.ReportingMetadata as InternalReportingMetadata
@@ -49,7 +45,6 @@ object MultiMeasurementSpecs {
       measurement.modelLine,
       details.vidSamplingInterval,
       if (details.hasReportingMetadata()) details.reportingMetadata else null,
-      details.measurementPublicKey,
     )
   }
 
@@ -61,7 +56,6 @@ object MultiMeasurementSpecs {
       parentMeasurement.modelLine,
       parentMeasurement.vidSamplingInterval,
       if (parentMeasurement.hasReportingMetadata()) parentMeasurement.reportingMetadata else null,
-      parentMeasurement.measurementPublicKey,
     )
   }
 
@@ -69,9 +63,7 @@ object MultiMeasurementSpecs {
     internalModelLineKey: InternalModelLineKey,
     internalVidSamplingInterval: InternalVidSamplingInterval,
     internalReportingMetadata: InternalReportingMetadata?,
-    internalMeasurementPublicKey: InternalEncryptionPublicKey,
   ): MeasurementSpec = measurementSpec {
-    measurementPublicKey = internalMeasurementPublicKey.toEncryptionPublicKey().pack()
     vidSamplingInterval =
       MeasurementSpecKt.vidSamplingInterval {
         start = internalVidSamplingInterval.start
@@ -103,16 +95,13 @@ object MultiMeasurementSpecs {
    *
    * @param externalDataProviderId external ID of the `DataProvider` of the base vector
    * @param baseVectorSpec spec of the base vector
-   * @param internalMeasurementPublicKey public key of the `Measurement`
    */
   fun buildRequisitionSpec(
     externalDataProviderId: Long,
     baseVectorSpec: InternalBaseVectorSpec,
-    internalMeasurementPublicKey: InternalEncryptionPublicKey,
   ): RequisitionSpec {
     val dataProviderKey = DataProviderKey(externalIdToApiId(externalDataProviderId))
     return requisitionSpec {
-      measurementPublicKey = internalMeasurementPublicKey.toEncryptionPublicKey().pack()
       events =
         RequisitionSpecKt.events {
           for (entry in baseVectorSpec.eventGroupsList) {
@@ -134,22 +123,6 @@ object MultiMeasurementSpecs {
               }
           }
         }
-    }
-  }
-
-  private fun InternalEncryptionPublicKey.toEncryptionPublicKey(): EncryptionPublicKey {
-    val source = this
-    return encryptionPublicKey {
-      @Suppress("WHEN_ENUM_CAN_BE_NULL_IN_JAVA") // Protobuf enum fields are never null.
-      format =
-        when (source.format) {
-          InternalEncryptionPublicKey.Format.TINK_KEYSET -> EncryptionPublicKey.Format.TINK_KEYSET
-          InternalEncryptionPublicKey.Format.FORMAT_UNSPECIFIED ->
-            EncryptionPublicKey.Format.FORMAT_UNSPECIFIED
-          InternalEncryptionPublicKey.Format.UNRECOGNIZED ->
-            error("Unrecognized EncryptionPublicKey format")
-        }
-      data = source.data
     }
   }
 }

@@ -86,7 +86,6 @@ import org.wfanet.measurement.internal.kingdom.BaseVectorSpecKt
 import org.wfanet.measurement.internal.kingdom.CreateMeasurementRequest as InternalCreateMeasurementRequest
 import org.wfanet.measurement.internal.kingdom.DataProviderCapabilities as InternalDataProviderCapabilities
 import org.wfanet.measurement.internal.kingdom.DataProvidersGrpcKt.DataProvidersCoroutineStub as InternalDataProvidersCoroutineStub
-import org.wfanet.measurement.internal.kingdom.EncryptionPublicKey as InternalEncryptionPublicKey
 import org.wfanet.measurement.internal.kingdom.ErrorCode
 import org.wfanet.measurement.internal.kingdom.Measurement as InternalMeasurement
 import org.wfanet.measurement.internal.kingdom.Measurement.DataProviderValue
@@ -850,16 +849,9 @@ class MeasurementsService(
     grpcRequire(measurement.hasMultiMeasurement()) {
       "$measurementFieldPath.multi_measurement is unspecified"
     }
-    val internalMeasurementPublicKey: InternalEncryptionPublicKey =
-      try {
-        measurementSpec.measurementPublicKey.unpack<EncryptionPublicKey>().toInternal()
-      } catch (e: IllegalArgumentException) {
-        throw Status.INVALID_ARGUMENT.withCause(e).withDescription(e.message).asRuntimeException()
-      }
     val internalBaseVectors: List<InternalMeasurement.BaseVector> =
       measurement.multiMeasurement.toValidatedInternalBaseVectors(
-        "$measurementFieldPath.multi_measurement",
-        measurementSpec.measurementPublicKey,
+        "$measurementFieldPath.multi_measurement"
       )
     grpcRequire(measurement.multiMeasurement.queriesList.isNotEmpty()) {
       "$measurementFieldPath.multi_measurement.queries is empty"
@@ -885,7 +877,6 @@ class MeasurementsService(
       measurement.toInternalMultiMeasurement(
         measurementConsumerCertificateKey,
         modelLineKey,
-        internalMeasurementPublicKey,
         internalBaseVectors,
         internalProtocolConfig,
       )
@@ -972,12 +963,9 @@ private val Measurement.effectiveMeasurementSpec: MeasurementSpec
 /**
  * Validates this [Measurement.MultiMeasurement]'s `data_provider_vectors` and converts them to
  * internal base vectors.
- *
- * @param measurementPublicKey the `MeasurementSpec`'s measurement public key
  */
 private fun Measurement.MultiMeasurement.toValidatedInternalBaseVectors(
-  fieldPath: String,
-  measurementPublicKey: ProtoAny,
+  fieldPath: String
 ): List<InternalMeasurement.BaseVector> {
   grpcRequire(dataProviderVectorsList.isNotEmpty()) { "$fieldPath.data_provider_vectors is empty" }
   val dataProviderKeys = mutableSetOf<DataProviderKey>()
@@ -1004,7 +992,6 @@ private fun Measurement.MultiMeasurement.toValidatedInternalBaseVectors(
               vector.requisitionSpec.toValidatedInternalBaseVectorSpec(
                 "$vectorPath.requisition_spec",
                 dataProviderKey,
-                measurementPublicKey,
               )
           }
         )
@@ -1027,11 +1014,10 @@ private fun Measurement.MultiMeasurement.toValidatedInternalBaseVectors(
 private fun RequisitionSpec.toValidatedInternalBaseVectorSpec(
   fieldPath: String,
   dataProviderKey: DataProviderKey,
-  measurementPublicKey: ProtoAny,
 ): InternalBaseVectorSpec {
   val source = this
-  grpcRequire(source.measurementPublicKey == measurementPublicKey) {
-    "$fieldPath.measurement_public_key does not match the MeasurementSpec"
+  grpcRequire(!source.hasMeasurementPublicKey()) {
+    "$fieldPath.measurement_public_key must not be set for a Measurement of type MULTI"
   }
   grpcRequire(source.serializedMeasurementPublicKey.isEmpty) {
     "$fieldPath.serialized_measurement_public_key must not be set"
@@ -1102,13 +1088,19 @@ private fun DifferentialPrivacyParams.hasValidEpsilonAndDelta(): Boolean {
 
 /** Validates a [MeasurementSpec] for a request. */
 private fun MeasurementSpec.validate(fieldPath: String) {
-  grpcRequire(hasMeasurementPublicKey()) { "Measurement public key is unspecified" }
-  try {
-    measurementPublicKey.unpack<EncryptionPublicKey>()
-  } catch (e: InvalidProtocolBufferException) {
-    throw Status.INVALID_ARGUMENT.withCause(e)
-      .withDescription("measurement_public_key does not contain a valid EncryptionPublicKey")
-      .asRuntimeException()
+  if (hasMulti()) {
+    grpcRequire(!hasMeasurementPublicKey()) {
+      "$fieldPath.measurement_public_key must not be set for a Measurement of type MULTI"
+    }
+  } else {
+    grpcRequire(hasMeasurementPublicKey()) { "Measurement public key is unspecified" }
+    try {
+      measurementPublicKey.unpack<EncryptionPublicKey>()
+    } catch (e: InvalidProtocolBufferException) {
+      throw Status.INVALID_ARGUMENT.withCause(e)
+        .withDescription("measurement_public_key does not contain a valid EncryptionPublicKey")
+        .asRuntimeException()
+    }
   }
 
   grpcRequire(nonceHashesCount == nonceHashesList.toSet().size) {

@@ -45,7 +45,6 @@ import org.mockito.kotlin.inOrder
 import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
-import org.wfanet.measurement.api.v2alpha.EncryptionPublicKey as PublicEncryptionPublicKey
 import org.wfanet.measurement.api.v2alpha.MeasurementKt.ResultKt.MultiMeasurementResultKt.QueryResultKt.cell
 import org.wfanet.measurement.api.v2alpha.MeasurementKt.ResultKt.MultiMeasurementResultKt.queryResult
 import org.wfanet.measurement.api.v2alpha.MeasurementKt.ResultKt.multiMeasurementResult
@@ -56,7 +55,6 @@ import org.wfanet.measurement.api.v2alpha.ProtocolConfig.NoiseMechanism as Publi
 import org.wfanet.measurement.api.v2alpha.RequisitionSpecKt
 import org.wfanet.measurement.api.v2alpha.TrusTeeV2Methodology
 import org.wfanet.measurement.api.v2alpha.copy
-import org.wfanet.measurement.api.v2alpha.encryptionPublicKey as publicEncryptionPublicKey
 import org.wfanet.measurement.api.v2alpha.measurementSpec
 import org.wfanet.measurement.api.v2alpha.populationAttributeValue as publicPopulationAttributeValue
 import org.wfanet.measurement.api.v2alpha.requisitionSpec
@@ -68,7 +66,6 @@ import org.wfanet.measurement.common.grpc.testing.mockService
 import org.wfanet.measurement.common.identity.DuchyIdentity
 import org.wfanet.measurement.common.identity.externalIdToApiId
 import org.wfanet.measurement.common.identity.testing.DuchyIdSetter
-import org.wfanet.measurement.common.pack
 import org.wfanet.measurement.common.telemetry.ReportTraceAttributes
 import org.wfanet.measurement.common.testing.captureFirst
 import org.wfanet.measurement.common.testing.verifyProtoArgument
@@ -76,7 +73,6 @@ import org.wfanet.measurement.internal.kingdom.BaseVectorSpecKt
 import org.wfanet.measurement.internal.kingdom.ComputationParticipant as InternalComputationParticipant
 import org.wfanet.measurement.internal.kingdom.DuchyProtocolConfigKt
 import org.wfanet.measurement.internal.kingdom.DuchyProtocolConfigKt.LiquidLegionsV2Kt.mpcNoise
-import org.wfanet.measurement.internal.kingdom.EncryptionPublicKey
 import org.wfanet.measurement.internal.kingdom.GetMeasurementByComputationIdRequest
 import org.wfanet.measurement.internal.kingdom.Measurement as InternalMeasurement
 import org.wfanet.measurement.internal.kingdom.MeasurementKt.resultInfo
@@ -104,7 +100,6 @@ import org.wfanet.measurement.internal.kingdom.computationParticipantDetails
 import org.wfanet.measurement.internal.kingdom.copy
 import org.wfanet.measurement.internal.kingdom.differentialPrivacyParams as internalDifferentialPrivacyParams
 import org.wfanet.measurement.internal.kingdom.duchyProtocolConfig
-import org.wfanet.measurement.internal.kingdom.encryptionPublicKey
 import org.wfanet.measurement.internal.kingdom.getMeasurementByComputationIdRequest
 import org.wfanet.measurement.internal.kingdom.getPopulationRequest
 import org.wfanet.measurement.internal.kingdom.liquidLegionsSketchParams
@@ -456,22 +451,12 @@ private val COLLECTION_INTERVAL = interval {
   startTime = timestamp { seconds = 100 }
   endTime = timestamp { seconds = 200 }
 }
-private val PUBLIC_KEY = publicEncryptionPublicKey {
-  format = PublicEncryptionPublicKey.Format.TINK_KEYSET
-  data = ByteString.copyFromUtf8("public key")
-}
-private val INTERNAL_PUBLIC_KEY = encryptionPublicKey {
-  format = EncryptionPublicKey.Format.TINK_KEYSET
-  data = PUBLIC_KEY.data
-}
 private val MULTI_MEASUREMENT_SPEC = measurementSpec {
-  measurementPublicKey = PUBLIC_KEY.pack()
   multi = MeasurementSpec.MultiMeasurementSpec.getDefaultInstance()
   vidSamplingInterval = MeasurementSpecKt.vidSamplingInterval { width = 1.0f }
   modelLine = MODEL_LINE_NAME
 }
 private val PLAINTEXT_REQUISITION_SPEC = requisitionSpec {
-  measurementPublicKey = PUBLIC_KEY.pack()
   events =
     RequisitionSpecKt.events {
       eventGroups +=
@@ -525,7 +510,6 @@ private val INTERNAL_TRUS_TEE_V2_MEASUREMENT =
       details.copy {
         clearMeasurementSpec()
         vidSamplingInterval = vidSamplingInterval { width = 1.0f }
-        measurementPublicKey = INTERNAL_PUBLIC_KEY
         protocolConfig = protocolConfig {
           trusTeeV2 = ProtocolConfig.TrusTeeV2.getDefaultInstance()
         }
@@ -544,10 +528,7 @@ private val INTERNAL_TRUS_TEE_V2_MEASUREMENT =
     requisitions +=
       INTERNAL_REQUISITION.copy {
         parentMeasurement =
-          InternalRequisitionKt.parentMeasurement {
-            apiVersion = PUBLIC_API_VERSION
-            measurementPublicKey = INTERNAL_PUBLIC_KEY
-          }
+          InternalRequisitionKt.parentMeasurement { apiVersion = PUBLIC_API_VERSION }
         details = requisitionDetails {
           baseVectorSpec = baseVectorSpec {
             eventGroups +=

@@ -52,7 +52,6 @@ import org.wfanet.measurement.internal.kingdom.DataProvider
 import org.wfanet.measurement.internal.kingdom.DataProvidersGrpcKt.DataProvidersCoroutineImplBase
 import org.wfanet.measurement.internal.kingdom.DeleteMeasurementRequest
 import org.wfanet.measurement.internal.kingdom.DuchyProtocolConfig
-import org.wfanet.measurement.internal.kingdom.EncryptionPublicKey
 import org.wfanet.measurement.internal.kingdom.FulfillRequisitionRequestKt.computedRequisitionParams
 import org.wfanet.measurement.internal.kingdom.Measurement
 import org.wfanet.measurement.internal.kingdom.MeasurementConsumer
@@ -96,7 +95,6 @@ import org.wfanet.measurement.internal.kingdom.deleteMeasurementRequest
 import org.wfanet.measurement.internal.kingdom.duchyMeasurementLogEntryDetails
 import org.wfanet.measurement.internal.kingdom.duchyMeasurementLogEntryStageAttempt
 import org.wfanet.measurement.internal.kingdom.duchyProtocolConfig
-import org.wfanet.measurement.internal.kingdom.encryptionPublicKey
 import org.wfanet.measurement.internal.kingdom.fulfillRequisitionRequest
 import org.wfanet.measurement.internal.kingdom.getMeasurementByComputationIdRequest
 import org.wfanet.measurement.internal.kingdom.getMeasurementRequest
@@ -207,10 +205,6 @@ private val TRUS_TEE_V2_MEASUREMENT = measurement {
     queries += QUERY
     vidSamplingInterval = vidSamplingInterval { width = 1.0f }
     reportingMetadata = reportingMetadata { report = "measurementConsumers/foo/reports/bar" }
-    measurementPublicKey = encryptionPublicKey {
-      format = EncryptionPublicKey.Format.TINK_KEYSET
-      data = ByteString.copyFromUtf8("public key")
-    }
   }
 }
 
@@ -837,8 +831,6 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
           .isEqualTo(measurement.details.vidSamplingInterval)
         assertThat(requisition.parentMeasurement.reportingMetadata)
           .isEqualTo(measurement.details.reportingMetadata)
-        assertThat(requisition.parentMeasurement.measurementPublicKey)
-          .isEqualTo(measurement.details.measurementPublicKey)
       }
     }
 
@@ -1181,18 +1173,6 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
       val measurement =
         UNCHECKED_TRUS_TEE_V2_MEASUREMENT.copy {
           details = details.copy { clearVidSamplingInterval() }
-          baseVectors += testBaseVector(EXTERNAL_DATA_PROVIDER_ID, vectorIndex = 0)
-        }
-
-      assertCreateMeasurementFailsWithInvalidArgument(measurement)
-    }
-
-  @Test
-  fun `createMeasurement throws INVALID_ARGUMENT when type MULTI has no measurement_public_key`() =
-    runBlocking {
-      val measurement =
-        UNCHECKED_TRUS_TEE_V2_MEASUREMENT.copy {
-          details = details.copy { clearMeasurementPublicKey() }
           baseVectors += testBaseVector(EXTERNAL_DATA_PROVIDER_ID, vectorIndex = 0)
         }
 

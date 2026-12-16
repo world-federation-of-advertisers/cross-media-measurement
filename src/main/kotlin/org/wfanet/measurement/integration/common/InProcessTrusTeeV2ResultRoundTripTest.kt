@@ -16,7 +16,6 @@ package org.wfanet.measurement.integration.common
 
 import com.google.common.truth.Truth.assertThat
 import com.google.common.truth.extensions.proto.ProtoTruth.assertThat
-import com.google.protobuf.ByteString
 import com.google.protobuf.timestamp
 import com.google.type.interval
 import java.time.Clock
@@ -50,7 +49,6 @@ import org.wfanet.measurement.common.testing.ProviderRule
 import org.wfanet.measurement.common.testing.chainRulesSequentially
 import org.wfanet.measurement.internal.kingdom.BaseVectorSpecKt
 import org.wfanet.measurement.internal.kingdom.DataProvidersGrpcKt.DataProvidersCoroutineStub
-import org.wfanet.measurement.internal.kingdom.EncryptionPublicKey
 import org.wfanet.measurement.internal.kingdom.FulfillRequisitionRequestKt.computedRequisitionParams
 import org.wfanet.measurement.internal.kingdom.Measurement as InternalMeasurement
 import org.wfanet.measurement.internal.kingdom.MeasurementKt.baseVector
@@ -61,7 +59,6 @@ import org.wfanet.measurement.internal.kingdom.StreamRequisitionsRequestKt
 import org.wfanet.measurement.internal.kingdom.TrusTeeParams
 import org.wfanet.measurement.internal.kingdom.baseVectorSpec
 import org.wfanet.measurement.internal.kingdom.createMeasurementRequest
-import org.wfanet.measurement.internal.kingdom.encryptionPublicKey
 import org.wfanet.measurement.internal.kingdom.fulfillRequisitionRequest
 import org.wfanet.measurement.internal.kingdom.getMeasurementRequest as internalGetMeasurementRequest
 import org.wfanet.measurement.internal.kingdom.measurement as internalMeasurement
@@ -223,10 +220,6 @@ abstract class InProcessTrusTeeV2ResultRoundTripTest(
                 maxFrequency = MAX_FREQUENCY
               }
               vidSamplingInterval = vidSamplingInterval { width = 1.0f }
-              measurementPublicKey = encryptionPublicKey {
-                format = EncryptionPublicKey.Format.TINK_KEYSET
-                data = ByteString.copyFromUtf8("public key")
-              }
             }
             this.modelLine = modelLineKey {
               externalModelProviderId = modelLine.externalModelProviderId

@@ -99,7 +99,6 @@ fun InternalRequisition.toSystemRequisition(): Requisition {
               MultiMeasurementSpecs.buildRequisitionSpec(
                   source.externalDataProviderId,
                   source.details.baseVectorSpec,
-                  source.parentMeasurement.measurementPublicKey,
                 )
                 .toByteString()
             )

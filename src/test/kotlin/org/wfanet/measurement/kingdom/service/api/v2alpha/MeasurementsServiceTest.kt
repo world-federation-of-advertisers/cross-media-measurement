@@ -167,7 +167,6 @@ import org.wfanet.measurement.internal.kingdom.dataProvider as internalDataProvi
 import org.wfanet.measurement.internal.kingdom.dataProviderCapabilities as internalDataProviderCapabilities
 import org.wfanet.measurement.internal.kingdom.differentialPrivacyParams as internalDifferentialPrivacyParams
 import org.wfanet.measurement.internal.kingdom.duchyProtocolConfig
-import org.wfanet.measurement.internal.kingdom.encryptionPublicKey as internalEncryptionPublicKey
 import org.wfanet.measurement.internal.kingdom.getMeasurementRequest as internalGetMeasurementRequest
 import org.wfanet.measurement.internal.kingdom.liquidLegionsSketchParams as internalLiquidLegionsSketchParams
 import org.wfanet.measurement.internal.kingdom.measurement as internalMeasurement
@@ -1342,13 +1341,41 @@ class MeasurementsServiceTest {
   }
 
   @Test
-  fun `createMeasurement throws INVALID_ARGUMENT when vector public key does not match`() {
+  fun `createMeasurement throws INVALID_ARGUMENT when vector RequisitionSpec has a public key`() {
     val spec =
       buildPlaintextRequisitionSpec(EXTERNAL_DATA_PROVIDER_IDS[0]).copy {
-        clearMeasurementPublicKey()
+        measurementPublicKey = MEASUREMENT_PUBLIC_KEY.pack()
       }
 
-    assertCreateFailsForFirstRequisitionSpec(spec, "measurement_public_key does not match")
+    assertCreateFailsForFirstRequisitionSpec(
+      spec,
+      "requisition_spec.measurement_public_key must not be set",
+    )
+  }
+
+  @Test
+  fun `createMeasurement throws INVALID_ARGUMENT when type MULTI has a public key`() {
+    stubTrusTeeV2CapableDataProviders()
+    val request = createMeasurementRequest {
+      parent = MEASUREMENT_CONSUMER_NAME
+      measurement =
+        MULTI_MEASUREMENT.copy {
+          unsignedMeasurementSpec =
+            unsignedMeasurementSpec.copy { measurementPublicKey = MEASUREMENT_PUBLIC_KEY.pack() }
+        }
+    }
+
+    val exception =
+      assertFailsWith<StatusRuntimeException> {
+        withMeasurementConsumerPrincipal(MEASUREMENT_CONSUMER_NAME) {
+          runBlocking { service.createMeasurement(request) }
+        }
+      }
+
+    assertThat(exception.status.code).isEqualTo(Status.Code.INVALID_ARGUMENT)
+    assertThat(exception)
+      .hasMessageThat()
+      .contains("unsigned_measurement_spec.measurement_public_key must not be set")
   }
 
   private fun assertCreateFailsForFirstRequisitionSpec(spec: RequisitionSpec, message: String) {
@@ -4237,7 +4264,6 @@ class MeasurementsServiceTest {
       "modelProviders/AAAAAAAAAHs/modelSuites/AAAAAAAAAHs/modelLines/AAAAAAAAAHs"
 
     private val MULTI_MEASUREMENT_SPEC = measurementSpec {
-      measurementPublicKey = MEASUREMENT_PUBLIC_KEY.pack()
       multi = multiMeasurementSpec {}
       // Wraps around 1, which TrusTEE v2 allows.
       vidSamplingInterval = vidSamplingInterval {
@@ -4260,7 +4286,6 @@ class MeasurementsServiceTest {
 
     private fun buildPlaintextRequisitionSpec(externalDataProviderId: ExternalId) =
       requisitionSpec {
-        measurementPublicKey = MEASUREMENT_PUBLIC_KEY.pack()
         events =
           RequisitionSpecKt.events {
             eventGroups +=
@@ -4374,7 +4399,6 @@ class MeasurementsServiceTest {
           report = MULTI_MEASUREMENT_SPEC.reportingMetadata.report
           metric = MULTI_MEASUREMENT_SPEC.reportingMetadata.metric
         }
-        measurementPublicKey = internalEncryptionPublicKey { data = MEASUREMENT_PUBLIC_KEY.data }
       }
     }
 
