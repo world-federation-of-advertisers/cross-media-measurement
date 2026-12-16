@@ -499,6 +499,12 @@ variable "data_availability_cleanup_max_instances" {
   }
 }
 
+variable "operator_alert_notification_channels" {
+  description = "Approved operator notification channels for EDPA policies. Null preserves existing per-policy channels; an explicit empty list creates incidents without notifications."
+  type        = list(string)
+  default     = null
+}
+
 variable "data_availability_cleanup_alert_notification_channels" {
   description = "Monitoring channels for delayed or failed cleanup WorkItems."
   type        = list(string)
@@ -1086,4 +1092,18 @@ variable "operator_dashboard_project" {
   description = "Project for the operator dashboards and their queries. Null uses the EDPA module's project."
   type        = string
   default     = null
+}
+
+variable "edpa_function_metric_policies_enabled" {
+  description = "Enable EDPA function and schedule alerts that depend on verified telemetry."
+  type        = bool
+  default     = false
+  nullable    = false
+}
+
+variable "edpa_worker_metric_policies_enabled" {
+  description = "Enable EDPA worker alerts that depend on verified telemetry."
+  type        = bool
+  default     = false
+  nullable    = false
 }
