@@ -125,12 +125,14 @@ locals {
       action   = "Open EDPA Fulfilment or VID labelling. Confirm queue age, WorkItem state, and worker capacity before retrying work."
     }
     vid_rank_capacity = {
+      severity = "WARNING"
       name     = "VID memoized index uses over 90 percent of ranks"
       query    = "max by (edpa_vid_labeler_memoized_index_data_provider,edpa_vid_labeler_memoized_index_model_line,edpa_vid_labeler_memoized_index_pool_offset) ({\"workload.googleapis.com/edpa.vid_labeler.memoized_index.entry_count\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"gce_instance\"} / ({\"workload.googleapis.com/edpa.vid_labeler.memoized_index.ranked_size\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"gce_instance\"} > 0)) > 0.9"
       duration = "120s"
       action   = "Open EDPA Fulfilment or VID labelling. Confirm queue age, WorkItem state, and worker capacity before retrying work."
     }
     fulfilment_mig_capacity = {
+      severity = "WARNING"
       name     = "Fulfilment MIG is at its configured maximum"
       query    = "max by (instance_group_name) ({\"compute.googleapis.com/instance_group/size\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"instance_group\",instance_group_name=${jsonencode(var.requisition_fulfiller_config.worker.managed_instance_group_name)}}) >= ${var.requisition_fulfiller_config.worker.max_replicas}"
       duration = "1800s"
@@ -178,7 +180,8 @@ locals {
   ])
   edpa_vid_capacity_alert_rules = {
     for phase, config in var.vid_labeling_workers : "vid_mig_capacity_${phase}" => {
-      name = "VID ${replace(phase, "_", " ")} MIG is at its configured maximum"
+      name     = "VID ${replace(phase, "_", " ")} MIG is at its configured maximum"
+      severity = "WARNING"
       query = format(
         "max by (instance_group_name) ({%s,project_id=%s,monitored_resource=%s,instance_group_name=%s}) >= %d",
         jsonencode("compute.googleapis.com/instance_group/size"),
@@ -207,7 +210,7 @@ resource "google_monitoring_alert_policy" "edpa_worker_and_infrastructure" {
     var.edpa_worker_metric_policies_enabled || !contains(local.edpa_worker_telemetry_dependent, each.key)
   )
   notification_channels = coalesce(var.operator_alert_notification_channels, [])
-  severity              = "ERROR"
+  severity              = try(each.value.severity, "ERROR")
 
   conditions {
     display_name = each.value.name
