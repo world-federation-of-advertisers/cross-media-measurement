@@ -14,7 +14,7 @@
 -- See the License for the specific language governing permissions and
 -- limitations under the License.
 
--- changeset stevenwarejones:39 dbms:cloudspanner
+-- changeset stevenwarejones:40 dbms:cloudspanner
 -- comment: Distribute per-consumer update-time scans and writes across 64 shards.
 START BATCH DDL;
 
