@@ -56,9 +56,7 @@ ALTER TABLE EventGroups
 
 -- Path from the root of the EventGroup's hierarchy to the EventGroup,
 -- inclusive, as alternating entity type and ID segments with a trailing
--- delimiter, e.g. "dv360-campaign/X/dv360-line-item/L1/". Retained on
--- deletion. For pre-activation rows without a stored path, it can be derived
--- from the configured metadata ID keys.
+-- delimiter, e.g. "dv360-campaign/X/dv360-line-item/L1/". Cleared on deletion.
 --
 -- The trailing delimiter is required: without it, "dv360-campaign/X" is also a
 -- string prefix of "dv360-campaign/X2/...". EntityType and the value of a

@@ -60,6 +60,7 @@ enum EventGroupHierarchyState {
   // The level is awaiting activation. Writes to its EventGroups are rejected.
   PENDING = 1;
 
-  // All writers for this level are ready to supply entity_path on create.
+  // All live EventGroups at this level have a stored `entity_path`, and all
+  // writers are ready to supply it on create.
   ACTIVE = 2;
 }
