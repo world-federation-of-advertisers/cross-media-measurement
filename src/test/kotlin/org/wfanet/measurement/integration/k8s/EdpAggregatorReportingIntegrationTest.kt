@@ -778,9 +778,7 @@ class EdpAggregatorReportingIntegrationTest {
     return comparisons
   }
 
-  /**
-   * Compares the whole-interval group to the values the synthetic specs imply, per demographic cell.
-   */
+  /** Compares every whole-interval value to expectations derived from the synthetic specs. */
   private fun compareWholeIntervalMetricsToSpecs(report: BasicReport): List<MetricComparison> {
     val resultGroup = resultGroupOf(report, TOTAL_GROUP_TITLE)
     val expectedByCell = expectedWholeIntervalMetrics
