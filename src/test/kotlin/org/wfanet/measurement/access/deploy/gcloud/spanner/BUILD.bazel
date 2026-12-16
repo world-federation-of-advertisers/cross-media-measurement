@@ -2,6 +2,7 @@ load(
     "@wfa_common_jvm//src/main/kotlin/org/wfanet/measurement/gcloud/spanner/testing:macros.bzl",
     "spanner_emulator_test",
 )
+load("@wfa_rules_kotlin_jvm//kotlin:defs.bzl", "kt_jvm_test")
 
 spanner_emulator_test(
     name = "AccessSchemaTest",
@@ -66,5 +67,23 @@ spanner_emulator_test(
         "//src/main/kotlin/org/wfanet/measurement/access/deploy/gcloud/spanner/testing:schemata",
         "//src/main/kotlin/org/wfanet/measurement/access/service/internal/testing:policies_service_test",
         "@wfa_common_jvm//src/main/kotlin/org/wfanet/measurement/gcloud/spanner/testing",
+    ],
+)
+
+kt_jvm_test(
+    name = "SpannerServerTest",
+    srcs = ["SpannerServerTest.kt"],
+    associates = [
+        "//src/main/kotlin/org/wfanet/measurement/common/spanner",
+    ],
+    test_class = "org.wfanet.measurement.access.deploy.gcloud.spanner.SpannerServerTest",
+    deps = [
+        "//src/main/proto/wfa/measurement/internal/access:permissions_service_kt_jvm_grpc_proto",
+        "//src/main/proto/wfa/measurement/internal/access:permissions_service_kt_jvm_proto",
+        "@wfa_common_jvm//imports/java/com/google/common/truth",
+        "@wfa_common_jvm//imports/java/io/grpc:api",
+        "@wfa_common_jvm//imports/java/io/netty/handler",
+        "@wfa_common_jvm//imports/java/org/junit",
+        "@wfa_common_jvm//src/main/kotlin/org/wfanet/measurement/common/grpc",
     ],
 )

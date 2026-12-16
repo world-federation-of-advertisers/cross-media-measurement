@@ -18,6 +18,7 @@ package org.wfanet.measurement.access.deploy.gcloud.spanner
 
 import io.grpc.BindableService
 import java.io.File
+import java.time.Duration
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.runBlocking
 import org.wfanet.measurement.access.common.TlsClientPrincipalMapping
@@ -26,11 +27,10 @@ import org.wfanet.measurement.common.commandLineMain
 import org.wfanet.measurement.common.grpc.CommonServer
 import org.wfanet.measurement.common.grpc.ServiceFlags
 import org.wfanet.measurement.common.parseTextProto
+import org.wfanet.measurement.common.spanner.serveWithSpanner
 import org.wfanet.measurement.config.AuthorityKeyToPrincipalMap
 import org.wfanet.measurement.config.access.PermissionsConfig
-import org.wfanet.measurement.gcloud.spanner.AsyncDatabaseClient
 import org.wfanet.measurement.gcloud.spanner.SpannerFlags
-import org.wfanet.measurement.gcloud.spanner.usingSpanner
 import picocli.CommandLine
 
 private const val SERVER_NAME = "AccessInternalApiServer"
@@ -69,8 +69,8 @@ class InternalApiServer : Runnable {
     val tlsClientMapping = TlsClientPrincipalMapping(authorityKeyToPrincipalMap)
 
     runBlocking {
-      spannerFlags.usingSpanner { spanner ->
-        val databaseClient: AsyncDatabaseClient = spanner.databaseClient
+      val shutdownGracePeriod = Duration.ofSeconds(serverFlags.shutdownGracePeriodSeconds.toLong())
+      spannerFlags.serveWithSpanner(shutdownGracePeriod) { databaseClient ->
         val services: List<BindableService> =
           InternalApiServices.build(
               databaseClient,
