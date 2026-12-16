@@ -2709,7 +2709,7 @@ class EventGroupsServiceTest {
       }
     assertThat(response).isEqualTo(expected)
     val internalRequest: InternalCreateEventGroupRequest = captureFirst {
-      verify(internalEventGroupsMock).createEventGroup(capture())
+      runBlocking { verify(internalEventGroupsMock).createEventGroup(capture()) }
     }
     assertThat(internalRequest.eventGroup.entityMetadata).isEqualTo(ENTITY_METADATA_STRUCT)
     assertThat(internalRequest.eventGroup.details.hasMetadata()).isFalse()
@@ -2727,7 +2727,7 @@ class EventGroupsServiceTest {
       }
     assertThat(response).isEqualTo(expected)
     val internalRequest: InternalUpdateEventGroupRequest = captureFirst {
-      verify(internalEventGroupsMock).updateEventGroup(capture())
+      runBlocking { verify(internalEventGroupsMock).updateEventGroup(capture()) }
     }
     assertThat(internalRequest.eventGroup.entityMetadata).isEqualTo(ENTITY_METADATA_STRUCT)
     assertThat(internalRequest.eventGroup.details.hasMetadata()).isFalse()
