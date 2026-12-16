@@ -35,6 +35,7 @@ import java.time.LocalDate
 import java.time.ZoneId
 import java.util.UUID
 import java.util.logging.Logger
+import kotlin.math.ceil
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.runBlocking
 import okhttp3.HttpUrl
@@ -63,6 +64,7 @@ import org.wfanet.measurement.common.grpc.buildMutualTlsChannel
 import org.wfanet.measurement.common.grpc.testing.OpenIdProvider
 import org.wfanet.measurement.common.parseTextProto
 import org.wfanet.measurement.common.testing.chainRulesSequentially
+import org.wfanet.measurement.computation.DeterministicTruncatedLaplaceParams
 import org.wfanet.measurement.config.access.OpenIdProvidersConfig
 import org.wfanet.measurement.config.reporting.MetricSpecConfig
 import org.wfanet.measurement.integration.common.HighOverlapDataAvailability
@@ -347,12 +349,14 @@ class EdpAggregatorReportingIntegrationTest {
       )
 
     assertThat(report.state).isEqualTo(BasicReport.State.SUCCEEDED)
-    assertWeeklyShape(report)
+    // The comparisons against the specs run first, so that their values are logged whichever check
+    // fails.
     assertWeeklyMetricsMatchSpecs(report)
+    assertWholeIntervalMetricsMatchSpecs(report)
+    assertWeeklyShape(report)
     assertCumulativeReachIsMonotonic(report)
     assertStackedIncrementalReach(report)
     assertPopulationSizeMatchesSpec(report)
-    assertWholeIntervalMetricsMatchSpecs(report)
   }
 
   /** Component EDPs of the weekly reporting unit, in the order the request lists them. */
@@ -589,25 +593,33 @@ class EdpAggregatorReportingIntegrationTest {
         assertWithMessage("$series week $week non-cumulative reach")
           .that(metricSet.nonCumulative.reach)
           .isAtLeast(0L)
-        // The union over every EDP reaches at least as many people as any one of them.
+        // The union over every EDP reaches at least as many people as any one of them, up to the
+        // noise on the two separately noised values.
         for ((component, componentMetricSet) in
           result.metricSet.componentsList.associate { it.key to it.value }) {
           assertWithMessage("$series week $week $component vs union")
             .that(componentMetricSet.nonCumulative.reach)
-            .isAtMost(metricSet.nonCumulative.reach)
+            .isAtMost(metricSet.nonCumulative.reach + NOISED_PAIR_REACH_TOLERANCE)
         }
       }
     }
   }
 
-  /** Checks that cumulative reach never decreases as the interval extends. */
+  /**
+   * Checks that cumulative reach never decreases as the interval extends, up to the noise on two
+   * separately noised weeks.
+   */
   private fun assertCumulativeReachIsMonotonic(report: BasicReport) {
     for ((series, results) in weeklySeries(resultGroupOf(report, WEEKLY_GROUP_TITLE))) {
       val reachByWeek: List<Long> =
         results
           .sortedBy { it.metadata.metricEndTime.seconds }
           .map { it.metricSet.reportingUnit.cumulative.reach }
-      assertWithMessage("$series cumulative reach by week").that(reachByWeek).isInOrder()
+      for ((week, reach) in reachByWeek.withIndex().drop(1)) {
+        assertWithMessage("$series cumulative reach of week $week, by week: $reachByWeek")
+          .that(reach)
+          .isAtLeast(reachByWeek[week - 1] - NOISED_PAIR_REACH_TOLERANCE)
+      }
     }
   }
 
@@ -1139,6 +1151,16 @@ class EdpAggregatorReportingIntegrationTest {
      * the relative tolerance the expected reach ranges use.
      */
     private const val STACKED_REACH_TOLERANCE = 0.15
+
+    /**
+     * How far apart the noise can move two separately noised reach values.
+     *
+     * Deterministic truncated-Laplace noise on a reach is rounded from a draw within the truncation
+     * bound, so each value moves by at most that bound rounded up. Reports whose noise is corrected
+     * afterwards already satisfy the relations this tolerance relaxes.
+     */
+    private val NOISED_PAIR_REACH_TOLERANCE: Long =
+      2 * ceil(DeterministicTruncatedLaplaceParams.truncationBound(sensitivity = 1.0)).toLong()
 
     /** Dimension the weekly report groups on. */
     private const val GENDER_FIELD_PATH = "common.gender"
