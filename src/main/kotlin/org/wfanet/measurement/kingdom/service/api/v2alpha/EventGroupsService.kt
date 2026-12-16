@@ -474,6 +474,12 @@ class EventGroupsService(
       )
 
     grpcRequire(request.pageSize >= 0) { "Page size cannot be less than 0" }
+    grpcRequire(request.filter.parentEventGroupInList.isEmpty()) {
+      "filter.parent_event_group_in is not supported"
+    }
+    grpcRequire(request.filter.entityPathStartsWithList.isEmpty()) {
+      "filter.entity_path_starts_with is not supported"
+    }
     if (request.filter.hasUpdatedAfter()) {
       grpcRequire(Timestamps.isValid(request.filter.updatedAfter)) {
         "filter.updated_after is invalid"
@@ -596,7 +602,7 @@ class EventGroupsService(
       showDeleted = internalFilter.showDeleted
       if (internalFilter.hasUpdatedAfter()) updatedAfter = internalFilter.updatedAfter
       if (internalFilter.hasUpdatedBefore()) updatedBefore = internalFilter.updatedBefore
-      if (orderBy != null) this.orderBy = orderBy
+      this.orderBy = orderBy ?: ListEventGroupsRequest.OrderBy.getDefaultInstance()
       lastEventGroup = previousPageEnd {
         externalDataProviderId = lastInternalEventGroup.externalDataProviderId
         externalEventGroupId = lastInternalEventGroup.externalEventGroupId
@@ -626,7 +632,10 @@ class EventGroupsService(
   ): StreamEventGroupsRequest {
     return streamEventGroupsRequest {
       // A stale read could miss committed updates before the caller advances its window.
-      allowStaleReads = !filter.hasUpdatedAfter() && !filter.hasUpdatedBefore()
+      allowStaleReads =
+        !filter.hasUpdatedAfter() &&
+          !filter.hasUpdatedBefore() &&
+          orderBy?.field != ListEventGroupsRequest.OrderBy.Field.UPDATE_TIME
       this.filter =
         StreamEventGroupsRequestKt.filter {
           if (parentKey is DataProviderKey) {
@@ -705,8 +714,10 @@ class EventGroupsService(
                 pageToken.updatedAfter != filter.updatedAfter ||
                 pageToken.hasUpdatedBefore() != filter.hasUpdatedBefore() ||
                 pageToken.updatedBefore != filter.updatedBefore ||
-                pageToken.orderBy !=
-                  (orderBy ?: ListEventGroupsRequest.OrderBy.getDefaultInstance())
+                ((pageToken.hasOrderBy() ||
+                  orderBy?.field == ListEventGroupsRequest.OrderBy.Field.UPDATE_TIME) &&
+                  pageToken.orderBy !=
+                    (orderBy ?: ListEventGroupsRequest.OrderBy.getDefaultInstance()))
             ) {
               throw Status.INVALID_ARGUMENT.withDescription(
                   "Arguments other than page_size must remain the same for subsequent page requests"

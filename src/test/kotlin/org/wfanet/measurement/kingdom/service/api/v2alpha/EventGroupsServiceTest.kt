@@ -352,6 +352,97 @@ class EventGroupsServiceTest {
   }
 
   @Test
+  fun `listEventGroups rejects unsupported hierarchy filters`() {
+    val filters =
+      listOf(
+        filter { parentEventGroupIn += EVENT_GROUP_NAME },
+        filter { entityPathStartsWith += EVENT_GROUP.entityKey },
+      )
+    for (criteria in filters) {
+      val error =
+        withMeasurementConsumerPrincipal(MEASUREMENT_CONSUMER_NAME) {
+          assertFailsWith<StatusRuntimeException> {
+            runBlocking {
+              service.listEventGroups(
+                listEventGroupsRequest {
+                  parent = MEASUREMENT_CONSUMER_NAME
+                  filter = criteria
+                }
+              )
+            }
+          }
+        }
+      assertThat(error.status.code).isEqualTo(Status.Code.INVALID_ARGUMENT)
+      assertThat(error.status.description).contains("not supported")
+    }
+    verify(internalEventGroupsMock, org.mockito.kotlin.never()).streamEventGroups(any())
+  }
+
+  @Test
+  fun `listEventGroups uses strong reads for update ordering without bounds`() {
+    val request = listEventGroupsRequest {
+      parent = MEASUREMENT_CONSUMER_NAME
+      orderBy =
+        ListEventGroupsRequestKt.orderBy {
+          field = ListEventGroupsRequest.OrderBy.Field.UPDATE_TIME
+        }
+    }
+    withMeasurementConsumerPrincipal(MEASUREMENT_CONSUMER_NAME) {
+      runBlocking { service.listEventGroups(request) }
+    }
+    val internal: StreamEventGroupsRequest = captureFirst {
+      verify(internalEventGroupsMock).streamEventGroups(capture())
+    }
+    assertThat(internal.allowStaleReads).isFalse()
+  }
+
+  @Test
+  fun `listEventGroups accepts legacy tokens for existing sort modes`() {
+    for (field in
+      listOf(
+        ListEventGroupsRequest.OrderBy.Field.FIELD_UNSPECIFIED,
+        ListEventGroupsRequest.OrderBy.Field.DATA_AVAILABILITY_START_TIME,
+      )) {
+      val request = listEventGroupsRequest {
+        parent = MEASUREMENT_CONSUMER_NAME
+        pageSize = 2
+        orderBy = ListEventGroupsRequestKt.orderBy { this.field = field }
+      }
+      val response =
+        withMeasurementConsumerPrincipal(MEASUREMENT_CONSUMER_NAME) {
+          runBlocking { service.listEventGroups(request) }
+        }
+      val token = ListEventGroupsPageToken.parseFrom(response.nextPageToken.base64UrlDecode())
+      assertThat(token.hasOrderBy()).isTrue()
+      assertThat(token.orderBy).isEqualTo(request.orderBy)
+      val legacyToken = token.copy { clearOrderBy() }
+      val continued =
+        withMeasurementConsumerPrincipal(MEASUREMENT_CONSUMER_NAME) {
+          runBlocking {
+            service.listEventGroups(
+              request.copy { pageToken = legacyToken.toByteString().base64UrlEncode() }
+            )
+          }
+        }
+      assertThat(continued.eventGroupsCount).isEqualTo(2)
+      val error =
+        withMeasurementConsumerPrincipal(MEASUREMENT_CONSUMER_NAME) {
+          assertFailsWith<StatusRuntimeException> {
+            runBlocking {
+              service.listEventGroups(
+                request.copy {
+                  pageToken = response.nextPageToken
+                  orderBy = orderBy.copy { descending = true }
+                }
+              )
+            }
+          }
+        }
+      assertThat(error.status.code).isEqualTo(Status.Code.INVALID_ARGUMENT)
+    }
+  }
+
+  @Test
   fun `listEventGroups forwards update bounds with strong reads and update ordering`() {
     val request = listEventGroupsRequest {
       parent = MEASUREMENT_CONSUMER_NAME
@@ -1804,6 +1895,7 @@ class EventGroupsServiceTest {
     assertThat(nextPageToken)
       .isEqualTo(
         listEventGroupsPageToken {
+          orderBy = ListEventGroupsRequest.OrderBy.getDefaultInstance()
           externalMeasurementConsumerId = MEASUREMENT_CONSUMER_EXTERNAL_ID
           externalDataProviderIdIn += DATA_PROVIDER_EXTERNAL_ID
           mediaTypesIntersect += MediaType.VIDEO
@@ -1848,6 +1940,7 @@ class EventGroupsServiceTest {
 
     val nextPageToken =
       pageToken.copy {
+        orderBy = ListEventGroupsRequest.OrderBy.getDefaultInstance()
         lastEventGroup = previousPageEnd {
           externalEventGroupId = EVENT_GROUP_EXTERNAL_ID_2
           externalDataProviderId = DATA_PROVIDER_EXTERNAL_ID
