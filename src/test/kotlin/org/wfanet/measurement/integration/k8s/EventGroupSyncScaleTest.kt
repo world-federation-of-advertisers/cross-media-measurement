@@ -21,8 +21,10 @@ import com.google.cloud.storage.BlobInfo
 import com.google.cloud.storage.Storage
 import com.google.cloud.storage.StorageOptions
 import com.google.common.truth.Truth.assertThat
+import com.google.protobuf.struct
 import com.google.protobuf.timestamp
 import com.google.protobuf.util.JsonFormat
+import com.google.protobuf.value
 import com.google.type.interval
 import java.time.Duration
 import java.time.Instant
@@ -114,13 +116,14 @@ class EventGroupSyncScaleTest {
       val stableByReferenceId = stable.associateBy(CmmsEventGroup::getEventGroupReferenceId)
       assertMappedEventGroupResources(bootstrapMappings, stableByReferenceId)
 
+      val snapshotCutoff = Instant.now()
       val snapshot =
-        listReportingEventGroups(reportingEventGroupsStub, null, Instant.now(), false, PAGE_SIZE)
+        listReportingEventGroups(reportingEventGroupsStub, null, snapshotCutoff, false, PAGE_SIZE)
           .associateBy(ReportingEventGroup::getCmmsEventGroup)
           .toMutableMap()
       assertThat(snapshot).hasSize(TARGET_EVENT_GROUP_COUNT)
       // Overlap the boundary to tolerate small clock differences between the test and Kingdom.
-      val updatedAfter = Instant.now().minusSeconds(5)
+      val updatedAfter = snapshotCutoff.minusSeconds(5)
       val stableSource = stable.map(::toStableSourceEventGroup)
       val selection =
         EventGroupSyncScaleTestData.selectMutations(
@@ -214,6 +217,16 @@ class EventGroupSyncScaleTest {
           reportingEventGroups.associateBy(ReportingEventGroup::getCmmsEventGroup)
         )
       assertThat(reportingEventGroups).hasSize(TARGET_EVENT_GROUP_COUNT)
+      for (group in reportingEventGroups) {
+        assertThat(group.eventGroupMetadata.hasEntityMetadata()).isTrue()
+        assertThat(group.eventGroupMetadata.entityMetadata)
+          .isEqualTo(
+            afterByReferenceId
+              .getValue(group.eventGroupReferenceId)
+              .eventGroupMetadata
+              .entityMetadata
+          )
+      }
       assertThat(reportingEventGroups.map(ReportingEventGroup::getEventGroupReferenceId))
         .containsExactlyElementsIn(mutation.expectedActiveReferenceIds)
       assertThat(reportingEventGroups.map(ReportingEventGroup::getCmmsDataProvider).toSet())
@@ -303,6 +316,10 @@ class EventGroupSyncScaleTest {
             brand = BRAND_NAME
             campaign = campaignName
           }
+        }
+        entityMetadata = struct {
+          fields["entity_id"] = value { stringValue = entityId }
+          fields["campaign_name"] = value { stringValue = campaignName }
         }
       }
       entityKey = entityKey {

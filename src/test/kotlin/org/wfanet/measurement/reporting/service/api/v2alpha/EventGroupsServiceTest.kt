@@ -135,6 +135,45 @@ class EventGroupsServiceTest {
   }
 
   @Test
+  fun `getEventGroup returns entity metadata without campaign metadata`() {
+    wheneverBlocking { cmmsEventGroupsMock.getEventGroup(any()) }
+      .thenReturn(
+        CMMS_EVENT_GROUP.copy { eventGroupMetadata = eventGroupMetadata.copy { clearAdMetadata() } }
+      )
+    val response =
+      withPrincipalAndScopes(PRINCIPAL, SCOPES) {
+        runBlocking { service.getEventGroup(getEventGroupRequest { name = EVENT_GROUP.name }) }
+      }
+    assertThat(response)
+      .isEqualTo(
+        EVENT_GROUP.copy { eventGroupMetadata = eventGroupMetadata.copy { clearAdMetadata() } }
+      )
+  }
+
+  @Test
+  fun `listEventGroups returns entity metadata without campaign metadata`() {
+    wheneverBlocking { cmmsEventGroupsMock.listEventGroups(any()) }
+      .thenReturn(
+        cmmsListEventGroupsResponse {
+          eventGroups +=
+            CMMS_EVENT_GROUP.copy {
+              eventGroupMetadata = eventGroupMetadata.copy { clearAdMetadata() }
+            }
+        }
+      )
+    val response =
+      withPrincipalAndScopes(PRINCIPAL, SCOPES) {
+        runBlocking {
+          service.listEventGroups(listEventGroupsRequest { parent = MEASUREMENT_CONSUMER_NAME })
+        }
+      }
+    assertThat(response.eventGroupsList)
+      .containsExactly(
+        EVENT_GROUP.copy { eventGroupMetadata = eventGroupMetadata.copy { clearAdMetadata() } }
+      )
+  }
+
+  @Test
   fun `listEventGroups rejects invalid update filters`() {
     val invalid = com.google.protobuf.Timestamp.newBuilder().setNanos(-1).build()
     val criteria =
