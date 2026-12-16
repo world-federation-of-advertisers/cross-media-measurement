@@ -349,10 +349,12 @@ class EdpAggregatorReportingIntegrationTest {
       )
 
     assertThat(report.state).isEqualTo(BasicReport.State.SUCCEEDED)
-    // The comparisons against the specs run first, so that their values are logged whichever check
-    // fails.
-    assertWeeklyMetricsMatchSpecs(report)
-    assertWholeIntervalMetricsMatchSpecs(report)
+    // Both comparisons are logged before any of their values is checked, so that a failure in one
+    // doesn't hide the other.
+    val weeklyComparisons = compareWeeklyMetricsToSpecs(report)
+    val wholeIntervalComparisons = compareWholeIntervalMetricsToSpecs(report)
+    assertInRange("weekly", weeklyComparisons)
+    assertInRange("whole-interval", wholeIntervalComparisons)
     assertWeeklyShape(report)
     assertCumulativeReachIsMonotonic(report)
     assertStackedIncrementalReach(report)
@@ -667,7 +669,8 @@ class EdpAggregatorReportingIntegrationTest {
 
       assertWithMessage(message).that(contributions).hasSize(EDP_DISPLAY_NAMES.size)
       for (contribution in contributions) {
-        assertWithMessage(message).that(contribution).isAtLeast(0L)
+        // Each contribution is the difference of two separately noised reach values.
+        assertWithMessage(message).that(contribution).isAtLeast(-NOISED_PAIR_REACH_TOLERANCE)
       }
 
       val unionReach = metricSet.cumulative.reach
@@ -678,8 +681,8 @@ class EdpAggregatorReportingIntegrationTest {
     }
   }
 
-  /** Checks every weekly value against expectations derived from the synthetic specs. */
-  private fun assertWeeklyMetricsMatchSpecs(report: BasicReport) {
+  /** Compares every weekly value to expectations derived from the synthetic specs. */
+  private fun compareWeeklyMetricsToSpecs(report: BasicReport): List<MetricComparison> {
     val resultGroup = resultGroupOf(report, WEEKLY_GROUP_TITLE)
     val expectedByCell = expectedWeeklyMetrics
 
@@ -772,26 +775,13 @@ class EdpAggregatorReportingIntegrationTest {
     }
 
     logger.info(comparisons.joinToString("\n", prefix = "Weekly metrics measured against specs:\n"))
-    val outOfRange = comparisons.filter { !it.inRange }
-    assertWithMessage(
-        outOfRange.size.toString() +
-          " of " +
-          comparisons.size +
-          " weekly metrics outside the expected range:\n" +
-          comparisons.joinToString("\n")
-      )
-      .that(outOfRange)
-      .isEmpty()
+    return comparisons
   }
 
   /**
-   * Checks the whole-interval group against the values the synthetic specs imply, per demographic
-   * cell.
-   *
-   * Every metric is compared before anything fails, so one bad cell reads differently from a
-   * systematic shift across all of them.
+   * Compares the whole-interval group to the values the synthetic specs imply, per demographic cell.
    */
-  private fun assertWholeIntervalMetricsMatchSpecs(report: BasicReport) {
+  private fun compareWholeIntervalMetricsToSpecs(report: BasicReport): List<MetricComparison> {
     val resultGroup = resultGroupOf(report, TOTAL_GROUP_TITLE)
     val expectedByCell = expectedWholeIntervalMetrics
 
@@ -848,13 +838,20 @@ class EdpAggregatorReportingIntegrationTest {
     logger.info(
       comparisons.joinToString("\n", prefix = "Whole-interval metrics measured against specs:\n")
     )
+    return comparisons
+  }
+
+  /**
+   * Checks that every compared metric is within its expected range.
+   *
+   * The message reports every metric, so one bad cell reads differently from a systematic shift
+   * across all of them.
+   */
+  private fun assertInRange(description: String, comparisons: List<MetricComparison>) {
     val outOfRange = comparisons.filter { !it.inRange }
     assertWithMessage(
-        outOfRange.size.toString() +
-          " of " +
-          comparisons.size +
-          " whole-interval metrics outside the expected range:\n" +
-          comparisons.joinToString("\n")
+        "${outOfRange.size} of ${comparisons.size} $description metrics outside the expected " +
+          "range:\n${comparisons.joinToString("\n")}"
       )
       .that(outOfRange)
       .isEmpty()
