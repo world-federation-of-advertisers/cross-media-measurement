@@ -1542,6 +1542,16 @@ class DataAvailabilityMonitorTest {
     assertThat(observation.value).isEqualTo(Instant.parse("2026-03-15T06:00:00Z").toEpochMilli())
     assertThat(observation.attributes)
       .isEqualTo(point.attributes.toBuilder().put("check_result", "clean").build())
+    val undated =
+      metrics
+        .single { it.name == "edpa.data_availability.monitor_spurious_deletion_count_without_date" }
+        .longGaugeData
+        .points
+        .single()
+    assertThat(undated.value).isEqualTo(0)
+    assertThat(undated.attributes.get(DataAvailabilityMonitorMetrics.DATA_DATE_ATTR)).isNull()
+    assertThat(metrics.map { it.name })
+      .doesNotContain("edpa.data_availability.monitor_spurious_deletion_count_by_date")
 
     assertThat(status.legitimateDeletionCount).isEqualTo(0)
   }
@@ -1603,6 +1613,37 @@ class DataAvailabilityMonitorTest {
       .isEqualTo(1)
     assertThat(getDataDates(metrics, DataAvailabilityMonitorMetrics.STATUS_SPURIOUS_DELETION))
       .containsExactly("2026-03-10")
+
+    val dated =
+      metrics
+        .single { it.name == "edpa.data_availability.monitor_spurious_deletion_count_by_date" }
+        .longSumData
+        .points
+        .single()
+    assertThat(dated.value).isEqualTo(1)
+    val diagnosticAttrs =
+      check.attributes
+        .toBuilder()
+        .put(
+          DataAvailabilityMonitorMetrics.SOURCE_ATTR,
+          DataAvailabilityMonitorMetrics.SOURCE_MONITOR,
+        )
+        .build()
+    assertThat(dated.attributes)
+      .isEqualTo(
+        diagnosticAttrs
+          .toBuilder()
+          .put(DataAvailabilityMonitorMetrics.DATA_DATE_ATTR, "2026-03-10")
+          .build()
+      )
+    val undated =
+      metrics
+        .single { it.name == "edpa.data_availability.monitor_spurious_deletion_count_without_date" }
+        .longGaugeData
+        .points
+        .single()
+    assertThat(undated.value).isEqualTo(0)
+    assertThat(undated.attributes).isEqualTo(diagnosticAttrs)
   }
 
   @Test
@@ -1773,6 +1814,27 @@ class DataAvailabilityMonitorTest {
           .points
           .single()
       assertThat(noncanonicalCountPoint.value).isEqualTo(2)
+      val undated =
+        metrics
+          .single {
+            it.name == "edpa.data_availability.monitor_spurious_deletion_count_without_date"
+          }
+          .longGaugeData
+          .points
+          .single()
+      assertThat(undated.value).isEqualTo(2)
+      assertThat(undated.attributes)
+        .isEqualTo(
+          check.attributes
+            .toBuilder()
+            .put(
+              DataAvailabilityMonitorMetrics.SOURCE_ATTR,
+              DataAvailabilityMonitorMetrics.SOURCE_MONITOR,
+            )
+            .build()
+        )
+      assertThat(metrics.map { it.name })
+        .doesNotContain("edpa.data_availability.monitor_spurious_deletion_count_by_date")
       assertThat(noncanonicalCountPoint.attributes.get(MODEL_LINE_ATTR))
         .isEqualTo(MODEL_LINE_A.toName())
       assertThat(noncanonicalCountPoint.attributes.get(EDP_IMPRESSION_PATH_ATTR))

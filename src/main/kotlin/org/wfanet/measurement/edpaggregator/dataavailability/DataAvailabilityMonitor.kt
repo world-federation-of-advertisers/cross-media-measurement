@@ -822,6 +822,33 @@ class DataAvailabilityMonitor(
     val noncanonicalSpuriousDeletionCount =
       (status.spuriousDeletionCount ?: 0) - datedSpuriousDeletionCount
     if (status.spuriousDeletionCount != null) {
+      val deletionAttrs =
+        DataAvailabilityMonitorMetrics.attributes(
+            edpImpressionPath,
+            dataProviderName,
+            modelLineName,
+            storageRoot,
+          )
+          .toBuilder()
+          .put(
+            DataAvailabilityMonitorMetrics.SOURCE_ATTR,
+            DataAvailabilityMonitorMetrics.SOURCE_MONITOR,
+          )
+          .build()
+      status.spuriousDeletionCountsByDate?.forEach { (date, count) ->
+        DataAvailabilityMonitorMetrics.spuriousDeletionCountByDate.add(
+          count.toLong(),
+          deletionAttrs
+            .toBuilder()
+            .put(DataAvailabilityMonitorMetrics.DATA_DATE_ATTR, date.toString())
+            .build(),
+        )
+      }
+      DataAvailabilityMonitorMetrics.spuriousDeletionCountWithoutDate.set(
+        noncanonicalSpuriousDeletionCount.toLong(),
+        deletionAttrs,
+      )
+
       DataAvailabilityMonitorMetrics.noncanonicalSpuriousDeletionCountGauge.set(
         noncanonicalSpuriousDeletionCount.toLong(),
         baseAttrs,

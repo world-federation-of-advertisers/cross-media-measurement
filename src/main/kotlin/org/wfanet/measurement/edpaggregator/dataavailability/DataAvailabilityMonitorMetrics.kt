@@ -110,6 +110,24 @@ object DataAvailabilityMonitorMetrics {
         "{resource}",
       )
 
+  /** Count of spurious deletion findings grouped by the affected record's data date. */
+  val spuriousDeletionCountByDate: LongCounter
+    get() =
+      Instrumentation.meter
+        .counterBuilder("edpa.data_availability.monitor_spurious_deletion_count_by_date")
+        .setDescription("Spurious deletion findings by data date")
+        .setUnit("{resource}")
+        .build()
+
+  /** Count of spurious deletions with no known data date in the latest completed check. */
+  val spuriousDeletionCountWithoutDate: LongGauge
+    get() =
+      gauge(
+        "monitor_spurious_deletion_count_without_date",
+        "Spurious deletion findings whose data date could not be determined",
+        "{resource}",
+      )
+
   /** Wall-clock time of the check, independent of how often the exporter flushes. */
   val spuriousDeletionCheckTime: LongGauge
     get() =
