@@ -89,6 +89,31 @@ class SpannerEventGroupsServiceTest : EventGroupsServiceTest<SpannerEventGroupsS
     databaseClient.write(hierarchy)
   }
 
+  override suspend fun setLegacyTombstoneStartTime(
+    externalDataProviderId: Long,
+    externalEventGroupId: Long,
+  ) {
+    val statement =
+      Statement.newBuilder(
+          """
+          UPDATE EventGroups SET DataAvailabilityStartTime = CreateTime
+          WHERE ExternalEventGroupId = @groupId
+            AND DataProviderId = (
+              SELECT DataProviderId FROM DataProviders WHERE ExternalDataProviderId = @providerId
+            )
+          """
+            .trimIndent()
+        )
+        .bind("groupId")
+        .to(externalEventGroupId)
+        .bind("providerId")
+        .to(externalDataProviderId)
+        .build()
+    val rows =
+      spannerDatabase.databaseClient.readWriteTransaction().run { it.executeUpdate(statement) }
+    check(rows == 1L)
+  }
+
   override suspend fun readStoredHierarchyRows(
     externalDataProviderId: Long
   ): Map<Long, StoredHierarchyRow> {

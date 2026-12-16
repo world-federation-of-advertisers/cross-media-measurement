@@ -28,6 +28,7 @@ import org.wfanet.measurement.gcloud.spanner.to
 import org.wfanet.measurement.gcloud.spanner.toInt64
 import org.wfanet.measurement.gcloud.spanner.toInt64Array
 import org.wfanet.measurement.internal.kingdom.EventGroup
+import org.wfanet.measurement.internal.kingdom.EventGroupHierarchyState
 import org.wfanet.measurement.internal.kingdom.EventGroupKey
 import org.wfanet.measurement.internal.kingdom.StreamEventGroupsRequest
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.EventGroupHierarchyPath
@@ -52,89 +53,99 @@ class StreamEventGroups(
   data class HierarchyFilter(
     val pathPrefix: List<EventGroup.EntityKey>,
     val parents: List<ParentPath>,
-  ) {
-    fun matches(row: EventGroupReader.Result, path: List<EventGroup.EntityKey>): Boolean =
-      path.isNotEmpty() &&
-        path.take(pathPrefix.size) == pathPrefix &&
-        (parents.isEmpty() ||
-          parents.any { parent ->
-            parent.dataProviderId == row.internalDataProviderId &&
-              parent.measurementConsumerId == row.internalMeasurementConsumerId &&
-              parent.path == path.dropLast(1)
-          })
-  }
+  )
+
+  // Tombstones have no resource fields to match. Only scope and entity-type filters include them.
+  private val includeTombstones =
+    requestFilter.showDeleted &&
+      hierarchyFilter == null &&
+      requestFilter.mediaTypesIntersectCount == 0 &&
+      !requestFilter.hasDataAvailabilityStartTimeOnOrAfter() &&
+      !requestFilter.hasDataAvailabilityStartTimeOnOrBefore() &&
+      !requestFilter.hasDataAvailabilityEndTimeOnOrAfter() &&
+      !requestFilter.hasDataAvailabilityEndTimeOnOrBefore() &&
+      !requestFilter.hasActivityContains() &&
+      requestFilter.metadataSearchQuery.isEmpty()
+
+  // Older deleted rows can retain a timestamp. Their public page cursor always has a null start.
+  private val startTimeOrderExpression =
+    if (includeTombstones) "IF(State = @$DELETED_STATE, NULL, DataAvailabilityStartTime)"
+    else "DataAvailabilityStartTime"
 
   override val reader =
-    (if (internalDataProviderId == null || hierarchyFilter != null) {
-        EventGroupReader(view)
-      } else {
-        EventGroupReader.usingExternalIdIndex(view)
-      })
-      .fillStatementBuilder {
-        if (hierarchyFilter != null) {
-          appendHierarchyCandidates(hierarchyFilter, requestFilter.entityTypeInList)
-        }
-        appendWhereClause(requestFilter)
-        val sortOrder = if (orderBy.descending) "DESC" else "ASC"
-        @Suppress("WHEN_ENUM_CAN_BE_NULL_IN_JAVA") // Protobuf accessors cannot return null.
-        when (orderBy.field) {
-          StreamEventGroupsRequest.OrderBy.Field.FIELD_NOT_SPECIFIED -> {
-            if (internalDataProviderId == null) {
-              appendClause("ORDER BY ExternalDataProviderId ASC, ExternalEventGroupId ASC")
-            } else {
-              // The DataProvider is fixed, so this preserves the default two-field ordering.
-              appendClause("ORDER BY ExternalEventGroupId ASC")
-            }
+    when {
+      requestFilter.metadataSearchQuery.isNotEmpty() -> EventGroupReader(view)
+      hierarchyFilter != null ->
+        EventGroupReader.usingHierarchyIndex(view, hierarchyFilter.parents.isNotEmpty())
+      internalDataProviderId != null -> EventGroupReader.usingExternalIdIndex(view)
+      else -> EventGroupReader(view)
+    }.fillStatementBuilder {
+      appendWhereClause(requestFilter, hierarchyFilter)
+      val sortOrder = if (orderBy.descending) "DESC" else "ASC"
+      @Suppress("WHEN_ENUM_CAN_BE_NULL_IN_JAVA") // Protobuf accessors cannot return null.
+      when (orderBy.field) {
+        StreamEventGroupsRequest.OrderBy.Field.FIELD_NOT_SPECIFIED -> {
+          if (internalDataProviderId == null) {
+            appendClause("ORDER BY ExternalDataProviderId ASC, ExternalEventGroupId ASC")
+          } else {
+            // The DataProvider is fixed, so this preserves the default two-field ordering.
+            appendClause("ORDER BY ExternalEventGroupId ASC")
           }
-          StreamEventGroupsRequest.OrderBy.Field.DATA_AVAILABILITY_START_TIME -> {
-            appendClause(
-              "ORDER BY DataAvailabilityStartTime $sortOrder, ExternalDataProviderId ASC, ExternalEventGroupId ASC"
-            )
-          }
-          StreamEventGroupsRequest.OrderBy.Field.UNRECOGNIZED -> error("Unrecognized field")
         }
-        if (limit > 0 && hierarchyFilter == null) {
-          appendClause("LIMIT @$LIMIT")
-          bind(LIMIT to limit.toLong())
+        StreamEventGroupsRequest.OrderBy.Field.DATA_AVAILABILITY_START_TIME -> {
+          appendClause(
+            "ORDER BY $startTimeOrderExpression $sortOrder, ExternalDataProviderId ASC, ExternalEventGroupId ASC"
+          )
         }
+        StreamEventGroupsRequest.OrderBy.Field.UNRECOGNIZED -> error("Unrecognized field")
       }
-
-  /**
-   * Joins disjoint stored-path and legacy candidates before the shared ordering and cursor. Legacy
-   * candidates are matched in Kotlin before the stream's result limit is applied.
-   */
-  private fun Statement.Builder.appendHierarchyCandidates(
-    filter: HierarchyFilter,
-    entityTypes: List<String>,
-  ) {
-    val scope = buildList {
-      if (internalDataProviderId != null) {
-        add("DataProviderId = @$DATA_PROVIDER_ID")
-      }
-      if (internalMeasurementConsumerId != null) {
-        add("MeasurementConsumerId = @$MEASUREMENT_CONSUMER_ID")
-      }
-      if (entityTypes.isNotEmpty()) {
-        // The parameter is bound by appendWhereClause for the shared filters.
-        add("EntityType IN UNNEST(@$ENTITY_TYPES)")
+      if (limit > 0) {
+        appendClause("LIMIT @$LIMIT")
+        bind(LIMIT to limit.toLong())
       }
     }
 
-    val parentScope =
-      """
-      SELECT 1
-      FROM UNNEST(@$HIERARCHY_PARENTS) AS parent
-      WHERE parent.DataProviderId = candidates.DataProviderId
-        AND parent.MeasurementConsumerId = candidates.MeasurementConsumerId
-        AND parent.ChildType = candidates.EntityType
-      """
-        .trimIndent()
-    val storedPathConditions = buildList {
+  private fun Statement.Builder.hierarchyConditions(filter: HierarchyFilter): List<String> =
+    buildList {
+      add("EventGroups.EntityPath IS NOT NULL")
       if (filter.pathPrefix.isNotEmpty()) {
         bind(HIERARCHY_PREFIX).to(EventGroupHierarchyPath.encode(filter.pathPrefix))
-        add("STARTS_WITH(EntityPath, @$HIERARCHY_PREFIX)")
+        add("STARTS_WITH(EventGroups.EntityPath, @$HIERARCHY_PREFIX)")
       }
-      if (filter.parents.isNotEmpty()) {
+      if (filter.parents.isEmpty()) {
+        // A backfilled path can exist before the level or its preceding levels are active.
+        add(
+          """
+          EXISTS (
+            SELECT 1
+            FROM EventGroupHierarchies AS h,
+              UNNEST(h.EventGroupHierarchyDetails.levels) AS level WITH OFFSET AS levelIndex
+            WHERE h.DataProviderId = EventGroups.DataProviderId
+              AND level.entity_type = EventGroups.EntityType
+              AND NOT EXISTS (
+                SELECT 1
+                FROM UNNEST(h.EventGroupHierarchyDetails.levels) AS entry WITH OFFSET AS entryIndex
+                WHERE entryIndex <= levelIndex AND IFNULL(CAST(entry.state AS INT64), 0) != @$ACTIVE_LEVEL
+              )
+          )
+          """
+            .trimIndent()
+        )
+        bind(ACTIVE_LEVEL).toInt64(EventGroupHierarchyState.ACTIVE)
+      } else {
+        // Parent resolution has already restricted ChildType to the active hierarchy prefix.
+        add(
+          """
+          EXISTS (
+            SELECT 1 FROM UNNEST(@$HIERARCHY_PARENTS) AS parent
+            WHERE parent.DataProviderId = EventGroups.DataProviderId
+              AND parent.MeasurementConsumerId = EventGroups.MeasurementConsumerId
+              AND parent.ChildType = EventGroups.EntityType
+              AND STARTS_WITH(EventGroups.EntityPath, parent.PathPrefix)
+          )
+          """
+            .trimIndent()
+        )
         bind(HIERARCHY_PARENTS)
           .toStructArray(
             HIERARCHY_PARENT_STRUCT,
@@ -147,43 +158,19 @@ class StreamEventGroups(
               }
             },
           )
-        add("EXISTS($parentScope AND STARTS_WITH(candidates.EntityPath, parent.PathPrefix))")
       }
     }
 
-    val index =
-      if (filter.parents.isEmpty()) "EventGroupsByEntityPath" else "EventGroupsByEntityTypePath"
-    val indexedWhere =
-      (scope + "EntityPath IS NOT NULL" + storedPathConditions).joinToString(" AND ")
-    val legacyScope = if (filter.parents.isEmpty()) scope else scope + "EXISTS($parentScope)"
-    val legacyWhere =
-      (legacyScope + "EntityPath IS NULL" + "EntityId IS NOT NULL").joinToString(" AND ")
-    // The stored-path branch excludes NULL and all other index keys are non-nullable. The
-    // emulator cannot infer that for this query shape.
-    appendClause(
-      """
-      JOIN (
-        SELECT DataProviderId AS CandidateDataProviderId, EventGroupId AS CandidateEventGroupId
-        FROM EventGroups@{
-          FORCE_INDEX=$index,
-          spanner_emulator.disable_query_null_filtered_index_check=true
-        } AS candidates
-        WHERE $indexedWhere
-        UNION ALL
-        SELECT DataProviderId AS CandidateDataProviderId, EventGroupId AS CandidateEventGroupId
-        FROM EventGroups AS candidates
-        WHERE $legacyWhere
-      ) AS hierarchyCandidates
-        ON EventGroups.DataProviderId = hierarchyCandidates.CandidateDataProviderId
-        AND EventGroups.EventGroupId = hierarchyCandidates.CandidateEventGroupId
-      """
-        .trimIndent()
-    )
-  }
-
-  private fun Statement.Builder.appendWhereClause(filter: StreamEventGroupsRequest.Filter) {
+  private fun Statement.Builder.appendWhereClause(
+    filter: StreamEventGroupsRequest.Filter,
+    hierarchyFilter: HierarchyFilter?,
+  ) {
+    bind(DELETED_STATE).toInt64(EventGroup.State.DELETED)
     bind(TIMESTAMP_MAX).to(Timestamp.MAX_VALUE)
     val conjuncts = buildList {
+      if (hierarchyFilter != null) {
+        addAll(hierarchyConditions(hierarchyFilter))
+      }
       if (filter.externalDataProviderId != 0L) {
         if (internalDataProviderId == null) {
           add("ExternalDataProviderId = @$EXTERNAL_DATA_PROVIDER_ID")
@@ -211,9 +198,8 @@ class StreamEventGroups(
         add("ExternalDataProviderId IN UNNEST(@$EXTERNAL_DATA_PROVIDER_IDS)")
         bind(EXTERNAL_DATA_PROVIDER_IDS).toInt64Array(filter.externalDataProviderIdInList)
       }
-      if (!filter.showDeleted) {
+      if (!includeTombstones) {
         add("State != @$DELETED_STATE")
-        bind(DELETED_STATE).toInt64(EventGroup.State.DELETED)
       }
       if (filter.mediaTypesIntersectList.isNotEmpty()) {
         add(
@@ -292,18 +278,18 @@ class StreamEventGroups(
             // order.
             val nullTransition =
               if (orderBy.descending) {
-                "DataAvailabilityStartTime IS NULL AND $afterStartTime IS NOT NULL"
+                "$startTimeOrderExpression IS NULL AND $afterStartTime IS NOT NULL"
               } else {
-                "DataAvailabilityStartTime IS NOT NULL AND $afterStartTime IS NULL"
+                "$startTimeOrderExpression IS NOT NULL AND $afterStartTime IS NULL"
               }
             add(
               """
               (
-                DataAvailabilityStartTime $operator $afterStartTime
+                $startTimeOrderExpression $operator $afterStartTime
                 OR ($nullTransition)
                 OR (
-                  (DataAvailabilityStartTime = $afterStartTime OR
-                    (DataAvailabilityStartTime IS NULL AND $afterStartTime IS NULL))
+                  ($startTimeOrderExpression = $afterStartTime OR
+                    ($startTimeOrderExpression IS NULL AND $afterStartTime IS NULL))
                   AND $tieBreaker
                 )
               )
@@ -349,7 +335,12 @@ class StreamEventGroups(
       }
 
       if (filter.entityTypeInList.isNotEmpty()) {
-        add("EntityType IN UNNEST(@$ENTITY_TYPES)")
+        val matchType = "EntityType IN UNNEST(@$ENTITY_TYPES)"
+        if (includeTombstones) {
+          add("(State = @$DELETED_STATE OR $matchType)")
+        } else {
+          add(matchType)
+        }
         bind(ENTITY_TYPES).toStringArray(filter.entityTypeInList)
       }
     }
@@ -387,6 +378,7 @@ class StreamEventGroups(
     const val ACTIVITY_CONTAINS_START_DATE = "activityContainsStartDate"
     const val ACTIVITY_CONTAINS_END_DATE = "activityContainsEndDate"
     const val ENTITY_TYPES = "entityTypes"
+    private const val ACTIVE_LEVEL = "activeHierarchyLevel"
     private const val HIERARCHY_PREFIX = "hierarchyPathPrefix"
     private const val HIERARCHY_PARENTS = "hierarchyParents"
 

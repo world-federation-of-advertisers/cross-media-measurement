@@ -232,9 +232,6 @@ private val EVENT_GROUP: EventGroup = eventGroup {
 
 private val DELETED_EVENT_GROUP: EventGroup = eventGroup {
   name = EVENT_GROUP_NAME
-  measurementConsumer = MEASUREMENT_CONSUMER_NAME
-  eventGroupReferenceId = "aaa"
-  entityKey = EVENT_GROUP.entityKey
   state = EventGroup.State.DELETED
 }
 

@@ -156,6 +156,12 @@ abstract class EventGroupsServiceTest<T : EventGroupsCoroutineImplBase> {
     details: EventGroupHierarchyDetails,
   )
 
+  /** Simulates the availability start retained by earlier versions of the delete writer. */
+  protected abstract suspend fun setLegacyTombstoneStartTime(
+    externalDataProviderId: Long,
+    externalEventGroupId: Long,
+  )
+
   /** The raw hierarchy fields persisted for an EventGroup. */
   protected data class StoredHierarchyRow(
     val entityPath: String?,
@@ -1906,6 +1912,72 @@ abstract class EventGroupsServiceTest<T : EventGroupsCoroutineImplBase> {
   }
 
   @Test
+  fun `streamEventGroups pages across legacy tombstones with stored availability`(): Unit =
+    runBlocking {
+      val dataProvider = population.createDataProvider(dataProvidersService)
+      val consumer =
+        population.createMeasurementConsumer(measurementConsumersService, accountsService)
+      val create = createEventGroupRequest {
+        eventGroup = eventGroup {
+          externalDataProviderId = dataProvider.externalDataProviderId
+          externalMeasurementConsumerId = consumer.externalMeasurementConsumerId
+          dataAvailabilityInterval = interval { startTime = Instant.EPOCH.toProtoTime() }
+        }
+      }
+      val live = eventGroupsService.createEventGroup(create)
+      val old = eventGroupsService.createEventGroup(create)
+      val deleted =
+        eventGroupsService.deleteEventGroup(
+          deleteEventGroupRequest {
+            externalDataProviderId = old.externalDataProviderId
+            externalEventGroupId = old.externalEventGroupId
+          }
+        )
+      setLegacyTombstoneStartTime(old.externalDataProviderId, old.externalEventGroupId)
+      val scope = filter {
+        externalDataProviderId = dataProvider.externalDataProviderId
+        showDeleted = true
+      }
+      for (descending in listOf(false, true)) {
+        val request = streamEventGroupsRequest {
+          filter = scope
+          orderBy = orderBy {
+            field = StreamEventGroupsRequest.OrderBy.Field.DATA_AVAILABILITY_START_TIME
+            this.descending = descending
+          }
+          limit = 1
+        }
+        var page = request
+        val expected = if (descending) listOf(live, deleted) else listOf(deleted, live)
+        for (expectedGroup in expected) {
+          val group = eventGroupsService.streamEventGroups(page).single()
+          assertThat(group).isEqualTo(expectedGroup)
+          page =
+            request.copy {
+              filter =
+                scope.copy {
+                  after =
+                    StreamEventGroupsRequestKt.FilterKt.after {
+                      eventGroupKey = eventGroupKey {
+                        externalDataProviderId = group.externalDataProviderId
+                        externalEventGroupId = group.externalEventGroupId
+                      }
+                      if (group.dataAvailabilityInterval.hasStartTime()) {
+                        dataAvailabilityStartTime = group.dataAvailabilityInterval.startTime
+                      }
+                    }
+                }
+            }
+        }
+        assertThat(eventGroupsService.streamEventGroups(page).toList()).isEmpty()
+      }
+      val filtered = streamEventGroupsRequest {
+        filter = scope.copy { dataAvailabilityStartTimeOnOrAfter = Instant.EPOCH.toProtoTime() }
+      }
+      assertThat(eventGroupsService.streamEventGroups(filtered).toList()).containsExactly(live)
+    }
+
+  @Test
   fun `streamEventGroups returns subsequent page with orderBy`(): Unit = runBlocking {
     val now: Instant = testClock.instant()
     val measurementConsumer: MeasurementConsumer =
@@ -2095,7 +2167,7 @@ abstract class EventGroupsServiceTest<T : EventGroupsCoroutineImplBase> {
   }
 
   @Test
-  fun `deleteEventGroup clears resource data and preserves the entity key`() = runBlocking {
+  fun `deleteEventGroup clears resource data including the entity key`() = runBlocking {
     val measurementConsumer =
       population.createMeasurementConsumer(measurementConsumersService, accountsService)
     val dataProvider = population.createDataProvider(dataProvidersService)
@@ -2132,7 +2204,6 @@ abstract class EventGroupsServiceTest<T : EventGroupsCoroutineImplBase> {
           externalDataProviderId = created.externalDataProviderId
           externalEventGroupId = created.externalEventGroupId
           externalMeasurementConsumerId = created.externalMeasurementConsumerId
-          entityKey = ENTITY_KEY
           createTime = created.createTime
           updateTime = deleted.updateTime
           state = EventGroup.State.DELETED
@@ -2261,73 +2332,74 @@ abstract class EventGroupsServiceTest<T : EventGroupsCoroutineImplBase> {
       )
 
     assertThat(response).isEqualTo(deletedEventGroup)
-    assertThat(response.entityKey).isEqualTo(entityKey { entityType = "campaign" })
+    assertThat(response.hasEntityKey()).isFalse()
   }
 
   @Test
-  fun `streamEventGroups succeeds for deleted EventGroups when is_deleted is true`(): Unit =
-    runBlocking {
-      val externalDataProviderId =
-        population.createDataProvider(dataProvidersService).externalDataProviderId
+  fun `streamEventGroups includes tombstones regardless of entity type when show_deleted is true`():
+    Unit = runBlocking {
+    val externalDataProviderId =
+      population.createDataProvider(dataProvidersService).externalDataProviderId
 
-      val eventGroup1 =
-        eventGroupsService.createEventGroup(
-          createEventGroupRequest {
-            eventGroup = eventGroup {
-              this.externalDataProviderId = externalDataProviderId
-              this.externalMeasurementConsumerId =
-                population
-                  .createMeasurementConsumer(measurementConsumersService, accountsService)
-                  .externalMeasurementConsumerId
-              providedEventGroupId = "eventGroup1"
-            }
-          }
-        )
-
-      val eventGroup2 =
-        eventGroupsService.createEventGroup(
-          createEventGroupRequest {
-            eventGroup = eventGroup {
-              this.externalDataProviderId = externalDataProviderId
-              this.externalMeasurementConsumerId =
-                population
-                  .createMeasurementConsumer(measurementConsumersService, accountsService)
-                  .externalMeasurementConsumerId
-              providedEventGroupId = "eventGroup2"
-            }
-          }
-        )
-
-      val deletedEventGroup1 =
-        eventGroupsService.deleteEventGroup(
-          deleteEventGroupRequest {
+    val eventGroup1 =
+      eventGroupsService.createEventGroup(
+        createEventGroupRequest {
+          eventGroup = eventGroup {
             this.externalDataProviderId = externalDataProviderId
-            this.externalEventGroupId = eventGroup1.externalEventGroupId
+            this.externalMeasurementConsumerId =
+              population
+                .createMeasurementConsumer(measurementConsumersService, accountsService)
+                .externalMeasurementConsumerId
+            providedEventGroupId = "eventGroup1"
           }
-        )
+        }
+      )
 
-      val deletedEventGroup2 =
-        eventGroupsService.deleteEventGroup(
-          deleteEventGroupRequest {
+    val eventGroup2 =
+      eventGroupsService.createEventGroup(
+        createEventGroupRequest {
+          eventGroup = eventGroup {
             this.externalDataProviderId = externalDataProviderId
-            this.externalEventGroupId = eventGroup2.externalEventGroupId
+            this.externalMeasurementConsumerId =
+              population
+                .createMeasurementConsumer(measurementConsumersService, accountsService)
+                .externalMeasurementConsumerId
+            providedEventGroupId = "eventGroup2"
+          }
+        }
+      )
+
+    val deletedEventGroup1 =
+      eventGroupsService.deleteEventGroup(
+        deleteEventGroupRequest {
+          this.externalDataProviderId = externalDataProviderId
+          this.externalEventGroupId = eventGroup1.externalEventGroupId
+        }
+      )
+
+    val deletedEventGroup2 =
+      eventGroupsService.deleteEventGroup(
+        deleteEventGroupRequest {
+          this.externalDataProviderId = externalDataProviderId
+          this.externalEventGroupId = eventGroup2.externalEventGroupId
+        }
+      )
+
+    val eventGroups: List<EventGroup> =
+      eventGroupsService
+        .streamEventGroups(
+          streamEventGroupsRequest {
+            filter = filter {
+              this.externalDataProviderId = externalDataProviderId
+              this.showDeleted = true
+              entityTypeIn += "creative"
+            }
           }
         )
+        .toList()
 
-      val eventGroups: List<EventGroup> =
-        eventGroupsService
-          .streamEventGroups(
-            streamEventGroupsRequest {
-              filter = filter {
-                this.externalDataProviderId = externalDataProviderId
-                this.showDeleted = true
-              }
-            }
-          )
-          .toList()
-
-      assertThat(eventGroups).containsExactly(deletedEventGroup1, deletedEventGroup2)
-    }
+    assertThat(eventGroups).containsExactly(deletedEventGroup1, deletedEventGroup2)
+  }
 
   @Test
   fun `streamEventGroups respects show_deleted is false`(): Unit = runBlocking {
@@ -3232,38 +3304,30 @@ abstract class EventGroupsServiceTest<T : EventGroupsCoroutineImplBase> {
   }
 
   @Test
-  fun `createEventGroup rejects coverage outside an ancestor with an unspecified parent`() =
-    runBlocking<Unit> {
-      val request = newHierarchicalCreateRequest()
-      val (root, parent) = request.hierarchyParents()
-      val video = listOf(MediaType.VIDEO)
-      val display = listOf(MediaType.DISPLAY)
+  fun `createEventGroup stores child coverage independently of its ancestors`() = runBlocking {
+    val request = newHierarchicalCreateRequest()
+    val (rootRequest, parentRequest) = request.hierarchyParents()
+    val root =
       eventGroupsService.createEventGroup(
-        root.copy { eventGroup = eventGroup.withCoverage(video, start = 100, end = 200) }
+        rootRequest.copy {
+          eventGroup = eventGroup.withCoverage(listOf(MediaType.VIDEO), start = 100, end = 200)
+        }
       )
-      eventGroupsService.createEventGroup(parent)
+    val parent = eventGroupsService.createEventGroup(parentRequest)
+    val child = request.eventGroup.withCoverage(listOf(MediaType.DISPLAY), start = 50)
 
-      val invalidChildren =
-        listOf(
-          request.eventGroup.withCoverage(display, start = 125, end = 175),
-          request.eventGroup.withCoverage(video, start = 125, end = 225),
-          request.eventGroup.withCoverage(video, start = 125),
-        )
-      for (child in invalidChildren) {
-        val error =
-          assertFailsWith<StatusRuntimeException> {
-            eventGroupsService.createEventGroup(request.copy { eventGroup = child })
-          }
+    val created = eventGroupsService.createEventGroup(request.copy { eventGroup = child })
 
-        assertThat(error.status.code).isEqualTo(Status.Code.FAILED_PRECONDITION)
-        assertThat(error.errorInfo?.reason).isEqualTo("EVENT_GROUP_HIERARCHY_CONFLICT")
-      }
-      val validChild = request.eventGroup.withCoverage(video, start = 125, end = 175)
-      assertThat(
-          eventGroupsService.createEventGroup(request.copy { eventGroup = validChild }).state
-        )
-        .isEqualTo(EventGroup.State.ACTIVE)
-    }
+    val storedChild = fetchEventGroup(created)
+    assertThat(storedChild.mediaTypesList).containsExactly(MediaType.DISPLAY)
+    assertThat(storedChild.dataAvailabilityInterval).isEqualTo(child.dataAvailabilityInterval)
+    val storedRoot = fetchEventGroup(root)
+    assertThat(storedRoot.mediaTypesList).containsExactly(MediaType.VIDEO)
+    assertThat(storedRoot.dataAvailabilityInterval).isEqualTo(root.dataAvailabilityInterval)
+    val storedParent = fetchEventGroup(parent)
+    assertThat(storedParent.mediaTypesList).isEmpty()
+    assertThat(storedParent.hasDataAvailabilityInterval()).isFalse()
+  }
 
   @Test
   fun `get and list return an ancestor rename only in effective entity metadata`() =
@@ -3399,106 +3463,40 @@ abstract class EventGroupsServiceTest<T : EventGroupsCoroutineImplBase> {
     }
 
   @Test
-  fun `updateEventGroup rejects child coverage outside its ancestors`() =
-    runBlocking<Unit> {
-      val video = listOf(MediaType.VIDEO)
-      val display = listOf(MediaType.DISPLAY)
-      val request =
-        newHierarchicalCreateRequest().copy {
-          eventGroup = eventGroup.withCoverage(video, start = 125, end = 175)
-        }
-      createHierarchyParents(request) { it.withCoverage(video, start = 100, end = 200) }
-      val child = eventGroupsService.createEventGroup(request)
-      val original = fetchEventGroup(child)
+  fun `updateEventGroup accepts child coverage outside its parent`() = runBlocking {
+    val request = newHierarchicalCreateRequest()
+    val (_, parent) =
+      createHierarchyParents(request) { it.withCoverage(listOf(MediaType.VIDEO), start = 100) }
+    val child = eventGroupsService.createEventGroup(request)
+    val replacement = child.withCoverage(listOf(MediaType.DISPLAY), start = 50)
 
-      val invalidUpdates =
-        listOf(
-          child.withCoverage(display, start = 125, end = 175),
-          child.withCoverage(video, start = 75, end = 175),
-        )
-      for (invalid in invalidUpdates) {
-        val error =
-          assertFailsWith<StatusRuntimeException> {
-            eventGroupsService.updateEventGroup(updateEventGroupRequest { eventGroup = invalid })
-          }
+    eventGroupsService.updateEventGroup(updateEventGroupRequest { eventGroup = replacement })
 
-        assertThat(error.status.code).isEqualTo(Status.Code.FAILED_PRECONDITION)
-        assertThat(error.errorInfo?.reason).isEqualTo("EVENT_GROUP_HIERARCHY_CONFLICT")
-      }
-      assertThat(fetchEventGroup(child)).isEqualTo(original)
-    }
+    val storedChild = fetchEventGroup(child)
+    assertThat(storedChild.mediaTypesList).containsExactly(MediaType.DISPLAY)
+    assertThat(storedChild.dataAvailabilityInterval).isEqualTo(replacement.dataAvailabilityInterval)
+    val storedParent = fetchEventGroup(parent)
+    assertThat(storedParent.mediaTypesList).containsExactly(MediaType.VIDEO)
+    assertThat(storedParent.dataAvailabilityInterval).isEqualTo(parent.dataAvailabilityInterval)
+  }
 
   @Test
-  fun `updateEventGroup rejects parent coverage that excludes a live child`() =
-    runBlocking<Unit> {
-      val video = listOf(MediaType.VIDEO)
-      val display = listOf(MediaType.DISPLAY)
-      val request =
-        newHierarchicalCreateRequest().copy {
-          eventGroup = eventGroup.withCoverage(video, start = 125, end = 175)
-        }
-      val (_, parent) =
-        createHierarchyParents(request) { it.withCoverage(video + display, start = 100, end = 200) }
-      val child = eventGroupsService.createEventGroup(request)
-      val original = fetchEventGroup(parent)
+  fun `updateEventGroup accepts parent coverage that excludes a live child`() = runBlocking {
+    val request = newHierarchicalCreateRequest()
+    val (_, parent) = createHierarchyParents(request)
+    val child = eventGroupsService.createEventGroup(request)
+    val replacement = parent.withCoverage(listOf(MediaType.DISPLAY), start = 250, end = 350)
 
-      val invalidUpdates =
-        listOf(
-          parent.withCoverage(display, start = 100, end = 200),
-          parent.withCoverage(video + display, start = 100, end = 150),
-        )
-      for (invalid in invalidUpdates) {
-        val error =
-          assertFailsWith<StatusRuntimeException> {
-            eventGroupsService.updateEventGroup(updateEventGroupRequest { eventGroup = invalid })
-          }
+    eventGroupsService.updateEventGroup(updateEventGroupRequest { eventGroup = replacement })
 
-        assertThat(error.status.code).isEqualTo(Status.Code.FAILED_PRECONDITION)
-        assertThat(error.errorInfo?.reason).isEqualTo("EVENT_GROUP_HIERARCHY_CONFLICT")
-      }
-      assertThat(fetchEventGroup(parent)).isEqualTo(original)
-
-      eventGroupsService.deleteEventGroup(
-        deleteEventGroupRequest {
-          externalDataProviderId = child.externalDataProviderId
-          externalEventGroupId = child.externalEventGroupId
-        }
-      )
-      val narrowedParent = parent.withCoverage(display, start = 100, end = 150)
-      val updated =
-        eventGroupsService.updateEventGroup(updateEventGroupRequest { eventGroup = narrowedParent })
-      assertThat(updated.mediaTypesList).containsExactlyElementsIn(narrowedParent.mediaTypesList)
-      assertThat(updated.dataAvailabilityInterval)
-        .isEqualTo(narrowedParent.dataAvailabilityInterval)
-    }
-
-  @Test
-  fun `updateEventGroup rejects ancestor coverage that excludes a descendant through an unspecified parent`() =
-    runBlocking<Unit> {
-      val video = listOf(MediaType.VIDEO)
-      val request =
-        newHierarchicalCreateRequest().copy {
-          eventGroup = eventGroup.withCoverage(video, start = 125, end = 175)
-        }
-      val (rootRequest, parentRequest) = request.hierarchyParents()
-      val root =
-        eventGroupsService.createEventGroup(
-          rootRequest.copy { eventGroup = eventGroup.withCoverage(video, start = 100, end = 200) }
-        )
-      eventGroupsService.createEventGroup(parentRequest)
-      eventGroupsService.createEventGroup(request)
-      val original = fetchEventGroup(root)
-
-      val narrowedRoot = root.withCoverage(video, start = 100, end = 150)
-      val error =
-        assertFailsWith<StatusRuntimeException> {
-          eventGroupsService.updateEventGroup(updateEventGroupRequest { eventGroup = narrowedRoot })
-        }
-
-      assertThat(error.status.code).isEqualTo(Status.Code.FAILED_PRECONDITION)
-      assertThat(error.errorInfo?.reason).isEqualTo("EVENT_GROUP_HIERARCHY_CONFLICT")
-      assertThat(fetchEventGroup(root)).isEqualTo(original)
-    }
+    val storedParent = fetchEventGroup(parent)
+    assertThat(storedParent.mediaTypesList).containsExactly(MediaType.DISPLAY)
+    assertThat(storedParent.dataAvailabilityInterval)
+      .isEqualTo(replacement.dataAvailabilityInterval)
+    val storedChild = fetchEventGroup(child)
+    assertThat(storedChild.mediaTypesList).containsExactlyElementsIn(child.mediaTypesList)
+    assertThat(storedChild.dataAvailabilityInterval).isEqualTo(child.dataAvailabilityInterval)
+  }
 
   @Test
   fun `updateEventGroup rejects changes to a stored hierarchy identity`() =
@@ -3699,7 +3697,7 @@ abstract class EventGroupsServiceTest<T : EventGroupsCoroutineImplBase> {
     }
 
   @Test
-  fun `batchUpdateEventGroup checks proposed parent and child coverage together`() =
+  fun `batchUpdateEventGroup stores parent and child coverage independently`() =
     runBlocking<Unit> {
       val video = listOf(MediaType.VIDEO)
       val display = listOf(MediaType.DISPLAY)
@@ -3714,28 +3712,17 @@ abstract class EventGroupsServiceTest<T : EventGroupsCoroutineImplBase> {
           parentRequest.copy { eventGroup = eventGroup.withCoverage(video, start = 100, end = 200) }
         )
       val child = eventGroupsService.createEventGroup(request)
-      val originalParent = fetchEventGroup(parent)
-      val originalChild = fetchEventGroup(child)
       val updatedParent = parent.withCoverage(display, start = 250, end = 350)
-      val updatedChild = child.withCoverage(display, start = 275, end = 325)
+      val updatedChild = child.withCoverage(video, start = 275, end = 375)
 
-      fun updateCoverageBatch(proposedChild: EventGroup) = batchUpdateEventGroupsRequest {
-        externalDataProviderId = parent.externalDataProviderId
-        requests += updateEventGroupRequest { eventGroup = proposedChild }
-        requests += updateEventGroupRequest { eventGroup = updatedParent }
-      }
-
-      val invalidChild = updatedChild.withCoverage(display, start = 275, end = 375)
-      val error =
-        assertFailsWith<StatusRuntimeException> {
-          eventGroupsService.batchUpdateEventGroup(updateCoverageBatch(invalidChild))
-        }
-      assertThat(error.status.code).isEqualTo(Status.Code.FAILED_PRECONDITION)
-      assertThat(error.errorInfo?.reason).isEqualTo("EVENT_GROUP_HIERARCHY_CONFLICT")
-      assertThat(fetchEventGroup(parent)).isEqualTo(originalParent)
-      assertThat(fetchEventGroup(child)).isEqualTo(originalChild)
-
-      val response = eventGroupsService.batchUpdateEventGroup(updateCoverageBatch(updatedChild))
+      val response =
+        eventGroupsService.batchUpdateEventGroup(
+          batchUpdateEventGroupsRequest {
+            externalDataProviderId = parent.externalDataProviderId
+            requests += updateEventGroupRequest { eventGroup = updatedChild }
+            requests += updateEventGroupRequest { eventGroup = updatedParent }
+          }
+        )
 
       assertThat(response.eventGroupsList.map { it.externalEventGroupId })
         .containsExactly(child.externalEventGroupId, parent.externalEventGroupId)
@@ -3763,7 +3750,7 @@ abstract class EventGroupsServiceTest<T : EventGroupsCoroutineImplBase> {
       val parents =
         listOf(first, otherBranch).flatMap { child ->
           createHierarchyParents(child) {
-            it.withCoverage(listOf(MediaType.VIDEO, MediaType.OTHER), start = 100, end = 200)
+            it.withCoverage(listOf(MediaType.OTHER), start = 100, end = 200)
           }
         }
       val request = hierarchyBatch(first, second, otherBranch)
@@ -3817,40 +3804,6 @@ abstract class EventGroupsServiceTest<T : EventGroupsCoroutineImplBase> {
     }
 
   @Test
-  fun `batchCreateEventGroups checks coverage against an ancestor created in the same batch`() =
-    runBlocking {
-      val creative = newHierarchicalCreateRequest(hierarchyActive = false)
-      val (campaign, lineItem) = creative.hierarchyParents()
-      val legacyParent = createLegacyEventGroup(lineItem)
-      configureHierarchy(legacyParent.externalDataProviderId)
-      val otherMediaCampaign =
-        campaign.copy { eventGroup = eventGroup.copy { mediaTypes += MediaType.OTHER } }
-      val originalRows = readStoredEntityPaths(legacyParent.externalDataProviderId)
-
-      for (batch in
-        listOf(
-          hierarchyBatch(otherMediaCampaign, creative),
-          hierarchyBatch(creative, otherMediaCampaign),
-        )) {
-        val exception =
-          assertFailsWith<StatusRuntimeException> {
-            eventGroupsService.batchCreateEventGroups(batch)
-          }
-        assertThat(exception.status.code).isEqualTo(Status.Code.FAILED_PRECONDITION)
-        assertThat(readStoredEntityPaths(legacyParent.externalDataProviderId))
-          .containsExactlyEntriesIn(originalRows)
-      }
-
-      val videoCampaign =
-        campaign.copy { eventGroup = eventGroup.copy { mediaTypes += MediaType.VIDEO } }
-      val created =
-        eventGroupsService.batchCreateEventGroups(hierarchyBatch(creative, videoCampaign))
-      assertThat(created.eventGroupsList.map { it.entityKey })
-        .containsExactly(creative.eventGroup.entityKey, campaign.eventGroup.entityKey)
-        .inOrder()
-    }
-
-  @Test
   fun `batchCreateEventGroups rejects a parent created by the same batch`() = runBlocking {
     val request = newHierarchicalCreateRequest()
     val (root, parent) = request.hierarchyParents()
@@ -3893,38 +3846,30 @@ abstract class EventGroupsServiceTest<T : EventGroupsCoroutineImplBase> {
     }
 
   @Test
-  fun `streamEventGroups filters stored and legacy hierarchy paths before paging`() =
+  fun `streamEventGroups applies hierarchy filters before the page limit`() =
     runBlocking<Unit> {
-      val request = newHierarchicalCreateRequest(hierarchyActive = false)
-      val parentRequests = request.hierarchyParents()
-      val root = createLegacyEventGroup(parentRequests.first())
-      val parent = createLegacyEventGroup(parentRequests.last())
-
-      createLegacyEventGroup(
-        request
-          .withCreativePath("X2", "L2", "other")
-          .withAvailabilityStartTime(Instant.ofEpochSecond(10))
+      val request = newHierarchicalCreateRequest()
+      val (root, parent) = createHierarchyParents(request)
+      val otherRequest = request.withCreativePath("X2", "L2", "other")
+      createHierarchyParents(otherRequest)
+      eventGroupsService.createEventGroup(
+        otherRequest.withAvailabilityStartTime(Instant.ofEpochSecond(10))
       )
-      val legacyRequest =
-        request
-          .withCreativePath("X", "L1", "legacy", campaignName = "Legacy campaign fallback")
-          .withAvailabilityStartTime(Instant.ofEpochSecond(20))
-      val legacy = createLegacyEventGroup(legacyRequest)
-      configureHierarchy(root.externalDataProviderId)
-
-      val stored =
+      val firstChild =
         eventGroupsService.createEventGroup(
-          request.withAvailabilityStartTime(Instant.ofEpochSecond(30))
+          request.withAvailabilityStartTime(Instant.ofEpochSecond(20))
+        )
+      val secondChild =
+        eventGroupsService.createEventGroup(
+          request
+            .withCreativePath("X", "L1", "C2")
+            .withAvailabilityStartTime(Instant.ofEpochSecond(30))
         )
       val parentKey = eventGroupKey {
         externalDataProviderId = parent.externalDataProviderId
         externalEventGroupId = parent.externalEventGroupId
       }
-      val prefix = parentRequests.first().eventGroup.entityPathList
-      val effectiveLegacyMetadata =
-        legacy.entityMetadata.copy {
-          fields["campaign_name"] = root.entityMetadata.getFieldsOrThrow("campaign_name")
-        }
+      val prefix = root.entityPathList
       val pathFilters =
         listOf(
           filter { parentEventGroupIn += parentKey },
@@ -3935,6 +3880,10 @@ abstract class EventGroupsServiceTest<T : EventGroupsCoroutineImplBase> {
             }
           },
           filter { entityPathStartsWith += prefix },
+          filter {
+            entityPathStartsWith += prefix
+            metadataSearchQuery = "better"
+          },
         )
 
       for (pathFilter in pathFilters) {
@@ -3950,15 +3899,8 @@ abstract class EventGroupsServiceTest<T : EventGroupsCoroutineImplBase> {
           limit = 1
         }
         val first = eventGroupsService.streamEventGroups(firstPageRequest).single()
-        assertThat(first.externalEventGroupId).isEqualTo(legacy.externalEventGroupId)
-        assertThat(first.entityMetadata).isEqualTo(legacy.entityMetadata)
-        assertThat(first.effectiveEntityMetadata).isEqualTo(effectiveLegacyMetadata)
-        assertThat(first.entityPathList)
-          .containsExactlyElementsIn(legacyRequest.eventGroup.entityPathList)
-          .inOrder()
-        assertThat(first.entityPathList)
-          .containsExactlyElementsIn(fetchEventGroup(legacy).entityPathList)
-          .inOrder()
+        assertThat(first.externalEventGroupId).isEqualTo(firstChild.externalEventGroupId)
+        assertThat(first.entityPathList).isEqualTo(firstChild.entityPathList)
 
         val secondPageRequest =
           firstPageRequest.copy {
@@ -3975,39 +3917,34 @@ abstract class EventGroupsServiceTest<T : EventGroupsCoroutineImplBase> {
               }
           }
         val second = eventGroupsService.streamEventGroups(secondPageRequest).single()
-        assertThat(second.externalEventGroupId).isEqualTo(stored.externalEventGroupId)
+        assertThat(second.externalEventGroupId).isEqualTo(secondChild.externalEventGroupId)
       }
     }
 
   @Test
   fun `streamEventGroups restricts a hierarchy parent to direct children in its scope`() =
     runBlocking<Unit> {
-      val request = newHierarchicalCreateRequest(hierarchyActive = false)
-      val parentRequests = request.hierarchyParents()
-      val root = createLegacyEventGroup(parentRequests.first())
-      val directChild = createLegacyEventGroup(parentRequests.last())
-      val grandchild = createLegacyEventGroup(request)
-      val otherDataProvider = population.createDataProvider(dataProvidersService)
-      val otherConsumer =
-        population.createMeasurementConsumer(measurementConsumersService, accountsService)
-
-      createLegacyEventGroup(
-        parentRequests.last().copy {
+      val request = newHierarchicalCreateRequest()
+      val (root, directChild) = createHierarchyParents(request)
+      val grandchild = eventGroupsService.createEventGroup(request)
+      val otherProvider = population.createDataProvider(dataProvidersService)
+      configureHierarchy(otherProvider.externalDataProviderId)
+      createHierarchyParents(
+        request.copy {
           eventGroup =
-            eventGroup.copy { externalDataProviderId = otherDataProvider.externalDataProviderId }
+            eventGroup.copy { externalDataProviderId = otherProvider.externalDataProviderId }
         }
       )
-      val otherConsumerChild =
-        createLegacyEventGroup(
-          parentRequests.last().copy {
-            eventGroup =
-              eventGroup.copy {
-                externalMeasurementConsumerId = otherConsumer.externalMeasurementConsumerId
-              }
-          }
-        )
-      configureHierarchy(root.externalDataProviderId)
-      configureHierarchy(otherDataProvider.externalDataProviderId)
+      val otherConsumer =
+        population.createMeasurementConsumer(measurementConsumersService, accountsService)
+      val otherConsumerRequest =
+        request.copy {
+          eventGroup =
+            eventGroup.copy {
+              externalMeasurementConsumerId = otherConsumer.externalMeasurementConsumerId
+            }
+        }
+      val otherConsumerChild = createHierarchyParents(otherConsumerRequest).last()
 
       val children =
         eventGroupsService
@@ -4052,7 +3989,7 @@ abstract class EventGroupsServiceTest<T : EventGroupsCoroutineImplBase> {
               filter = filter {
                 externalDataProviderId = root.externalDataProviderId
                 externalMeasurementConsumerIdIn += root.externalMeasurementConsumerId
-                entityPathStartsWith += parentRequests.first().eventGroup.entityPathList
+                entityPathStartsWith += root.entityPathList
               }
             }
           )
@@ -4063,6 +4000,37 @@ abstract class EventGroupsServiceTest<T : EventGroupsCoroutineImplBase> {
           directChild.externalEventGroupId,
           grandchild.externalEventGroupId,
         )
+    }
+
+  @Test
+  fun `streamEventGroups excludes backfilled children from hierarchy filters until activation`() =
+    runBlocking<Unit> {
+      val request = newHierarchicalCreateRequest()
+      val (_, parent) = createHierarchyParents(request)
+      val child = eventGroupsService.createEventGroup(request)
+      configureHierarchy(
+        child.externalDataProviderId,
+        creativeState = EventGroupHierarchyState.PENDING,
+      )
+      val parentKey = eventGroupKey {
+        externalDataProviderId = parent.externalDataProviderId
+        externalEventGroupId = parent.externalEventGroupId
+      }
+      for (pathFilter in
+        listOf(
+          filter { parentEventGroupIn += parentKey },
+          filter { entityPathStartsWith += parent.entityPathList },
+        )) {
+        val page = streamEventGroupsRequest {
+          filter =
+            pathFilter.copy {
+              externalDataProviderId = child.externalDataProviderId
+              entityTypeIn += child.entityKey.entityType
+            }
+          limit = 1
+        }
+        assertThat(eventGroupsService.streamEventGroups(page).toList()).isEmpty()
+      }
     }
 
   @Test
@@ -4715,7 +4683,7 @@ abstract class EventGroupsServiceTest<T : EventGroupsCoroutineImplBase> {
   }
 
   @Test
-  fun `createEventGroup rejects a deleted EventGroup's entity key`() = runBlocking {
+  fun `createEventGroup reuses a deleted EventGroup's entity key`() = runBlocking {
     val measurementConsumer =
       population.createMeasurementConsumer(measurementConsumersService, accountsService)
     val dataProvider = population.createDataProvider(dataProvidersService)
@@ -4734,13 +4702,13 @@ abstract class EventGroupsServiceTest<T : EventGroupsCoroutineImplBase> {
       }
     )
 
-    val exception =
-      assertFailsWith<StatusRuntimeException> { eventGroupsService.createEventGroup(request) }
-    assertThat(exception.status.code).isEqualTo(Status.Code.ALREADY_EXISTS)
+    val replacement = eventGroupsService.createEventGroup(request)
+    assertThat(replacement.externalEventGroupId).isNotEqualTo(created.externalEventGroupId)
+    assertThat(fetchEventGroup(replacement).entityKey).isEqualTo(ENTITY_KEY)
   }
 
   @Test
-  fun `deleteEventGroup preserves its stored path and clears hierarchy metadata`() = runBlocking {
+  fun `deleteEventGroup clears hierarchy data and releases its path for reuse`() = runBlocking {
     val childRequest = newHierarchicalCreateRequest()
     val (rootRequest, parentRequest) = childRequest.hierarchyParents()
     eventGroupsService.createEventGroup(rootRequest)
@@ -4758,68 +4726,23 @@ abstract class EventGroupsServiceTest<T : EventGroupsCoroutineImplBase> {
     for (result in listOf(deleted, fetchEventGroup(original))) {
       assertThat(result.state).isEqualTo(EventGroup.State.DELETED)
       assertThat(result.externalEventGroupId).isEqualTo(original.externalEventGroupId)
-      assertThat(result.entityKey).isEqualTo(parentRequest.eventGroup.entityKey)
-      assertThat(result.entityPathList).isEqualTo(parentRequest.eventGroup.entityPathList)
+      assertThat(result.hasEntityKey()).isFalse()
+      assertThat(result.entityPathList).isEmpty()
       assertThat(result.hasEntityMetadata()).isFalse()
       assertThat(result.hasEffectiveEntityMetadata()).isFalse()
       assertThat(result.externalParentEventGroupId).isEqualTo(0L)
       assertThat(result.hasChildren).isFalse()
     }
-    val exception =
-      assertFailsWith<StatusRuntimeException> {
-        eventGroupsService.batchCreateEventGroups(hierarchyBatch(parentRequest))
-      }
-    assertThat(exception.status.code).isEqualTo(Status.Code.ALREADY_EXISTS)
-  }
-
-  @Test
-  fun `deleteEventGroup preserves a legacy path derived before clearing metadata`() = runBlocking {
-    val request = newHierarchicalCreateRequest(hierarchyActive = false)
-    val original = createLegacyEventGroup(request)
     assertThat(readStoredEntityPaths(original.externalDataProviderId))
       .containsEntry(original.externalEventGroupId, null)
-    configureHierarchy(original.externalDataProviderId)
-
-    val deleted =
-      eventGroupsService.deleteEventGroup(
-        deleteEventGroupRequest {
-          externalDataProviderId = original.externalDataProviderId
-          externalEventGroupId = original.externalEventGroupId
-        }
-      )
-
-    for (result in listOf(deleted, fetchEventGroup(original))) {
-      assertThat(result.entityPathList).isEqualTo(request.eventGroup.entityPathList)
-      assertThat(result.hasEntityMetadata()).isFalse()
-      assertThat(result.hasEffectiveEntityMetadata()).isFalse()
-    }
+    val replacement =
+      eventGroupsService
+        .batchCreateEventGroups(hierarchyBatch(parentRequest))
+        .eventGroupsList
+        .single()
+    assertThat(replacement.externalEventGroupId).isNotEqualTo(original.externalEventGroupId)
+    assertThat(replacement.entityPathList).isEqualTo(parentRequest.eventGroup.entityPathList)
   }
-
-  @Test
-  fun `deleteEventGroup keeps legacy metadata when the derived path exceeds the index limit`() =
-    runBlocking {
-      val request =
-        newHierarchicalCreateRequest(hierarchyActive = false)
-          .withCreativePath("X".repeat(4096), "L".repeat(4096), "C1", campaignName = "Campaign")
-      val original = createLegacyEventGroup(request)
-      configureHierarchy(original.externalDataProviderId)
-
-      val exception =
-        assertFailsWith<StatusRuntimeException> {
-          eventGroupsService.deleteEventGroup(
-            deleteEventGroupRequest {
-              externalDataProviderId = original.externalDataProviderId
-              externalEventGroupId = original.externalEventGroupId
-            }
-          )
-        }
-
-      assertThat(exception.status.code).isEqualTo(Status.Code.FAILED_PRECONDITION)
-      val persisted = fetchEventGroup(original)
-      assertThat(persisted.state).isEqualTo(EventGroup.State.ACTIVE)
-      assertThat(persisted.entityMetadata).isEqualTo(request.eventGroup.entityMetadata)
-      assertThat(persisted.entityPathList).isEqualTo(request.eventGroup.entityPathList)
-    }
 
   @Test
   fun `createEventGroup with blank entity_id persists NULL EntityId`(): Unit = runBlocking {

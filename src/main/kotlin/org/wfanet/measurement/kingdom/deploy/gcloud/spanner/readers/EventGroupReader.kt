@@ -57,6 +57,12 @@ private constructor(private val view: EventGroup.View, private val index: Index)
   private enum class Index(val sql: String) {
     NONE(""),
     EXTERNAL_ID("@{FORCE_INDEX=EventGroupsByExternalId}"),
+    ENTITY_PATH(
+      "@{FORCE_INDEX=EventGroupsByEntityPath, spanner_emulator.disable_query_null_filtered_index_check=true}"
+    ),
+    ENTITY_TYPE_PATH(
+      "@{FORCE_INDEX=EventGroupsByEntityTypePath, spanner_emulator.disable_query_null_filtered_index_check=true}"
+    ),
   }
 
   data class Result(
@@ -335,11 +341,14 @@ private constructor(private val view: EventGroup.View, private val index: Index)
       externalEventGroupId = struct.getLong("ExternalEventGroupId")
       externalDataProviderId = struct.getLong("ExternalDataProviderId")
       externalMeasurementConsumerId = struct.getLong("ExternalMeasurementConsumerId")
+      createTime = struct.getTimestamp("CreateTime").toProto()
+      updateTime = struct.getTimestamp("UpdateTime").toProto()
+      state = struct.getProtoEnum("State", EventGroup.State::forNumber)
+      if (state == EventGroup.State.DELETED) return@eventGroup
+
       if (!struct.isNull("ProvidedEventGroupId")) {
         providedEventGroupId = struct.getString("ProvidedEventGroupId")
       }
-      createTime = struct.getTimestamp("CreateTime").toProto()
-      updateTime = struct.getTimestamp("UpdateTime").toProto()
       mediaTypes += struct.getProtoEnumList("MediaTypes", MediaType::forNumber)
       if (dataAvailabilityStartTime != null) {
         dataAvailabilityInterval = interval {
@@ -369,7 +378,6 @@ private constructor(private val view: EventGroup.View, private val index: Index)
       if (!struct.isNull("EntityPath")) {
         entityPath += EventGroupHierarchyPath.decode(struct.getString("EntityPath"))
       }
-      state = struct.getProtoEnum("State", EventGroup.State::forNumber)
       if (view == EventGroup.View.WITH_ACTIVITY_SUMMARY) {
         aggregatedActivities += buildAggregatedActivities(struct)
       }
@@ -433,6 +441,10 @@ private constructor(private val view: EventGroup.View, private val index: Index)
     /** Returns a reader using the index ordered by DataProviderId and ExternalEventGroupId. */
     fun usingExternalIdIndex(view: EventGroup.View): EventGroupReader =
       EventGroupReader(view, Index.EXTERNAL_ID)
+
+    /** Reads rows with a stored path using the subtree or direct-child index. */
+    fun usingHierarchyIndex(view: EventGroup.View, directChildren: Boolean): EventGroupReader =
+      EventGroupReader(view, if (directChildren) Index.ENTITY_TYPE_PATH else Index.ENTITY_PATH)
 
     private fun baseSql(index: Index) =
       """

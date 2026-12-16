@@ -51,7 +51,7 @@ import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.readers.EventGroupRe
  * * [EventGroupStateIllegalException] EventGroup state is DELETED
  * * [EventGroupInvalidArgsException] MeasurementConsumer ids mismatch
  * * [InvalidFieldValueException] EventGroup hierarchy identity changes
- * * [EventGroupHierarchyConflictException] EventGroup hierarchy coverage conflicts
+ * * [EventGroupHierarchyConflictException] EventGroup hierarchy level is pending activation
  */
 class UpdateEventGroup(private val request: EventGroup) : SpannerWriter<EventGroup, EventGroup>() {
   override suspend fun TransactionScope.runTransaction(): EventGroup {

@@ -29,8 +29,6 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.chunked
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
-import kotlinx.coroutines.flow.mapNotNull
-import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.flow.transform
 import org.wfanet.measurement.common.grpc.grpcRequire
 import org.wfanet.measurement.common.identity.ExternalId
@@ -598,27 +596,20 @@ class SpannerEventGroupsService(
         val parents = resolveHierarchyParents(transaction, filter, hierarchy)
         if (filter.parentEventGroupInCount > 0 && parents.isEmpty()) return@use
 
-        val hierarchyFilter =
-          StreamEventGroups.HierarchyFilter(filter.entityPathStartsWithList, parents)
-        val matches =
+        emitAll(
           StreamEventGroups(
               requestFilter = filter,
               orderBy = request.orderBy,
+              limit = request.limit,
               view = request.view,
               internalDataProviderId = dataProviderId,
               internalMeasurementConsumerId = measurementConsumerId,
-              hierarchyFilter = hierarchyFilter,
+              hierarchyFilter =
+                StreamEventGroups.HierarchyFilter(filter.entityPathStartsWithList, parents),
             )
             .execute(transaction)
-            .mapNotNull { row ->
-              val eventGroup = hierarchy.withPath(row)
-              row.copy(eventGroup = eventGroup).takeIf {
-                hierarchyFilter.matches(row, eventGroup.entityPathList)
-              }
-            }
-
-        val page = if (request.limit > 0) matches.take(request.limit) else matches
-        emitAll(page.withHierarchyDetails(hierarchy))
+            .withHierarchyDetails(hierarchy)
+        )
       }
     }
 
@@ -662,7 +653,7 @@ class SpannerEventGroupsService(
           return@mapNotNull null
         }
 
-        val path = hierarchy.withPath(row).entityPathList
+        val path = parent.entityPathList
         if (path.isEmpty()) return@mapNotNull null
 
         val levels =

@@ -130,8 +130,8 @@ message StreamEventGroupsRequest {
     // [end_date][DateInterval.end_date] are required.
     DateInterval activity_contains = 16;
 
-    // Set of entity types which [EventGroup.EntityKey.entity_type][] of
-    // [EventGroup.entity_key][] must be in.
+    // Matches live EventGroups by entity type. Deleted EventGroups returned by
+    // `show_deleted` have no entity key and bypass this filter.
     repeated string entity_type_in = 17;
 
     // Direct children of any of these EventGroups. Each parent is identified

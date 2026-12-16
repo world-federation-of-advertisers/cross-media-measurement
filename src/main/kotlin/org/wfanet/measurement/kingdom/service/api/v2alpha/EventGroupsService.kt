@@ -837,6 +837,9 @@ private fun InternalEventGroup.toEventGroup(): EventGroup {
 
   return eventGroup {
     name = eventGroupKey.toName()
+    state = source.state.toV2Alpha()
+    if (state == EventGroup.State.DELETED) return@eventGroup
+
     measurementConsumer = measurementConsumerKey.toName()
     eventGroupReferenceId = source.providedEventGroupId
     this.mediaTypes += source.mediaTypesList.map { it.toMediaType() }
@@ -913,7 +916,6 @@ private fun InternalEventGroup.toEventGroup(): EventGroup {
         }
       }
     }
-    state = source.state.toV2Alpha()
     aggregatedActivities += source.aggregatedActivitiesList.map { it.toAggregatedActivity() }
     if (source.hasEntityKey()) {
       entityKey = source.entityKey.toEntityKey()

@@ -94,7 +94,7 @@ message EventGroup {
     string entity_id = 2;
   }
   // Entity in the DataProvider's system that this EventGroup represents. Must
-  // be unique across all EventGroups for the parent (DataProvider,
+  // be unique across live EventGroups for the parent (DataProvider,
   // MeasurementConsumer) pair when specified. Maps to the EntityType and
   // EntityId columns on the EventGroups Spanner table.
   EntityKey entity_key = 16;
