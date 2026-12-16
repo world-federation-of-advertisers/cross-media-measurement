@@ -28,6 +28,7 @@ import kotlin.test.assertFailsWith
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.advanceTimeBy
@@ -84,18 +85,13 @@ class InternalApiServerTest {
     val firstPollEnded = CompletableDeferred<Unit>()
     val publicationContinued = CompletableDeferred<Unit>()
     val listenerContinued = CompletableDeferred<Unit>()
-    var polling = false
-
     WorkItemQueueMetrics(
         listOf(QueueMapping.Queue(11, "example")),
         readCounts = { throw IOException("failed count poll") },
         readAge = { throw IOException("failed age poll") },
         awaitNextPoll = {
-          if (polling) {
-            firstPollEnded.complete(Unit)
-            awaitCancellation()
-          }
-          polling = true
+          firstPollEnded.complete(Unit)
+          awaitCancellation()
         },
       )
       .use { metrics ->
@@ -139,23 +135,23 @@ class InternalApiServerTest {
     val readAt = now.minusSeconds(1)
     val reader = InMemoryMetricReader.create()
     SdkMeterProvider.builder().registerMetricReader(reader).build().use { provider ->
-      var started = false
+      var countReads = 0
+      var ageReads = 0
       WorkItemQueueMetrics(
           listOf(QueueMapping.Queue(11, "active"), QueueMapping.Queue(12, "idle")),
           readCounts = {
+            countReads++
             if (countTimesOut) awaitCancellation()
             QueueWorkItemSnapshot(readAt, emptyList())
           },
           readAge = {
+            ageReads++
             if (!countTimesOut) awaitCancellation()
             QueueWorkItemSnapshot(readAt, mapOf(11L to readAt.minusSeconds(14_400)))
           },
           clock = Clock.fixed(now, ZoneOffset.UTC),
           meter = provider.get("test"),
-          awaitNextPoll = {
-            if (started) awaitCancellation()
-            started = true
-          },
+          awaitNextPoll = { delay(300_000) },
         )
         .use { metrics ->
           val poll = backgroundScope.launch { metrics.run() }
@@ -202,6 +198,15 @@ class InternalApiServerTest {
             assertThat(values(age)).isEmpty()
             assertThat(values(counts)).containsExactlyElementsIn(List(8) { 0L })
           }
+          // The slower read timed out at 5,000 ms. The next poll waits from that point.
+          advanceTimeBy(299_998)
+          runCurrent()
+          assertThat(countReads).isEqualTo(1)
+          assertThat(ageReads).isEqualTo(1)
+          advanceTimeBy(1)
+          runCurrent()
+          assertThat(countReads).isEqualTo(2)
+          assertThat(ageReads).isEqualTo(2)
           poll.cancel()
         }
     }
