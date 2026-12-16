@@ -474,12 +474,6 @@ class EventGroupsService(
       )
 
     grpcRequire(request.pageSize >= 0) { "Page size cannot be less than 0" }
-    grpcRequire(request.filter.parentEventGroupInList.isEmpty()) {
-      "filter.parent_event_group_in is not supported"
-    }
-    grpcRequire(request.filter.entityPathStartsWithList.isEmpty()) {
-      "filter.entity_path_starts_with is not supported"
-    }
     if (request.filter.hasUpdatedAfter()) {
       grpcRequire(Timestamps.isValid(request.filter.updatedAfter)) {
         "filter.updated_after is invalid"
@@ -811,30 +805,6 @@ private fun InternalEventGroup.toEventGroup(): EventGroup {
     if (source.hasDataAvailabilityInterval()) {
       dataAvailabilityInterval = source.dataAvailabilityInterval
     }
-    if (source.details.hasMetadata() || source.hasEntityMetadata()) {
-      eventGroupMetadata = eventGroupMetadata {
-        if (source.details.hasMetadata()) {
-          val metadataSource = source.details.metadata
-          @Suppress("WHEN_ENUM_CAN_BE_NULL_IN_JAVA") // Protobuf enum accessors cannot return null.
-          when (metadataSource.metadataCase) {
-            EventGroupDetails.EventGroupMetadata.MetadataCase.AD_METADATA -> {
-              adMetadata =
-                EventGroupMetadataKt.adMetadata {
-                  campaignMetadata =
-                    EventGroupMetadataKt.AdMetadataKt.campaignMetadata {
-                      brandName = metadataSource.adMetadata.campaignMetadata.brandName
-                      campaignName = metadataSource.adMetadata.campaignMetadata.campaignName
-                    }
-                }
-            }
-            EventGroupDetails.EventGroupMetadata.MetadataCase.METADATA_NOT_SET -> Unit
-          }
-        }
-        if (source.hasEntityMetadata()) {
-          this.entityMetadata = source.entityMetadata
-        }
-      }
-    }
     if (source.hasDetails()) {
       val apiVersion = Version.fromString(source.details.apiVersion)
       if (!source.details.measurementConsumerPublicKey.isEmpty) {
@@ -860,6 +830,35 @@ private fun InternalEventGroup.toEventGroup(): EventGroup {
           eventTemplate { type = event.fullyQualifiedType }
         }
       )
+      // Public event_group_metadata is currently optional (future_disposition REQUIRED), so we
+      // construct it whenever the internal record carries any of its sub-fields.
+      if (source.details.hasMetadata() || source.hasEntityMetadata()) {
+        eventGroupMetadata = eventGroupMetadata {
+          if (source.details.hasMetadata()) {
+            val metadataSource = source.details.metadata
+            @Suppress(
+              "WHEN_ENUM_CAN_BE_NULL_IN_JAVA"
+            ) // Protobuf enum accessors cannot return null.
+            when (metadataSource.metadataCase) {
+              EventGroupDetails.EventGroupMetadata.MetadataCase.AD_METADATA -> {
+                adMetadata =
+                  EventGroupMetadataKt.adMetadata {
+                    campaignMetadata =
+                      EventGroupMetadataKt.AdMetadataKt.campaignMetadata {
+                        brandName = metadataSource.adMetadata.campaignMetadata.brandName
+                        campaignName = metadataSource.adMetadata.campaignMetadata.campaignName
+                      }
+                  }
+              }
+              EventGroupDetails.EventGroupMetadata.MetadataCase.METADATA_NOT_SET ->
+                error("metadata not set")
+            }
+          }
+          if (source.hasEntityMetadata()) {
+            this.entityMetadata = source.entityMetadata
+          }
+        }
+      }
       if (!source.details.encryptedMetadata.isEmpty) {
         encryptedMetadata = encryptedMessage {
           ciphertext = source.details.encryptedMetadata
@@ -936,7 +935,7 @@ private fun EventGroup.toInternal(
           internalEventTemplate { fullyQualifiedType = event.type }
         }
       )
-      if (source.eventGroupMetadata.hasAdMetadata()) {
+      if (source.hasEventGroupMetadata()) {
         metadata = source.eventGroupMetadata.toInternal()
       }
       if (source.hasEncryptedMetadata()) {
