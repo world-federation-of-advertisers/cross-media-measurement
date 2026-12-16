@@ -79,24 +79,19 @@ class RequisitionOverviewBasicReportQueryTest :
   }
 
   @Test
-  fun `result groups pair each title with its metric frequency in order`() {
+  fun `metric frequencies list the frequency of each result group in order`() {
     val rows: Map<String, Struct> = runPushedDownQuery(RESULT_GROUP_FIXTURES)
 
-    assertThat(rows.mapValues { (_, row) -> row.stringOrNull("ResultGroups") })
+    assertThat(rows.mapValues { (_, row) -> row.stringOrNull("ResultGroupMetricFrequencies") })
       .containsExactly(
         WEEKLY_THEN_TOTAL,
-        """[{"title":"Weekly reach","metricFrequency":"weekly"},""" +
-          """{"title":"Total reach","metricFrequency":"total"}]""",
+        "weekly,total",
         TOTAL_THEN_WEEKLY,
-        """[{"title":"Total reach","metricFrequency":"total"},""" +
-          """{"title":"Weekly reach","metricFrequency":"weekly"}]""",
+        "total,weekly",
         UNTITLED_THEN_TITLED,
-        """[{"title":"","metricFrequency":"weekly"},""" +
-          """{"title":"Total reach","metricFrequency":"total"}]""",
-        // Commas and quotes in titles stay inside their own result group.
+        "weekly,total",
         PUNCTUATED_TITLES,
-        """[{"title":"Reach, frequency","metricFrequency":"total"},""" +
-          """{"title":"Weekly \"reach\"","metricFrequency":"weekly"}]""",
+        "total,weekly",
         NO_RESULT_GROUPS,
         null,
       )

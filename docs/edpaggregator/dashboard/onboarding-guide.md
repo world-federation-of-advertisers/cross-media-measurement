@@ -365,8 +365,8 @@ reuse a report or SA across EDPs.
 | `ReportEndDate` | DATE | Report period end |
 | `ImpressionQualificationFilters` | STRING | Impression qualification criteria (JSON) |
 | `ReportTitle` | STRING | Human-readable report title |
-| `ResultGroupTitles` | STRING | Comma-separated result group titles, in result group order. Titles can contain commas; use `ResultGroups` to pair titles with result groups |
-| `ResultGroups` | STRING | Result groups in order, as a JSON array of `{"title", "metricFrequency"}` objects; `metricFrequency` is `weekly` or `total` |
+| `ResultGroupTitles` | STRING | Comma-separated result group titles, in result group order. Titles can contain commas, so the list cannot always be split per result group |
+| `ResultGroupMetricFrequencies` | STRING | Comma-separated metric frequencies (weekly/total), one per result group in result group order |
 
 #### `mc_details_edp`
 

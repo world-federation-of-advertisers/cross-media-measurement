@@ -381,7 +381,7 @@ class DashboardIsolationChecks(
             "ImpressionQualificationFilters",
             "ReportTitle",
             "ResultGroupTitles",
-            "ResultGroups",
+            "ResultGroupMetricFrequencies",
           ),
         "mc_details_edp" to
           setOf(

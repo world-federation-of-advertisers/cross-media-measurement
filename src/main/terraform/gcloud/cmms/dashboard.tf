@@ -253,7 +253,7 @@ resource "google_bigquery_table" "requisition_overview" {
     "mode": "NULLABLE"
   },
   {
-    "name": "ResultGroups",
+    "name": "ResultGroupMetricFrequencies",
     "type": "STRING",
     "mode": "NULLABLE"
   }
