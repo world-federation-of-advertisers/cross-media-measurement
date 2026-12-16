@@ -1210,7 +1210,6 @@ private fun MeasurementSpec.ReportingMetadata.toInternal(): InternalReportingMet
   }
 }
 
-
 /** Converts an internal [DataProviderValue] to a public [DataProviderEntry.Value]. */
 fun DataProviderValue.toDataProviderEntryValue(
   dataProviderId: String,
