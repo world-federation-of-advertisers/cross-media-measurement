@@ -596,7 +596,8 @@ jobs:
       ${{ !cancelled()
       && needs.publish-images.result == 'success'
       && needs.update-secure-computation.result == 'success'
-      && needs.update-edp-aggregator-service.result == 'success' }}
+      && needs.update-edp-aggregator-service.result == 'success'
+      && needs.prepare-rollout.result == 'success' }}
     uses: ./.github/workflows/terraform-cmms-v2.yml
     needs: [publish-images, update-secure-computation, update-edp-aggregator-service, prepare-rollout]
     secrets: inherit
