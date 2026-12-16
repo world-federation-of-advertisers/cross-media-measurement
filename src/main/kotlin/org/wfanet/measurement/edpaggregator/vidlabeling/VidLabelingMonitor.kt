@@ -706,6 +706,22 @@ class VidLabelingMonitor(
         )
       }
       // The crawl completed, so the gauges above are fresh and trustworthy this run.
+      val hasUploadHygieneIssue =
+        maxOf(
+          rawInput.missingDoneDirectories,
+          rawInput.dataFilesAfterDone,
+          rawInput.unregisteredDoneDirectories,
+          rawInput.ambiguousDoneLayouts,
+          rawInput.doneWithoutDataDirectories,
+        ) > 0
+      metrics.uploadHygieneIssuesGauge.set(if (hasUploadHygieneIssue) 1L else 0L, attrs)
+      metrics.uploadHygieneCheckTimeGauge.set(
+        clock.instant().toEpochMilli(),
+        attrs
+          .toBuilder()
+          .put("check_result", if (hasUploadHygieneIssue) "findings" else "clean")
+          .build(),
+      )
       metrics.dataQualityCheckFailedGauge.set(0, attrs)
       DataQualityResult(
         missingLabeledOutputs = missingLabeled,
@@ -723,7 +739,14 @@ class VidLabelingMonitor(
       // Non-blocking: a bad crawl never fails the monitor run. The per-signal gauges above now hold
       // stale values from a previous run, so raise dataQualityCheckFailed=1 (an alertable signal)
       // and log at SEVERE so operators know those numbers are not trustworthy this run.
-      metrics.dataQualityCheckFailedGauge.set(1, dataProviderAttributes())
+      val attrs = dataProviderAttributes()
+      // Only a completed crawl can make a hygiene finding. Report this failure independently.
+      metrics.uploadHygieneIssuesGauge.set(0, attrs)
+      metrics.uploadHygieneCheckTimeGauge.set(
+        clock.instant().toEpochMilli(),
+        attrs.toBuilder().put("check_result", "failed").build(),
+      )
+      metrics.dataQualityCheckFailedGauge.set(1, attrs)
       logger.log(
         Level.SEVERE,
         "Data-quality checks failed for $dataProviderName; gauges may be stale (non-blocking)",
