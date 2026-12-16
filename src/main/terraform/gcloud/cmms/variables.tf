@@ -424,6 +424,19 @@ variable "report_trace_operators" {
   description = "IAM principals allowed to impersonate the read-only report-trace operator service account"
 }
 
+variable "report_trace_operator_members" {
+  type        = map(string)
+  default     = {}
+  nullable    = false
+  sensitive   = true
+  description = "Human IAM principals allowed to impersonate the read-only report-trace operator service account, keyed by opaque aliases visible in plan output"
+
+  validation {
+    condition     = alltrue([for alias in keys(var.report_trace_operator_members) : can(regex("^operator-[1-9][0-9]*$", alias))])
+    error_message = "Use opaque aliases such as operator-1 for private report-trace operators. Terraform shows these keys in plan output."
+  }
+}
+
 variable "cmms_operator_members" {
   type        = map(string)
   default     = {}
@@ -691,8 +704,14 @@ variable "meta_impression_query_uber_jar_path" {
   default     = null
 }
 
-variable "impression_scrub_dev_fixture_enabled" {
-  description = "Provision the isolated dev-only impression scrub fixture."
+variable "impression_deletion_fixture_enabled" {
+  description = "Provision the isolated synthetic impression deletion fixture."
+  type        = bool
+  default     = false
+}
+
+variable "impression_deletion_scale_test" {
+  description = "Use the larger worker profile for the opt-in synthetic deletion benchmark."
   type        = bool
   default     = false
 }

@@ -91,10 +91,12 @@ class ImpressionDeletionCoordinatorTest {
       fixture.failCleanup = true
       assertFailsWith<IllegalStateException> { fixture.run(fixture.applyTask) }
       assertThat(fixture.deletion.state).isEqualTo(State.APPLYING)
+      assertThat(fixture.startedBy).isEqualTo(1)
 
       fixture.failCleanup = false
       fixture.run(fixture.applyTask, attempt = 2)
       assertThat(fixture.deletion.state).isEqualTo(State.SUCCEEDED)
+      assertThat(fixture.completedBy).isEqualTo(2)
       assertThat(fixture.finished).containsExactly(0, 1, 2, 3, 4)
     }
 
@@ -188,6 +190,12 @@ class ImpressionDeletionCoordinatorTest {
     val tasks = mutableSetOf<ImpressionDeletionTask>()
     val finished = mutableSetOf<Int>()
     val stageWrites = mutableListOf<Int>()
+    var startedBy: Int? = null
+      private set
+
+    var completedBy: Int? = null
+      private set
+
     var loseAckFor: ImpressionDeletionTask? = null
     var failCleanup = false
     var invalidInput = false
@@ -201,8 +209,15 @@ class ImpressionDeletionCoordinatorTest {
       return deletion
     }
 
-    override suspend fun advance(current: ImpressionDeletion, state: State): ImpressionDeletion {
+    override suspend fun advance(
+      current: ImpressionDeletion,
+      state: State,
+      workItemAttemptNumber: Int?,
+    ): ImpressionDeletion {
+      check((workItemAttemptNumber != null) == (state != State.REJECTED))
       check(current.etag == deletion.etag)
+      if (state == State.APPLYING) startedBy = workItemAttemptNumber
+      if (state == State.SUCCEEDED) completedBy = workItemAttemptNumber
       deletion =
         deletion.toBuilder().setState(state).setEtag((deletion.etag.toInt() + 1).toString()).build()
       return deletion
@@ -228,21 +243,29 @@ class ImpressionDeletionCoordinatorTest {
       plan: Plan,
       index: Int,
       attemptNumber: Int,
-    ): Boolean {
+    ): ImpressionDeletionCoordinator.BatchResult {
       if (finished.add(index)) stageWrites += index
-      return allStaged(deletion, plan)
+      return ImpressionDeletionCoordinator.BatchResult(readyToApply = allStaged(deletion, plan))
     }
 
     override suspend fun allStaged(deletion: ImpressionDeletion, plan: Plan): Boolean =
       finished.size == plan.batchCount
 
+    override suspend fun cleanRanks(
+      deletion: ImpressionDeletion,
+      attemptNumber: Int,
+      progress: ImpressionDeletionCoordinator.RankCleanupProgress,
+    ) {
+      error("Fixture submits a raw-only deletion")
+    }
+
     override suspend fun apply(
       deletion: ImpressionDeletion,
       plan: Plan,
       attemptNumber: Int,
-      beginApplying: suspend () -> Unit,
+      progress: ImpressionDeletionCoordinator.PublicationProgress,
     ) {
-      beginApplying()
+      progress.beginApplying()
       assertThat(this.deletion.state).isEqualTo(State.APPLYING)
       check(!failCleanup) { "Archived files remain recoverable" }
     }

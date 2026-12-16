@@ -13,12 +13,14 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Verify the CMMS preview deletion lane is drained before upgrading it."""
+"""Check deletion rollout prerequisites for the CMMS synthetic fixture."""
 
 import argparse
+import hashlib
 import json
 import subprocess
 import sys
+import uuid
 from contextlib import contextmanager
 from urllib.error import HTTPError
 from urllib.parse import quote
@@ -112,7 +114,30 @@ class Spanner:
         return [dict(zip(columns, row, strict=True)) for row in response.get("rows", [])]
 
 
-def check(spanner):
+def fixture_operation_ids(spanner, session):
+    rows = spanner.query(
+        session,
+        "SELECT ImpressionDeletionResourceId AS deletion_id "
+        "FROM ActiveImpressionDeletions "
+        f"WHERE DataProviderResourceId = '{FIXTURE_PROVIDER}'",
+    )
+    if not rows:
+        return ()
+    [row] = rows
+    deletion_id = row["deletion_id"]
+    if not isinstance(deletion_id, str) or not deletion_id:
+        raise ValueError("Spanner returned an invalid active deletion ID")
+    # Match ImpressionDeletionIdentity for the raw and rank journal and fence.
+    request = (
+        f"dataProviders/{FIXTURE_PROVIDER}/impressionDeletions/{deletion_id}"
+    )
+    return tuple(
+        uuid.UUID(bytes=hashlib.sha256(name.encode()).digest()[:16], version=4)
+        for name in (request, request + "/ranks")
+    )
+
+
+def check(spanner, *, resume_synthetic_deletion=False):
     if not spanner.exists(spanner.instance):
         return []
 
@@ -144,19 +169,39 @@ def check(spanner):
             unfinished = count(work, LEGACY_WORK)
             if unfinished:
                 problems.append(f"{unfinished} unfinished legacy deletion WorkItem(s)")
+        operations = (
+            fixture_operation_ids(spanner, metadata)
+            if "ActiveImpressionDeletions" in metadata_tables
+            else ()
+        )
+        if operations and not resume_synthetic_deletion:
+            problems.append("1 active synthetic deletion request")
+            operations = ()
+
+        def exclude_current_operations(column):
+            if not operations:
+                return ""
+            allowed = ", ".join(f"'{operation}'" for operation in operations)
+            return f" AND {column} NOT IN ({allowed})"
+
         if "ImpressionScrubPublication" in metadata_tables:
             pending = count(
                 metadata,
-                "SELECT COUNT(*) AS remaining FROM ImpressionScrubPublication "
-                f"WHERE DataProviderResourceId = '{FIXTURE_PROVIDER}' AND CommitTime IS NULL",
+                "SELECT COUNT(*) AS remaining FROM ImpressionScrubPublication"
+                f" WHERE DataProviderResourceId = '{FIXTURE_PROVIDER}' AND"
+                " CommitTime IS NULL"
+                + exclude_current_operations("OperationId"),
             )
             if pending:
-                problems.append(f"{pending} unfinished preview file publication(s)")
+                problems.append(
+                    f"{pending} unfinished preview file publication(s)"
+                )
         if "VidLabelingEvictionFence" in metadata_tables:
             fences = count(
                 metadata,
                 "SELECT COUNT(*) AS remaining FROM VidLabelingEvictionFence "
-                f"WHERE DataProviderResourceId = '{FIXTURE_PROVIDER}'",
+                f"WHERE DataProviderResourceId = '{FIXTURE_PROVIDER}'"
+                + exclude_current_operations("EvictionOperationId"),
             )
             if fences:
                 problems.append(f"{fences} active preview provider fence(s)")
@@ -167,23 +212,41 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--project", required=True)
     parser.add_argument("--instance", required=True)
+    parser.add_argument("--resume-synthetic-deletion", action="store_true")
     options = parser.parse_args()
     try:
-        problems = check(Spanner(options.project, options.instance))
-    except (subprocess.SubprocessError, OSError, ValueError, TypeError, KeyError) as error:
+        problems = check(
+            Spanner(options.project, options.instance),
+            resume_synthetic_deletion=options.resume_synthetic_deletion,
+        )
+    except (
+        subprocess.SubprocessError,
+        OSError,
+        ValueError,
+        TypeError,
+        KeyError,
+    ) as error:
         print(
-            f"::error::Could not verify that preview deletion work is drained: {error}",
+            "::error::Could not verify preview deletion rollout prerequisites:"
+            f" {error}",
             file=sys.stderr,
         )
         return 1
     if problems:
         print(
-            "::error::Finish draining preview deletion work while its worker is still deployed: "
+            "::error::Finish draining preview deletion work while its worker is"
+            " still deployed: "
             + "; ".join(problems),
             file=sys.stderr,
         )
         return 1
-    print("No unfinished preview deletion work, pending publications, or held preview fences.")
+    if options.resume_synthetic_deletion:
+        print("Synthetic deletion recovery preflight passed.")
+    else:
+        print(
+            "No unfinished preview deletion WorkItems, active synthetic deletions,"
+            " pending publications, or held preview fences."
+        )
     return 0
 
 

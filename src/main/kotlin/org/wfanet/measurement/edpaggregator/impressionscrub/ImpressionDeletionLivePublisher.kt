@@ -16,26 +16,29 @@ package org.wfanet.measurement.edpaggregator.impressionscrub
 
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.asFlow
 import kotlinx.coroutines.flow.buffer
-import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.flatMapMerge
 import kotlinx.coroutines.flow.flow
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionDeletionManifests.SealedPlan
+import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionDeletionManifests.StagedReplacement
 
-/** Applies staged live replacements after the provider's publication fence is acquired. */
+/** Publishes staged replacements after the provider's publication fence is acquired. */
 class ImpressionDeletionLivePublisher(
   private val files: ImpressionScrubFiles,
   private val maxFilesInParallel: Int,
+  private val maxPublicationsInParallel: Int,
 ) {
   init {
     require(maxFilesInParallel > 0)
+    require(maxPublicationsInParallel > 0)
   }
 
   /**
-   * Reprocesses live generations that changed while the batches staged, then publishes the original
-   * staged replacements that still match the live generations. The publication journal's
-   * compare-and-set protects both paths. Existing readers remain fenced until the caller has
-   * completed archive cleanup.
+   * Publishes verified exact generations and checks older files registered after admission. An
+   * original can become noncurrent during staging. In that case, move only its registration while
+   * leaving the new generation at the upload URI untouched.
    */
   @OptIn(ExperimentalCoroutinesApi::class)
   suspend fun publish(
@@ -43,39 +46,72 @@ class ImpressionDeletionLivePublisher(
     attempt: ImpressionScrubAttempt,
     plan: SealedPlan,
     manifests: ImpressionDeletionManifests,
-    currentInventory: Flow<ImpressionScrubFileFamily>,
+    lateRegistrations: Flow<ScrubObjectVersion>,
+    stillRegistered: suspend (List<ScrubObjectVersion>) -> Set<ScrubObjectVersion>,
     session: ImpressionScrubCatalog.Session,
   ) {
-    val buckets by lazy { BucketList() }
-    manifests
-      .baseline(plan)
-      .unstagedImpressionGenerations(currentInventory)
-      .filter { !it.archived }
-      .flatMapMerge(concurrency = maxFilesInParallel) { (original, _, _) ->
-        flow {
-          val ids = buckets.get(request)
-          val staged = files.stageParquet(original, request.scope, ids, attempt)
-          if (staged != null) emit(original to staged)
+    suspend fun publishRegistered(replacements: List<StagedReplacement>) {
+      if (replacements.isEmpty()) return
+      val registered = stillRegistered(replacements.map { it.original })
+      // Keep exact generations of the same object in order. Different names have independent
+      // journal entries under this fence, so they can be published concurrently.
+      replacements
+        .distinctBy { it.original }
+        .filter { it.original in registered }
+        .groupBy { it.original.uri }
+        .values
+        .asFlow()
+        .flatMapMerge(concurrency = maxPublicationsInParallel) { versions ->
+          flow {
+            for ((original, staged) in versions) {
+              if (!session.publishIfCurrent(original, staged)) {
+                session.publishRelocatedRaw(original, staged)
+              }
+            }
+            emit(Unit)
+          }
         }
-      }
-      .buffer(0)
-      .collect { (original, staged) ->
-        check(session.publishIfCurrent(original, staged)) {
-          "A live impression unexpectedly changed during deletion cutover"
-        }
-      }
+        .collect()
+    }
 
     for (index in 0 until plan.dispatch.batchCount) {
       val batch = manifests.loadBatch(plan, index)
-      val live =
-        batch.families
-          .mapNotNull { family -> family.live?.let { ScrubObjectVersion(family.uri, it.number) } }
-          .toHashSet()
       val receipt =
         checkNotNull(manifests.loadReceipt(plan, batch)) { "A required batch receipt is missing" }
-      for ((original, staged) in receipt) {
-        if (original in live) session.publishIfCurrent(original, staged)
+      publishRegistered(receipt)
+    }
+
+    val buckets by lazy { BucketList() }
+    var failedFiles = 0
+    val lateMatches = ArrayList<StagedReplacement>(maxFilesInParallel)
+    lateRegistrations
+      .flatMapMerge(concurrency = maxFilesInParallel) { original ->
+        flow {
+          if (manifests.checkedLateFile(original)) return@flow
+          val result = files.tryStageParquet(original, request.scope, buckets.get(request), attempt)
+          emit(original to result)
+        }
       }
+      .buffer(0)
+      .collect { (original, result) ->
+        if (result.isFailure) {
+          failedFiles++
+          return@collect
+        }
+        val staged = result.getOrThrow()
+        if (staged == null) {
+          manifests.recordLateNoMatch(original)
+          return@collect
+        }
+        lateMatches += StagedReplacement(original, staged)
+        if (lateMatches.size == maxFilesInParallel) {
+          publishRegistered(lateMatches)
+          lateMatches.clear()
+        }
+      }
+    publishRegistered(lateMatches)
+    check(failedFiles == 0) {
+      "Deletion still has $failedFiles late-registered file versions to process"
     }
   }
 
@@ -89,9 +125,12 @@ class ImpressionDeletionLivePublisher(
         ids?.let {
           return it
         }
-        return ImpressionScrubIdList.read(files.readIdFile(request), "reference_bucket").also {
-          ids = it
-        }
+        return ImpressionScrubIdList.read(
+            files.readIdFile(request),
+            "reference_bucket",
+            exactRankKeys = request.scope.purgeRankMaps,
+          )
+          .also { ids = it }
       } finally {
         mutex.unlock()
       }
