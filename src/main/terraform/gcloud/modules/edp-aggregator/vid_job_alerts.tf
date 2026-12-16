@@ -13,6 +13,10 @@
 # limitations under the License.
 
 locals {
+  edpa_vid_upload_hygiene_findings_time   = "{\"workload.googleapis.com/edpa.vid_labeling_monitor.upload_hygiene_check_time\",check_result=\"findings\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"generic_task\"}"
+  edpa_vid_upload_hygiene_nonfinding_time = "{\"workload.googleapis.com/edpa.vid_labeling_monitor.upload_hygiene_check_time\",check_result!=\"findings\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"generic_task\"}"
+  edpa_vid_upload_hygiene_identity        = "edpa_vid_labeling_monitor_data_provider"
+
   edpa_vid_job_alert_rules = {
     uploads_stuck = {
       name     = "VID monitor uploads stuck"
@@ -56,45 +60,17 @@ locals {
       duration = "0s"
       action   = "Open EDPA VID labelling and inspect the failed task and provider before starting a replay or recovery."
     }
-    missing_done_blobs = {
-      name     = "VID monitor missing done blobs"
-      query    = "{\"workload.googleapis.com/edpa.vid_labeling_monitor.missing_done_blobs\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"generic_task\"} > 0"
+    vid_upload_hygiene = {
+      name = "VID upload hygiene issues"
+      # A warm process can re-export an old gauge with a new sample timestamp.
+      # Keep one-shot clean/failed observations visible for the same window as the finding.
+      query    = "group by (${local.edpa_vid_upload_hygiene_identity}) ((max by (${local.edpa_vid_upload_hygiene_identity}) (max_over_time(${local.edpa_vid_upload_hygiene_findings_time}[10m])) > (time() * 1000 - 600000)) unless on (${local.edpa_vid_upload_hygiene_identity}) (max by (${local.edpa_vid_upload_hygiene_identity}) (max_over_time(${local.edpa_vid_upload_hygiene_nonfinding_time}[10m])) >= on (${local.edpa_vid_upload_hygiene_identity}) max by (${local.edpa_vid_upload_hygiene_identity}) (max_over_time(${local.edpa_vid_upload_hygiene_findings_time}[10m]))))"
       duration = "0s"
-      action   = "Open EDPA VID labelling and inspect the failed task and provider before starting a replay or recovery."
-    }
-    late_arriving_files = {
-      name     = "VID monitor late arriving files"
-      query    = "{\"workload.googleapis.com/edpa.vid_labeling_monitor.late_arriving_files\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"generic_task\"} > 0"
-      duration = "0s"
-      action   = "Open EDPA VID labelling and inspect the failed task and provider before starting a replay or recovery."
-    }
-    unregistered_done_blobs = {
-      name     = "VID monitor unregistered done blobs"
-      query    = "{\"workload.googleapis.com/edpa.vid_labeling_monitor.unregistered_done_blobs\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"generic_task\"} > 0"
-      duration = "0s"
-      action   = "Open EDPA VID labelling and inspect the failed task and provider before starting a replay or recovery."
-    }
-    ambiguous_done_marker_layouts = {
-      name     = "VID monitor ambiguous done marker layouts"
-      query    = "{\"workload.googleapis.com/edpa.vid_labeling_monitor.ambiguous_done_marker_layouts\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"generic_task\"} > 0"
-      duration = "0s"
-      action   = "Open EDPA VID labelling and inspect the failed task and provider before starting a replay or recovery."
-    }
-    zero_impression_dates = {
-      name     = "VID monitor zero impression dates"
-      query    = "{\"workload.googleapis.com/edpa.vid_labeling_monitor.zero_impression_dates\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"generic_task\"} > 0"
-      duration = "0s"
-      action   = "Open EDPA VID labelling and inspect the failed task and provider before starting a replay or recovery."
+      action   = "Open EDPA VID labelling and filter to the provider. Use the five hygiene panels and crawl logs to locate the issue and coordinate an input fix with that EDP."
     }
     data_quality_check_failed = {
       name     = "VID monitor data quality check failed"
       query    = "{\"workload.googleapis.com/edpa.vid_labeling_monitor.data_quality_check_failed\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"generic_task\"} > 0"
-      duration = "0s"
-      action   = "Open EDPA VID labelling and inspect the failed task and provider before starting a replay or recovery."
-    }
-    vid_dispatch_latency = {
-      name     = "VID dispatch p95 above 400 seconds"
-      query    = "histogram_quantile(0.95, sum by (le,job,edpa_vid_labeling_dispatcher_data_provider) (rate({\"workload.googleapis.com/edpa.vid_labeling_dispatcher.dispatch_duration_bucket\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"generic_task\"}[15m]))) > 400"
       duration = "0s"
       action   = "Open EDPA VID labelling and inspect the failed task and provider before starting a replay or recovery."
     }
