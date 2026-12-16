@@ -490,7 +490,9 @@ class VidLabelingMonitorTest {
       whenever(rawImpressionUploadModelLineService.getRawImpressionUploadModelLine(any()))
         .thenReturn(row)
 
-      assertThat(createMonitor().runDispatch().dispatchError).isFalse()
+      val result = createMonitor().runDispatch()
+      assertThat(result.availabilityCheckFailed).isTrue()
+      assertThat(result.dispatchError).isFalse()
 
       assertThat(tasks.values.map { it.generation }).containsExactly(1L, 2L).inOrder()
       assertThat(tasks.values.map { it.state })
@@ -928,7 +930,9 @@ class VidLabelingMonitorTest {
       whenever(rawImpressionUploadModelLineService.getRawImpressionUploadModelLine(any()))
         .thenThrow(Status.UNAVAILABLE.asRuntimeException())
 
-      assertThat(createMonitor().runDispatch().dispatchError).isFalse()
+      val result = createMonitor().runDispatch()
+      assertThat(result.availabilityCheckFailed).isTrue()
+      assertThat(result.dispatchError).isFalse()
 
       assertThat(items.values.single().state).isEqualTo(WorkItem.State.SUCCEEDED)
       assertThat(items.values.single().generation).isEqualTo(1L)
@@ -1367,7 +1371,8 @@ class VidLabelingMonitorTest {
           }
         )
 
-      createMonitor().runDispatch()
+      val result = createMonitor().runDispatch()
+      assertThat(result.availabilityCheckFailed).isFalse()
 
       verifyBlocking(workItemsService, never()) { retryWorkItem(any()) }
       assertThat(
@@ -3468,6 +3473,7 @@ class VidLabelingMonitorTest {
 
     val result = createMonitor().runHealth()
 
+    assertThat(result.phaseRecoveryCheckFailed).isFalse()
     assertThat(result.unrecoverableRecoveries).isEqualTo(1)
     assertThat(result.recoveredTransitions).isEqualTo(0)
     assertThat(result.hasIssues).isTrue()
@@ -3497,6 +3503,7 @@ class VidLabelingMonitorTest {
 
     val result = createMonitor().runHealth()
 
+    assertThat(result.phaseRecoveryCheckFailed).isTrue()
     assertThat(result.unrecoverableRecoveries).isEqualTo(0)
     assertThat(result.recoveredTransitions).isEqualTo(0)
     assertThat(collectMetrics().gaugeValue("edpa.vid_labeling_monitor.recovery_unrecoverable"))
@@ -3844,6 +3851,7 @@ class VidLabelingMonitorTest {
 
     val result = createMonitor().runHealth()
 
+    assertThat(result.phaseRecoveryCheckFailed).isTrue()
     assertThat(result.recoveredTransitions).isEqualTo(0)
     assertThat(result.recoveryExhausted).isEqualTo(0)
     assertThat(collectMetrics().counterValue("edpa.vid_labeling_monitor.recovery_step_failures"))
