@@ -858,7 +858,7 @@
         "width": 24,
         "height": 14,
         "widget": {
-          "title": "Spurious deletions without a canonical date",
+          "title": "Spurious deletions without a data date",
           "xyChart": {
             "dataSets": [
               {
@@ -866,7 +866,7 @@
                 "minAlignmentPeriod": "300s",
                 "timeSeriesQuery": {
                   "timeSeriesFilter": {
-                    "filter": "metric.type = \"workload.googleapis.com/edpa.data_availability.noncanonical_spurious_deletion_count\" AND resource.labels.project_id = \"${project}\" AND metric.labels.edpa_data_availability_monitor_source = \"monitor\" $${impression_path} $${availability_model_line}",
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.data_availability.monitor_spurious_deletion_count_without_date\" AND resource.labels.project_id = \"${project}\" AND metric.labels.edpa_data_availability_monitor_source = \"monitor\" $${impression_path} $${availability_model_line}",
                     "aggregation": {
                       "alignmentPeriod": "300s",
                       "perSeriesAligner": "ALIGN_MAX",
@@ -898,7 +898,7 @@
             "dataSets": [
               {
                 "timeSeriesQuery": {
-                  "prometheusQuery": "sum by (edpa_data_availability_monitor_edp_impression_path,edpa_data_availability_monitor_model_line,edpa_data_availability_monitor_data_date) (increase({\"workload.googleapis.com/edpa.data_availability.date_count\",project_id=\"${project}\",monitored_resource=\"generic_task\",edpa_data_availability_monitor_source=\"monitor\",edpa_data_availability_monitor_date_status=\"spurious_deletion\",edpa_data_availability_monitor_data_date!=\"\", $${impression_path}, $${availability_model_line}}[30m])) > 0"
+                  "prometheusQuery": "sum by (edpa_data_availability_monitor_edp_impression_path,edpa_data_availability_monitor_model_line,edpa_data_availability_monitor_data_date) (increase({\"workload.googleapis.com/edpa.data_availability.monitor_spurious_deletion_count_by_date\",project_id=\"${project}\",monitored_resource=\"generic_task\",edpa_data_availability_monitor_source=\"monitor\",edpa_data_availability_monitor_data_date!=\"\", $${impression_path}, $${availability_model_line}}[30m])) > 0"
                 },
                 "minAlignmentPeriod": "300s"
               }
