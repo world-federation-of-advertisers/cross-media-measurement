@@ -49,9 +49,9 @@ locals {
 
   edpa_function_telemetry_dependent = toset([
     "activities_sync_overdue", "availability_monitor_overdue", "availability_monitor_run_errors",
-    "event_group_run_failures", "fetcher_recent_invocation_missing", "monitor_gap_dates",
+    "availability_spurious_deletions", "event_group_run_failures", "fetcher_recent_invocation_missing", "monitor_gap_dates",
     "no_completed_upload", "upload_overdue", "vid_missing_dispatch", "vid_missing_health",
-    "vid_missing_healing", "weekly_recovery_overdue",
+    "vid_missing_healing", "vid_upload_hygiene", "weekly_recovery_overdue",
   ])
   edpa_operator_function_names = sort([
     for config in var.cloud_function_configs : config.function_name
@@ -94,18 +94,21 @@ locals {
       action   = "Open the EDPA Infrastructure dashboard, then inspect Cloud Run revision request and error logs for this service."
     }
     function_memory = {
+      severity = "WARNING"
       name     = "Cloud Run function memory above 85 percent"
       query    = "histogram_quantile(0.99, sum by (le,service_name) (rate({\"run.googleapis.com/container/memory/utilizations_bucket\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"cloud_run_revision\",service_name=~${jsonencode(join("|", local.edpa_operator_function_names))}}[5m]))) > 0.85"
       duration = "900s"
       action   = "Open the EDPA Infrastructure dashboard, then inspect Cloud Run revision request and error logs for this service."
     }
     data_watcher_timeout = {
+      severity = "WARNING"
       name     = "DataWatcher processing latency above 400 seconds"
       query    = "histogram_quantile(0.95, sum by (le,job) (rate({\"workload.googleapis.com/edpa.data_watcher.processing_duration_bucket\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"generic_task\"}[15m]))) > 400"
       duration = "0s"
       action   = "Check DataWatcher logs and queued dispatch before replaying a done marker."
     }
     function_capacity = {
+      severity = "WARNING"
       name     = "Cloud Run functions at their configured instance limit"
       query    = "${local.edpa_function_instance_cap_query}"
       duration = "1800s"
@@ -129,13 +132,8 @@ locals {
       duration = "0s"
       action   = "Check the EDPA Overview or Event Groups dashboard and look up the affected provider in the function execution logs."
     }
-    event_group_unmapped_accounts = {
-      name     = "Unmapped Event Group accounts"
-      query    = "increase({\"workload.googleapis.com/edpa.event_group.unmapped_client_accounts\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"generic_task\"}[5m]) > 0"
-      duration = "0s"
-      action   = "Check the EDPA Overview or Event Groups dashboard and look up the affected provider in the function execution logs."
-    }
     event_group_reconcile = {
+      severity = "WARNING"
       name     = "Event Group account reconciliation failures"
       query    = "increase({\"workload.googleapis.com/edpa.event_group.unlinked_reconcile_failure\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"generic_task\"}[5m]) > 0"
       duration = "0s"
@@ -159,23 +157,11 @@ locals {
       duration = "0s"
       action   = "Check the EDPA Overview or Event Groups dashboard and look up the affected provider in the function execution logs."
     }
-    fetcher_page_reductions = {
-      name     = "Requisition Fetcher persistent page reductions"
-      query    = "sum by (edpa_data_provider_name) (increase({\"workload.googleapis.com/edpa.requisition_fetcher.page_size_reductions\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"generic_task\"}[5m])) > 0"
-      duration = "1800s"
-      action   = "Check the EDPA Overview or Event Groups dashboard and look up the affected provider in the function execution logs."
-    }
     event_group_run_failures = {
       name     = "Event Group Sync runs over 5 percent failures by operation"
       query    = "sum by (data_provider_name, operation) (increase({\"workload.googleapis.com/edpa.event_group.sync_run_operation_failure_ratio_bucket\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"generic_task\",le=\"+Inf\"}[5m])) - sum by (data_provider_name, operation) (increase({\"workload.googleapis.com/edpa.event_group.sync_run_operation_failure_ratio_bucket\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"generic_task\",le=\"0.05\"}[5m])) > 0"
       duration = "0s"
       action   = "Inspect this provider and operation in the Event Groups dashboard; invalid input and function aborts have separate policies."
-    }
-    fetcher_latency = {
-      name     = "Requisition Fetcher p95 above four minutes"
-      query    = "histogram_quantile(0.95, sum by (le,edpa_data_provider_name) (rate({\"workload.googleapis.com/edpa.requisition_fetcher.fetch_latency_bucket\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"generic_task\"}[15m]))) > 240"
-      duration = "0s"
-      action   = "Compare fetch volume, backing RPCs, and instance pressure in EDPA Overview."
     }
     fetcher_recent_invocation_missing = {
       name     = "Requisition Fetcher provider has not completed a pass in ${var.edpa_fetcher_freshness_wait_minutes} minutes"
@@ -242,7 +228,7 @@ resource "google_monitoring_alert_policy" "edpa_function_and_job" {
     var.edpa_function_metric_policies_enabled || !contains(local.edpa_function_telemetry_dependent, each.key)
   )
   notification_channels = coalesce(var.operator_alert_notification_channels, [])
-  severity              = "ERROR"
+  severity              = try(each.value.severity, "ERROR")
   user_labels           = each.key == "fetcher_recent_invocation_missing" ? { edpa_rollout_target = "fetcher-freshness" } : {}
 
   lifecycle {

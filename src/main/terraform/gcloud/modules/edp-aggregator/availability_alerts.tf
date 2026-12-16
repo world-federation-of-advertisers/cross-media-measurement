@@ -22,6 +22,11 @@ locals {
     "edpa_data_availability_monitor_edp_impression_path",
     "edpa_data_availability_monitor_storage_root",
   ])
+
+  edpa_spurious_deletion_findings_time   = "{\"workload.googleapis.com/edpa.data_availability.monitor_spurious_deletion_check_time\",check_result=\"findings\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"generic_task\"}"
+  edpa_spurious_deletion_nonfinding_time = "{\"workload.googleapis.com/edpa.data_availability.monitor_spurious_deletion_check_time\",check_result!=\"findings\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"generic_task\"}"
+  edpa_spurious_deletion_identity        = local.edpa_delivery_identity
+
   edpa_availability_alert_rules = {
     availability_validation = {
       name     = "Availability snapshot validation failure"
@@ -32,12 +37,6 @@ locals {
     availability_entity_keys = {
       name     = "Availability Sync unmapped entity keys"
       query    = "increase({\"workload.googleapis.com/edpa.event_group_activity.unmapped_entity_keys\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"generic_task\"}[5m]) > 0"
-      duration = "0s"
-      action   = "Check the Data availability dashboard, compare the affected provider and model line with its delivery plan, and inspect the relevant function execution logs."
-    }
-    availability_cleanup_retry = {
-      name     = "Availability cleanup WorkItems require operator retry"
-      query    = "increase({\"workload.googleapis.com/edpa.data_availability.cleanup_work_item_failures\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"generic_task\"}[5m]) > 0"
       duration = "0s"
       action   = "Check the Data availability dashboard, compare the affected provider and model line with its delivery plan, and inspect the relevant function execution logs."
     }
@@ -71,15 +70,17 @@ locals {
       duration = "0s"
       action   = "Check the Data availability dashboard, compare the affected provider and model line with its delivery plan, and inspect the relevant function execution logs."
     }
-    noncanonical_spurious_deletion_count = {
-      name     = "Availability monitor found noncanonical deleted metadata"
-      query    = "{\"workload.googleapis.com/edpa.data_availability.noncanonical_spurious_deletion_count\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"generic_task\"} > 0"
+    availability_spurious_deletions = {
+      name = "Availability monitor found spurious deletions"
+      # A warm process can re-export an old gauge with a new sample timestamp.
+      # Keep one-shot clean/failed observations visible for the same window as the finding.
+      query    = "group by (${local.edpa_spurious_deletion_identity}) ((max by (${local.edpa_spurious_deletion_identity}) (max_over_time(${local.edpa_spurious_deletion_findings_time}[10m])) > (time() * 1000 - 600000)) unless on (${local.edpa_spurious_deletion_identity}) (max by (${local.edpa_spurious_deletion_identity}) (max_over_time(${local.edpa_spurious_deletion_nonfinding_time}[10m])) >= on (${local.edpa_spurious_deletion_identity}) max by (${local.edpa_spurious_deletion_identity}) (max_over_time(${local.edpa_spurious_deletion_findings_time}[10m]))))"
       duration = "0s"
-      action   = "Check the Data availability dashboard, compare the affected provider and model line with its delivery plan, and inspect the relevant function execution logs."
+      action   = "Open EDPA Data availability and compare dated and undated findings for this provider, model line, impression path and storage root. Inspect the check logs for affected metadata before restoring it."
     }
     availability_other_date_issues = {
-      name     = "Availability monitor found an incomplete or deleted date"
-      query    = "increase({\"workload.googleapis.com/edpa.data_availability.date_count\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"generic_task\",edpa_data_availability_monitor_source=\"monitor\",edpa_data_availability_monitor_date_status=~\"without_done_blob|unprocessed_done|unpublished_availability|spurious_deletion\"}[5m]) > 0"
+      name     = "Availability monitor found an incomplete date"
+      query    = "increase({\"workload.googleapis.com/edpa.data_availability.date_count\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"generic_task\",edpa_data_availability_monitor_source=\"monitor\",edpa_data_availability_monitor_date_status=~\"without_done_blob|unprocessed_done|unpublished_availability\"}[5m]) > 0"
       duration = "0s"
       action   = "Check the Data availability dashboard, compare the affected provider and model line with its delivery plan, and inspect the relevant function execution logs."
     }
@@ -101,29 +102,11 @@ locals {
       duration = "0s"
       action   = "Check the weekly metadata recovery Job and the Data availability dashboard; resolve the cause before retrying."
     }
-    weekly_recovery_failed_blobs = {
-      name     = "Weekly metadata recovery blob failures"
-      query    = "{\"workload.googleapis.com/edpa.data_availability_recovery.failed_blobs\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"k8s_container\"} > 0"
+    weekly_recovery_correctness = {
+      name     = "Weekly metadata recovery found inconsistent metadata"
+      query    = "max by (edpa_data_availability_recovery_edp_impression_path) (({\"workload.googleapis.com/edpa.data_availability_recovery.missing_blobs\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"k8s_container\"} > 0) or ({\"workload.googleapis.com/edpa.data_availability_recovery.deleted_records_with_blobs\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"k8s_container\"} > 0))"
       duration = "0s"
-      action   = "Check the weekly metadata recovery Job and the Data availability dashboard; resolve the cause before retrying."
-    }
-    weekly_recovery_failed_undeletes = {
-      name     = "Weekly metadata recovery undelete failures"
-      query    = "{\"workload.googleapis.com/edpa.data_availability_recovery.failed_undeletes\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"k8s_container\"} > 0"
-      duration = "0s"
-      action   = "Check the weekly metadata recovery Job and the Data availability dashboard; resolve the cause before retrying."
-    }
-    weekly_recovery_missing_blobs = {
-      name     = "Weekly metadata recovery found missing blobs"
-      query    = "{\"workload.googleapis.com/edpa.data_availability_recovery.missing_blobs\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"k8s_container\"} > 0"
-      duration = "0s"
-      action   = "Check the weekly metadata recovery Job and the Data availability dashboard; resolve the cause before retrying."
-    }
-    weekly_recovery_deleted_records_with_blobs = {
-      name     = "Weekly metadata recovery found deleted records with blobs"
-      query    = "{\"workload.googleapis.com/edpa.data_availability_recovery.deleted_records_with_blobs\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"k8s_container\"} > 0"
-      duration = "0s"
-      action   = "Check the weekly metadata recovery Job and the Data availability dashboard; resolve the cause before retrying."
+      action   = "Check the Missing blobs and Deleted records with blobs charts and the recovery Job logs. Confirm what was repaired and investigate why the discrepancies occurred."
     }
     weekly_recovery_overdue = {
       name     = "Weekly metadata recovery missed its scheduled run"

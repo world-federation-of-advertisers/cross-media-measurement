@@ -2609,7 +2609,57 @@ coordinated rollout, and the snooze temporarily suppresses incidents. On the fir
 Terraform assigns the new timestamp during apply, so the query can be unknown
 at plan time.
 
-Keep the legacy cleanup and availability alerts enabled while comparing the new
-policies against live series for the same failures. Retire the old cleanup log
-alert only after the equivalent policy has fired and an operator has confirmed
-receipt in [issue #4912](https://github.com/world-federation-of-advertisers/cross-media-measurement/issues/4912).
+Keep the existing **Metadata cleanup WorkItem requires operator retry** log
+alert and its configured route. The Data availability dashboard also shows
+`edpa.data_availability.cleanup_work_item_failures` for diagnosis; it counts the
+same failure and has no separate policy.
+
+Deploy the availability and VID monitor producers before enabling the new
+metric policies. Dashboards can be enabled independently. Confirm that a fresh
+finding produces one result per delivery (EDP, model line, impression path and
+storage root) for spurious deletions and one result per EDP for VID upload
+hygiene. Confirm that a clean check clears each result and that a failed VID
+crawl raises its own signal without reusing the previous findings. Compare
+dated and undated deletions on Data availability and the five reason panels on
+VID labelling. If a legacy metadata key matches no configured impression path,
+the enabled monitor with the widest deletion lookback reports it once for that
+bucket and model line; inspect the logs for the actual key. If an earlier alert catalog is already deployed, verify the new
+queries and panels before applying a plan that removes the superseded policies.
+Keep the existing availability alerts while comparing coverage.
+
+Weekly recovery uses the EDP7 CronJob container and tracks the raw and VID
+labelled impression paths separately in Dev, Head, and QA. Any error count
+sample counts as completion. A nonzero count also raises the run error alert.
+The separate correctness policy covers missing records and deleted records
+with blobs, including cases the job repaired. Use the two correctness charts
+and the failed blob and failed undelete charts to investigate.
+
+Fetcher runtime and page size reductions are available on Overview. Use the
+provider freshness and report failures panels to investigate a stale EDP, and
+the HTTP policy to investigate failures of the invocation as a whole. For VID
+dispatch, use the p95 chart to inspect runtime by EDP and dispatch status. The
+HTTP policy covers repeated direct invocation failures. The existing queued
+dispatch policies cover a failed WorkItem and exhausted delivery retries;
+verify both and their routes before enabling queued dispatch. The scheduled
+fallback has its own completion and dispatch error signals.
+
+### Choose a response by impact
+
+Use the impact category to choose a runbook. `WARNING` marks early warnings;
+it does not change who is notified. Notification channels and delivery
+verification are tracked in [#4912](https://github.com/world-federation-of-advertisers/cross-media-measurement/issues/4912).
+
+| Impact category | Policies and signals | First response |
+| --- | --- | --- |
+| Customer-visible | Fulfilment failure rate and latency, empty metadata retries, Fulfilment queue age and dead letters, and oldest active WorkItem; Fetcher provider freshness, HTTP failures, storage failures, report failures and report refusals; System API RPC errors | Identify the affected EDP or API method. Check report deadlines, queued work, and the failing dependency before retrying. |
+| Data delayed | Event and queue function HTTP errors; Event Group Sync function and per-operation failures, and Activity Sync completion and failed items; availability sync RPC and unmapped keys, overdue or first uploads, overdue or incomplete dates, check execution and completion, cleanup queue and WorkItems, and recovery errors or missed runs; VID dispatch, health and healing completion; VID HTTP errors, stuck or failed uploads, fallback errors and recovery failures; VID worker errors and WorkItem latency; queue age and dead letters outside Fulfilment, other old active WorkItems and abandoned attempts; non-System API RPC errors and pod restarts; Dashboard Compliance missed or failed runs | Open the component dashboard for the provider or resource named in the incident. Check recent executions, subscription or WorkItem progress, and downstream deadlines. Repair the failure before replaying work. |
+| Data correctness | Snapshot validation, spurious deletions and weekly recovery discrepancies; VID correction candidates, missing raw files or labelled outputs, unrouted or dropped impressions, rank overflow and backfill collisions, backfills outside retention, metadata state write failures, and healing operation failures | Identify the model line, input or metadata that is wrong. Compare with storage and the run logs before repairing or replaying work. |
+| EDP hygiene | Invalid or unmapped Event Groups; VID upload hygiene issues | Find the affected EDP. Use the diagnostics to identify input or mapping changes and coordinate the fix with the provider. |
+| Early warning or capacity | Cloud Run memory and instance limits, DataWatcher processing latency, Event Group account reconciliation, Fulfilment and VID instance group limits, VID memoized rank usage, API RPC p95 and memory, and high priority Spanner CPU | Look for sustained growth and check load, downstream latency or scaling limits before capacity is exhausted. |
+
+The VID crawl failure alert is **Data delayed**: inspect the failing check
+before interpreting the hygiene panels. Shared infrastructure is grouped by
+the resource the operator can act on, such as a Pub/Sub subscription,
+Scheduler job, Cloud Run service or Spanner instance. The System API RPC
+error and latency queries require RPC samples. A total outage can leave both
+queries empty; use a separate availability signal to check for an outage.
