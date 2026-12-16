@@ -46,9 +46,9 @@ import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import org.wfanet.measurement.api.v2alpha.EncryptionPublicKey as PublicEncryptionPublicKey
-import org.wfanet.measurement.api.v2alpha.MeasurementKt.ResultKt.MultimeasurementResultKt.QueryResultKt.cell
-import org.wfanet.measurement.api.v2alpha.MeasurementKt.ResultKt.MultimeasurementResultKt.queryResult
-import org.wfanet.measurement.api.v2alpha.MeasurementKt.ResultKt.multimeasurementResult
+import org.wfanet.measurement.api.v2alpha.MeasurementKt.ResultKt.MultiMeasurementResultKt.QueryResultKt.cell
+import org.wfanet.measurement.api.v2alpha.MeasurementKt.ResultKt.MultiMeasurementResultKt.queryResult
+import org.wfanet.measurement.api.v2alpha.MeasurementKt.ResultKt.multiMeasurementResult
 import org.wfanet.measurement.api.v2alpha.MeasurementKt.result as measurementResult
 import org.wfanet.measurement.api.v2alpha.MeasurementSpec
 import org.wfanet.measurement.api.v2alpha.MeasurementSpecKt
@@ -124,7 +124,7 @@ import org.wfanet.measurement.internal.kingdom.setMeasurementResultRequest
 import org.wfanet.measurement.internal.kingdom.streamMeasurementsRequest
 import org.wfanet.measurement.internal.kingdom.vectorSet as internalVectorSet
 import org.wfanet.measurement.internal.kingdom.vidSamplingInterval
-import org.wfanet.measurement.kingdom.service.api.v2alpha.toMultimeasurementResult
+import org.wfanet.measurement.kingdom.service.api.v2alpha.toMultiMeasurementResult
 import org.wfanet.measurement.system.v1alpha.Computation
 import org.wfanet.measurement.system.v1alpha.Computation.MpcProtocolConfig.NoiseMechanism
 import org.wfanet.measurement.system.v1alpha.ComputationKey
@@ -194,7 +194,7 @@ private val DUCHY_ELGAMAL_KEY = ByteString.copyFromUtf8("an elgamal key.")
 private val DUCHY_ELGAMAL_KEY_SIGNATURE = ByteString.copyFromUtf8("an elgamal key signature.")
 private val RESULT_PUBLIC_KEY = ByteString.copyFromUtf8("result public key.")
 private val ENCRYPTED_RESULT = ByteString.copyFromUtf8("encrypted result.")
-private val PUBLIC_MULTI_MEASUREMENT_RESULT = multimeasurementResult {
+private val PUBLIC_MULTI_MEASUREMENT_RESULT = multiMeasurementResult {
   queryResults += queryResult {
     queryId = "query-1"
     groupingPaths += "person.age_group"
@@ -221,7 +221,7 @@ private val PUBLIC_MULTI_MEASUREMENT_RESULT = multimeasurementResult {
   }
 }
 private val MULTI_MEASUREMENT_RESULT =
-  measurementResult { multimeasurementResult = PUBLIC_MULTI_MEASUREMENT_RESULT }.toByteString()
+  measurementResult { multiMeasurementResult = PUBLIC_MULTI_MEASUREMENT_RESULT }.toByteString()
 private val INTERNAL_MULTI_MEASUREMENT_RESULT = internalMultiMeasurementResult {
   queryResults +=
     InternalMultiMeasurementResultKt.queryResult {
@@ -1163,7 +1163,7 @@ class ComputationsServiceTest {
       val stored: SetMeasurementResultRequest = captureFirst {
         runBlocking { verify(internalMeasurementsServiceMock).setMeasurementResult(capture()) }
       }
-      assertThat(stored.multiMeasurementResult.toMultimeasurementResult())
+      assertThat(stored.multiMeasurementResult.toMultiMeasurementResult())
         .isEqualTo(PUBLIC_MULTI_MEASUREMENT_RESULT)
     }
 
@@ -1176,7 +1176,7 @@ class ComputationsServiceTest {
             name = SYSTEM_COMPUTATION_NAME
             result =
               measurementResult {
-                  multimeasurementResult =
+                  multiMeasurementResult =
                     PUBLIC_MULTI_MEASUREMENT_RESULT.copy {
                       queryResults[0] = queryResults[0].copy { clearTrusTeeV2() }
                     }
@@ -1201,7 +1201,7 @@ class ComputationsServiceTest {
             name = SYSTEM_COMPUTATION_NAME
             result =
               measurementResult {
-                  multimeasurementResult =
+                  multiMeasurementResult =
                     PUBLIC_MULTI_MEASUREMENT_RESULT.copy {
                       queryResults[0] =
                         queryResults[0].copy {

@@ -31,9 +31,9 @@ import org.wfanet.measurement.api.Version
 import org.wfanet.measurement.api.v2alpha.Measurement
 import org.wfanet.measurement.api.v2alpha.MeasurementConsumerKey
 import org.wfanet.measurement.api.v2alpha.MeasurementKey
-import org.wfanet.measurement.api.v2alpha.MeasurementKt.ResultKt.MultimeasurementResultKt.QueryResultKt.cell
-import org.wfanet.measurement.api.v2alpha.MeasurementKt.ResultKt.MultimeasurementResultKt.queryResult
-import org.wfanet.measurement.api.v2alpha.MeasurementKt.ResultKt.multimeasurementResult
+import org.wfanet.measurement.api.v2alpha.MeasurementKt.ResultKt.MultiMeasurementResultKt.QueryResultKt.cell
+import org.wfanet.measurement.api.v2alpha.MeasurementKt.ResultKt.MultiMeasurementResultKt.queryResult
+import org.wfanet.measurement.api.v2alpha.MeasurementKt.ResultKt.multiMeasurementResult
 import org.wfanet.measurement.api.v2alpha.MeasurementKt.result as measurementResult
 import org.wfanet.measurement.api.v2alpha.MeasurementKt.resultOutput
 import org.wfanet.measurement.api.v2alpha.ProtocolConfig.NoiseMechanism
@@ -138,7 +138,7 @@ abstract class InProcessTrusTeeV2ResultRoundTripTest(
       systemComputationsService.setComputationResult(
         setComputationResultRequest {
           name = ComputationKey(externalIdToApiId(measurement.externalComputationId)).toName()
-          result = measurementResult { multimeasurementResult = MILL_RESULT }.toByteString()
+          result = measurementResult { multiMeasurementResult = MILL_RESULT }.toByteString()
           publicApiVersion = Version.V2_ALPHA.string
         }
       )
@@ -165,7 +165,7 @@ abstract class InProcessTrusTeeV2ResultRoundTripTest(
       assertThat(response.state).isEqualTo(Measurement.State.SUCCEEDED)
       assertThat(response.resultsList)
         .containsExactly(
-          resultOutput { result = measurementResult { multimeasurementResult = MILL_RESULT } }
+          resultOutput { result = measurementResult { multiMeasurementResult = MILL_RESULT } }
         )
     }
 
@@ -307,7 +307,7 @@ abstract class InProcessTrusTeeV2ResultRoundTripTest(
     private val AGGREGATOR_DUCHY_ID: String = Population.AGGREGATOR_DUCHY.externalDuchyId
 
     /** A result as the TrusTEE v2 Mill reports it: grouped, noised, and with a suppressed cell. */
-    private val MILL_RESULT = multimeasurementResult {
+    private val MILL_RESULT = multiMeasurementResult {
       queryResults += queryResult {
         queryId = QUERY_ID
         groupingPaths += GROUPING_PATH

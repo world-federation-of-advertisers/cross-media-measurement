@@ -1816,7 +1816,7 @@ abstract class ReportResultsServiceTest {
         if (multimeasurement) {
           reportComputations += reportComputation {
             this.multimeasurement =
-              MeasurementKt.multimeasurement { queries += query { id = "query-1" } }.toByteString()
+              MeasurementKt.multiMeasurement { queries += query { id = "query-1" } }.toByteString()
             mappings += resultGroupQueryMapping {
               queryId = "query-1"
               externalImpressionQualificationFilterId =

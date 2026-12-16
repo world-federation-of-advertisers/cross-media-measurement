@@ -16,7 +16,7 @@ package org.wfanet.measurement.kingdom.service.system.v1alpha
 
 import org.wfanet.measurement.api.Version
 import org.wfanet.measurement.api.v2alpha.DuchyCertificateKey
-import org.wfanet.measurement.api.v2alpha.Measurement.Result.MultimeasurementResult
+import org.wfanet.measurement.api.v2alpha.Measurement.Result.MultiMeasurementResult
 import org.wfanet.measurement.api.v2alpha.MeasurementKey
 import org.wfanet.measurement.api.v2alpha.PopulationAttributeValue as PublicPopulationAttributeValue
 import org.wfanet.measurement.api.v2alpha.ProtocolConfig.NoiseMechanism as PublicNoiseMechanism
@@ -609,12 +609,12 @@ private fun InternalPopulationAttributeValue.toSystemPopulationAttributeValue():
 }
 
 /**
- * Converts this public [MultimeasurementResult] to an [InternalMultiMeasurementResult].
+ * Converts this public [MultiMeasurementResult] to an [InternalMultiMeasurementResult].
  *
  * @throws IllegalArgumentException if a noise mechanism is unspecified or unrecognized, or a query
  *   result has no TrusTEE v2 methodology
  */
-fun MultimeasurementResult.toInternal(): InternalMultiMeasurementResult {
+fun MultiMeasurementResult.toInternal(): InternalMultiMeasurementResult {
   val source = this
   return internalMultiMeasurementResult {
     queryResults +=
@@ -634,7 +634,7 @@ fun MultimeasurementResult.toInternal(): InternalMultiMeasurementResult {
   }
 }
 
-private fun MultimeasurementResult.QueryResult.Cell.toInternal():
+private fun MultiMeasurementResult.QueryResult.Cell.toInternal():
   InternalMultiMeasurementResult.QueryResult.Cell {
   val source = this
   return InternalMultiMeasurementResultKt.QueryResultKt.cell {

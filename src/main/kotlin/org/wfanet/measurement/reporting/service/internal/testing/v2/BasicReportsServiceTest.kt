@@ -5181,10 +5181,10 @@ abstract class BasicReportsServiceTest<T : BasicReportsCoroutineImplBase> {
       externalImpressionQualificationFilterId: String
     ): ReportComputation = reportComputation {
       multimeasurement =
-        MeasurementKt.multimeasurement {
+        MeasurementKt.multiMeasurement {
             // Distinguishes the computations of different impression qualification filters.
             dataProviderVectors +=
-              MeasurementKt.MultimeasurementKt.dataProviderVectors {
+              MeasurementKt.MultiMeasurementKt.dataProviderVectors {
                 dataProvider = "dataProviders/$externalImpressionQualificationFilterId"
               }
             queries += query { id = "reporting-unit" }

@@ -65,13 +65,13 @@ import org.wfanet.measurement.api.v2alpha.MeasurementConsumerCertificateKey
 import org.wfanet.measurement.api.v2alpha.MeasurementConsumerKey
 import org.wfanet.measurement.api.v2alpha.MeasurementKey
 import org.wfanet.measurement.api.v2alpha.MeasurementKt.DataProviderEntryKt.value
-import org.wfanet.measurement.api.v2alpha.MeasurementKt.MultimeasurementKt
-import org.wfanet.measurement.api.v2alpha.MeasurementKt.ResultKt.MultimeasurementResultKt.QueryResultKt.cell
-import org.wfanet.measurement.api.v2alpha.MeasurementKt.ResultKt.MultimeasurementResultKt.queryResult
-import org.wfanet.measurement.api.v2alpha.MeasurementKt.ResultKt.multimeasurementResult
+import org.wfanet.measurement.api.v2alpha.MeasurementKt.MultiMeasurementKt
+import org.wfanet.measurement.api.v2alpha.MeasurementKt.ResultKt.MultiMeasurementResultKt.QueryResultKt.cell
+import org.wfanet.measurement.api.v2alpha.MeasurementKt.ResultKt.MultiMeasurementResultKt.queryResult
+import org.wfanet.measurement.api.v2alpha.MeasurementKt.ResultKt.multiMeasurementResult
 import org.wfanet.measurement.api.v2alpha.MeasurementKt.dataProviderEntry
 import org.wfanet.measurement.api.v2alpha.MeasurementKt.failure
-import org.wfanet.measurement.api.v2alpha.MeasurementKt.multimeasurement
+import org.wfanet.measurement.api.v2alpha.MeasurementKt.multiMeasurement
 import org.wfanet.measurement.api.v2alpha.MeasurementKt.result as measurementResult
 import org.wfanet.measurement.api.v2alpha.MeasurementKt.resultOutput
 import org.wfanet.measurement.api.v2alpha.MeasurementSpecKt.duration
@@ -1274,8 +1274,8 @@ class MeasurementsServiceTest {
       parent = MEASUREMENT_CONSUMER_NAME
       measurement =
         MULTI_MEASUREMENT.copy {
-          multimeasurement =
-            multimeasurement.copy {
+          multiMeasurement =
+            multiMeasurement.copy {
               dataProviderVectors[1] =
                 dataProviderVectors[1].copy { vectors[0] = vectors[0].copy { index = 3 } }
             }
@@ -1296,13 +1296,13 @@ class MeasurementsServiceTest {
   fun `createMeasurement throws INVALID_ARGUMENT when type MULTI repeats a DataProvider`() {
     stubTrusTeeV2CapableDataProviders()
     val firstDataProvider: String =
-      MULTI_MEASUREMENT.multimeasurement.dataProviderVectorsList[0].dataProvider
+      MULTI_MEASUREMENT.multiMeasurement.dataProviderVectorsList[0].dataProvider
     val request = createMeasurementRequest {
       parent = MEASUREMENT_CONSUMER_NAME
       measurement =
         MULTI_MEASUREMENT.copy {
-          multimeasurement =
-            multimeasurement.copy {
+          multiMeasurement =
+            multiMeasurement.copy {
               dataProviderVectors[1] =
                 dataProviderVectors[1].copy { dataProvider = firstDataProvider }
             }
@@ -1357,8 +1357,8 @@ class MeasurementsServiceTest {
       parent = MEASUREMENT_CONSUMER_NAME
       measurement =
         MULTI_MEASUREMENT.copy {
-          multimeasurement =
-            multimeasurement.copy {
+          multiMeasurement =
+            multiMeasurement.copy {
               dataProviderVectors[0] =
                 dataProviderVectors[0].copy {
                   vectors[0] = vectors[0].copy { requisitionSpec = spec }
@@ -1430,16 +1430,16 @@ class MeasurementsServiceTest {
 
     assertThat(response.unsignedMeasurementSpec).isEqualTo(MULTI_MEASUREMENT_SPEC)
     assertThat(response.hasMeasurementSpec()).isFalse()
-    assertThat(response.multimeasurement)
+    assertThat(response.multiMeasurement)
       .ignoringRepeatedFieldOrder()
-      .isEqualTo(MULTI_MEASUREMENT.multimeasurement)
+      .isEqualTo(MULTI_MEASUREMENT.multiMeasurement)
     assertThat(response.protocolConfig).isEqualTo(TRUS_TEE_V2_PUBLIC_PROTOCOL_CONFIG)
   }
 
   @Test
   fun `getMeasurement returns plaintext result of a succeeded Measurement of type MULTI`() {
     val result = measurementResult {
-      multimeasurementResult = multimeasurementResult {
+      multiMeasurementResult = multiMeasurementResult {
         queryResults += queryResult {
           queryId = QUERY.id
           maxFrequency = QUERY.maxFrequency
@@ -4299,23 +4299,23 @@ class MeasurementsServiceTest {
     private val MULTI_MEASUREMENT = measurement {
       measurementConsumerCertificate = MEASUREMENT_CONSUMER_CERTIFICATE_NAME
       unsignedMeasurementSpec = MULTI_MEASUREMENT_SPEC
-      multimeasurement = multimeasurement {
+      multiMeasurement = multiMeasurement {
         dataProviderVectors +=
-          MultimeasurementKt.dataProviderVectors {
+          MultiMeasurementKt.dataProviderVectors {
             dataProvider = DataProviderKey(EXTERNAL_DATA_PROVIDER_IDS[0].apiId.value).toName()
             for (index in listOf(0, 2)) {
               vectors +=
-                MultimeasurementKt.vector {
+                MultiMeasurementKt.vector {
                   this.index = index
                   requisitionSpec = buildPlaintextRequisitionSpec(EXTERNAL_DATA_PROVIDER_IDS[0])
                 }
             }
           }
         dataProviderVectors +=
-          MultimeasurementKt.dataProviderVectors {
+          MultiMeasurementKt.dataProviderVectors {
             dataProvider = DataProviderKey(EXTERNAL_DATA_PROVIDER_IDS[1].apiId.value).toName()
             vectors +=
-              MultimeasurementKt.vector {
+              MultiMeasurementKt.vector {
                 index = 1
                 requisitionSpec = buildPlaintextRequisitionSpec(EXTERNAL_DATA_PROVIDER_IDS[1])
               }
