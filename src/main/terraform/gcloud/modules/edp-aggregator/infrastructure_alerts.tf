@@ -21,12 +21,14 @@ locals {
       action   = "Open EDPA Infrastructure, filter to the affected service and RPC method, and inspect pod logs and the dependencies for that request."
     }
     edpa_internal_rpc_p95 = {
+      severity = "WARNING"
       name     = "edp-aggregator-internal-api-server RPC p95 above two seconds"
       query    = "histogram_quantile(0.95, sum by (le,container_name, rpc_service, rpc_method) (rate({\"workload.googleapis.com/rpc.server.duration_bucket\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"k8s_container\",container_name=\"edp-aggregator-internal-api-server-container\",rpc_service!~\"grpc[.]health[.]v1[.]Health|grpc[.]reflection[.].*\"}[5m]))) > 2000"
       duration = "900s"
       action   = "Open EDPA Infrastructure, filter to the affected service and RPC method, and inspect pod logs and the dependencies for that request."
     }
     edpa_internal_memory = {
+      severity = "WARNING"
       name     = "edp-aggregator-internal-api-server container memory above 90 percent"
       query    = "sum by (container_name,pod_name,namespace_name,cluster_name,location) ({\"kubernetes.io/container/memory/limit_utilization\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"k8s_container\",container_name=\"edp-aggregator-internal-api-server-container\"}) > 0.9"
       duration = "900s"
@@ -45,12 +47,14 @@ locals {
       action   = "Open EDPA Infrastructure, filter to the affected service and RPC method, and inspect pod logs and the dependencies for that request."
     }
     edpa_system_rpc_p95 = {
+      severity = "WARNING"
       name     = "edp-aggregator-system-api-server RPC p95 above two seconds"
       query    = "histogram_quantile(0.95, sum by (le,container_name, rpc_service, rpc_method) (rate({\"workload.googleapis.com/rpc.server.duration_bucket\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"k8s_container\",container_name=\"edp-aggregator-system-api-server-container\",rpc_service!~\"grpc[.]health[.]v1[.]Health|grpc[.]reflection[.].*\"}[5m]))) > 2000"
       duration = "900s"
       action   = "Open EDPA Infrastructure, filter to the affected service and RPC method, and inspect pod logs and the dependencies for that request."
     }
     edpa_system_memory = {
+      severity = "WARNING"
       name     = "edp-aggregator-system-api-server container memory above 90 percent"
       query    = "sum by (container_name,pod_name,namespace_name,cluster_name,location) ({\"kubernetes.io/container/memory/limit_utilization\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"k8s_container\",container_name=\"edp-aggregator-system-api-server-container\"}) > 0.9"
       duration = "900s"
@@ -69,12 +73,14 @@ locals {
       action   = "Open EDPA Infrastructure, filter to the affected service and RPC method, and inspect pod logs and the dependencies for that request."
     }
     secure_public_rpc_p95 = {
+      severity = "WARNING"
       name     = "secure-computation-public-api-server RPC p95 above two seconds"
       query    = "histogram_quantile(0.95, sum by (le,container_name, rpc_service, rpc_method) (rate({\"workload.googleapis.com/rpc.server.duration_bucket\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"k8s_container\",container_name=\"secure-computation-public-api-server-container\",rpc_service!~\"grpc[.]health[.]v1[.]Health|grpc[.]reflection[.].*\"}[5m]))) > 2000"
       duration = "900s"
       action   = "Open EDPA Infrastructure, filter to the affected service and RPC method, and inspect pod logs and the dependencies for that request."
     }
     secure_public_memory = {
+      severity = "WARNING"
       name     = "secure-computation-public-api-server container memory above 90 percent"
       query    = "sum by (container_name,pod_name,namespace_name,cluster_name,location) ({\"kubernetes.io/container/memory/limit_utilization\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"k8s_container\",container_name=\"secure-computation-public-api-server-container\"}) > 0.9"
       duration = "900s"
@@ -93,12 +99,14 @@ locals {
       action   = "Open EDPA Infrastructure, filter to the affected service and RPC method, and inspect pod logs and the dependencies for that request."
     }
     secure_internal_rpc_p95 = {
+      severity = "WARNING"
       name     = "secure-computation-internal-api-server RPC p95 above two seconds"
       query    = "histogram_quantile(0.95, sum by (le,container_name, rpc_service, rpc_method) (rate({\"workload.googleapis.com/rpc.server.duration_bucket\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"k8s_container\",container_name=\"secure-computation-internal-api-server-container\",rpc_service!~\"grpc[.]health[.]v1[.]Health|grpc[.]reflection[.].*\"}[5m]))) > 2000"
       duration = "900s"
       action   = "Open EDPA Infrastructure, filter to the affected service and RPC method, and inspect pod logs and the dependencies for that request."
     }
     secure_internal_memory = {
+      severity = "WARNING"
       name     = "secure-computation-internal-api-server container memory above 90 percent"
       query    = "sum by (container_name,pod_name,namespace_name,cluster_name,location) ({\"kubernetes.io/container/memory/limit_utilization\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"k8s_container\",container_name=\"secure-computation-internal-api-server-container\"}) > 0.9"
       duration = "900s"
@@ -111,6 +119,7 @@ locals {
       action   = "Open EDPA Infrastructure, filter to the affected service and RPC method, and inspect pod logs and the dependencies for that request."
     }
     spanner_high_priority_cpu = {
+      severity = "WARNING"
       name     = "Spanner high-priority CPU above 65 percent"
       query    = "sum by (instance_id) ({\"spanner.googleapis.com/instance/cpu/utilization_by_priority\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"spanner_instance\",priority=\"high\",instance_id=${jsonencode(var.spanner_instance.name)}}) > 0.65"
       duration = "900s"
