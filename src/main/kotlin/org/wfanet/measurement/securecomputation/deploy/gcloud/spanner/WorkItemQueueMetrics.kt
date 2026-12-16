@@ -1,5 +1,5 @@
 /*
- * Copyright 2025 The Cross-Media Measurement Authors
+ * Copyright 2026 The Cross-Media Measurement Authors
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -155,11 +155,11 @@ internal class WorkItemQueueMetrics(
 
   suspend fun run() {
     while (true) {
-      awaitNextPoll()
       coroutineScope {
         launch { ageSnapshot = poll("age", readAge) }
         launch { countSnapshot = poll("count", readCounts) }
       }
+      awaitNextPoll()
     }
   }
 

@@ -116,6 +116,8 @@ class SpannerWorkItemsServiceTest : WorkItemsServiceTest() {
           Fixture(11, WorkItem.State.SUCCEEDED, older.minusSeconds(60)),
           Fixture(14, WorkItem.State.QUEUED, older),
           Fixture(15, WorkItem.State.RUNNING, newer),
+          Fixture(16, WorkItem.State.QUEUED, newer),
+          Fixture(16, WorkItem.State.RUNNING, older),
         )
       spannerDatabase.databaseClient.readWriteTransaction().run { txn ->
         rows.forEachIndexed { index, row ->
@@ -129,7 +131,7 @@ class SpannerWorkItemsServiceTest : WorkItemsServiceTest() {
           }
         }
       }
-      val queueIds = listOf(11L, 12L, 13L, 15L)
+      val queueIds = listOf(11L, 12L, 13L, 15L, 16L)
       val counts = spannerDatabase.databaseClient.readQueueWorkItemStates(queueIds)
       assertThat(counts.readTime).isGreaterThan(newer)
       assertThat(counts.rows)
@@ -140,11 +142,13 @@ class SpannerWorkItemsServiceTest : WorkItemsServiceTest() {
           QueueWorkItemState(12, WorkItem.State.FAILED, 1),
           QueueWorkItemState(12, WorkItem.State.SUCCEEDED, 1),
           QueueWorkItemState(15, WorkItem.State.RUNNING, 1),
+          QueueWorkItemState(16, WorkItem.State.QUEUED, 1),
+          QueueWorkItemState(16, WorkItem.State.RUNNING, 1),
         )
 
       val ages = spannerDatabase.databaseClient.readQueueOldestActiveWorkItems(queueIds)
       assertThat(ages.readTime).isGreaterThan(newer)
-      assertThat(ages.rows).containsExactly(11L, older, 15L, newer)
+      assertThat(ages.rows).containsExactly(11L, older, 15L, newer, 16L, older)
     }
 
   @Test

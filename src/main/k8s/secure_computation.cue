@@ -52,7 +52,7 @@ package k8s
 	}
 
 	_secureComputationSecretName: string
-	_workItemMetricsEnabled: *false | bool
+	_workItemMetricsEnabled:      *false | bool
 
 	_debugVerboseGrpcClientLoggingFlag: "--debug-verbose-grpc-client-logging=\(_verboseGrpcClientLogging)"
 	_debugVerboseGrpcServerLoggingFlag: "--debug-verbose-grpc-server-logging=\(_verboseGrpcServerLogging)"

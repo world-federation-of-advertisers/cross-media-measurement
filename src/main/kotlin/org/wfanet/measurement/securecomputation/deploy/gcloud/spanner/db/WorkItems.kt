@@ -88,7 +88,7 @@ suspend fun AsyncDatabaseClient.readQueueWorkItemStates(
   }
 }
 
-/** Reads only the active state ranges of the index, then the creation time of matching rows. */
+/** Reads the earliest creation time in each active state per queue. */
 suspend fun AsyncDatabaseClient.readQueueOldestActiveWorkItems(
   queueIds: List<Long>
 ): QueueWorkItemSnapshot<Map<Long, Instant>> {
@@ -99,10 +99,16 @@ suspend fun AsyncDatabaseClient.readQueueOldestActiveWorkItems(
         .executeQuery(
           statement(
             """
-            SELECT QueueId, MIN(CreateTime) AS OldestCreateTime
-            FROM WorkItems@{FORCE_INDEX=WorkItemsByPublicationScheduling}
-            WHERE State IN (@queuedState, @runningState) AND QueueId IN UNNEST(@queueIds)
-            GROUP BY QueueId
+            SELECT q AS QueueId, MIN(first_time) AS OldestCreateTime
+            FROM UNNEST(@queueIds) AS q
+            CROSS JOIN UNNEST([@queuedState, @runningState]) AS s
+            CROSS JOIN UNNEST(ARRAY(
+              SELECT w.CreateTime
+              FROM WorkItems@{FORCE_INDEX=WorkItemsByQueueStateCreateTime} AS w
+              WHERE w.QueueId = q AND w.State = s
+              ORDER BY w.CreateTime LIMIT 1
+            )) AS first_time
+            GROUP BY q
             """
               .trimIndent()
           ) {
