@@ -224,6 +224,64 @@ class EventGroupsServiceTest {
   }
 
   @Test
+  fun `listEventGroups rejects unsupported backend update-time responses`() {
+    val lower = Instant.parse("2026-01-01T00:00:00Z").toProtoTime()
+    val upper = Instant.parse("2026-01-02T00:00:00Z").toProtoTime()
+    val invalid = com.google.protobuf.Timestamp.newBuilder().setNanos(-1).build()
+    val responses =
+      listOf(
+        CMMS_EVENT_GROUP.copy { clearUpdateTime() },
+        CMMS_EVENT_GROUP.copy { updateTime = invalid },
+        CMMS_EVENT_GROUP.copy { updateTime = lower },
+        CMMS_EVENT_GROUP.copy { updateTime = upper },
+      )
+    for (source in responses) {
+      wheneverBlocking { cmmsEventGroupsMock.listEventGroups(any()) } doReturn
+        cmmsListEventGroupsResponse { eventGroups += source }
+      val error =
+        withPrincipalAndScopes(PRINCIPAL, SCOPES) {
+          assertFailsWith<StatusRuntimeException> {
+            runBlocking {
+              service.listEventGroups(
+                listEventGroupsRequest {
+                  parent = MEASUREMENT_CONSUMER_NAME
+                  structuredFilter =
+                    ListEventGroupsRequestKt.filter {
+                      updatedAfter = lower
+                      updatedBefore = upper
+                    }
+                }
+              )
+            }
+          }
+        }
+      assertThat(error.status.code).isEqualTo(Status.Code.FAILED_PRECONDITION)
+    }
+  }
+
+  @Test
+  fun `listEventGroups accepts empty backend update-time responses`() {
+    wheneverBlocking { cmmsEventGroupsMock.listEventGroups(any()) } doReturn
+      cmmsListEventGroupsResponse {}
+    val response =
+      withPrincipalAndScopes(PRINCIPAL, SCOPES) {
+        runBlocking {
+          service.listEventGroups(
+            listEventGroupsRequest {
+              parent = MEASUREMENT_CONSUMER_NAME
+              structuredFilter =
+                ListEventGroupsRequestKt.filter {
+                  updatedAfter = Instant.parse("2026-01-01T00:00:00Z").toProtoTime()
+                }
+            }
+          )
+        }
+      }
+    assertThat(response.eventGroupsList).isEmpty()
+    assertThat(response.nextPageToken).isEmpty()
+  }
+
+  @Test
   fun `listEventGroups forwards update filters ordering and deleted flag for one MeasurementConsumer`() {
     val request = listEventGroupsRequest {
       parent = MEASUREMENT_CONSUMER_NAME
@@ -239,6 +297,11 @@ class EventGroupsServiceTest {
           field = ListEventGroupsRequest.OrderBy.Field.UPDATE_TIME
         }
     }
+    wheneverBlocking { cmmsEventGroupsMock.listEventGroups(any()) } doReturn
+      cmmsListEventGroupsResponse {
+        eventGroups +=
+          CMMS_EVENT_GROUP.copy { updateTime = Instant.parse("2026-01-01T12:00:00Z").toProtoTime() }
+      }
     withPrincipalAndScopes(PRINCIPAL, SCOPES) { runBlocking { service.listEventGroups(request) } }
     verifyProtoArgument(cmmsEventGroupsMock, EventGroupsCoroutineImplBase::listEventGroups)
       .isEqualTo(
@@ -337,10 +400,16 @@ class EventGroupsServiceTest {
   fun `listEventGroups keeps update criteria on every backend page`() {
     wheneverBlocking { cmmsEventGroupsMock.listEventGroups(any()) } doReturn
       cmmsListEventGroupsResponse {
-        eventGroups += CMMS_EVENT_GROUP
+        eventGroups +=
+          CMMS_EVENT_GROUP.copy { updateTime = Instant.parse("2026-01-01T12:00:00Z").toProtoTime() }
         nextPageToken = "second-page"
       } doReturn
-      cmmsListEventGroupsResponse { eventGroups += CMMS_EVENT_GROUP_2 }
+      cmmsListEventGroupsResponse {
+        eventGroups +=
+          CMMS_EVENT_GROUP_2.copy {
+            updateTime = Instant.parse("2026-01-01T13:00:00Z").toProtoTime()
+          }
+      }
     val request = listEventGroupsRequest {
       parent = MEASUREMENT_CONSUMER_NAME
       pageSize = 2

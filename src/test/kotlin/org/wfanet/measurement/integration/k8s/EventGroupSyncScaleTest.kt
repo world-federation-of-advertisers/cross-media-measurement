@@ -116,14 +116,16 @@ class EventGroupSyncScaleTest {
       val stableByReferenceId = stable.associateBy(CmmsEventGroup::getEventGroupReferenceId)
       assertMappedEventGroupResources(bootstrapMappings, stableByReferenceId)
 
-      val snapshotCutoff = Instant.now()
       val snapshot =
-        listReportingEventGroups(reportingEventGroupsStub, null, snapshotCutoff, false, PAGE_SIZE)
+        listReportingEventGroups(reportingEventGroupsStub, null, null, false, PAGE_SIZE)
           .associateBy(ReportingEventGroup::getCmmsEventGroup)
           .toMutableMap()
       assertThat(snapshot).hasSize(TARGET_EVENT_GROUP_COUNT)
-      // Overlap the boundary to tolerate small clock differences between the test and Kingdom.
-      val updatedAfter = snapshotCutoff.minusSeconds(5)
+      // Checkpoint a returned update time, not the client's clock. Include ties in the next run.
+      val updatedAfter =
+        snapshot.values
+          .maxOf { Instant.ofEpochSecond(it.updateTime.seconds, it.updateTime.nanos.toLong()) }
+          .minusNanos(1)
       val stableSource = stable.map(::toStableSourceEventGroup)
       val selection =
         EventGroupSyncScaleTestData.selectMutations(
@@ -165,7 +167,8 @@ class EventGroupSyncScaleTest {
         }
       assertThat(changedOmittedReferenceIds).isEmpty()
 
-      val updatedBefore = Instant.now()
+      // A client clock ahead of Kingdom must not advance the checkpoint into the future.
+      val updatedBefore = Instant.now().plusSeconds(86_400)
       val delta =
         listReportingEventGroups(reportingEventGroupsStub, updatedAfter, updatedBefore, true, 25)
       val kingdomDelta =
@@ -211,21 +214,26 @@ class EventGroupSyncScaleTest {
         )
         .isEmpty()
       val reportingEventGroups =
-        listReportingEventGroups(reportingEventGroupsStub, null, Instant.now(), false, PAGE_SIZE)
+        listReportingEventGroups(reportingEventGroupsStub, null, null, false, PAGE_SIZE)
       assertThat(snapshot)
         .containsExactlyEntriesIn(
           reportingEventGroups.associateBy(ReportingEventGroup::getCmmsEventGroup)
         )
       assertThat(reportingEventGroups).hasSize(TARGET_EVENT_GROUP_COUNT)
+      val expectedMetadata =
+        bootstrap.input
+          .filter { it.state != SourceEventGroup.State.DELETED }
+          .associate { it.eventGroupReferenceId to it.eventGroupMetadata.entityMetadata }
+          .toMutableMap()
+      for (group in mutation.input) {
+        if (group.state == SourceEventGroup.State.DELETED)
+          expectedMetadata.remove(group.eventGroupReferenceId)
+        else expectedMetadata[group.eventGroupReferenceId] = group.eventGroupMetadata.entityMetadata
+      }
       for (group in reportingEventGroups) {
         assertThat(group.eventGroupMetadata.hasEntityMetadata()).isTrue()
         assertThat(group.eventGroupMetadata.entityMetadata)
-          .isEqualTo(
-            afterByReferenceId
-              .getValue(group.eventGroupReferenceId)
-              .eventGroupMetadata
-              .entityMetadata
-          )
+          .isEqualTo(expectedMetadata.getValue(group.eventGroupReferenceId))
       }
       assertThat(reportingEventGroups.map(ReportingEventGroup::getEventGroupReferenceId))
         .containsExactlyElementsIn(mutation.expectedActiveReferenceIds)

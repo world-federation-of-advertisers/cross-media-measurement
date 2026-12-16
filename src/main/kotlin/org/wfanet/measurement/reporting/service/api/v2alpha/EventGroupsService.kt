@@ -163,6 +163,36 @@ class EventGroupsService(
             }
           )
 
+        if (
+          request.structuredFilter.hasUpdatedAfter() ||
+            request.structuredFilter.hasUpdatedBefore() ||
+            request.orderBy.field == ListEventGroupsRequest.OrderBy.Field.UPDATE_TIME ||
+            request.showDeleted
+        ) {
+          for (eventGroup in response.eventGroupsList) {
+            // Older Kingdom servers ignore update-time bounds and omit update_time.
+            if (
+              !eventGroup.hasUpdateTime() ||
+                !Timestamps.isValid(eventGroup.updateTime) ||
+                (request.structuredFilter.hasUpdatedAfter() &&
+                  Timestamps.compare(
+                    eventGroup.updateTime,
+                    request.structuredFilter.updatedAfter,
+                  ) <= 0) ||
+                (request.structuredFilter.hasUpdatedBefore() &&
+                  Timestamps.compare(
+                    eventGroup.updateTime,
+                    request.structuredFilter.updatedBefore,
+                  ) >= 0)
+            ) {
+              throw Status.FAILED_PRECONDITION.withDescription(
+                  "Backend does not support this EventGroup update-time request"
+                )
+                .asRuntimeException()
+            }
+          }
+        }
+
         val eventGroups: List<EventGroup> = response.eventGroupsList.map { it.toEventGroup() }
 
         ResourceList(eventGroups, response.nextPageToken)

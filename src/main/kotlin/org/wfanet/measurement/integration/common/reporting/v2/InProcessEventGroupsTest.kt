@@ -18,6 +18,8 @@ package org.wfanet.measurement.integration.common.reporting.v2
 
 import com.google.common.truth.Truth.assertThat
 import com.google.protobuf.ByteString
+import com.google.protobuf.struct
+import com.google.protobuf.value
 import com.google.type.Date
 import com.google.type.copy
 import com.google.type.date
@@ -67,7 +69,9 @@ import org.wfanet.measurement.api.v2alpha.eventGroup as cmmsEventGroup
 import org.wfanet.measurement.api.v2alpha.eventGroupActivity
 import org.wfanet.measurement.api.v2alpha.eventGroupMetadata as cmmsEventGroupMetadata
 import org.wfanet.measurement.api.v2alpha.event_templates.testing.v1.TestEvent
+import org.wfanet.measurement.api.v2alpha.getEventGroupRequest as cmmsGetEventGroupRequest
 import org.wfanet.measurement.api.v2alpha.updateEventGroupActivityRequest
+import org.wfanet.measurement.api.v2alpha.updateEventGroupRequest
 import org.wfanet.measurement.common.crypto.subjectKeyIdentifier
 import org.wfanet.measurement.common.identity.ExternalId
 import org.wfanet.measurement.common.identity.TrustedPrincipalCallCredentials
@@ -99,6 +103,7 @@ import org.wfanet.measurement.reporting.v2alpha.ListEventGroupsRequest
 import org.wfanet.measurement.reporting.v2alpha.ListEventGroupsRequestKt
 import org.wfanet.measurement.reporting.v2alpha.ListEventGroupsResponse
 import org.wfanet.measurement.reporting.v2alpha.MediaType
+import org.wfanet.measurement.reporting.v2alpha.copy
 import org.wfanet.measurement.reporting.v2alpha.dateInterval
 import org.wfanet.measurement.reporting.v2alpha.getEventGroupRequest
 import org.wfanet.measurement.reporting.v2alpha.listEventGroupsRequest
@@ -579,6 +584,132 @@ abstract class InProcessEventGroupsTest(
       assertThat(cmmsNames).contains(legacyEventGroup.name)
       assertThat(cmmsNames).doesNotContain(adGroupEventGroup.name)
     }
+
+  @Test
+  fun `entity metadata without campaign metadata survives storage and public reads`(): Unit =
+    runBlocking {
+      val metadata = struct {
+        fields["brand"] = value { stringValue = "Entity-only brand" }
+        fields["amount"] = value { numberValue = 7.5 }
+      }
+      val credentials = TrustedPrincipalCallCredentials(reportingRule.dataProvider1Name)
+      val created =
+        cmmsEventGroupsStub
+          .withCallCredentials(credentials)
+          .createEventGroup(
+            createEventGroupRequest {
+              parent = reportingRule.dataProvider1Name
+              eventGroup = cmmsEventGroup {
+                measurementConsumer = reportingRule.measurementConsumerName
+                eventGroupReferenceId = "entity-only"
+                eventGroupMetadata = cmmsEventGroupMetadata { entityMetadata = metadata }
+              }
+            }
+          )
+      val stored =
+        cmmsEventGroupsStub
+          .withCallCredentials(credentials)
+          .getEventGroup(cmmsGetEventGroupRequest { name = created.name })
+      assertThat(stored.eventGroupMetadata.hasAdMetadata()).isFalse()
+      assertThat(stored.eventGroupMetadata.entityMetadata).isEqualTo(metadata)
+      val reporting = eventGroupsStub.withCallCredentials(callCredentials)
+      val read =
+        reporting.getEventGroup(
+          getEventGroupRequest { name = toReportingEventGroupName(created.name) }
+        )
+      assertThat(read.eventGroupMetadata.hasAdMetadata()).isFalse()
+      assertThat(read.eventGroupMetadata.entityMetadata).isEqualTo(metadata)
+      val listed =
+        reporting
+          .listEventGroups(
+            listEventGroupsRequest {
+              parent = reportingRule.measurementConsumerName
+              structuredFilter =
+                ListEventGroupsRequestKt.filter {
+                  updatedAfter = created.updateTime.toInstant().minusNanos(1).toProtoTime()
+                }
+              orderBy =
+                ListEventGroupsRequestKt.orderBy {
+                  field = ListEventGroupsRequest.OrderBy.Field.UPDATE_TIME
+                }
+            }
+          )
+          .eventGroupsList
+          .single()
+      assertThat(listed.eventGroupMetadata.hasAdMetadata()).isFalse()
+      assertThat(listed.eventGroupMetadata.entityMetadata).isEqualTo(metadata)
+      assertThat(listed.updateTime).isEqualTo(created.updateTime)
+    }
+
+  @Test
+  fun `incremental lists pick up updates moved beyond a window while paging`(): Unit = runBlocking {
+    val first = createEventGroupWithEntityKey("first", null, null)
+    val second = createEventGroupWithEntityKey("second", null, null)
+    val credentials = TrustedPrincipalCallCredentials(reportingRule.dataProvider1Name)
+    val reporting = eventGroupsStub.withCallCredentials(callCredentials)
+    val request = listEventGroupsRequest {
+      parent = reportingRule.measurementConsumerName
+      pageSize = 1
+      structuredFilter =
+        ListEventGroupsRequestKt.filter {
+          updatedBefore = second.updateTime.toInstant().plusNanos(1).toProtoTime()
+        }
+      orderBy =
+        ListEventGroupsRequestKt.orderBy {
+          field = ListEventGroupsRequest.OrderBy.Field.UPDATE_TIME
+        }
+    }
+    val page = reporting.listEventGroups(request)
+    assertThat(page.eventGroupsList.map { it.cmmsEventGroup }).containsExactly(first.name)
+    assertThat(page.nextPageToken).isNotEmpty()
+    val updated =
+      cmmsEventGroupsStub
+        .withCallCredentials(credentials)
+        .updateEventGroup(
+          updateEventGroupRequest {
+            eventGroup = second.copy { eventGroupReferenceId = "updated-second" }
+          }
+        )
+    val lastPage = reporting.listEventGroups(request.copy { pageToken = page.nextPageToken })
+    assertThat(lastPage.eventGroupsList).isEmpty()
+    assertThat(lastPage.nextPageToken).isEmpty()
+    // The checkpoint comes from returned rows. A future client cutoff is not a checkpoint.
+    val nextWindow = listEventGroupsRequest {
+      parent = reportingRule.measurementConsumerName
+      structuredFilter =
+        ListEventGroupsRequestKt.filter {
+          updatedAfter =
+            page.eventGroupsList.single().updateTime.toInstant().minusNanos(1).toProtoTime()
+          updatedBefore = Instant.now().plusSeconds(86_400).toProtoTime()
+        }
+      orderBy = request.orderBy
+    }
+    val delta = reporting.listEventGroups(nextWindow)
+    assertThat(delta.eventGroupsList.map { it.cmmsEventGroup })
+      .containsExactly(first.name, second.name)
+      .inOrder()
+    assertThat(delta.eventGroupsList.last().updateTime).isEqualTo(updated.updateTime)
+    assertThat(delta.eventGroupsList.last().eventGroupReferenceId).isEqualTo("updated-second")
+    val checkpoint = delta.eventGroupsList.maxOf { it.updateTime.toInstant() }
+    val updatedAgain =
+      cmmsEventGroupsStub
+        .withCallCredentials(credentials)
+        .updateEventGroup(
+          updateEventGroupRequest {
+            eventGroup = updated.copy { eventGroupReferenceId = "updated-again" }
+          }
+        )
+    val nextDelta =
+      reporting.listEventGroups(
+        nextWindow.copy {
+          structuredFilter =
+            structuredFilter.copy { updatedAfter = checkpoint.minusNanos(1).toProtoTime() }
+        }
+      )
+    assertThat(nextDelta.eventGroupsList.map { it.cmmsEventGroup }).containsExactly(second.name)
+    assertThat(nextDelta.eventGroupsList.single().updateTime).isEqualTo(updatedAgain.updateTime)
+    assertThat(nextDelta.eventGroupsList.single().eventGroupReferenceId).isEqualTo("updated-again")
+  }
 
   private suspend fun createEventGroupWithEntityKey(
     referenceId: String,
