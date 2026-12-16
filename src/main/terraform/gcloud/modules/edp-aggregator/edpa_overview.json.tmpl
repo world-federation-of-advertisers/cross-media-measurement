@@ -623,6 +623,40 @@
             "format": "MARKDOWN"
           }
         }
+      },
+      {
+        "xPos": 0,
+        "yPos": 159,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Fetcher page size reductions by EDP",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "minAlignmentPeriod": "300s",
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.requisition_fetcher.page_size_reductions\" AND resource.labels.project_id = \"${project}\" $${fetcher_provider}",
+                    "aggregation": {
+                      "alignmentPeriod": "300s",
+                      "perSeriesAligner": "ALIGN_DELTA",
+                      "crossSeriesReducer": "REDUCE_SUM",
+                      "groupByFields": [
+                        "metric.labels.edpa_data_provider_name"
+                      ]
+                    }
+                  }
+                }
+              }
+            ],
+            "yAxis": {
+              "label": "reductions / 5 min",
+              "scale": "LINEAR"
+            }
+          }
+        }
       }
     ]
   }
