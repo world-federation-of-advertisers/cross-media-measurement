@@ -319,27 +319,15 @@ class ParquetReferenceBucketScrubberTest {
   }
 
   @Test
-  fun `counts completed bucket scans by result and file version`() =
+  fun `counts completed bucket scans by result`() =
     runBlocking<Unit> {
       val reader = InMemoryMetricReader.create()
       SdkMeterProvider.builder().registerMetricReader(reader).build().use { provider ->
         val meter = provider.get("test")
         val parquet = ParquetReferenceBucketScrubber(conf, encryptedConf, meter = meter)
         val input = source(conf)
-        for (archived in listOf(false, true)) {
-          assertThat(
-              parquet.stage(input, path("match-$archived.pq"), "bucket", setOf("22"), archived)
-            )
-            .isTrue()
-          assertThat(
-              parquet.stage(input, path("miss-$archived.pq"), "bucket", setOf("5"), archived)
-            )
-            .isFalse()
-        }
-        assertThat(
-            parquet.stage(input, path("no-column.pq"), "added_later", setOf("22"), archived = true)
-          )
-          .isFalse()
+        assertThat(parquet.stage(input, path("match.pq"), "bucket", setOf("22"))).isTrue()
+        assertThat(parquet.stage(input, path("miss.pq"), "bucket", setOf("5"))).isFalse()
 
         assertFailsWith<IllegalArgumentException> {
           parquet.stage(input, path("invalid-bucket.pq"), "bucket", setOf("invalid"))
@@ -356,18 +344,9 @@ class ParquetReferenceBucketScrubberTest {
             it.name == "edpa.impression_deletion.parquet_files_scanned"
           }
         val result = AttributeKey.stringKey("result")
-        val version = AttributeKey.stringKey("file_version")
         val counts =
-          metric.longSumData.points.map { point ->
-            Triple(point.attributes.get(result), point.attributes.get(version), point.value)
-          }
-        assertThat(counts)
-          .containsExactly(
-            Triple("match", "live", 2L),
-            Triple("no_match", "live", 1L),
-            Triple("match", "archived", 1L),
-            Triple("no_match", "archived", 1L),
-          )
+          metric.longSumData.points.map { point -> point.attributes.get(result) to point.value }
+        assertThat(counts).containsExactly("match" to 2L, "no_match" to 1L)
       }
     }
 
@@ -559,23 +538,6 @@ class ParquetReferenceBucketScrubberTest {
         .hasMessageThat()
         .contains("column is absent")
     }
-
-  @Test
-  fun `historical files without the column remain unchanged`() = runBlocking {
-    val parquet = ParquetReferenceBucketScrubber(conf, encryptedConf)
-    val source = source(conf)
-    val destination = path("historical-output.pq")
-
-    assertThat(parquet.stage(source, destination, "added_later", setOf("22"), archived = true))
-      .isFalse()
-    assertThat(java.io.File(destination.toUri()).exists()).isFalse()
-    try {
-      parquet.stage(source, destination, "added_later", setOf("22"))
-      throw AssertionError("An active raw file without the requested column must fail")
-    } catch (e: IllegalArgumentException) {
-      assertThat(e).hasMessageThat().contains("column is absent")
-    }
-  }
 
   @Test
   fun `rank cleanup CSV uses the same decimal integer keys as labeling`() =

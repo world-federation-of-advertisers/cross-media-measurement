@@ -14,34 +14,23 @@
 
 package org.wfanet.measurement.edpaggregator.impressionscrub
 
-import com.google.api.gax.paging.Page
-import com.google.cloud.storage.Blob
-import com.google.cloud.storage.BlobId
 import com.google.cloud.storage.Storage
 import com.google.common.truth.Truth.assertThat
 import com.google.protobuf.Timestamp
 import java.time.Instant
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
-import org.junit.Assert.assertThrows
 import org.junit.Rule
 import org.junit.Test
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.verifyNoInteractions
-import org.mockito.kotlin.whenever
 import org.wfanet.measurement.common.grpc.testing.GrpcTestServerRule
 import org.wfanet.measurement.common.throttler.Throttler
 import org.wfanet.measurement.edpaggregator.impressionscrub.GcsImpressionScrubFiles.ObjectPrefix
-import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubRequestParams.ArchivedFilesAction
 import org.wfanet.measurement.edpaggregator.v1alpha.ListRawImpressionUploadFilesRequest
-import org.wfanet.measurement.edpaggregator.v1alpha.ListRawImpressionUploadsRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadFileServiceGrpcKt.RawImpressionUploadFileServiceCoroutineImplBase
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadFileServiceGrpcKt.RawImpressionUploadFileServiceCoroutineStub
-import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadServiceGrpcKt.RawImpressionUploadServiceCoroutineImplBase
-import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadServiceGrpcKt.RawImpressionUploadServiceCoroutineStub
 import org.wfanet.measurement.edpaggregator.v1alpha.listRawImpressionUploadFilesResponse
-import org.wfanet.measurement.edpaggregator.v1alpha.listRawImpressionUploadsResponse
-import org.wfanet.measurement.edpaggregator.v1alpha.rawImpressionUpload
 import org.wfanet.measurement.edpaggregator.v1alpha.rawImpressionUploadFile
 
 class GcsImpressionScrubInventoryTest {
@@ -54,24 +43,12 @@ class GcsImpressionScrubInventoryTest {
         return block()
       }
     }
-  private var complete = true
   private val fileRequests = mutableListOf<ListRawImpressionUploadFilesRequest>()
   private var unknownLateGeneration = false
 
   @get:Rule
   val metadata =
     GrpcTestServerRule(logAllRequests = false) {
-      addService(
-        object : RawImpressionUploadServiceCoroutineImplBase() {
-          override suspend fun listRawImpressionUploads(request: ListRawImpressionUploadsRequest) =
-            listRawImpressionUploadsResponse {
-              rawImpressionUploads += rawImpressionUpload {
-                name = "$PROVIDER/rawImpressionUploads/upload"
-                registrationComplete = complete
-              }
-            }
-        }
-      )
       addService(
         object : RawImpressionUploadFileServiceCoroutineImplBase() {
           override suspend fun listRawImpressionUploadFiles(
@@ -107,39 +84,6 @@ class GcsImpressionScrubInventoryTest {
     }
 
   @Test
-  fun `inventory refuses a missing archived generation even when the live generation is registered`() {
-    val live = blob(9L)
-    val versions: Page<Blob> = mock()
-    whenever(versions.iterateAll()).thenReturn(listOf(live))
-    val prefix = Storage.BlobListOption.prefix("raw/")
-    whenever(storage.list("fixture", prefix, Storage.BlobListOption.versions(true)))
-      .thenReturn(versions)
-    whenever(storage.get(BlobId.of("fixture", "raw/file.parquet"))).thenReturn(live)
-    val inventory = inventory()
-
-    val failure =
-      assertThrows(IllegalStateException::class.java) { runBlocking { inventory.plannedFiles() } }
-    assertThat(failure)
-      .hasMessageThat()
-      .isEqualTo("A registered archived impression generation is missing or unreadable")
-
-    val archived = blob(5L)
-    whenever(storage.get(BlobId.of("fixture", "raw/file.parquet", 5L))).thenReturn(archived)
-    assertThat(runBlocking { inventory.plannedFiles() }.single().pinned).containsExactly(5L)
-  }
-
-  @Test
-  fun `inventory refuses an incomplete upload manifest`() {
-    complete = false
-    val inventory = inventory()
-    val failure =
-      assertThrows(IllegalStateException::class.java) { runBlocking { inventory.plannedFiles() } }
-    assertThat(failure)
-      .hasMessageThat()
-      .isEqualTo("A raw impression upload is still registering files")
-  }
-
-  @Test
   fun `planning pages through exact registrations without touching GCS`() =
     runBlocking<Unit> {
       val files = inventory().registeredBefore(Instant.ofEpochSecond(20)).toList()
@@ -172,30 +116,16 @@ class GcsImpressionScrubInventoryTest {
 
   private fun inventory() =
     GcsImpressionScrubInventory(
-      ImpressionScrubScope.ReferenceBuckets(
-        PROVIDER,
-        "bucket",
-        purgeRankMaps = false,
-        archiveAction = ArchivedFilesAction.DELETE_ARCHIVED_FILES,
-      ),
+      ImpressionScrubScope.ReferenceBuckets(PROVIDER, "bucket", purgeRankMaps = false),
       ObjectPrefix("fixture", "raw"),
       ObjectPrefix("fixture", "stage"),
       storage,
-      RawImpressionUploadServiceCoroutineStub(metadata.channel),
       RawImpressionUploadFileServiceCoroutineStub(metadata.channel),
       ranks = mock(),
       rankSource = null,
       eventIdColumns = emptySet(),
       metadataReadThrottler = throttler,
     )
-
-  private fun blob(generation: Long): Blob {
-    val blob: Blob = mock()
-    whenever(blob.bucket).thenReturn("fixture")
-    whenever(blob.name).thenReturn("raw/file.parquet")
-    whenever(blob.generation).thenReturn(generation)
-    return blob
-  }
 
   companion object {
     private const val PROVIDER = "dataProviders/edp"

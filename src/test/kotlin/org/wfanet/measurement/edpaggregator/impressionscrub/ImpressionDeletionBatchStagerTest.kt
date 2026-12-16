@@ -349,7 +349,6 @@ class ImpressionDeletionBatchStagerTest {
                   source = ObjectPrefix("raw", "impressions"),
                   staging = ObjectPrefix("private", "staging"),
                   storage = mock(),
-                  uploads = mock(),
                   files = mock(),
                   ranks = mock(),
                   rankSource = null,

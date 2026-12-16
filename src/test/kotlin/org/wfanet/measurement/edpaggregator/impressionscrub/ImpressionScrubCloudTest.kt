@@ -28,11 +28,10 @@ import java.security.MessageDigest
 import java.time.Duration
 import java.util.Properties
 import java.util.UUID
+import java.util.concurrent.TimeUnit
 import java.util.logging.Logger
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withTimeout
 import org.apache.hadoop.conf.Configuration
 import org.apache.hadoop.fs.Path
 import org.apache.parquet.example.data.Group
@@ -45,6 +44,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.wfanet.measurement.common.crypto.SigningCerts
 import org.wfanet.measurement.common.grpc.buildMutualTlsChannel
+import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubCloudFixture.Companion.pollCloudFixture
 import org.wfanet.measurement.edpaggregator.rawimpressions.RankIndexStore
 import org.wfanet.measurement.edpaggregator.tools.ImpressionDeletionFileVerification
 import org.wfanet.measurement.edpaggregator.tools.ImpressionScrubCommand
@@ -67,7 +67,7 @@ import org.wfanet.measurement.storage.SelectedStorageClient
 import picocli.CommandLine
 
 /**
- * Tests the deployed scrub worker against the provisioned synthetic dev DataProvider.
+ * Tests the deployed scrub worker against the provisioned synthetic DataProvider.
  *
  * The fixture has raw and rank data from two dates, archived versions, and an unrelated object. It
  * uses Object Versioning and has no object retention or holds.
@@ -84,9 +84,14 @@ class ImpressionScrubCloudTest {
           "Set IMPRESSION_SCRUB_CLOUD_FIXTURE to a dedicated synthetic fixture properties file"
         }
       val settings = Properties().apply { File(fixtureFile).inputStream().use { load(it) } }
-      val fixture = ImpressionScrubCloudFixtureBinding.seedSettings(settings)
+      val binding =
+        ImpressionScrubCloudFixtureBinding.forEnvironment(
+          System.getenv("IMPRESSION_SCRUB_CLOUD_ENVIRONMENT") ?: "dev"
+        )
+      val fixture = binding.seedSettings(settings)
       val storage = StorageOptions.getDefaultInstance().service
-      ImpressionScrubDevFixture.seed(storage, fixture, temp.newFolder())
+      val cloudFixture = ImpressionScrubCloudFixture(binding)
+      val runId = cloudFixture.seed(storage, fixture, temp.newFolder()).id
       fun setting(key: String): String =
         checkNotNull(fixture.getProperty(key)) {
           "Missing impression scrub fixture setting: " + key
@@ -207,10 +212,8 @@ class ImpressionScrubCloudTest {
       val key = File(setting("key-file"))
       val roots = File(setting("cert-collection-file"))
       val metadataRoots = File(setting("metadata-cert-collection-file"))
-      val cliRoots =
-        temp.newFile().apply { writeText(roots.readText() + "\n" + metadataRoots.readText()) }
-      val submitterCert = File(setting("deletion-submitter-cert-file"))
-      val submitterKey = File(setting("deletion-submitter-key-file"))
+      val cliRoots = temp.newFile()
+      ImpressionScrubCloudFixtureBinding.writeCliTrustBundle(cliRoots, roots, metadataRoots)
       val channel = buildMutualTlsChannel(apiTarget, SigningCerts.fromPemFiles(cert, key, roots))
       val catalogChannel =
         buildMutualTlsChannel(
@@ -249,8 +252,8 @@ class ImpressionScrubCloudTest {
       val options =
         listOf(
           "--secure-computation-public-api-target=" + apiTarget,
-          "--tls-cert-file=" + submitterCert,
-          "--tls-key-file=" + submitterKey,
+          "--tls-cert-file=" + cert,
+          "--tls-key-file=" + key,
           "--cert-collection-file=" + cliRoots,
           "--data-provider=" + setting("data-provider"),
           "--scrub-storage-config=" + setting("scrub-storage-config"),
@@ -414,6 +417,7 @@ class ImpressionScrubCloudTest {
         catalogChannel.shutdownNow()
         channel.shutdownNow()
       }
+      cloudFixture.cleanupVerifiedRun(storage, runId)
     }
 
   private fun csv(value: String) = "reference_bucket\n\"" + value.replace("\"", "\"\"") + "\"\n"
@@ -442,39 +446,38 @@ class ImpressionScrubCloudTest {
     deletions: ImpressionDeletionServiceCoroutineStub,
     name: String,
   ) {
-    withTimeout(CLOUD_WORKER_TIMEOUT.toMillis()) {
-      while (true) {
-        val state =
-          deletions
-            .getImpressionDeletion(GetImpressionDeletionRequest.newBuilder().setName(name).build())
-            .state
-        when (state) {
-          ImpressionDeletion.State.SUCCEEDED -> return@withTimeout
-          ImpressionDeletion.State.REJECTED ->
-            error("Synthetic impression deletion rejected: " + name)
-          ImpressionDeletion.State.PREPARING,
-          ImpressionDeletion.State.APPLYING,
-          ImpressionDeletion.State.RANKS_CLEANED -> delay(1_000)
-          else -> error("Unexpected deletion state: " + state)
-        }
+    pollCloudFixture(CLOUD_WORKER_TIMEOUT) {
+      val state =
+        deletions
+          .withDeadlineAfter(30, TimeUnit.SECONDS)
+          .getImpressionDeletion(GetImpressionDeletionRequest.newBuilder().setName(name).build())
+          .state
+      when (state) {
+        ImpressionDeletion.State.SUCCEEDED -> Unit
+        ImpressionDeletion.State.REJECTED ->
+          error("Synthetic impression deletion rejected: " + name)
+        ImpressionDeletion.State.PREPARING,
+        ImpressionDeletion.State.APPLYING,
+        ImpressionDeletion.State.RANKS_CLEANED -> null
+        else -> error("Unexpected deletion state: " + state)
       }
     }
   }
 
   private suspend fun awaitSuccess(workItems: WorkItemsCoroutineStub, name: String) {
     // A worker scaled to zero waits for the Pub/Sub backlog metric before booting.
-    withTimeout(CLOUD_WORKER_TIMEOUT.toMillis()) {
-      while (true) {
-        when (val state = workItems.getWorkItem(getWorkItemRequest { this.name = name }).state) {
-          WorkItem.State.SUCCEEDED -> {
-            logger.info("$name SUCCEEDED")
-            return@withTimeout
-          }
-          WorkItem.State.FAILED -> error("Synthetic scrub WorkItem failed: " + name)
-          WorkItem.State.QUEUED,
-          WorkItem.State.RUNNING -> delay(1_000)
-          else -> error("Unexpected scrub state: " + state)
-        }
+    pollCloudFixture(CLOUD_WORKER_TIMEOUT) {
+      val state =
+        workItems
+          .withDeadlineAfter(30, TimeUnit.SECONDS)
+          .getWorkItem(getWorkItemRequest { this.name = name })
+          .state
+      when (state) {
+        WorkItem.State.SUCCEEDED -> logger.info("$name SUCCEEDED")
+        WorkItem.State.FAILED -> error("Synthetic scrub WorkItem failed: " + name)
+        WorkItem.State.QUEUED,
+        WorkItem.State.RUNNING -> null
+        else -> error("Unexpected scrub state: " + state)
       }
     }
   }
