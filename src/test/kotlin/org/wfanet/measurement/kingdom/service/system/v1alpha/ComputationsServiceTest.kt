@@ -69,7 +69,6 @@ import org.wfanet.measurement.common.identity.testing.DuchyIdSetter
 import org.wfanet.measurement.common.telemetry.ReportTraceAttributes
 import org.wfanet.measurement.common.testing.captureFirst
 import org.wfanet.measurement.common.testing.verifyProtoArgument
-import org.wfanet.measurement.internal.kingdom.BaseVectorSpecKt
 import org.wfanet.measurement.internal.kingdom.ComputationParticipant as InternalComputationParticipant
 import org.wfanet.measurement.internal.kingdom.DuchyProtocolConfigKt
 import org.wfanet.measurement.internal.kingdom.DuchyProtocolConfigKt.LiquidLegionsV2Kt.mpcNoise
@@ -534,12 +533,9 @@ private val INTERNAL_TRUS_TEE_V2_MEASUREMENT =
           InternalRequisitionKt.parentMeasurement { apiVersion = PUBLIC_API_VERSION }
         details = requisitionDetails {
           baseVectorSpec = baseVectorSpec {
-            eventGroups +=
-              BaseVectorSpecKt.eventGroupEntry {
-                externalEventGroupId = EXTERNAL_EVENT_GROUP_ID
-                collectionInterval = COLLECTION_INTERVAL
-                filter = EVENT_FILTER
-              }
+            externalEventGroupIds += EXTERNAL_EVENT_GROUP_ID
+            collectionInterval = COLLECTION_INTERVAL
+            filter = EVENT_FILTER
           }
         }
         vectorIndex = 1

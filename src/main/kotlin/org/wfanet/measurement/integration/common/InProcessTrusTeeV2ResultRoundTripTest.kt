@@ -47,7 +47,6 @@ import org.wfanet.measurement.common.identity.externalIdToApiId
 import org.wfanet.measurement.common.identity.testing.DuchyIdSetter as DuchyInfoSetter
 import org.wfanet.measurement.common.testing.ProviderRule
 import org.wfanet.measurement.common.testing.chainRulesSequentially
-import org.wfanet.measurement.internal.kingdom.BaseVectorSpecKt
 import org.wfanet.measurement.internal.kingdom.DataProvidersGrpcKt.DataProvidersCoroutineStub
 import org.wfanet.measurement.internal.kingdom.FulfillRequisitionRequestKt.computedRequisitionParams
 import org.wfanet.measurement.internal.kingdom.Measurement as InternalMeasurement
@@ -234,14 +233,11 @@ abstract class InProcessTrusTeeV2ResultRoundTripTest(
                 externalDataProviderId = dataProvider.externalDataProviderId
                 vectorIndex = index
                 spec = baseVectorSpec {
-                  eventGroups +=
-                    BaseVectorSpecKt.eventGroupEntry {
-                      externalEventGroupId = index + 1L
-                      collectionInterval = interval {
-                        startTime = timestamp { seconds = 100 }
-                        endTime = timestamp { seconds = 200 }
-                      }
-                    }
+                  externalEventGroupIds += index + 1L
+                  collectionInterval = interval {
+                    startTime = timestamp { seconds = 100 }
+                    endTime = timestamp { seconds = 200 }
+                  }
                 }
               }
             }

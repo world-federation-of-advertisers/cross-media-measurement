@@ -105,20 +105,20 @@ object MultiMeasurementSpecs {
     return requisitionSpec {
       events =
         RequisitionSpecKt.events {
-          for (entry in baseVectorSpec.eventGroupsList) {
+          for (externalEventGroupId in baseVectorSpec.externalEventGroupIdsList) {
             eventGroups +=
               RequisitionSpecKt.eventGroupEntry {
                 key =
                   EventGroupKey(
                       dataProviderKey.dataProviderId,
-                      externalIdToApiId(entry.externalEventGroupId),
+                      externalIdToApiId(externalEventGroupId),
                     )
                     .toName()
                 value =
                   RequisitionSpecKt.EventGroupEntryKt.value {
-                    collectionInterval = entry.collectionInterval
-                    if (entry.filter.isNotEmpty()) {
-                      filter = RequisitionSpecKt.eventFilter { expression = entry.filter }
+                    collectionInterval = baseVectorSpec.collectionInterval
+                    if (baseVectorSpec.filter.isNotEmpty()) {
+                      filter = RequisitionSpecKt.eventFilter { expression = baseVectorSpec.filter }
                     }
                   }
               }

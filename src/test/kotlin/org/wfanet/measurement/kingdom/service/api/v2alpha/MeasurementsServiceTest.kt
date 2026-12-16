@@ -87,7 +87,6 @@ import org.wfanet.measurement.api.v2alpha.ProtocolConfig
 import org.wfanet.measurement.api.v2alpha.ProtocolConfigKt
 import org.wfanet.measurement.api.v2alpha.ProtocolConfigKt.liquidLegionsV2
 import org.wfanet.measurement.api.v2alpha.ProtocolConfigKt.reachOnlyLiquidLegionsV2
-import org.wfanet.measurement.api.v2alpha.RequisitionSpec
 import org.wfanet.measurement.api.v2alpha.RequisitionSpecKt
 import org.wfanet.measurement.api.v2alpha.SignedMessage
 import org.wfanet.measurement.api.v2alpha.TrusTeeV2Methodology
@@ -111,7 +110,6 @@ import org.wfanet.measurement.api.v2alpha.measurementSpec
 import org.wfanet.measurement.api.v2alpha.protocolConfig
 import org.wfanet.measurement.api.v2alpha.query
 import org.wfanet.measurement.api.v2alpha.reachOnlyLiquidLegionsSketchParams
-import org.wfanet.measurement.api.v2alpha.requisitionSpec
 import org.wfanet.measurement.api.v2alpha.setMessage
 import org.wfanet.measurement.api.v2alpha.signedMessage
 import org.wfanet.measurement.api.v2alpha.testing.makeDataProvider
@@ -136,7 +134,6 @@ import org.wfanet.measurement.common.testing.captureFirst
 import org.wfanet.measurement.common.testing.verifyProtoArgument
 import org.wfanet.measurement.common.toByteString
 import org.wfanet.measurement.common.toProtoTime
-import org.wfanet.measurement.internal.kingdom.BaseVectorSpecKt
 import org.wfanet.measurement.internal.kingdom.BatchGetDataProvidersRequest
 import org.wfanet.measurement.internal.kingdom.CreateMeasurementRequest as InternalCreateMeasurementRequest
 import org.wfanet.measurement.internal.kingdom.DataProvider as InternalDataProvider
@@ -1277,7 +1274,10 @@ class MeasurementsServiceTest {
           multiMeasurement =
             multiMeasurement.copy {
               dataProviderVectors[1] =
-                dataProviderVectors[1].copy { vectors[0] = vectors[0].copy { index = 3 } }
+                dataProviderVectors[1].copy {
+                  eventGroupVectors[0] =
+                    eventGroupVectors[0].copy { vectors[0] = vectors[0].copy { index = 3 } }
+                }
             }
         }
     }
@@ -1322,36 +1322,51 @@ class MeasurementsServiceTest {
 
   @Test
   fun `createMeasurement throws INVALID_ARGUMENT when vector EventGroup has another parent`() {
-    val otherSpec = buildPlaintextRequisitionSpec(EXTERNAL_DATA_PROVIDER_IDS[1])
-
-    assertCreateFailsForFirstRequisitionSpec(otherSpec, "event_groups[0].key does not belong")
+    assertCreateFailsForFirstDataProviderVectors("event_groups[0] does not belong") {
+      eventGroupVectors[0] =
+        eventGroupVectors[0].copy {
+          eventGroups[0] = buildEventGroupName(EXTERNAL_DATA_PROVIDER_IDS[1])
+        }
+    }
   }
 
   @Test
-  fun `createMeasurement throws INVALID_ARGUMENT when vector RequisitionSpec has a nonce`() {
-    val spec = buildPlaintextRequisitionSpec(EXTERNAL_DATA_PROVIDER_IDS[0]).copy { nonce = 1L }
-
-    assertCreateFailsForFirstRequisitionSpec(spec, "nonce must not be set")
+  fun `createMeasurement throws INVALID_ARGUMENT when vectors have no EventGroups`() {
+    assertCreateFailsForFirstDataProviderVectors("event_groups is empty") {
+      eventGroupVectors[0] = eventGroupVectors[0].copy { eventGroups.clear() }
+    }
   }
 
   @Test
-  fun `createMeasurement throws INVALID_ARGUMENT when vector RequisitionSpec has no events`() {
-    val spec = buildPlaintextRequisitionSpec(EXTERNAL_DATA_PROVIDER_IDS[0]).copy { clearEvents() }
-
-    assertCreateFailsForFirstRequisitionSpec(spec, "events.event_groups is empty")
+  fun `createMeasurement throws INVALID_ARGUMENT when vectors repeat an EventGroup`() {
+    assertCreateFailsForFirstDataProviderVectors("event_groups[1] is duplicated") {
+      eventGroupVectors[0] =
+        eventGroupVectors[0].copy {
+          eventGroups += buildEventGroupName(EXTERNAL_DATA_PROVIDER_IDS[0])
+        }
+    }
   }
 
   @Test
-  fun `createMeasurement throws INVALID_ARGUMENT when vector RequisitionSpec has a public key`() {
-    val spec =
-      buildPlaintextRequisitionSpec(EXTERNAL_DATA_PROVIDER_IDS[0]).copy {
-        measurementPublicKey = MEASUREMENT_PUBLIC_KEY.pack()
-      }
+  fun `createMeasurement throws INVALID_ARGUMENT when EventGroups are listed twice`() {
+    assertCreateFailsForFirstDataProviderVectors("event_group_vectors[1].event_groups is dup") {
+      eventGroupVectors += eventGroupVectors[0]
+    }
+  }
 
-    assertCreateFailsForFirstRequisitionSpec(
-      spec,
-      "requisition_spec.measurement_public_key must not be set",
-    )
+  @Test
+  fun `createMeasurement throws INVALID_ARGUMENT when EventGroups have no vectors`() {
+    assertCreateFailsForFirstDataProviderVectors("event_group_vectors[0].vectors is empty") {
+      eventGroupVectors[0] = eventGroupVectors[0].copy { vectors.clear() }
+    }
+  }
+
+  @Test
+  fun `createMeasurement throws INVALID_ARGUMENT when vector has no collection interval`() {
+    assertCreateFailsForFirstDataProviderVectors("collection_interval is unspecified") {
+      eventGroupVectors[0] =
+        eventGroupVectors[0].copy { vectors[0] = vectors[0].copy { clearCollectionInterval() } }
+    }
   }
 
   @Test
@@ -1379,19 +1394,17 @@ class MeasurementsServiceTest {
       .contains("unsigned_measurement_spec.measurement_public_key must not be set")
   }
 
-  private fun assertCreateFailsForFirstRequisitionSpec(spec: RequisitionSpec, message: String) {
+  private fun assertCreateFailsForFirstDataProviderVectors(
+    message: String,
+    change: MultiMeasurementKt.DataProviderVectorsKt.Dsl.() -> Unit,
+  ) {
     stubTrusTeeV2CapableDataProviders()
     val request = createMeasurementRequest {
       parent = MEASUREMENT_CONSUMER_NAME
       measurement =
         MULTI_MEASUREMENT.copy {
           multiMeasurement =
-            multiMeasurement.copy {
-              dataProviderVectors[0] =
-                dataProviderVectors[0].copy {
-                  vectors[0] = vectors[0].copy { requisitionSpec = spec }
-                }
-            }
+            multiMeasurement.copy { dataProviderVectors[0] = dataProviderVectors[0].copy(change) }
         }
     }
 
@@ -4285,25 +4298,15 @@ class MeasurementsServiceTest {
       endTime = timestamp { seconds = 200 }
     }
 
-    private fun buildPlaintextRequisitionSpec(externalDataProviderId: ExternalId) =
-      requisitionSpec {
-        events =
-          RequisitionSpecKt.events {
-            eventGroups +=
-              RequisitionSpecKt.eventGroupEntry {
-                key =
-                  EventGroupKey(
-                      externalDataProviderId.apiId.value,
-                      externalIdToApiId(EXTERNAL_EVENT_GROUP_ID),
-                    )
-                    .toName()
-                value =
-                  RequisitionSpecKt.EventGroupEntryKt.value {
-                    collectionInterval = COLLECTION_INTERVAL
-                    filter = RequisitionSpecKt.eventFilter { expression = EVENT_FILTER }
-                  }
-              }
-          }
+    private fun buildEventGroupName(externalDataProviderId: ExternalId): String =
+      EventGroupKey(externalDataProviderId.apiId.value, externalIdToApiId(EXTERNAL_EVENT_GROUP_ID))
+        .toName()
+
+    private fun buildVector(index: Int): Measurement.MultiMeasurement.Vector =
+      MultiMeasurementKt.vector {
+        this.index = index
+        collectionInterval = COLLECTION_INTERVAL
+        filter = RequisitionSpecKt.eventFilter { expression = EVENT_FILTER }
       }
 
     private val QUERY = query {
@@ -4329,21 +4332,21 @@ class MeasurementsServiceTest {
         dataProviderVectors +=
           MultiMeasurementKt.dataProviderVectors {
             dataProvider = DataProviderKey(EXTERNAL_DATA_PROVIDER_IDS[0].apiId.value).toName()
-            for (index in listOf(0, 2)) {
-              vectors +=
-                MultiMeasurementKt.vector {
-                  this.index = index
-                  requisitionSpec = buildPlaintextRequisitionSpec(EXTERNAL_DATA_PROVIDER_IDS[0])
+            eventGroupVectors +=
+              MultiMeasurementKt.eventGroupVectors {
+                eventGroups += buildEventGroupName(EXTERNAL_DATA_PROVIDER_IDS[0])
+                for (index in listOf(0, 2)) {
+                  vectors += buildVector(index)
                 }
-            }
+              }
           }
         dataProviderVectors +=
           MultiMeasurementKt.dataProviderVectors {
             dataProvider = DataProviderKey(EXTERNAL_DATA_PROVIDER_IDS[1].apiId.value).toName()
-            vectors +=
-              MultiMeasurementKt.vector {
-                index = 1
-                requisitionSpec = buildPlaintextRequisitionSpec(EXTERNAL_DATA_PROVIDER_IDS[1])
+            eventGroupVectors +=
+              MultiMeasurementKt.eventGroupVectors {
+                eventGroups += buildEventGroupName(EXTERNAL_DATA_PROVIDER_IDS[1])
+                vectors += buildVector(index = 1)
               }
           }
         queries += QUERY
@@ -4369,12 +4372,9 @@ class MeasurementsServiceTest {
             externalDataProviderId = EXTERNAL_DATA_PROVIDER_IDS[dataProviderIndex].value
             vectorIndex = index
             spec = baseVectorSpec {
-              eventGroups +=
-                BaseVectorSpecKt.eventGroupEntry {
-                  externalEventGroupId = EXTERNAL_EVENT_GROUP_ID
-                  collectionInterval = COLLECTION_INTERVAL
-                  filter = EVENT_FILTER
-                }
+              externalEventGroupIds += EXTERNAL_EVENT_GROUP_ID
+              collectionInterval = COLLECTION_INTERVAL
+              filter = EVENT_FILTER
             }
           }
       }

@@ -23,16 +23,14 @@ option java_multiple_files = true;
 
 // Events that a base vector of a `Measurement` of type `MULTI` covers.
 message BaseVectorSpec {
-  message EventGroupEntry {
-    // External ID of the `EventGroup`, which belongs to the `DataProvider` of
-    // the base vector.
-    fixed64 external_event_group_id = 1;
+  // External IDs of the `EventGroup`s, which belong to the `DataProvider` of the
+  // base vector.
+  repeated fixed64 external_event_group_ids = 1;
 
-    google.type.Interval collection_interval = 2;
+  // Time interval over which events of every `EventGroup` are collected.
+  google.type.Interval collection_interval = 2;
 
-    // Common Expression Language (CEL) expression over the event message. All
-    // events match when empty.
-    string filter = 3;
-  }
-  repeated EventGroupEntry event_groups = 1;
+  // Common Expression Language (CEL) expression over the event message, applied
+  // to events of every `EventGroup`. All events match when empty.
+  string filter = 3;
 }
