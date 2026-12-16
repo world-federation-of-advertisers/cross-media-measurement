@@ -174,6 +174,7 @@ import org.wfanet.measurement.internal.kingdom.measurementDetails
 import org.wfanet.measurement.internal.kingdom.measurementFailure as internalMeasurementFailure
 import org.wfanet.measurement.internal.kingdom.measurementKey
 import org.wfanet.measurement.internal.kingdom.modelLineKey as internalModelLineKey
+import org.wfanet.measurement.internal.kingdom.multiMeasurementDetails
 import org.wfanet.measurement.internal.kingdom.multiMeasurementResult as internalMultiMeasurementResult
 import org.wfanet.measurement.internal.kingdom.protocolConfig as internalProtocolConfig
 import org.wfanet.measurement.internal.kingdom.query as internalQuery
@@ -4390,14 +4391,16 @@ class MeasurementsServiceTest {
         protocolConfig = internalProtocolConfig {
           trusTeeV2 = InternalProtocolConfig.TrusTeeV2.getDefaultInstance()
         }
-        queries += INTERNAL_QUERY
-        vidSamplingInterval = internalVidSamplingInterval {
-          start = MULTI_MEASUREMENT_SPEC.vidSamplingInterval.start
-          width = MULTI_MEASUREMENT_SPEC.vidSamplingInterval.width
-        }
-        reportingMetadata = internalReportingMetadata {
-          report = MULTI_MEASUREMENT_SPEC.reportingMetadata.report
-          metric = MULTI_MEASUREMENT_SPEC.reportingMetadata.metric
+        multi = multiMeasurementDetails {
+          queries += INTERNAL_QUERY
+          vidSamplingInterval = internalVidSamplingInterval {
+            start = MULTI_MEASUREMENT_SPEC.vidSamplingInterval.start
+            width = MULTI_MEASUREMENT_SPEC.vidSamplingInterval.width
+          }
+          reportingMetadata = internalReportingMetadata {
+            report = MULTI_MEASUREMENT_SPEC.reportingMetadata.report
+            metric = MULTI_MEASUREMENT_SPEC.reportingMetadata.metric
+          }
         }
       }
     }

@@ -388,11 +388,11 @@ class RequisitionReader private constructor(override val builder: Statement.Buil
       if (modelLineKey != null) {
         modelLine = modelLineKey
       }
-      if (measurementDetails.hasVidSamplingInterval()) {
-        vidSamplingInterval = measurementDetails.vidSamplingInterval
-      }
-      if (measurementDetails.hasReportingMetadata()) {
-        reportingMetadata = measurementDetails.reportingMetadata
+      if (measurementDetails.hasMulti()) {
+        vidSamplingInterval = measurementDetails.multi.vidSamplingInterval
+        if (measurementDetails.multi.hasReportingMetadata()) {
+          reportingMetadata = measurementDetails.multi.reportingMetadata
+        }
       }
       state = struct.getProtoEnum("MeasurementState", Measurement.State::forNumber)
       dataProvidersCount = dataProviderCount

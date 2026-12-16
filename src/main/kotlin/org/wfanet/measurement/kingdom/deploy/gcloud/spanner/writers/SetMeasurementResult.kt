@@ -27,6 +27,7 @@ import org.wfanet.measurement.internal.kingdom.MeasurementKt.resultInfo
 import org.wfanet.measurement.internal.kingdom.SetMeasurementResultRequest
 import org.wfanet.measurement.internal.kingdom.copy
 import org.wfanet.measurement.internal.kingdom.measurementLogEntryDetails
+import org.wfanet.measurement.internal.kingdom.resultDetails
 import org.wfanet.measurement.kingdom.deploy.common.DuchyIds
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.ComputationParticipantNotFoundException
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.DuchyCertificateNotFoundException
@@ -225,7 +226,14 @@ class SetMeasurementResult(private val request: SetMeasurementResultRequest) :
     transactionContext.bufferUpdateMutation("Measurements") {
       set("MeasurementConsumerId" to measurementConsumerId)
       set("MeasurementId" to measurementId)
-      set("PlaintextResult" to resultInfo.toByteString().toGcloudByteArray())
+      set("PlaintextResult")
+        .to(
+          resultDetails {
+            externalAggregatorDuchyId = request.externalAggregatorDuchyId
+            multiMeasurementResult = request.multiMeasurementResult
+            apiVersion = request.publicApiVersion
+          }
+        )
     }
 
     updateMeasurementState(

@@ -27,6 +27,7 @@ import org.wfanet.measurement.common.identity.externalIdToApiId
 import org.wfanet.measurement.internal.kingdom.BaseVectorSpec as InternalBaseVectorSpec
 import org.wfanet.measurement.internal.kingdom.Measurement as InternalMeasurement
 import org.wfanet.measurement.internal.kingdom.ModelLineKey as InternalModelLineKey
+import org.wfanet.measurement.internal.kingdom.MultiMeasurementDetails as InternalMultiMeasurementDetails
 import org.wfanet.measurement.internal.kingdom.ReportingMetadata as InternalReportingMetadata
 import org.wfanet.measurement.internal.kingdom.Requisition as InternalRequisition
 import org.wfanet.measurement.internal.kingdom.VidSamplingInterval as InternalVidSamplingInterval
@@ -40,7 +41,7 @@ import org.wfanet.measurement.internal.kingdom.VidSamplingInterval as InternalVi
 object MultiMeasurementSpecs {
   /** Builds the [MeasurementSpec] of [measurement]. */
   fun buildMeasurementSpec(measurement: InternalMeasurement): MeasurementSpec {
-    val details = measurement.details
+    val details: InternalMultiMeasurementDetails = measurement.details.multi
     return buildMeasurementSpec(
       measurement.modelLine,
       details.vidSamplingInterval,

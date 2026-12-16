@@ -41,6 +41,7 @@ import org.wfanet.measurement.internal.kingdom.MeasurementLogEntryDetails
 import org.wfanet.measurement.internal.kingdom.ModelLineKey
 import org.wfanet.measurement.internal.kingdom.PopulationKey
 import org.wfanet.measurement.internal.kingdom.RequisitionDetails
+import org.wfanet.measurement.internal.kingdom.ResultDetails
 import org.wfanet.measurement.internal.kingdom.duchyMeasurementLogEntry
 import org.wfanet.measurement.internal.kingdom.measurement
 import org.wfanet.measurement.internal.kingdom.measurementLogEntry
@@ -669,7 +670,13 @@ private fun MeasurementKt.Dsl.fillMeasurementCommon(struct: Struct) {
       }
     }
     if (!struct.isNull("PlaintextResult")) {
-      results += Measurement.ResultInfo.parseFrom(struct.getBytes("PlaintextResult").toByteArray())
+      val resultDetails: ResultDetails =
+        struct.getProtoMessage("PlaintextResult", ResultDetails.getDefaultInstance())
+      results += resultInfo {
+        externalAggregatorDuchyId = resultDetails.externalAggregatorDuchyId
+        multiMeasurementResult = resultDetails.multiMeasurementResult
+        apiVersion = resultDetails.apiVersion
+      }
     }
   }
   etag = ETags.computeETag(struct.getTimestamp("UpdateTime"))

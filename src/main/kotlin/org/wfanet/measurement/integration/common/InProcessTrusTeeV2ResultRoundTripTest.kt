@@ -65,6 +65,7 @@ import org.wfanet.measurement.internal.kingdom.measurement as internalMeasuremen
 import org.wfanet.measurement.internal.kingdom.measurementDetails
 import org.wfanet.measurement.internal.kingdom.modelLineKey
 import org.wfanet.measurement.internal.kingdom.modelRollout
+import org.wfanet.measurement.internal.kingdom.multiMeasurementDetails
 import org.wfanet.measurement.internal.kingdom.protocolConfig as internalProtocolConfig
 import org.wfanet.measurement.internal.kingdom.query
 import org.wfanet.measurement.internal.kingdom.setParticipantRequisitionParamsRequest
@@ -213,13 +214,15 @@ abstract class InProcessTrusTeeV2ResultRoundTripTest(
               protocolConfig = internalProtocolConfig {
                 trusTeeV2 = InternalProtocolConfig.TrusTeeV2.getDefaultInstance()
               }
-              queries += query {
-                id = QUERY_ID
-                summands = vectorSet { baseVectors += listOf(0, 1) }
-                groupingPaths += GROUPING_PATH
-                maxFrequency = MAX_FREQUENCY
+              multi = multiMeasurementDetails {
+                queries += query {
+                  id = QUERY_ID
+                  summands = vectorSet { baseVectors += listOf(0, 1) }
+                  groupingPaths += GROUPING_PATH
+                  maxFrequency = MAX_FREQUENCY
+                }
+                vidSamplingInterval = vidSamplingInterval { width = 1.0f }
               }
-              vidSamplingInterval = vidSamplingInterval { width = 1.0f }
             }
             this.modelLine = modelLineKey {
               externalModelProviderId = modelLine.externalModelProviderId

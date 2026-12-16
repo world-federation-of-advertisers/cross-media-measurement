@@ -14,7 +14,7 @@
 -- See the License for the specific language governing permissions and
 -- limitations under the License.
 
--- changeset raimundoltdf:37 dbms:cloudspanner
+-- changeset raimundoltdf:38 dbms:cloudspanner
 -- comment: Add columns for Measurements of type MULTI, which may have one Requisition per base vector.
 
 START BATCH DDL;
@@ -46,13 +46,11 @@ ALTER TABLE Measurements
   FOREIGN KEY (PopulationDataProviderId, PopulationId)
   REFERENCES Populations(DataProviderId, PopulationId);
 
--- Serialized wfa.measurement.internal.kingdom.Measurement.ResultInfo of a succeeded Measurement of
--- type MULTI, whose result is neither signed nor encrypted, or NULL for any other Measurement. It
--- has no aggregator certificate, so it is not in DuchyMeasurementResults, and is kept out of
--- MeasurementDetails, which every Measurement update rewrites. BYTES rather than a PROTO column,
--- because Measurement.ResultInfo belongs to the internal API and is not in the Details proto
--- bundle.
-ALTER TABLE Measurements ADD COLUMN PlaintextResult BYTES(MAX);
+-- Result of a succeeded Measurement of type MULTI, or NULL for any other Measurement. The result has
+-- no aggregator certificate, so it cannot be in DuchyMeasurementResults. It is not in
+-- MeasurementDetails because every Measurement state change rewrites that column.
+ALTER TABLE Measurements
+  ADD COLUMN PlaintextResult `wfa.measurement.internal.kingdom.ResultDetails`;
 
 DROP INDEX RequisitionsByDataProviderId;
 

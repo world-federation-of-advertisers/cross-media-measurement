@@ -323,7 +323,7 @@ fun InternalMeasurement.toSystemComputation(): Computation {
 private fun InternalMeasurement.toSystemMultimeasurement(): Computation.Multimeasurement {
   val source = this
   return ComputationKt.multimeasurement {
-    queries += source.details.queriesList.map { it.toSystemQuery() }
+    queries += source.details.multi.queriesList.map { it.toSystemQuery() }
   }
 }
 

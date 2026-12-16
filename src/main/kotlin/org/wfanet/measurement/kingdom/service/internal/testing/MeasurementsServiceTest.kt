@@ -107,6 +107,7 @@ import org.wfanet.measurement.internal.kingdom.measurementLogEntryDetails
 import org.wfanet.measurement.internal.kingdom.measurementLogEntryError
 import org.wfanet.measurement.internal.kingdom.modelLineKey
 import org.wfanet.measurement.internal.kingdom.modelRollout
+import org.wfanet.measurement.internal.kingdom.multiMeasurementDetails
 import org.wfanet.measurement.internal.kingdom.multiMeasurementResult
 import org.wfanet.measurement.internal.kingdom.populationKey
 import org.wfanet.measurement.internal.kingdom.protocolConfig
@@ -202,9 +203,11 @@ private val TRUS_TEE_V2_MEASUREMENT = measurement {
   details = measurementDetails {
     apiVersion = API_VERSION
     protocolConfig = protocolConfig { trusTeeV2 = ProtocolConfig.TrusTeeV2.getDefaultInstance() }
-    queries += QUERY
-    vidSamplingInterval = vidSamplingInterval { width = 1.0f }
-    reportingMetadata = reportingMetadata { report = "measurementConsumers/foo/reports/bar" }
+    multi = multiMeasurementDetails {
+      queries += QUERY
+      vidSamplingInterval = vidSamplingInterval { width = 1.0f }
+      reportingMetadata = reportingMetadata { report = "measurementConsumers/foo/reports/bar" }
+    }
   }
 }
 
@@ -828,9 +831,9 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
         assertThat(requisition.parentMeasurement.dataProvidersCount).isEqualTo(2)
         assertThat(requisition.parentMeasurement.modelLine).isEqualTo(measurement.modelLine)
         assertThat(requisition.parentMeasurement.vidSamplingInterval)
-          .isEqualTo(measurement.details.vidSamplingInterval)
+          .isEqualTo(measurement.details.multi.vidSamplingInterval)
         assertThat(requisition.parentMeasurement.reportingMetadata)
-          .isEqualTo(measurement.details.reportingMetadata)
+          .isEqualTo(measurement.details.multi.reportingMetadata)
       }
     }
 
@@ -1119,7 +1122,7 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
   fun `createMeasurement throws INVALID_ARGUMENT when type MULTI has no queries`() = runBlocking {
     val measurement =
       UNCHECKED_TRUS_TEE_V2_MEASUREMENT.copy {
-        details = details.copy { queries.clear() }
+        details = details.copy { multi = multi.copy { queries.clear() } }
         baseVectors += testBaseVector(EXTERNAL_DATA_PROVIDER_ID, vectorIndex = 0)
       }
 
@@ -1172,7 +1175,7 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
     runBlocking {
       val measurement =
         UNCHECKED_TRUS_TEE_V2_MEASUREMENT.copy {
-          details = details.copy { clearVidSamplingInterval() }
+          details = details.copy { multi = multi.copy { clearVidSamplingInterval() } }
           baseVectors += testBaseVector(EXTERNAL_DATA_PROVIDER_ID, vectorIndex = 0)
         }
 

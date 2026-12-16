@@ -135,8 +135,8 @@ databaseChangeLog:
     file: create-requisitions-by-data-provider-state-update-time-index.sql
     relativeToChangeLogFile: true
 - include:
-    file: add-multi-measurement-columns.sql
+    file: update-proto-bundle-for-multi-measurements.sql
     relativeToChangeLogFile: true
 - include:
-    file: update-proto-bundle-for-multi-measurements.sql
+    file: add-multi-measurement-columns.sql
     relativeToChangeLogFile: true

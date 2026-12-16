@@ -43,16 +43,19 @@ message MeasurementDetails {
   // Set when the state is set to FAILED.
   MeasurementFailure failure = 8;
 
-  // Queries over the base vectors. Set only for a `Measurement` of type
-  // `MULTI`.
-  repeated Query queries = 10;
+  // Set only for a `Measurement` of type `MULTI`.
+  MultiMeasurementDetails multi = 10;
+}
 
-  // VID sampling interval. Set only for a `Measurement` of type `MULTI`.
-  VidSamplingInterval vid_sampling_interval = 11;
+// Details specific to a `Measurement` of type `MULTI`.
+message MultiMeasurementDetails {
+  // Queries over the base vectors.
+  repeated Query queries = 1;
 
-  // Metadata about the use of the `Measurement` in the Reporting system. Set
-  // only for a `Measurement` of type `MULTI`.
-  ReportingMetadata reporting_metadata = 12;
+  VidSamplingInterval vid_sampling_interval = 2;
+
+  // Metadata about the use of the `Measurement` in the Reporting system.
+  ReportingMetadata reporting_metadata = 3;
 }
 
 // Interval of the VID sampling space, within [0.0, 1.0].

@@ -107,6 +107,7 @@ import org.wfanet.measurement.internal.kingdom.liquidLegionsV2Params
 import org.wfanet.measurement.internal.kingdom.measurement as internalMeasurement
 import org.wfanet.measurement.internal.kingdom.measurementDetails
 import org.wfanet.measurement.internal.kingdom.modelLineKey
+import org.wfanet.measurement.internal.kingdom.multiMeasurementDetails
 import org.wfanet.measurement.internal.kingdom.multiMeasurementResult as internalMultiMeasurementResult
 import org.wfanet.measurement.internal.kingdom.population as internalPopulation
 import org.wfanet.measurement.internal.kingdom.populationAttributeValue as internalPopulationAttributeValue
@@ -509,11 +510,13 @@ private val INTERNAL_TRUS_TEE_V2_MEASUREMENT =
     details =
       details.copy {
         clearMeasurementSpec()
-        vidSamplingInterval = vidSamplingInterval { width = 1.0f }
         protocolConfig = protocolConfig {
           trusTeeV2 = ProtocolConfig.TrusTeeV2.getDefaultInstance()
         }
-        queries += INTERNAL_QUERY
+        multi = multiMeasurementDetails {
+          queries += INTERNAL_QUERY
+          vidSamplingInterval = vidSamplingInterval { width = 1.0f }
+        }
       }
     modelLine = modelLineKey {
       externalModelProviderId = EXTERNAL_MODEL_PROVIDER_ID

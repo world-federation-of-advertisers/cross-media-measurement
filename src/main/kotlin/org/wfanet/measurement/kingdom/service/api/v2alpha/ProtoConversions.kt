@@ -171,6 +171,7 @@ import org.wfanet.measurement.internal.kingdom.modelRelease as internalModelRele
 import org.wfanet.measurement.internal.kingdom.modelRollout as internalModelRollout
 import org.wfanet.measurement.internal.kingdom.modelShard as internalModelShard
 import org.wfanet.measurement.internal.kingdom.modelSuite as internalModelSuite
+import org.wfanet.measurement.internal.kingdom.multiMeasurementDetails
 import org.wfanet.measurement.internal.kingdom.population as internalPopulation
 import org.wfanet.measurement.internal.kingdom.populationAttributeValue as internalPopulationAttributeValue
 import org.wfanet.measurement.internal.kingdom.populationDetails
@@ -1152,7 +1153,7 @@ private fun InternalMeasurement.toMultiMeasurement(): Measurement.MultiMeasureme
           }
         }
     }
-    queries += source.details.queriesList.map { it.toQuery() }
+    queries += source.details.multi.queriesList.map { it.toQuery() }
   }
 }
 
@@ -1183,13 +1184,15 @@ fun Measurement.toInternalMultiMeasurement(
     details = internalMeasurementDetails {
       apiVersion = Version.V2_ALPHA.string
       protocolConfig = internalProtocolConfig
-      queries += source.multiMeasurement.queriesList.map { it.toInternal() }
-      vidSamplingInterval = internalVidSamplingInterval {
-        start = source.unsignedMeasurementSpec.vidSamplingInterval.start
-        width = source.unsignedMeasurementSpec.vidSamplingInterval.width
-      }
-      if (source.unsignedMeasurementSpec.hasReportingMetadata()) {
-        reportingMetadata = source.unsignedMeasurementSpec.reportingMetadata.toInternal()
+      multi = multiMeasurementDetails {
+        queries += source.multiMeasurement.queriesList.map { it.toInternal() }
+        vidSamplingInterval = internalVidSamplingInterval {
+          start = source.unsignedMeasurementSpec.vidSamplingInterval.start
+          width = source.unsignedMeasurementSpec.vidSamplingInterval.width
+        }
+        if (source.unsignedMeasurementSpec.hasReportingMetadata()) {
+          reportingMetadata = source.unsignedMeasurementSpec.reportingMetadata.toInternal()
+        }
       }
     }
   }

@@ -143,8 +143,8 @@ class SpannerMeasurementsService(
     grpcRequire(measurement.dataProvidersMap.isEmpty()) {
       "data_providers set for a Measurement of type MULTI"
     }
-    grpcRequire(measurement.details.queriesList.isNotEmpty()) { "queries unspecified" }
-    grpcRequire(measurement.details.hasVidSamplingInterval()) {
+    grpcRequire(measurement.details.multi.queriesList.isNotEmpty()) { "queries unspecified" }
+    grpcRequire(measurement.details.multi.hasVidSamplingInterval()) {
       "vid_sampling_interval unspecified"
     }
     grpcRequire(measurement.baseVectorsList.isNotEmpty()) { "base_vectors unspecified" }
