@@ -49,8 +49,9 @@ locals {
 }
 
 locals {
+  # Let the dashboard's pinned provider filter supply the provider matcher.
   edpa_vid_hygiene_provider = "edpa_vid_labeling_monitor_data_provider"
-  edpa_vid_hygiene_scope    = "project_id=${jsonencode(local.edpa_dashboard_project)},monitored_resource=\"generic_task\",${local.edpa_vid_hygiene_provider}!=\"\""
+  edpa_vid_hygiene_scope    = "project_id=${jsonencode(local.edpa_dashboard_project)},monitored_resource=\"generic_task\""
   edpa_vid_hygiene_time     = "\"workload.googleapis.com/edpa.vid_labeling_monitor.upload_hygiene_check_time\",${local.edpa_vid_hygiene_scope}"
 
   # Compare the reported crawl times, not the times when exporters sent their samples.
