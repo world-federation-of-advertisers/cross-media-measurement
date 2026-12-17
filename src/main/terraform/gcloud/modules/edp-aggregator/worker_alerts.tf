@@ -30,6 +30,16 @@ locals {
       "{\"workload.googleapis.com/edpa.secure_computation.oldest_active_work_item_age\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"k8s_container\",container_name=\"secure-computation-internal-api-server-container\",edpa_secure_computation_queue=${jsonencode(queue)}}"
     ])
   }
+  edpa_work_item_age_replica  = "edpa_secure_computation_queue, project_id, location, cluster_name, namespace_name, pod_name, container_name"
+  edpa_work_item_age_resource = "project_id=${jsonencode(local.google_project_id)},monitored_resource=\"k8s_container\",container_name=\"secure-computation-internal-api-server-container\""
+
+  # Select from successful, recent snapshots. A newer failed poll must not
+  # suppress a valid read from another replica; a successful zero must still win.
+  edpa_work_item_age_latest_snapshot = "topk by (edpa_secure_computation_queue) (1, ({\"workload.googleapis.com/edpa.secure_computation.work_item_age_snapshot_time\",${local.edpa_work_item_age_resource}} > (time() * 1000000 - 600000000)) and on (${local.edpa_work_item_age_replica}) ({\"workload.googleapis.com/edpa.secure_computation.work_item_age_snapshot_valid\",${local.edpa_work_item_age_resource}} == 1))"
+  edpa_work_item_age_latest = {
+    for group, age in local.edpa_work_item_age_scope :
+    group => "max by (edpa_secure_computation_queue) ((${age}) and on (${local.edpa_work_item_age_replica}) ${local.edpa_work_item_age_latest_snapshot})"
+  }
   edpa_fulfilment_outcomes = "\"workload.googleapis.com/edpa.results_fulfiller.requisitions_processed_by_provider\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"gce_instance\",edpa_data_provider_name!=\"\""
   edpa_fulfilment_failures = "${local.edpa_fulfilment_outcomes},edpa_results_fulfiller_status=\"failure\""
   # All three consecutive, nonoverlapping five-minute windows must have a failure.
@@ -147,25 +157,25 @@ locals {
     }
     oldest_active_fulfilment = {
       name     = "Oldest active fulfilment WorkItem exceeds its queue target"
-      query    = "max by (edpa_secure_computation_queue) ((${local.edpa_work_item_age_scope.fulfilment}) and on (edpa_secure_computation_queue, project_id, location, cluster_name, namespace_name, pod_name, container_name) (topk by (edpa_secure_computation_queue) (1, {\"workload.googleapis.com/edpa.secure_computation.work_item_age_snapshot_time\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"k8s_container\",container_name=\"secure-computation-internal-api-server-container\"} > (time() * 1000000 - 600000000)) and on (edpa_secure_computation_queue, project_id, location, cluster_name, namespace_name, pod_name, container_name) ({\"workload.googleapis.com/edpa.secure_computation.work_item_age_snapshot_valid\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"k8s_container\",container_name=\"secure-computation-internal-api-server-container\"} == 1))) > 10800"
+      query    = "${local.edpa_work_item_age_latest.fulfilment} > 10800"
       duration = "0s"
       action   = "Open EDPA Fulfilment or VID labelling. Confirm queue age, WorkItem state, and worker capacity before retrying work."
     }
     oldest_active_vid = {
       name     = "Oldest active vid WorkItem exceeds its queue target"
-      query    = "max by (edpa_secure_computation_queue) ((${local.edpa_work_item_age_scope.vid}) and on (edpa_secure_computation_queue, project_id, location, cluster_name, namespace_name, pod_name, container_name) (topk by (edpa_secure_computation_queue) (1, {\"workload.googleapis.com/edpa.secure_computation.work_item_age_snapshot_time\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"k8s_container\",container_name=\"secure-computation-internal-api-server-container\"} > (time() * 1000000 - 600000000)) and on (edpa_secure_computation_queue, project_id, location, cluster_name, namespace_name, pod_name, container_name) ({\"workload.googleapis.com/edpa.secure_computation.work_item_age_snapshot_valid\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"k8s_container\",container_name=\"secure-computation-internal-api-server-container\"} == 1))) > 14400"
+      query    = "${local.edpa_work_item_age_latest.vid} > 14400"
       duration = "0s"
       action   = "Open EDPA Fulfilment or VID labelling. Confirm queue age, WorkItem state, and worker capacity before retrying work."
     }
     oldest_active_cleanup = {
       name     = "Oldest active cleanup WorkItem exceeds its queue target"
-      query    = "max by (edpa_secure_computation_queue) ((${local.edpa_work_item_age_scope.cleanup}) and on (edpa_secure_computation_queue, project_id, location, cluster_name, namespace_name, pod_name, container_name) (topk by (edpa_secure_computation_queue) (1, {\"workload.googleapis.com/edpa.secure_computation.work_item_age_snapshot_time\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"k8s_container\",container_name=\"secure-computation-internal-api-server-container\"} > (time() * 1000000 - 600000000)) and on (edpa_secure_computation_queue, project_id, location, cluster_name, namespace_name, pod_name, container_name) ({\"workload.googleapis.com/edpa.secure_computation.work_item_age_snapshot_valid\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"k8s_container\",container_name=\"secure-computation-internal-api-server-container\"} == 1))) > ${var.data_availability_cleanup_max_queue_age_seconds}"
+      query    = "${local.edpa_work_item_age_latest.cleanup} > ${var.data_availability_cleanup_max_queue_age_seconds}"
       duration = "0s"
       action   = "Open EDPA Fulfilment or VID labelling. Confirm queue age, WorkItem state, and worker capacity before retrying work."
     }
     oldest_active_other = {
       name     = "Oldest active other WorkItem exceeds its queue target"
-      query    = "max by (edpa_secure_computation_queue) ((${local.edpa_work_item_age_scope.other}) and on (edpa_secure_computation_queue, project_id, location, cluster_name, namespace_name, pod_name, container_name) (topk by (edpa_secure_computation_queue) (1, {\"workload.googleapis.com/edpa.secure_computation.work_item_age_snapshot_time\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"k8s_container\",container_name=\"secure-computation-internal-api-server-container\"} > (time() * 1000000 - 600000000)) and on (edpa_secure_computation_queue, project_id, location, cluster_name, namespace_name, pod_name, container_name) ({\"workload.googleapis.com/edpa.secure_computation.work_item_age_snapshot_valid\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"k8s_container\",container_name=\"secure-computation-internal-api-server-container\"} == 1))) > 3600"
+      query    = "${local.edpa_work_item_age_latest.other} > 3600"
       duration = "0s"
       action   = "Open EDPA Fulfilment or VID labelling. Confirm queue age, WorkItem state, and worker capacity before retrying work."
     }

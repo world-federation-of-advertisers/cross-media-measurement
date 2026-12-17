@@ -15,17 +15,21 @@
 """Assert alert settings in the mocked CMMS Terraform test plans.
 
 Initialize the CMMS module with `terraform init -backend=false` first.
-TERRAFORM_BIN can select the Terraform executable.
+TERRAFORM_BIN can select the Terraform executable. Set PROMTOOL_BIN, or put
+promtool on PATH, to also run the rendered PromQL behavior tests.
 """
 
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
+from tempfile import TemporaryDirectory
 import unittest
 
 ROOT = Path(__file__).resolve().parents[5]
 TERRAFORM = os.environ.get("TERRAFORM_BIN", "terraform")
+PROMTOOL = os.environ.get("PROMTOOL_BIN") or shutil.which("promtool")
 CMMS = ROOT / "src/main/terraform/gcloud/cmms"
 EDPA = "module.edp_aggregator."
 POLICY = "google_monitoring_alert_policy."
@@ -180,6 +184,76 @@ class EdpaObservabilityTest(unittest.TestCase):
                     with self.subTest(address=address):
                         self.assertEqual(planned["notification_channels"], channels)
                         self.assertIs(planned["enabled"], address in enabled)
+
+    def assert_work_item_age_query(self, query, project, empty_queue_value):
+        queue = {"edpa_secure_computation_queue": "results-fulfiller-queue"}
+        resource = {
+            **queue,
+            "project_id": project,
+            "monitored_resource": "k8s_container",
+            "location": "us-central1-a",
+            "cluster_name": "cmms",
+            "namespace_name": "default",
+            "container_name": "secure-computation-internal-api-server-container",
+        }
+
+        def series(pod, metric, values):
+            name = f"workload.googleapis.com/edpa.secure_computation.{metric}"
+            labels = ",".join(f"{k}={json.dumps(v)}" for k, v in {**resource, "pod_name": pod}.items())
+            return {"series": f"{{{json.dumps(name)},{labels}}}", "values": values}
+
+        snapshot_time = "work_item_age_snapshot_time"
+        valid = "work_item_age_snapshot_valid"
+        age = "oldest_active_work_item_age"
+        # A fresh breach, a later timeout on another replica, then a successful
+        # empty read. Keep re-exporting both times to exercise actual read expiry.
+        inputs = [
+            series("replica-a", snapshot_time, "_ 55000000+0x13"),
+            series("replica-a", valid, "_ 1+0x13"),
+            series("replica-a", age, "_ 11400+0x13"),
+            series("replica-b", snapshot_time, "_ _ 115000000 175000000+0x11"),
+            series("replica-b", valid, "_ _ 0 1+0x11"),
+            series("replica-b", age, "_ _ _ 0+0x11"),
+        ]
+        queue_labels = "{" + ",".join(f"{k}={json.dumps(v)}" for k, v in queue.items()) + "}"
+        cases = {
+            "1m": 11400,
+            "2m": 11400,  # Timeout cannot suppress replica A.
+            "3m": empty_queue_value,  # Fresh zero supersedes replica A.
+            "12m": empty_queue_value,
+            "14m": None,  # A re-export is not a fresh read.
+        }
+        fixture = {
+            "evaluation_interval": "1m",
+            "tests": [{
+                "interval": "1m",
+                "input_series": inputs,
+                "promql_expr_test": [
+                    {
+                        "expr": query,
+                        "eval_time": time,
+                        "exp_samples": [] if value is None else [
+                            {"labels": queue_labels, "value": value}
+                        ],
+                    }
+                    for time, value in cases.items()
+                ],
+            }],
+        }
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "work-item-age.json"
+            path.write_text(json.dumps(fixture))
+            result = subprocess.run(
+                [PROMTOOL, "test", "rules", str(path)], capture_output=True, text=True
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    @unittest.skipUnless(PROMTOOL, "Set PROMTOOL_BIN to test the rendered PromQL")
+    def test_work_item_age_alert_uses_latest_valid_read(self):
+        policy = self.plans["worker_policies_enabled"][f'{WORKER_POLICY}["oldest_active_fulfilment"]']
+        [condition] = policy["conditions"]
+        [promql] = condition["condition_prometheus_query_language"]
+        self.assert_work_item_age_query(promql["query"], "halo-cmm-dev", empty_queue_value=None)
 
     def test_worker_and_infrastructure_query_selectors(self):
         policies = self.plans["worker_policies_enabled"]
