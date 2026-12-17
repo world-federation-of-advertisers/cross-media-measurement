@@ -1802,6 +1802,7 @@ abstract class InProcessEdpAggregatorLifeOfAReportTest(
     const val EXPECTED_CROSS_PUBLISHER_IMPRESSIONS = 8860L
     val EXPECTED_CROSS_PUBLISHER_K_PLUS_REACH = listOf(5330L, 2572L, 647L, 311L, 0L)
     const val EXPECTED_EDP_SPEC1_REACH = 3937L
+    internal val EXPECTED_EDP_SPEC1_K_PLUS_REACH = listOf(3937L, 647L, 0L, 0L, 0L)
     internal const val EXPECTED_EDP_SPEC2_REACH = 3638L
 
     internal const val EXPECTED_SINGLE_EDP_SPEC2_REACH = 3638L

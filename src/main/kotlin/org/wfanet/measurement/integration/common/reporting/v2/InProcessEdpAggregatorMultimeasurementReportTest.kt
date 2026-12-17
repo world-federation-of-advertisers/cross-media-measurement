@@ -117,6 +117,11 @@ abstract class InProcessEdpAggregatorMultimeasurementReportTest(
       .isEqualTo(EXPECTED_CROSS_PUBLISHER_IMPRESSIONS)
     assertThat(metricSet.componentsList.map { it.value.cumulative.reach })
       .containsExactly(EXPECTED_EDP_SPEC1_REACH, EXPECTED_EDP_SPEC2_REACH)
+    assertThat(metricSet.reportingUnit.cumulative.kPlusReachList)
+      .containsExactlyElementsIn(EXPECTED_CROSS_PUBLISHER_K_PLUS_REACH)
+      .inOrder()
+    assertThat(metricSet.componentsList.map { it.value.cumulative.kPlusReachList.toList() })
+      .containsExactly(EXPECTED_EDP_SPEC1_K_PLUS_REACH, EXPECTED_SINGLE_EDP_SPEC2_K_PLUS_REACH)
     // With two components, the unique reach of each is the union minus the other's reach.
     val reachByComponent: Map<String, Long> =
       metricSet.componentsList.associate { it.key to it.value.cumulative.reach }
