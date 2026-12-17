@@ -104,6 +104,15 @@ class ResultsFulfillerMetrics(meter: Meter) {
       .setUnit("s")
       .build()
 
+  val frequencyVectorImpressionsClipped: LongCounter =
+    meter
+      .counterBuilder("edpa.results_fulfiller.frequency_vector_impressions_clipped")
+      .setDescription(
+        "Impressions clipped from TrusTEE v2 base vectors after their first acknowledged fulfillment"
+      )
+      .setUnit("{impression}")
+      .build()
+
   val sendDuration: DoubleHistogram =
     meter
       .histogramBuilder("edpa.results_fulfiller.send_duration")
