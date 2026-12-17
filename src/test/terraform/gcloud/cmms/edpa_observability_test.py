@@ -118,6 +118,14 @@ class EdpaObservabilityTest(unittest.TestCase):
         dashboard = self.dashboard(name)
         return {tile["widget"].get("title"): tile["widget"] for tile in dashboard["mosaicLayout"]["tiles"]}
 
+    @unittest.skipUnless(PROMTOOL, "Set PROMTOOL_BIN to test the rendered PromQL")
+    def test_work_item_age_chart_uses_latest_valid_read(self):
+        widget = self.dashboard_widgets("edpa_fulfilment")["Oldest queued or running WorkItem by queue"]
+        [dataset] = widget["xyChart"]["dataSets"]
+        query = dataset["timeSeriesQuery"]["prometheusQuery"]
+        project = self.plans["dashboard_panels"][EDPA + 'google_monitoring_dashboard.edpa["edpa_fulfilment"]']["project"]
+        self.assert_work_item_age_query(query, project, empty_queue_value=0)
+
     def test_spurious_deletion_dashboard_matches_alert_identity(self):
         widgets = self.dashboard_widgets("edpa_data_availability")
         identity = (

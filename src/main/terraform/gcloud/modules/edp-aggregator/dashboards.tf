@@ -130,7 +130,12 @@ resource "google_monitoring_dashboard" "edpa" {
     vid_dlq_subscriptions     = replace(join(", ", [for queue in module.vid_labeling_queue : jsonencode(queue.dead_letter_subscription.name)]), "\"", "\\\"")
     fulfiller_subscription    = module.result_fulfiller_queue.pubsub_subscription.name
     fulfiller_queue           = var.requisition_fulfiller_config.queue.topic_name
-    fetcher_wait_minutes      = var.edpa_fetcher_freshness_wait_minutes
+    fulfiller_work_item_age = jsonencode(replace(
+      local.edpa_work_item_age_latest.fulfilment,
+      format("project_id=%s", jsonencode(local.google_project_id)),
+      format("project_id=%s", jsonencode(local.edpa_dashboard_project)),
+    ))
+    fetcher_wait_minutes = var.edpa_fetcher_freshness_wait_minutes
     fetcher_freshness = jsonencode(
       length(local.edpa_fetcher_last_observation) == 0 ? "vector(0) > 0" : format(
         # Filter the returned EDP labels, including the fallback for a configured
