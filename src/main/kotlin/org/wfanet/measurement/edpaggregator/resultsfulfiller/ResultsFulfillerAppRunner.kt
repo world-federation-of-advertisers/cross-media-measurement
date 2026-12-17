@@ -232,6 +232,8 @@ class ResultsFulfillerAppRunner : BaseTeeAppRunner() {
       "--kingdom-requisitions-min-interval must be positive, got $kingdomRequisitionsMinInterval"
     }
 
+    validateUniqueDataProviderConfigs(edpsConfig.eventDataProviderConfigList)
+
     // Pull certificates needed to operate from Google Secrets.
     saveCommonEdpaCerts()
     saveExtraEdpaCerts()
@@ -441,6 +443,15 @@ class ResultsFulfillerAppRunner : BaseTeeAppRunner() {
       ExtensionRegistry.newInstance()
         .also { EventAnnotationsProto.registerAllExtensions(it) }
         .unmodifiable
+
+    internal fun validateUniqueDataProviderConfigs(configs: List<EventDataProviderConfig>) {
+      val dataProviders = mutableSetOf<String>()
+      for (config in configs) {
+        require(dataProviders.add(config.dataProvider)) {
+          "Duplicate event_data_provider_config entry for ${config.dataProvider}"
+        }
+      }
+    }
 
     @JvmStatic fun main(args: Array<String>) = commandLineMain(ResultsFulfillerAppRunner(), args)
   }

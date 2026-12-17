@@ -1911,7 +1911,8 @@ To enable the spurious-deletion check, set these two fields in the selected `con
 Proto: `wfa/measurement/config/edpaggregator/event_data_provider_configs.proto`.
 The Results Fulfiller, VID Labeler, VID Rank Builder, and Subpool Assigner
 workers read the shared file. It has one `event_data_provider_config` entry
-per EDP.
+per EDP. The Results Fulfiller rejects duplicate `data_provider` values at
+startup.
 
 ```textproto
 # proto-message: wfa.measurement.config.edpaggregator.EventDataProviderConfigs
