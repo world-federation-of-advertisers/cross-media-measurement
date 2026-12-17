@@ -62,8 +62,29 @@ data_watcher_delete_work_item_config_file_path = "envs/qa/data-watcher-delete-wo
 
 meta_impression_query_ad_account_id_metadata_key = "ad_account_id"
 
+edpa_fetcher_freshness_wait_minutes = 70
+
 # The shared GKE deployment runs this EDP7 sync daily at 06:00 UTC in preview.
 edpa_scheduled_job_inventory = {
+  # Weekly at 06:00 UTC Sunday. Track both configured paths with one day of grace.
+  recover-missing-impression-metadata-edp7-raw = {
+    job = "recovery"
+    labels = {
+      container_name                                      = "recover-missing-impression-metadata-edp7-container"
+      edpa_data_availability_recovery_edp_impression_path = "edp/edp7"
+    }
+    enabled_since_seconds = 1790269452
+    max_age_seconds       = 691200
+  }
+  recover-missing-impression-metadata-edp7-vid-labeled = {
+    job = "recovery"
+    labels = {
+      container_name                                      = "recover-missing-impression-metadata-edp7-container"
+      edpa_data_availability_recovery_edp_impression_path = "vid-labeled-impressions/edp/edp7"
+    }
+    enabled_since_seconds = 1790269452
+    max_age_seconds       = 691200
+  }
   sync-event-group-activities-edp7-cronjob = {
     job = "event_group_activities"
     labels = {

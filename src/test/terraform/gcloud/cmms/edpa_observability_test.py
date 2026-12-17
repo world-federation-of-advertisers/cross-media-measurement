@@ -1,0 +1,316 @@
+# Copyright 2026 The Cross-Media Measurement Authors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Assert alert settings in the mocked CMMS Terraform test plans.
+
+Initialize the CMMS module with `terraform init -backend=false` first.
+TERRAFORM_BIN can select the Terraform executable. Set PROMTOOL_BIN, or put
+promtool on PATH, to also run the rendered PromQL behavior tests.
+"""
+
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+from tempfile import TemporaryDirectory
+import unittest
+
+ROOT = Path(__file__).resolve().parents[5]
+TERRAFORM = os.environ.get("TERRAFORM_BIN", "terraform")
+PROMTOOL = os.environ.get("PROMTOOL_BIN") or shutil.which("promtool")
+CMMS = ROOT / "src/main/terraform/gcloud/cmms"
+EDPA = "module.edp_aggregator."
+POLICY = "google_monitoring_alert_policy."
+CHANNEL = "projects/halo-cmm-dev/notificationChannels/"
+LEGACY = {
+    POLICY + "dashboard_compliance_failures[0]": [CHANNEL + "4567"],
+    EDPA + POLICY + "data_availability_cleanup_queue": [CHANNEL + "2345"],
+    EDPA + POLICY + "data_availability_cleanup_failed_work_item": [CHANNEL + "2345"],
+    **{
+        EDPA + f"module.{name}." + POLICY + "dlq_alert": []
+        for name in ("data_watcher_cloud_function", "data_watcher_delete_cloud_function")
+    },
+    **{
+        EDPA + POLICY + f'vid_labeling_healing["{name}"]': [CHANNEL + "3456"]
+        for name in (
+            "approval_pending", "manifest_mismatch", "needs_attention",
+            "out_of_retention", "stalled",
+        )
+    },
+    **{
+        EDPA + "module.vid_labeling_availability_monitoring."
+        + POLICY + f'availability["{name}"]': [CHANNEL + "3456"]
+        for name in (
+            "availability_monitoring_errors", "availability_publication_age",
+            "failed_availability_executions", "pending_availability_age",
+            "terminal_availability_failures",
+        )
+    },
+    **{
+        EDPA + 'module.vid_labeling_dispatch_monitoring["dispatch"].'
+        + POLICY + f'dispatch["{name}"]': [CHANNEL + "3456"]
+        for name in ("failed", "retry_exhausted")
+    },
+}
+
+WORKER_POLICY = EDPA + POLICY + "edpa_worker_and_infrastructure"
+WORKER_TELEMETRY_RULES = {
+    "fulfilment_failure_ratio",
+    "fulfilment_report_latency",
+    "fulfilment_requisition_latency",
+    "oldest_active_cleanup",
+    "oldest_active_fulfilment",
+    "oldest_active_other",
+    "oldest_active_vid",
+    "vid_work_item_latency",
+    "work_item_abandoned_replacement",
+}
+
+
+class EdpaObservabilityTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        # The HCL fixture owns the mocked inputs. Terraform emits the plan JSON
+        # so we can inspect nested policy resources without exposing module outputs.
+        result = subprocess.run(
+            [
+                TERRAFORM, f"-chdir={CMMS}", "test", "-no-color", "-json", "-verbose",
+                "-filter=tests/edpa_observability.tftest.hcl", "-var-file=envs/dev.tfvars",
+            ],
+            capture_output=True,
+            text=True,
+        )
+        events = [json.loads(line) for line in result.stdout.splitlines()]
+        if result.returncode:
+            diagnostics = [
+                f"{d['summary']}: {d['detail']}"
+                for event in events
+                if (d := event.get("diagnostic")) and d["severity"] == "error"
+            ]
+            raise RuntimeError("\n".join([result.stderr, *diagnostics]))
+        cls.plans = {
+            event["@testrun"]: {
+                resource["address"]: resource["change"]["after"]
+                for resource in event["test_plan"]["resource_changes"]
+                if resource["type"] == "google_monitoring_alert_policy"
+            }
+            for event in events
+            if event["type"] == "test_plan"
+        }
+
+    def test_existing_policy_routes(self):
+        for run, expected in (
+            ("legacy", LEGACY),
+            ("routed", dict.fromkeys(LEGACY, [CHANNEL + "1234"])),
+            ("opt_out", dict.fromkeys(LEGACY, [])),
+        ):
+            with self.subTest(run=run):
+                self.assertEqual(self.plans[run].keys(), expected.keys())
+                for address, channels in expected.items():
+                    with self.subTest(address=address):
+                        self.assertEqual(
+                            self.plans[run][address]["notification_channels"], channels
+                        )
+
+    def test_function_policy_activation(self):
+        address = EDPA + POLICY + 'edpa_function_and_job["availability_spurious_deletions"]'
+        self.assertIs(self.plans["function_policies_default"][address]["enabled"], False)
+        self.assertIs(self.plans["function_policies_enabled"][address]["enabled"], True)
+
+    def test_worker_policy_routes_and_activation(self):
+        # Turning the telemetry flag on cannot bypass an unset route. An approved
+        # opt-out can still open incidents, but has no notification channel.
+        gated = {f'{WORKER_POLICY}["{rule}"]' for rule in WORKER_TELEMETRY_RULES}
+        always_eligible = {
+            f'{WORKER_POLICY}["{rule}"]'
+            for rule in (
+                "results_fulfiller_empty_metadata_retries",
+                "subpool_assigner_events_unrouted",
+                "vid_rank_builder_overflow_fingerprints",
+                "vid_rank_builder_backfill_rank_collisions",
+                "vid_rank_builder_out_of_retention_backfill",
+                "vid_labeler_app_mark_succeeded_failures",
+                "vid_labeler_app_mark_completed_failures",
+                "vid_labeler_labeling_errors",
+                "subpool_assigner_drop_ratio",
+                "vid_labeler_drop_ratio",
+                "vid_rank_capacity",
+                "fulfilment_mig_capacity",
+                "vid_mig_capacity_subpool_assigner",
+                "vid_mig_capacity_vid_rank_builder",
+                "vid_mig_capacity_vid_labeler",
+                "edpa_internal_rpc_errors",
+                "edpa_internal_rpc_p95",
+                "edpa_internal_memory",
+                "edpa_internal_container_restarts",
+                "edpa_system_rpc_errors",
+                "edpa_system_rpc_p95",
+                "edpa_system_memory",
+                "edpa_system_container_restarts",
+                "secure_public_rpc_errors",
+                "secure_public_rpc_p95",
+                "secure_public_memory",
+                "secure_public_container_restarts",
+                "secure_internal_rpc_errors",
+                "secure_internal_rpc_p95",
+                "secure_internal_memory",
+                "secure_internal_container_restarts",
+                "spanner_high_priority_cpu",
+            )
+        }
+        expected = gated | always_eligible
+        for run, channels, enabled in (
+            ("worker_policies_unset", [], set()),
+            ("worker_policies_default", [CHANNEL + "1234"], always_eligible),
+            ("worker_policies_enabled", [CHANNEL + "1234"], expected),
+            ("worker_policies_opt_out", [], always_eligible),
+            ("worker_policies_opt_out_enabled", [], expected),
+        ):
+            with self.subTest(run=run):
+                self.assertEqual(self.plans[run].keys(), expected)
+                for address, planned in self.plans[run].items():
+                    with self.subTest(address=address):
+                        self.assertEqual(planned["notification_channels"], channels)
+                        self.assertIs(planned["enabled"], address in enabled)
+
+    def assert_work_item_age_query(self, query, project, empty_queue_value):
+        queue = {"edpa_secure_computation_queue": "results-fulfiller-queue"}
+        resource = {
+            **queue,
+            "project_id": project,
+            "monitored_resource": "k8s_container",
+            "location": "us-central1-a",
+            "cluster_name": "cmms",
+            "namespace_name": "default",
+            "container_name": "secure-computation-internal-api-server-container",
+        }
+
+        def series(pod, metric, values):
+            name = f"workload.googleapis.com/edpa.secure_computation.{metric}"
+            labels = ",".join(f"{k}={json.dumps(v)}" for k, v in {**resource, "pod_name": pod}.items())
+            return {"series": f"{{{json.dumps(name)},{labels}}}", "values": values}
+
+        snapshot_time = "work_item_age_snapshot_time"
+        valid = "work_item_age_snapshot_valid"
+        age = "oldest_active_work_item_age"
+        # A fresh breach, a later timeout on another replica, then a successful
+        # empty read. Keep re-exporting both times to exercise actual read expiry.
+        inputs = [
+            series("replica-a", snapshot_time, "_ 55000000+0x13"),
+            series("replica-a", valid, "_ 1+0x13"),
+            series("replica-a", age, "_ 11400+0x13"),
+            series("replica-b", snapshot_time, "_ _ 115000000 175000000+0x11"),
+            series("replica-b", valid, "_ _ 0 1+0x11"),
+            series("replica-b", age, "_ _ _ 0+0x11"),
+        ]
+        queue_labels = "{" + ",".join(f"{k}={json.dumps(v)}" for k, v in queue.items()) + "}"
+        cases = {
+            "1m": 11400,
+            "2m": 11400,  # Timeout cannot suppress replica A.
+            "3m": empty_queue_value,  # Fresh zero supersedes replica A.
+            "12m": empty_queue_value,
+            "14m": None,  # A re-export is not a fresh read.
+        }
+        fixture = {
+            "evaluation_interval": "1m",
+            "tests": [{
+                "interval": "1m",
+                "input_series": inputs,
+                "promql_expr_test": [
+                    {
+                        "expr": query,
+                        "eval_time": time,
+                        "exp_samples": [] if value is None else [
+                            {"labels": queue_labels, "value": value}
+                        ],
+                    }
+                    for time, value in cases.items()
+                ],
+            }],
+        }
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "work-item-age.json"
+            path.write_text(json.dumps(fixture))
+            result = subprocess.run(
+                [PROMTOOL, "test", "rules", str(path)], capture_output=True, text=True
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    @unittest.skipUnless(PROMTOOL, "Set PROMTOOL_BIN to test the rendered PromQL")
+    def test_work_item_age_alert_uses_latest_valid_read(self):
+        policy = self.plans["worker_policies_enabled"][f'{WORKER_POLICY}["oldest_active_fulfilment"]']
+        [condition] = policy["conditions"]
+        [promql] = condition["condition_prometheus_query_language"]
+        self.assert_work_item_age_query(promql["query"], "halo-cmm-dev", empty_queue_value=None)
+
+    def test_worker_and_infrastructure_query_selectors(self):
+        policies = self.plans["worker_policies_enabled"]
+        project = 'project_id="halo-cmm-dev"'
+        vm = f'{project},monitored_resource="gce_instance"'
+        container = f'{project},monitored_resource="k8s_container"'
+        fulfilment_outcome = (
+            '"workload.googleapis.com/edpa.results_fulfiller.requisitions_processed_by_provider",'
+            f'{vm},edpa_data_provider_name!=""'
+        )
+        internal_rpc = (
+            '"workload.googleapis.com/rpc.server.duration_count",'
+            f'{container},container_name="edp-aggregator-internal-api-server-container",'
+            'rpc_service!~"grpc[.]health[.]v1[.]Health|grpc[.]reflection[.].*"'
+        )
+        # Count complete selectors, including those repeated on different
+        # operands: a correct denominator alone cannot cover a wrong numerator.
+        for rule, selectors in {
+            "fulfilment_failure_ratio": (
+                (f"{{{fulfilment_outcome}}}[1h]", 1),
+                (f'{{{fulfilment_outcome},edpa_results_fulfiller_status="failure"}}[1h]', 1),
+                (f'{{{fulfilment_outcome},edpa_results_fulfiller_status="failure"}}[5m]', 3),
+            ),
+            "fulfilment_report_latency": (
+                (f'{{"workload.googleapis.com/edpa.results_fulfiller.report_fulfillment_latency_by_provider_bucket",'
+                 f'{vm},edpa_data_provider_name!=""}}[1h]', 1),
+            ),
+            "fulfilment_requisition_latency": (
+                (f'{{"workload.googleapis.com/edpa.results_fulfiller.requisition_fulfillment_latency_by_provider_bucket",'
+                 f'{vm},edpa_data_provider_name!=""}}[1h]', 1),
+            ),
+            "oldest_active_fulfilment": (
+                (f'{{"workload.googleapis.com/edpa.secure_computation.oldest_active_work_item_age",'
+                 f'{container},container_name="secure-computation-internal-api-server-container",'
+                 'edpa_secure_computation_queue="results-fulfiller-queue"}', 1),
+            ),
+            "vid_labeler_app_mark_completed_failures": (
+                (f'{{"workload.googleapis.com/edpa.vid_labeler_app.mark_availability_syncing_failures",{vm}}}[5m]', 1),
+                ("sum by (edpa_vid_labeler_app_data_provider,edpa_vid_labeler_app_model_line)", 1),
+            ),
+            "vid_work_item_latency": (
+                (f'{{"workload.googleapis.com/edpa.vid_labeler_app.work_item_duration_v2_bucket",{vm}}}[1h]', 1),
+                ("sum by (le,edpa_vid_labeler_app_data_provider,edpa_vid_labeler_app_model_line)", 1),
+            ),
+            "edpa_internal_rpc_errors": (
+                (f"{{{internal_rpc}}}[5m]", 1),
+                (f'{{{internal_rpc},rpc_grpc_status_code=~"1|2|4|13|14"}}[5m]', 1),
+            ),
+        }.items():
+            with self.subTest(rule=rule):
+                policy = policies[f'{WORKER_POLICY}["{rule}"]']
+                [condition] = policy["conditions"]
+                [promql] = condition["condition_prometheus_query_language"]
+                query = promql["query"]
+                for selector, occurrences in selectors:
+                    self.assertEqual(query.count(selector), occurrences, selector)
+
+
+if __name__ == "__main__":
+    unittest.main()

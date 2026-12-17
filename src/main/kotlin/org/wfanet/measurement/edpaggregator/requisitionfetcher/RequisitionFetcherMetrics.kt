@@ -16,10 +16,12 @@
 
 package org.wfanet.measurement.edpaggregator.requisitionfetcher
 
+import io.opentelemetry.api.common.Attributes
 import io.opentelemetry.api.metrics.DoubleHistogram
 import io.opentelemetry.api.metrics.LongCounter
 import io.opentelemetry.api.metrics.LongHistogram
 import io.opentelemetry.api.metrics.Meter
+import java.time.Instant
 import org.wfanet.measurement.common.Instrumentation
 
 /**
@@ -39,6 +41,35 @@ import org.wfanet.measurement.common.Instrumentation
  * - Peak count of distinct reportIds with open buffers during a single fetch run
  */
 class RequisitionFetcherMetrics(meter: Meter = Instrumentation.meter) {
+
+  private val reportFailureCheckpoint =
+    meter
+      .gaugeBuilder("edpa.requisition_fetcher.report_failure_checkpoint")
+      .ofLongs()
+      .setDescription("Epoch milliseconds for Fetcher report failure checkpoint observations")
+      .setUnit("ms")
+      .build()
+
+  fun recordPassCheckpoint(provider: Attributes, state: FetcherPassCheckpointState) {
+    val streakStart = state.streakStart
+    if (streakStart == null) {
+      recordCheckpointTime(provider, "below_threshold", state.versionMillis)
+    } else {
+      recordCheckpointTime(provider, "streak_start", streakStart.toEpochMilli())
+      recordCheckpointTime(provider, "failing", state.versionMillis)
+    }
+  }
+
+  fun recordPassCheckpointGap(provider: Attributes, completedAt: Instant) {
+    recordCheckpointTime(provider, "checkpoint_gap", completedAt.toEpochMilli())
+  }
+
+  private fun recordCheckpointTime(provider: Attributes, state: String, epochMillis: Long) {
+    reportFailureCheckpoint.set(
+      epochMillis,
+      provider.toBuilder().put("edpa_fetcher_pass_state", state).build(),
+    )
+  }
 
   val fetchLatency: DoubleHistogram =
     meter
@@ -144,3 +175,6 @@ class RequisitionFetcherMetrics(meter: Meter = Instrumentation.meter) {
     val Default = RequisitionFetcherMetrics()
   }
 }
+
+/** A persistently ordered snapshot of one provider's last two completed passes. */
+data class FetcherPassCheckpointState(val versionMillis: Long, val streakStart: Instant?)

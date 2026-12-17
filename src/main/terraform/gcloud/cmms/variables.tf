@@ -754,6 +754,12 @@ variable "impression_deletion_fixture_enabled" {
   default     = false
 }
 
+variable "impression_deletion_scale_test" {
+  description = "Use the larger worker profile for the opt-in synthetic deletion benchmark."
+  type        = bool
+  default     = false
+}
+
 variable "edpa_fetcher_data_providers" {
   description = "Data provider resource names from the validated deployed Requisition Fetcher configuration."
   type        = set(string)

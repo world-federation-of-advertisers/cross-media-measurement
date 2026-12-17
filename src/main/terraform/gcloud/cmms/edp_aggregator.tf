@@ -727,6 +727,10 @@ module "edp_aggregator" {
   operator_alert_notification_channels  = var.edpa_operator_alert_route == null ? null : var.edpa_operator_alert_route.channels
   edpa_function_metric_policies_enabled = var.edpa_function_metric_policies_enabled
   edpa_worker_metric_policies_enabled   = var.edpa_worker_metric_policies_enabled
+
+  operator_dashboard_project   = data.google_client_config.default.project
+  operator_dashboard_templates = local.edpa_operator_dashboard_template_names
+
   vid_labeling_dispatch_work_item_queue = local.vid_labeling_dispatch_work_item_queue
   event_group_sync_memory               = var.event_group_sync_memory
   source                                = "../modules/edp-aggregator"
@@ -739,6 +743,7 @@ module "edp_aggregator" {
   impression_deletion_fixture = var.impression_deletion_fixture_enabled ? {
     metadata_target           = var.metadata_storage_public_api_target
     secure_computation_target = var.secure_computation_public_api_target
+    scale_test                = var.impression_deletion_scale_test
   } : null
 
   tee_consumers_enabled                                 = var.tee_consumers_enabled

@@ -53,6 +53,10 @@ on:
         description: Prepare Kingdom node capacity and schema-read permission before API rollout
         type: boolean
         default: false
+      impression-deletion-scale-test:
+        description: Use the bounded dev impression deletion benchmark worker profile
+        type: boolean
+        default: false
     outputs:
       work_item_tee_mig_names:
         description: WorkItem-consuming Managed Instance Group names as JSON
@@ -111,6 +115,12 @@ jobs:
       uses: ./.github/actions/load-cmms-environment
       with:
         environment: ${{ inputs.environment }}
+
+    - name: Validate the benchmark profile
+      if: inputs.impression-deletion-scale-test && inputs.environment != 'dev'
+      run: |
+        echo "::error::The impression deletion benchmark is supported only in dev."
+        exit 1
 
     - name: Write auth.bazelrc
       env:
@@ -426,6 +436,7 @@ jobs:
         -var="meta_impression_query_uber_jar_path=${{ steps.download-meta-impression-query.outputs.jar_path }}"
         -var="image_tag=$IMAGE_TAG"
         -var="impression_deletion_fixture_enabled=$IMPRESSION_DELETION_FIXTURE_ENABLED"
+        -var="impression_deletion_scale_test=${{ inputs.impression-deletion-scale-test }}"
         -var="tee_consumers_enabled=${{ inputs.tee-consumers-enabled }}"
         -var="requisition_fetcher_enabled=${{ inputs.requisition-fetcher-enabled }}"
         -var="requisition_fetcher_scheduler_job_name=$REQUISITION_FETCHER_SCHEDULER_JOB_NAME"

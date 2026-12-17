@@ -40,3 +40,6 @@ databaseChangeLog:
   - include:
       file: add-work-item-serialization-key.sql
       relativeToChangeLogFile: true
+  - include:
+      file: add-work-item-queue-state-index.sql
+      relativeToChangeLogFile: true

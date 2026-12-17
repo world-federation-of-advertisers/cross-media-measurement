@@ -1096,6 +1096,18 @@ variable "edpa_worker_metric_policies_enabled" {
   nullable    = false
 }
 
+variable "operator_dashboard_templates" {
+  description = "Names of the EDPA operator dashboards to deploy from the templates in this module."
+  type        = set(string)
+  default     = []
+}
+
+variable "operator_dashboard_project" {
+  description = "Project for the operator dashboards and their queries. Null uses the EDPA module's project."
+  type        = string
+  default     = null
+}
+
 variable "edpa_impression_validation_metric_policies_enabled" {
   description = "Enable Results Fulfiller impression validation alerts after validation telemetry is verified."
   type        = bool

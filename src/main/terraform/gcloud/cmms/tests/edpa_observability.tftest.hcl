@@ -29,6 +29,8 @@ mock_provider "google" {
     }
   }
   mock_data "google_project" {
+    # Project-qualified PromQL must be concrete in the saved test plan.
+    override_during = plan
     defaults = {
       project_id = "halo-cmm-dev"
       id         = "projects/halo-cmm-dev"
@@ -230,8 +232,91 @@ run "reject_foreign_project" {
   expect_failures = [var.edpa_operator_alert_route]
 }
 
-# Nested module values are unknown in these provider-mocked plans, so these runs check that each
-# combination of route and flag plans. Review the policies in the saved CMMS plan before applying.
+run "function_policies_default" {
+  command = plan
+  plan_options {
+    target = [module.edp_aggregator.google_monitoring_alert_policy.edpa_function_and_job["availability_spurious_deletions"]]
+  }
+  variables {
+    edpa_operator_alert_route = { owner = "Fixture Operator", channels = ["projects/halo-cmm-dev/notificationChannels/1234"] }
+  }
+}
+
+run "function_policies_enabled" {
+  command = plan
+  plan_options {
+    target = [module.edp_aggregator.google_monitoring_alert_policy.edpa_function_and_job["availability_spurious_deletions"]]
+  }
+  variables {
+    edpa_operator_alert_route             = { owner = "Fixture Operator", channels = ["projects/halo-cmm-dev/notificationChannels/1234"] }
+    edpa_function_metric_policies_enabled = true
+  }
+}
+
+# Seed only the mocked IAM dependency: a pending create otherwise defers the
+# EDPA module's project lookup and leaves the planned alert queries unknown.
+run "seed_worker_policy_dependency" {
+  command = apply
+  plan_options {
+    target = [google_project_iam_member.terraform_metric_writer]
+  }
+}
+
+run "worker_policies_default" {
+  command = plan
+  plan_options {
+    target = [module.edp_aggregator.google_monitoring_alert_policy.edpa_worker_and_infrastructure]
+  }
+  variables {
+    edpa_operator_alert_route = { owner = "Fixture Operator", channels = ["projects/halo-cmm-dev/notificationChannels/1234"] }
+  }
+}
+
+run "worker_policies_enabled" {
+  command = plan
+  plan_options {
+    target = [module.edp_aggregator.google_monitoring_alert_policy.edpa_worker_and_infrastructure]
+  }
+  variables {
+    edpa_operator_alert_route           = { owner = "Fixture Operator", channels = ["projects/halo-cmm-dev/notificationChannels/1234"] }
+    edpa_worker_metric_policies_enabled = true
+  }
+}
+
+run "worker_policies_unset" {
+  command = plan
+  plan_options {
+    target = [module.edp_aggregator.google_monitoring_alert_policy.edpa_worker_and_infrastructure]
+  }
+  variables {
+    edpa_operator_alert_route           = null
+    edpa_worker_metric_policies_enabled = true
+  }
+}
+
+run "worker_policies_opt_out" {
+  command = plan
+  plan_options {
+    target = [module.edp_aggregator.google_monitoring_alert_policy.edpa_worker_and_infrastructure]
+  }
+  variables {
+    edpa_operator_alert_route = { owner = "Fixture Operator", opt_out_reason = "Alerts are monitored without notifications" }
+  }
+}
+
+run "worker_policies_opt_out_enabled" {
+  command = plan
+  plan_options {
+    target = [module.edp_aggregator.google_monitoring_alert_policy.edpa_worker_and_infrastructure]
+  }
+  variables {
+    edpa_operator_alert_route           = { owner = "Fixture Operator", opt_out_reason = "Alerts are monitored without notifications" }
+    edpa_worker_metric_policies_enabled = true
+  }
+}
+
+# Check that each combination of route and flag plans for the impression validation alerts.
+# Review the policies in the saved CMMS plan before applying.
 run "impression_validation_alerts" {
   command = plan
   plan_options {

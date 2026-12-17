@@ -19,6 +19,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import subprocess
 import tempfile
 import textwrap
@@ -128,6 +129,16 @@ def evaluate(expression):
     )
 
 
+def workflow_steps(workflow, job):
+    # yq is provided by the Ubuntu runner used for the workflow helper tests.
+    return json.loads(
+        subprocess.check_output(
+            ["yq", "-o=json", f".jobs[{json.dumps(job)}].steps", str(workflow)],
+            text=True,
+        )
+    )
+
+
 NORMAL_JOBS = (
     "update-kingdom",
     "update-population-fulfiller",
@@ -186,35 +197,50 @@ class UpdateCmmsMaintenanceTest(unittest.TestCase):
     def test_terraform_prerequisites_select_targets_and_skip_worker_outputs(
         self,
     ):
-        source = WORKFLOW.with_name("terraform-cmms-v2.yml").read_text()
-        args = re.search(
-            r"TF_CLI_ARGS_plan: >-\n((?:          .*\n)+)", source
-        )[1]
-        args = (
-            args.strip()
-            .replace("\n", " ")
-            .removeprefix(chr(36) + "{{")
-            .removesuffix("}}")
+        workflow = WORKFLOW.with_name("terraform-cmms-v2.yml")
+        steps = workflow_steps(workflow, "terraform")
+        plan = next(step for step in steps if step.get("name") == "terraform plan")
+        args = plan["env"]["TF_CLI_ARGS_plan"]
+        outputs = next(
+            step for step in steps if step.get("name") == "Read WorkItem TEE MIG names"
         )
-        outputs = source.split("    - name: Read WorkItem TEE MIG names\n", 1)[
-            1
+        condition = outputs["if"].removeprefix(chr(36) + "{{").removesuffix("}}")
+        targets = [
+            "-target=module.kingdom_default_node_pool",
+            "-target=module.kingdom.google_spanner_database_iam_member.kingdom_schema_reader",
         ]
-        condition = re.search(r"if: \$\{\{ (.*?) \}\}", outputs)[1]
-        for prerequisites_only in (False, True):
-            with self.subTest(prerequisites_only=prerequisites_only):
-                selected = args.replace(
-                    "inputs.kingdom-prerequisites-only",
-                    repr(prerequisites_only),
-                )
-                self.assertEqual(
-                    evaluate(selected).split(),
-                    [
-                        "-target=module.kingdom_default_node_pool",
-                        "-target=module.kingdom.google_spanner_database_iam_member.kingdom_schema_reader",
-                    ]
-                    if prerequisites_only
-                    else [],
-                )
+        provider_addresses = [
+            'module.edp_aggregator.time_static.edpa_fetcher_provider_enabled["dataProviders/alfa"]',
+            'module.edp_aggregator.time_static.edpa_fetcher_provider_enabled["dataProviders/bravo"]',
+        ]
+        replace_clocks = " ".join(
+            f"-replace={shlex.quote(address)}" for address in provider_addresses
+        )
+        for prerequisites_only, clock_flags, expected in (
+            (True, "", targets),
+            (False, "", []),
+            (
+                False,
+                replace_clocks,
+                [f"-replace={address}" for address in provider_addresses],
+            ),
+        ):
+            with self.subTest(
+                prerequisites_only=prerequisites_only,
+                fetcher_resuming=bool(clock_flags),
+            ):
+                # Actions evaluates each interpolation independently. An output
+                # is empty when the Fetcher step has no replacements to request.
+                def expand(match):
+                    expression = match[1].replace(
+                        "inputs.kingdom-prerequisites-only", repr(prerequisites_only)
+                    ).replace(
+                        "steps.fetcher-resume.outputs.replace-clocks", repr(clock_flags)
+                    )
+                    return evaluate(expression)
+
+                selected = re.sub(r"\$\{\{(.*?)\}\}", expand, args)
+                self.assertEqual(shlex.split(selected), expected)
                 for apply in (False, True):
                     selected = condition.replace(
                         "inputs.kingdom-prerequisites-only",
@@ -521,11 +547,19 @@ class UpdateCmmsMaintenanceTest(unittest.TestCase):
             kingdom.index("- name: Wait for rollout"),
             kingdom.index("- name: Check Kingdom Spanner index readiness"),
         )
-        self.assertRegex(
-            prepare,
-            r"Pause RequisitionFetcher scheduler\n      id: pause\n      if:"
-            r" \$\{\{ inputs.apply && inputs.drain-workers \}\}",
+        pause = next(
+            step
+            for step in workflow_steps(WORKFLOW, "prepare-rollout")
+            if step.get("id") == "pause"
         )
+        condition = pause["if"].removeprefix(chr(36) + "{{").removesuffix("}}")
+        for apply in (False, True):
+            for drain in (False, True):
+                with self.subTest(apply=apply, drain=drain):
+                    selected = condition.replace("inputs.apply", repr(apply)).replace(
+                        "inputs.drain-workers", repr(drain)
+                    )
+                    self.assertEqual(evaluate(selected), apply and drain)
         self.assertIn("prepare-rollout", dependencies("update-kingdom"))
 
     def test_failed_kingdom_migration_or_readiness_blocks_downstream(self):
