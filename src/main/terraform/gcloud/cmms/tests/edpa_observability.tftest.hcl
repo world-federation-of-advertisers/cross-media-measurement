@@ -314,3 +314,14 @@ run "worker_policies_opt_out_enabled" {
     edpa_worker_metric_policies_enabled = true
   }
 }
+
+run "dashboard_panels" {
+  command = plan
+  plan_options {
+    target = [module.edp_aggregator.google_monitoring_dashboard.edpa]
+  }
+  variables {
+    edpa_operator_dashboards_enabled = true
+    edpa_fetcher_data_providers      = []
+  }
+}

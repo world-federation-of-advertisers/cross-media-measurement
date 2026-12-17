@@ -3,19 +3,27 @@
   "dashboardFilters": [
     {
       "filterType": "METRIC_LABEL",
-      "labelKey": "edpa_vid_labeler_data_provider"
+      "labelKey": "edpa_vid_labeling_dispatcher_data_provider"
     },
     {
       "filterType": "METRIC_LABEL",
-      "labelKey": "edpa_vid_labeler_model_line"
+      "labelKey": "edpa_vid_labeler_data_provider",
+      "templateVariable": "vid_app_provider"
     },
     {
       "filterType": "METRIC_LABEL",
-      "labelKey": "edpa_vid_labeler_app_data_provider"
+      "labelKey": "edpa_vid_labeler_model_line",
+      "templateVariable": "vid_app_model_line"
     },
     {
       "filterType": "METRIC_LABEL",
-      "labelKey": "edpa_vid_labeler_app_model_line"
+      "labelKey": "edpa_vid_labeler_app_data_provider",
+      "templateVariable": "vid_work_item_provider"
+    },
+    {
+      "filterType": "METRIC_LABEL",
+      "labelKey": "edpa_vid_labeler_app_model_line",
+      "templateVariable": "vid_work_item_model_line"
     },
     {
       "filterType": "METRIC_LABEL",
@@ -32,6 +40,11 @@
     {
       "filterType": "METRIC_LABEL",
       "labelKey": "edpa_vid_labeler_memoized_index_model_line"
+    },
+    {
+      "filterType": "METRIC_LABEL",
+      "labelKey": "data_provider_name",
+      "templateVariable": "scheduled_provider"
     }
   ],
   "mosaicLayout": {
@@ -45,7 +58,7 @@
         "widget": {
           "title": "VID labelling",
           "text": {
-            "content": "Compare throughput and queue age by phase. Phase 2 charts have separate provider and model line filters for application and WorkItem metrics. An idle queue or successful fallback dispatch does not prove the daily health check ran. Heap is grouped by VM. Current deployment uses a shared telemetry service name, so the heap panel contains both fulfilment and VID workers.",
+            "content": "Compare throughput and queue age by phase. Phase 2 charts have separate provider and model line filters for application and WorkItem metrics. An idle queue or successful fallback dispatch does not prove the daily health check ran. Heap is grouped by VM. Current deployment uses a shared telemetry service name, so the heap panel contains both fulfilment and VID workers. Schedule last-success uses the reported success time; caught execution errors do not advance it.",
             "format": "MARKDOWN"
           }
         }
@@ -188,7 +201,7 @@
                 "minAlignmentPeriod": "300s",
                 "timeSeriesQuery": {
                   "timeSeriesFilter": {
-                    "filter": "metric.type = \"workload.googleapis.com/edpa.vid_labeler_app.work_items_processed\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"gce_instance\"",
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.vid_labeler_app.work_items_processed\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"gce_instance\" $${vid_work_item_provider} $${vid_work_item_model_line}",
                     "aggregation": {
                       "alignmentPeriod": "300s",
                       "perSeriesAligner": "ALIGN_DELTA",
@@ -215,7 +228,34 @@
         "width": 24,
         "height": 14,
         "widget": {
-          "title": "Phase 2 WorkItem duration p95",
+          "title": "Phase 2 WorkItem duration p95 (past hour)",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "minAlignmentPeriod": "60s",
+                "timeSeriesQuery": {
+                  "prometheusQuery": "histogram_quantile(0.95, sum by (le,edpa_vid_labeler_app_data_provider,edpa_vid_labeler_app_model_line) (rate({\"workload.googleapis.com/edpa.vid_labeler_app.work_item_duration_v2_bucket\",project_id=\"${project}\",monitored_resource=\"gce_instance\", $${vid_work_item_provider}, $${vid_work_item_model_line}}[1h])))"
+                }
+              }
+            ],
+            "yAxis": {
+              "label": "seconds",
+              "scale": "LINEAR"
+            },
+            "thresholds": [
+              { "value": 14400, "label": "4 hours" }
+            ]
+          }
+        }
+      },
+      {
+        "xPos": 0,
+        "yPos": 47,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Phase 2 labelling errors across all EDPs",
           "xyChart": {
             "dataSets": [
               {
@@ -223,22 +263,18 @@
                 "minAlignmentPeriod": "300s",
                 "timeSeriesQuery": {
                   "timeSeriesFilter": {
-                    "filter": "metric.type = \"workload.googleapis.com/edpa.vid_labeler_app.work_item_duration\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"gce_instance\"",
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.vid_labeler.labeling_errors\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"gce_instance\"",
                     "aggregation": {
                       "alignmentPeriod": "300s",
                       "perSeriesAligner": "ALIGN_DELTA",
-                      "crossSeriesReducer": "REDUCE_PERCENTILE_95",
-                      "groupByFields": [
-                        "metric.labels.edpa_vid_labeler_app_data_provider",
-                        "metric.labels.edpa_vid_labeler_app_model_line"
-                      ]
+                      "crossSeriesReducer": "REDUCE_SUM"
                     }
                   }
                 }
               }
             ],
             "yAxis": {
-              "label": "seconds",
+              "label": "errors / 5 min",
               "scale": "LINEAR"
             }
           }
@@ -246,7 +282,7 @@
       },
       {
         "xPos": 0,
-        "yPos": 47,
+        "yPos": 61,
         "width": 24,
         "height": 14,
         "widget": {
@@ -258,7 +294,7 @@
                 "minAlignmentPeriod": "300s",
                 "timeSeriesQuery": {
                   "timeSeriesFilter": {
-                    "filter": "metric.type = \"workload.googleapis.com/edpa.vid_labeler.impressions_labeled\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"gce_instance\"",
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.vid_labeler.impressions_labeled\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"gce_instance\" $${vid_app_provider} $${vid_app_model_line}",
                     "aggregation": {
                       "alignmentPeriod": "300s",
                       "perSeriesAligner": "ALIGN_DELTA",
@@ -281,7 +317,7 @@
       },
       {
         "xPos": 24,
-        "yPos": 47,
+        "yPos": 61,
         "width": 24,
         "height": 14,
         "widget": {
@@ -293,7 +329,7 @@
                 "minAlignmentPeriod": "300s",
                 "timeSeriesQuery": {
                   "timeSeriesFilter": {
-                    "filter": "metric.type = \"workload.googleapis.com/edpa.vid_labeler.labeling_errors\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"gce_instance\"",
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.vid_labeler.labeling_errors\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"gce_instance\" $${vid_app_provider} $${vid_app_model_line}",
                     "aggregation": {
                       "alignmentPeriod": "300s",
                       "perSeriesAligner": "ALIGN_DELTA",
@@ -317,7 +353,7 @@
 %{ if vid_subscriptions != "" ~},
       {
         "xPos": 0,
-        "yPos": 61,
+        "yPos": 75,
         "width": 24,
         "height": 14,
         "widget": {
@@ -353,7 +389,7 @@
 %{ if vid_subscriptions != "" ~},
       {
         "xPos": 24,
-        "yPos": 61,
+        "yPos": 75,
         "width": 24,
         "height": 14,
         "widget": {
@@ -389,7 +425,7 @@
 %{ if vid_dlq_subscriptions != "" ~},
       {
         "xPos": 0,
-        "yPos": 75,
+        "yPos": 89,
         "width": 24,
         "height": 14,
         "widget": {
@@ -424,7 +460,7 @@
 %{ endif ~},
       {
         "xPos": 24,
-        "yPos": 75,
+        "yPos": 89,
         "width": 24,
         "height": 14,
         "widget": {
@@ -458,7 +494,7 @@
       },
       {
         "xPos": 0,
-        "yPos": 89,
+        "yPos": 103,
         "width": 24,
         "height": 14,
         "widget": {
@@ -492,7 +528,7 @@
       },
       {
         "xPos": 24,
-        "yPos": 89,
+        "yPos": 103,
         "width": 24,
         "height": 14,
         "widget": {
@@ -526,7 +562,7 @@
       },
       {
         "xPos": 0,
-        "yPos": 103,
+        "yPos": 117,
         "width": 24,
         "height": 14,
         "widget": {
@@ -560,7 +596,7 @@
       },
       {
         "xPos": 24,
-        "yPos": 103,
+        "yPos": 117,
         "width": 24,
         "height": 14,
         "widget": {
@@ -594,7 +630,7 @@
       },
       {
         "xPos": 0,
-        "yPos": 117,
+        "yPos": 131,
         "width": 24,
         "height": 14,
         "widget": {
@@ -628,7 +664,7 @@
       },
       {
         "xPos": 24,
-        "yPos": 117,
+        "yPos": 131,
         "width": 24,
         "height": 14,
         "widget": {
@@ -662,7 +698,7 @@
       },
       {
         "xPos": 0,
-        "yPos": 131,
+        "yPos": 145,
         "width": 24,
         "height": 14,
         "widget": {
@@ -696,7 +732,7 @@
       },
       {
         "xPos": 24,
-        "yPos": 131,
+        "yPos": 145,
         "width": 24,
         "height": 14,
         "widget": {
@@ -730,7 +766,7 @@
       },
       {
         "xPos": 0,
-        "yPos": 145,
+        "yPos": 159,
         "width": 24,
         "height": 14,
         "widget": {
@@ -764,7 +800,7 @@
       },
       {
         "xPos": 24,
-        "yPos": 145,
+        "yPos": 159,
         "width": 24,
         "height": 14,
         "widget": {
@@ -798,7 +834,7 @@
       },
       {
         "xPos": 0,
-        "yPos": 159,
+        "yPos": 173,
         "width": 24,
         "height": 14,
         "widget": {
@@ -832,7 +868,7 @@
       },
       {
         "xPos": 24,
-        "yPos": 159,
+        "yPos": 173,
         "width": 24,
         "height": 14,
         "widget": {
@@ -866,7 +902,7 @@
       },
       {
         "xPos": 0,
-        "yPos": 173,
+        "yPos": 187,
         "width": 24,
         "height": 14,
         "widget": {
@@ -900,7 +936,7 @@
       },
       {
         "xPos": 24,
-        "yPos": 173,
+        "yPos": 187,
         "width": 24,
         "height": 14,
         "widget": {
@@ -934,7 +970,7 @@
       },
       {
         "xPos": 0,
-        "yPos": 187,
+        "yPos": 201,
         "width": 24,
         "height": 14,
         "widget": {
@@ -968,7 +1004,7 @@
       },
       {
         "xPos": 24,
-        "yPos": 187,
+        "yPos": 201,
         "width": 24,
         "height": 14,
         "widget": {
@@ -1002,7 +1038,7 @@
       },
       {
         "xPos": 0,
-        "yPos": 201,
+        "yPos": 215,
         "width": 24,
         "height": 14,
         "widget": {
@@ -1036,7 +1072,7 @@
       },
       {
         "xPos": 24,
-        "yPos": 201,
+        "yPos": 215,
         "width": 24,
         "height": 14,
         "widget": {
@@ -1070,7 +1106,7 @@
       },
       {
         "xPos": 0,
-        "yPos": 215,
+        "yPos": 229,
         "width": 24,
         "height": 14,
         "widget": {
@@ -1126,7 +1162,7 @@
 %{ if vid_subscriptions != "" ~},
       {
         "xPos": 24,
-        "yPos": 215,
+        "yPos": 229,
         "width": 24,
         "height": 14,
         "widget": {
@@ -1161,7 +1197,7 @@
 %{ endif ~},
       {
         "xPos": 0,
-        "yPos": 229,
+        "yPos": 243,
         "width": 24,
         "height": 14,
         "widget": {
@@ -1192,7 +1228,7 @@
       },
       {
         "xPos": 24,
-        "yPos": 229,
+        "yPos": 243,
         "width": 24,
         "height": 14,
         "widget": {
@@ -1223,7 +1259,7 @@
       },
       {
         "xPos": 0,
-        "yPos": 243,
+        "yPos": 257,
         "width": 24,
         "height": 14,
         "widget": {
@@ -1254,7 +1290,7 @@
       },
       {
         "xPos": 24,
-        "yPos": 243,
+        "yPos": 257,
         "width": 24,
         "height": 14,
         "widget": {
@@ -1289,7 +1325,7 @@
       },
       {
         "xPos": 0,
-        "yPos": 257,
+        "yPos": 271,
         "width": 24,
         "height": 14,
         "widget": {
@@ -1320,6 +1356,322 @@
               "label": "entries",
               "scale": "LINEAR"
             }
+          }
+        }
+      },
+      {
+        "xPos": 24,
+        "yPos": 271,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Time since last successful VID dispatch",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "timeSeriesQuery": {
+                  "prometheusQuery": "(time() - max by (task, data_provider_name) (max_over_time({\"workload.googleapis.com/edpa.vid_labeling.scheduled_last_success\",project_id=\"${project}\",monitored_resource=\"generic_task\",task=\"dispatch\", $${scheduled_provider}}[7d]))) / 3600"
+                },
+                "minAlignmentPeriod": "300s"
+              }
+            ],
+            "yAxis": {
+              "label": "hours",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 0,
+        "yPos": 285,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Time since last successful VID health",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "timeSeriesQuery": {
+                  "prometheusQuery": "(time() - max by (task, data_provider_name) (max_over_time({\"workload.googleapis.com/edpa.vid_labeling.scheduled_last_success\",project_id=\"${project}\",monitored_resource=\"generic_task\",task=\"health\", $${scheduled_provider}}[7d]))) / 3600"
+                },
+                "minAlignmentPeriod": "300s"
+              }
+            ],
+            "yAxis": {
+              "label": "hours",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 24,
+        "yPos": 285,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Time since last successful VID healing",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "timeSeriesQuery": {
+                  "prometheusQuery": "(time() - max by (task, data_provider_name) (max_over_time({\"workload.googleapis.com/edpa.vid_labeling.scheduled_last_success\",project_id=\"${project}\",monitored_resource=\"generic_task\",task=\"healing\"}[7d]))) / 3600"
+                },
+                "minAlignmentPeriod": "300s"
+              }
+            ],
+            "yAxis": {
+              "label": "hours",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 0,
+        "yPos": 299,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "VID health and dispatch runs by outcome",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.vid_labeling.scheduled_runs\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"generic_task\" $${scheduled_provider} AND metric.labels.task != \"healing\"",
+                    "aggregation": {
+                      "alignmentPeriod": "300s",
+                      "perSeriesAligner": "ALIGN_DELTA",
+                      "crossSeriesReducer": "REDUCE_SUM",
+                      "groupByFields": [
+                        "metric.labels.task",
+                        "metric.labels.result",
+                        "metric.labels.data_provider_name"
+                      ]
+                    }
+                  }
+                },
+                "minAlignmentPeriod": "300s"
+              }
+            ],
+            "yAxis": {
+              "label": "runs / 5 min",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 24,
+        "yPos": 299,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Global VID healing runs by outcome",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.vid_labeling.scheduled_runs\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"generic_task\" AND metric.labels.task = \"healing\"",
+                    "aggregation": {
+                      "alignmentPeriod": "300s",
+                      "perSeriesAligner": "ALIGN_DELTA",
+                      "crossSeriesReducer": "REDUCE_SUM",
+                      "groupByFields": [
+                        "metric.labels.result"
+                      ]
+                    }
+                  }
+                },
+                "minAlignmentPeriod": "300s"
+              }
+            ],
+            "yAxis": {
+              "label": "runs / 5 min",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 0,
+        "yPos": 313,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Upload folders missing a done blob",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "minAlignmentPeriod": "300s",
+                "timeSeriesQuery": {
+                  "prometheusQuery": ${vid_hygiene_counts.missing_done_blobs}
+                }
+              }
+            ],
+            "yAxis": {
+              "label": "folders",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 24,
+        "yPos": 313,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Files arriving after the done blob",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "minAlignmentPeriod": "300s",
+                "timeSeriesQuery": {
+                  "prometheusQuery": ${vid_hygiene_counts.late_arriving_files}
+                }
+              }
+            ],
+            "yAxis": {
+              "label": "files",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 0,
+        "yPos": 327,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Unregistered done blobs",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "minAlignmentPeriod": "300s",
+                "timeSeriesQuery": {
+                  "prometheusQuery": ${vid_hygiene_counts.unregistered_done_blobs}
+                }
+              }
+            ],
+            "yAxis": {
+              "label": "done blobs",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 24,
+        "yPos": 327,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Ambiguous done marker layouts",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "minAlignmentPeriod": "300s",
+                "timeSeriesQuery": {
+                  "prometheusQuery": ${vid_hygiene_counts.ambiguous_done_marker_layouts}
+                }
+              }
+            ],
+            "yAxis": {
+              "label": "layouts",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 0,
+        "yPos": 341,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Done folders with zero impressions",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "minAlignmentPeriod": "300s",
+                "timeSeriesQuery": {
+                  "prometheusQuery": ${vid_hygiene_counts.zero_impression_dates}
+                }
+              }
+            ],
+            "yAxis": {
+              "label": "folders",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 24,
+        "yPos": 341,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Dispatch duration p95 by EDP and status",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "minAlignmentPeriod": "300s",
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.vid_labeling_dispatcher.dispatch_duration\" AND resource.labels.project_id = \"${project}\"",
+                    "aggregation": {
+                      "alignmentPeriod": "300s",
+                      "perSeriesAligner": "ALIGN_DELTA",
+                      "crossSeriesReducer": "REDUCE_PERCENTILE_95",
+                      "groupByFields": [
+                        "metric.labels.edpa_vid_labeling_dispatcher_data_provider",
+                        "metric.labels.edpa_vid_labeling_dispatcher_dispatch_status"
+                      ]
+                    }
+                  }
+                }
+              }
+            ],
+            "yAxis": {
+              "label": "seconds",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 0,
+        "yPos": 355,
+        "width": 48,
+        "height": 8,
+        "widget": {
+          "title": "Upload hygiene crawl status",
+          "timeSeriesTable": {
+            "dataSets": [
+              {
+                "timeSeriesQuery": {
+                  "prometheusQuery": ${vid_hygiene_failed}
+                },
+                "minAlignmentPeriod": "300s"
+              }
+            ]
           }
         }
       }
