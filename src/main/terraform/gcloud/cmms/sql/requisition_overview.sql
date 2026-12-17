@@ -99,7 +99,14 @@ LEFT JOIN (
       CAST(JSON_VALUE(TO_JSON(br.BasicReportDetails), '$.reportingInterval.reportEnd.year') AS STRING) AS ReportEndYear,
       CAST(JSON_VALUE(TO_JSON(br.BasicReportDetails), '$.reportingInterval.reportEnd.month') AS STRING) AS ReportEndMonth,
       CAST(JSON_VALUE(TO_JSON(br.BasicReportDetails), '$.reportingInterval.reportEnd.day') AS STRING) AS ReportEndDay,
-      TO_JSON_STRING(TO_JSON(br.BasicReportDetails).impressionQualificationFilters) AS ImpressionQualificationFilters,
+      -- effectiveImpressionQualificationFilters holds the filters applied to the report,
+      -- including defaults the client did not supply. BasicReports created before that
+      -- field existed only have impressionQualificationFilters. NULLIF keeps a report
+      -- with neither as NULL rather than the string 'null'.
+      NULLIF(TO_JSON_STRING(COALESCE(
+        TO_JSON(br.BasicReportDetails).effectiveImpressionQualificationFilters,
+        TO_JSON(br.BasicReportDetails).impressionQualificationFilters
+      )), 'null') AS ImpressionQualificationFilters,
       JSON_VALUE(TO_JSON(br.BasicReportDetails), '$.title') AS ReportTitle,
       -- Titles and metric frequencies list result groups in the same order, with an
       -- empty entry for a missing title. Titles are free text and can contain commas.
