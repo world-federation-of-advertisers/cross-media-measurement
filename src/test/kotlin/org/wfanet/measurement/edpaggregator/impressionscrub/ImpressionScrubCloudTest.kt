@@ -91,7 +91,7 @@ class ImpressionScrubCloudTest {
       val fixture = binding.seedSettings(settings)
       val storage = StorageOptions.getDefaultInstance().service
       val cloudFixture = ImpressionScrubCloudFixture(binding)
-      val runId = cloudFixture.seed(storage, fixture, temp.newFolder())
+      val runId = cloudFixture.seed(storage, fixture, temp.newFolder()).id
       fun setting(key: String): String =
         checkNotNull(fixture.getProperty(key)) {
           "Missing impression scrub fixture setting: " + key

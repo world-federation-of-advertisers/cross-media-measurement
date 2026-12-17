@@ -26,6 +26,10 @@ import org.wfanet.measurement.edpaggregator.resultsfulfiller.fulfillers.Measurem
  * Interface for selecting the appropriate MeasurementFulfiller based on protocol and requirements.
  */
 interface FulfillerSelector {
+  /** Whether to track sampled TrusTEE v2 clip excess for telemetry. */
+  val tracksTrusTeeV2Clipping: Boolean
+    get() = false
+
   /**
    * Selects the appropriate MeasurementFulfiller for the given requisition and data.
    *

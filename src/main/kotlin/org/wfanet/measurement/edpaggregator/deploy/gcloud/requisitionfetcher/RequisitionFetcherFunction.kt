@@ -16,9 +16,11 @@
 
 package org.wfanet.measurement.edpaggregator.deploy.gcloud.requisitionfetcher
 
+import com.google.cloud.ServiceOptions
 import com.google.cloud.functions.HttpFunction
 import com.google.cloud.functions.HttpRequest
 import com.google.cloud.functions.HttpResponse
+import com.google.cloud.storage.Storage
 import com.google.cloud.storage.StorageOptions
 import io.grpc.Channel
 import io.grpc.ClientInterceptors
@@ -108,6 +110,7 @@ import org.wfanet.measurement.storage.filesystem.FileSystemStorageClient
  */
 class RequisitionFetcherFunction : HttpFunction {
   private val channels = ConcurrentHashMap<ChannelKey, Channel>()
+  private val checkpointStorage = ConcurrentHashMap<String, Storage>()
 
   override fun service(request: HttpRequest, response: HttpResponse) =
     withW3CTraceContext(request) { handleRequest(response) }
@@ -237,6 +240,25 @@ class RequisitionFetcherFunction : HttpFunction {
     dispatchConfig: RequisitionWorkItemDispatchConfig,
   ): RequisitionFetcher {
     val storageClient = createStorageClient(dataProviderConfig)
+    val checkpoint =
+      if (fileSystemPath.isNullOrEmpty()) {
+        val gcs = dataProviderConfig.requisitionStorage.gcs
+        GcsFetcherPassCheckpoint(
+          {
+            checkpointStorage.computeIfAbsent(gcs.projectId) { projectId ->
+              StorageOptions.newBuilder()
+                .also { if (projectId.isNotEmpty()) it.setProjectId(projectId) }
+                .setRetrySettings(ServiceOptions.getNoRetrySettings())
+                .build()
+                .service
+            }
+          },
+          gcs.bucketName,
+          dataProviderConfig.dataProvider,
+        )
+      } else {
+        null
+      }
     val requisitionBlobPrefix = createRequisitionBlobPrefix(dataProviderConfig)
     val instrumentedCmmsChannel =
       createInstrumentedChannel(dataProviderConfig.cmmsConnection, kingdomTarget, kingdomCertHost)
@@ -312,6 +334,7 @@ class RequisitionFetcherFunction : HttpFunction {
       flushInterval = flushInterval,
       maxTotalBufferedBytes = maxTotalBufferedBytes,
       maxRequisitionsPerGroup = maxRequisitionsPerGroup,
+      checkpointPass = checkpoint?.let { it::record },
     )
   }
 
