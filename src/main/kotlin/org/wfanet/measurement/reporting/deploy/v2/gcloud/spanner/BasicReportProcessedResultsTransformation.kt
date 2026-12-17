@@ -837,14 +837,14 @@ object BasicReportProcessedResultsTransformation {
         nonCumulativeUnique =
           ResultGroupKt.MetricSetKt.uniqueMetricSet {
             reach =
-              reportResultValuesByExternalReportingSetId
-                .getValue(componentReportingSetIds.reportingUnitReportingSetId)
-                .nonCumulativeResults
-                .reach -
+              computeUniqueReach(
+                reportResultValuesByExternalReportingSetId
+                  .getValue(componentReportingSetIds.reportingUnitReportingSetId)
+                  .nonCumulativeResults,
                 reportResultValuesByExternalReportingSetId
                   .getValue(componentReportingSetIds.reportingUnitWithoutComponentReportingSetId)
-                  .nonCumulativeResults
-                  .reach
+                  .nonCumulativeResults,
+              )
           }
       }
 
@@ -856,17 +856,31 @@ object BasicReportProcessedResultsTransformation {
         cumulativeUnique =
           ResultGroupKt.MetricSetKt.uniqueMetricSet {
             reach =
-              reportResultValuesByExternalReportingSetId
-                .getValue(componentReportingSetIds.reportingUnitReportingSetId)
-                .cumulativeResults
-                .reach -
+              computeUniqueReach(
+                reportResultValuesByExternalReportingSetId
+                  .getValue(componentReportingSetIds.reportingUnitReportingSetId)
+                  .cumulativeResults,
                 reportResultValuesByExternalReportingSetId
                   .getValue(componentReportingSetIds.reportingUnitWithoutComponentReportingSetId)
-                  .cumulativeResults
-                  .reach
+                  .cumulativeResults,
+              )
           }
       }
     }
+  }
+
+  /**
+   * Returns the reach that only one component of a [ReportingUnit] has, which is never negative.
+   *
+   * @param reportingUnit values of the whole [ReportingUnit]
+   * @param withoutComponent values of the [ReportingUnit] without the component
+   */
+  private fun computeUniqueReach(
+    reportingUnit: ResultGroup.MetricSet.BasicMetricSet,
+    withoutComponent: ResultGroup.MetricSet.BasicMetricSet,
+  ): Long {
+    // Values that are not noise-corrected can be larger without the component than with it.
+    return (reportingUnit.reach - withoutComponent.reach).coerceAtLeast(0L)
   }
 
   /**
