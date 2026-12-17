@@ -1107,3 +1107,10 @@ variable "operator_dashboard_project" {
   type        = string
   default     = null
 }
+
+variable "edpa_impression_validation_metric_policies_enabled" {
+  description = "Enable Results Fulfiller impression validation alerts after validation telemetry is verified."
+  type        = bool
+  default     = false
+  nullable    = false
+}
