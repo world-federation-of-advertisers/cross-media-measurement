@@ -32,6 +32,7 @@ import org.wfanet.measurement.internal.reporting.v2.EventTemplateFieldKt
 import org.wfanet.measurement.internal.reporting.v2.ImpressionQualificationFilterSpec
 import org.wfanet.measurement.internal.reporting.v2.ReportingSet
 import org.wfanet.measurement.internal.reporting.v2.ReportingSetKt
+import org.wfanet.measurement.internal.reporting.v2.ReportingSetResult
 import org.wfanet.measurement.internal.reporting.v2.ReportingSetResultKt
 import org.wfanet.measurement.internal.reporting.v2.ReportingUnitKt
 import org.wfanet.measurement.internal.reporting.v2.ResultGroupKt
@@ -2620,6 +2621,121 @@ class BasicReportProcessedResultsTransformationTest {
     assertThat(resultGroups)
       .ignoringRepeatedFieldOrder()
       .containsExactlyElementsIn(expectedResultGroups)
+  }
+
+  @Test
+  fun `buildResultGroups returns non-negative stacked incremental reach when reach decreases`() {
+    val basicReport = basicReport {
+      cmmsMeasurementConsumerId = CMMS_MEASUREMENT_CONSUMER_ID
+      details = basicReportDetails {
+        impressionQualificationFilters += IMPRESSION_QUALIFICATION_FILTER_1
+        effectiveImpressionQualificationFilters += IMPRESSION_QUALIFICATION_FILTER_1
+        reportingInterval = REPORTING_INTERVAL
+        resultGroupSpecs += resultGroupSpec {
+          title = "result-group-1"
+          reportingUnit = reportingUnit {
+            dataProviderKeys =
+              ReportingUnitKt.dataProviderKeys {
+                dataProviderKeys += dataProviderKey { cmmsDataProviderId = DATA_PROVIDER_1_ID }
+                dataProviderKeys += dataProviderKey { cmmsDataProviderId = DATA_PROVIDER_2_ID }
+                dataProviderKeys += dataProviderKey { cmmsDataProviderId = DATA_PROVIDER_3_ID }
+              }
+          }
+          metricFrequency = metricFrequencySpec { total = true }
+          dimensionSpec = dimensionSpec {
+            grouping = DimensionSpecKt.grouping { eventTemplateFields += "person.age_group" }
+          }
+          resultGroupMetricSpec = resultGroupMetricSpec {
+            reportingUnit =
+              ResultGroupMetricSpecKt.reportingUnitMetricSetSpec {
+                cumulative = ResultGroupMetricSpecKt.basicMetricSetSpec { reach = true }
+                stackedIncrementalReach = true
+              }
+          }
+        }
+      }
+    }
+    val reachByReportingSetId: Map<String, Long> =
+      mapOf(
+        PRIMITIVE_REPORTING_SET_1_ID to 100L,
+        COMPOSITE_REPORTING_SET_1_2_ID to 98L,
+        COMPOSITE_REPORTING_SET_1_2_3_ID to 99L,
+      )
+    val reportingSetResults: List<ReportingSetResult> =
+      reachByReportingSetId.entries.mapIndexed { index, (reportingSetId, reachValue) ->
+        reportingSetResult {
+          cmmsMeasurementConsumerId = CMMS_MEASUREMENT_CONSUMER_ID
+          externalReportResultId = EXTERNAL_REPORT_RESULT_ID
+          externalReportingSetResultId = index + 1L
+          dimension =
+            ReportingSetResultKt.dimension {
+              externalReportingSetId = reportingSetId
+              externalImpressionQualificationFilterId =
+                IMPRESSION_QUALIFICATION_FILTER_1.externalImpressionQualificationFilterId
+              metricFrequencySpec = metricFrequencySpec { total = true }
+              grouping =
+                ReportingSetResultKt.DimensionKt.grouping {
+                  valueByPath["person.age_group"] =
+                    EventTemplateFieldKt.fieldValue { enumValue = "YEARS_18_TO_34" }
+                }
+            }
+          populationSize = 1000
+          reportingWindowResults +=
+            ReportingSetResultKt.reportingWindowEntry {
+              key = ReportingSetResultKt.reportingWindow { end = REPORTING_INTERVAL.reportEnd }
+              value =
+                ReportingSetResultKt.reportingWindowResult {
+                  processedReportResultValues =
+                    ReportingSetResultKt.ReportingWindowResultKt.reportResultValues {
+                      cumulativeResults =
+                        ResultGroupKt.MetricSetKt.basicMetricSet { reach = reachValue }
+                    }
+                }
+            }
+        }
+      }
+    val primitiveInfoByDataProviderId =
+      listOf(PRIMITIVE_REPORTING_SET_1, PRIMITIVE_REPORTING_SET_2, PRIMITIVE_REPORTING_SET_3)
+        .associate {
+          it.primitive.eventGroupKeysList.first().cmmsDataProviderId to
+            BasicReportProcessedResultsTransformation.PrimitiveInfo(
+              eventGroupKeys = it.primitive.eventGroupKeysList.toSet(),
+              externalReportingSetId = it.externalReportingSetId,
+            )
+        }
+    val compositeReportingSetIdBySetExpression =
+      mapOf(
+        buildUnionSetExpression(
+          listOf(PRIMITIVE_REPORTING_SET_1_ID, PRIMITIVE_REPORTING_SET_2_ID)
+        ) to COMPOSITE_REPORTING_SET_1_2_ID,
+        buildUnionSetExpression(
+          listOf(
+            PRIMITIVE_REPORTING_SET_1_ID,
+            PRIMITIVE_REPORTING_SET_2_ID,
+            PRIMITIVE_REPORTING_SET_3_ID,
+          )
+        ) to COMPOSITE_REPORTING_SET_1_2_3_ID,
+      )
+
+    val resultGroups =
+      buildResultGroups(
+        basicReport,
+        reportingSetResults,
+        primitiveInfoByDataProviderId,
+        compositeReportingSetIdBySetExpression,
+      )
+
+    standardAssertThat(
+        resultGroups
+          .single()
+          .resultsList
+          .single()
+          .metricSet
+          .reportingUnit
+          .stackedIncrementalReachList
+      )
+      .containsExactly(100L, 0L, 0L)
+      .inOrder()
   }
 
   @Test

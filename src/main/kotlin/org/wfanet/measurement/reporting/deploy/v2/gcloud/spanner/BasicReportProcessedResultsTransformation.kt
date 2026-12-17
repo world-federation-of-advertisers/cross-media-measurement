@@ -788,12 +788,14 @@ object BasicReportProcessedResultsTransformation {
       }
 
       if (reportingUnitMetricSetSpec.stackedIncrementalReach) {
-        var prevReach = 0L
-        // Subtracts the previous reach to get the difference in reach.
+        // Values that are not noise-corrected can decrease as components are added, so each one is
+        // measured against the largest before it to keep the increments non-negative.
+        var maxReach = 0L
         for (reportingSetId in incrementalReportingSetIds) {
           val processedValues = reportResultValuesByExternalReportingSetId.getValue(reportingSetId)
-          stackedIncrementalReach += processedValues.cumulativeResults.reach - prevReach
-          prevReach = processedValues.cumulativeResults.reach
+          val reach: Long = maxOf(maxReach, processedValues.cumulativeResults.reach)
+          stackedIncrementalReach += reach - maxReach
+          maxReach = reach
         }
       }
     }
