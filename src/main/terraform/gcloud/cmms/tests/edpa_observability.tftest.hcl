@@ -315,6 +315,17 @@ run "worker_policies_opt_out_enabled" {
   }
 }
 
+run "dashboard_panels" {
+  command = plan
+  plan_options {
+    target = [module.edp_aggregator.google_monitoring_dashboard.edpa]
+  }
+  variables {
+    edpa_operator_dashboards_enabled = true
+    edpa_fetcher_data_providers      = []
+  }
+}
+
 # Check that each combination of route and flag plans for the impression validation alerts.
 # Review the policies in the saved CMMS plan before applying.
 run "impression_validation_alerts" {

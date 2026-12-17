@@ -2721,20 +2721,112 @@ and look for **Halo Ops - EDPA**. Each dashboard reads metrics from that project
 | Event Groups | Are Event Groups and activity being reconciled with the Kingdom? |
 | Infrastructure | Are Cloud Run, Pub/Sub, API servers, or Spanner contributing to a failure? |
 
+Break out health signals by EDP when the work can be attributed to a provider
+and knowing who is affected changes the response. Keep fleet totals or a count
+of affected model lines or providers beside the detailed charts. Use the EDP
+breakdowns for data freshness, Event Group sync failures, and requisition
+fulfilment failures. Alert by EDP where a single provider needs action; keep
+additional detail such as the model line or Event Group operation when it helps
+diagnose the incident. For shared infrastructure, use the resource the operator
+can act on: Pub/Sub backlog by subscription, failed Cloud Scheduler attempts by
+job, and Cloud Run instance saturation by service. The Infrastructure dashboard
+shows the number of active instances for each service.
+
 Use the dashboard filters for charts with the corresponding dimensions. The VID
 labelling view has separate provider and model line labels for WorkItems and
-impressions. The Data availability view uses provider keys for sync and cleanup
-and storage paths and model lines for monitor results. Leave the Event Groups
-provider filter on all values when investigating a failure that occurred before
-provider resolution. Error charts only have samples after an error is reported;
-a missing sample also occurs when an optional workload is disabled.
+impressions. The Data availability view uses provider keys for sync and cleanup.
+For attributed monitor results, use the EDP, model line, and storage path. Leave
+the Event Groups provider filter on all values when investigating a failure that
+occurred before provider resolution. Error charts only have samples after an
+error is reported; a missing sample also occurs when an optional workload is
+disabled.
 
 Oldest unacknowledged delivery is the initial stuck-work signal. End-to-end
 fulfilment latency only measures completed work. Confidential Space and Cloud Run
 do not expose a comparable application restart counter; the Infrastructure view
-shows actual Kubernetes container restarts. Use the Fetcher provider filter for latency, volume, and errors. The latency
-histogram does not report when a provider last completed successfully. Independent scheduled VID and availability success
-series and Scheduler failures require additional metric producers.
+shows actual Kubernetes container restarts. Overview shows how long it has been
+since each configured EDP completed a Fetcher pass and since the last Dashboard
+Compliance response. Use the Fetcher provider filter for freshness, report
+failures, latency, and volume.
 
 Fulfilment and VID labelling show the same per-VM heap chart because the
 deployed worker templates share a telemetry service name.
+
+The scheduled availability and VID panels report measured execution success.
+The Fulfilment provider panels show data once workers export the dedicated
+per-provider metrics. The fleet charts use worker-wide metrics and remain
+visible when an EDP is selected. In a Fulfilment incident, select the affected
+EDP and compare the rolling one-hour failure rate to the 5% line. The
+failed and total charts cover that same hour. The persistence chart is 1 when
+there was at least one failure in each of the last three five-minute windows.
+Either a rate above 5% or persistent failures can trigger the alert. A blank rate
+means there were no observed outcomes to divide.
+
+Observe a recent WorkItem snapshot before treating a zero count as healthy.
+Scheduler failures and Event Group run ratios appear after those producers
+export data.
+
+Before deploying the completed monitoring panels or enabling metric alerts in an
+environment, verify the metrics and identity labels in that project. For Event
+Group Activities and Requisition Fetcher freshness, verify the registered
+histograms and the configured CronJob and Fetcher EDP identities before the
+first sample. For the other panels, verify emitted metrics.
+WorkItem polling also requires a representative query cost check and a canary
+that verifies snapshot freshness.
+
+Set `edpa_scheduled_job_inventory` in the environment's CMMS inputs for each
+supported, enabled schedule or mode. Use the labels emitted by that job, set
+`enabled_since_seconds` to the time it was enabled, and set `max_age_seconds`
+to the schedule interval plus startup and processing grace. For example, a
+six-hour fallback can use seven hours (25200 seconds) if one hour covers the
+normal runtime and metric delay. Omit schedules that are retired or undeployed.
+For an availability monitor reading the bucket root, use an empty string for
+the impression path label. Recovery entries use the CronJob container name
+and the relative impression path; separate jobs may use the same path.
+
+CMMS derives the Requisition Fetcher EDP list from the deployed
+`requisition-fetcher-config.textproto`. Set `edpa_fetcher_freshness_wait_minutes`
+to change the shared alert and Overview window (70 minutes in Dev). During a
+coordinated rollout, Overview continues showing freshness. When Terraform
+resumes Scheduler, Overview and the alert start a full new window.
+
+Each new observation in the registered Fetcher latency histogram marks a
+completed provider pass, even when it finds no requisitions. A provider with no
+completions becomes overdue after its grace period. Overview plots age in
+minutes. The adjacent chart shows report failures per EDP because a pass can
+complete with individual report failures. The service-wide HTTP alert remains
+separate.
+
+For Event Group Activities, add one inventory entry per enabled data provider.
+Use the Kubernetes CronJob name as the entry ID (for example,
+`sync-event-group-activities-edp7-cronjob`), set `job = "event_group_activities"`,
+and set `max_age_seconds = 90000` (25 hours). Set `labels.container_name` to the
+CronJob's container name (for example, `sync-event-group-activities-edp7-container`)
+and `labels.data_provider_name` to the full Kingdom resource name
+(`dataProviders/<id>`).
+
+For a planned pause of an inventory schedule such as the Event Group Activities
+CronJob, keep its entry and apply `paused = true` before suspending the job. Its
+missed-run alert and Overview signal stop tracking it; other schedules and
+execution-error policies remain active. To resume, unsuspend the job first,
+then apply `paused = false`. This starts a full new completion window (25 hours
+for Event Group Activities). Keep `paused = false` on later applies so Terraform
+retains the resume time. Leave `paused` unset for entries using their original
+deployment timestamp. The inventory setting controls monitoring only; it does
+not change Kubernetes or Cloud Scheduler.
+
+Terraform registers the sync-duration histogram in Cloud Monitoring before the
+first run, so a job that has never completed can still alert. The histogram
+records a completion when the sync reaches the end, even if an individual Event
+Group fails. Those failures use a separate alert.
+If the CronJob has no completion in 25 hours, the missed-run alert identifies it
+by the same inventory ID shown in Overview. Find the latest Kubernetes Job
+owned by that CronJob. Check its status and events with
+`kubectl -n NAMESPACE describe job JOB_NAME` and its logs with
+`kubectl -n NAMESPACE logs job/JOB_NAME`. If there is no Job, check the
+CronJob's status and events.
+
+**Missed scheduled runs** reports configured jobs without a recent completion
+after their grace expires, including jobs that never emitted. It covers the
+entire configured inventory regardless of the provider filters. An empty chart
+also occurs before an inventory is configured.
