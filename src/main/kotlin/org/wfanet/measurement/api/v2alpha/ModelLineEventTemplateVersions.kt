@@ -14,17 +14,27 @@
 
 package org.wfanet.measurement.api.v2alpha
 
-/** Resolves the authoritative version, allowing explicit configuration for historical lines. */
+/** Resolves the event template version of a model line returned by Kingdom. */
 object ModelLineEventTemplateVersions {
+  /** Uses v1 when a historical model line has no stored version. */
+  fun resolve(modelLine: ModelLine): Int {
+    if (!modelLine.hasEventTemplateVersion()) {
+      return 1
+    }
+    val version = modelLine.eventTemplateVersion
+    require(version > 0) {
+      "Repository event_template_version must be positive for ${modelLine.name}"
+    }
+    return version
+  }
+
+  /** Resolves the version for consumers that still configure historical lines explicitly. */
   fun resolve(modelLine: ModelLine, configuredVersion: Int?): Int {
     require(configuredVersion == null || configuredVersion > 0) {
       "Configured event_template_version must be positive for ${modelLine.name}"
     }
     if (modelLine.hasEventTemplateVersion()) {
-      val version = modelLine.eventTemplateVersion
-      require(version > 0) {
-        "Repository event_template_version must be positive for ${modelLine.name}"
-      }
+      val version = resolve(modelLine)
       require(configuredVersion == null || configuredVersion == version) {
         "Configured event_template_version does not match repository version for ${modelLine.name}"
       }

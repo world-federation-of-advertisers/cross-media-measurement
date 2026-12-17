@@ -45,6 +45,7 @@ import org.wfanet.measurement.api.v2alpha.createModelRolloutRequest
 import org.wfanet.measurement.api.v2alpha.createPopulationRequest
 import org.wfanet.measurement.api.v2alpha.eventGroupMetadata
 import org.wfanet.measurement.api.v2alpha.event_group_metadata.testing.SyntheticEventGroupSpec
+import org.wfanet.measurement.api.v2alpha.event_templates.testing.v1.TestEvent
 import org.wfanet.measurement.api.v2alpha.getModelLineRequest
 import org.wfanet.measurement.api.v2alpha.modelRelease
 import org.wfanet.measurement.api.v2alpha.modelRollout
@@ -61,6 +62,7 @@ import org.wfanet.measurement.common.toInstant
 import org.wfanet.measurement.common.toProtoDate
 import org.wfanet.measurement.config.DuchyCertConfig
 import org.wfanet.measurement.dataprovider.DataProviderData
+import org.wfanet.measurement.duchy.mill.trustee.v2.CellPrivacyParams
 import org.wfanet.measurement.internal.kingdom.HmssProtocolConfigConfig
 import org.wfanet.measurement.internal.kingdom.TrusTeeProtocolConfigConfig
 import org.wfanet.measurement.kingdom.deploy.common.DuchyIds
@@ -89,6 +91,9 @@ class InProcessCmmsComponents(
   private val syntheticEventGroupSpecs: List<SyntheticEventGroupSpec> =
     SyntheticGenerationSpecs.SYNTHETIC_DATA_SPECS_SMALL,
   private val duchyNames: List<String> = ALL_DUCHY_NAMES,
+  private val modelLinePopulationSpec: PopulationSpec = DEFAULT_MODEL_LINE_POPULATION_SPEC,
+  private val trusTeeV2PrivacyParams: CellPrivacyParams =
+    InProcessDuchy.EXACT_TRUS_TEE_V2_PRIVACY_PARAMS,
 ) : TestRule {
   private val kingdomDataServices: DataServices
     get() = kingdomDataServicesRule.value
@@ -120,6 +125,8 @@ class InProcessCmmsComponents(
         trustedCertificates = TRUSTED_CERTIFICATES,
         trusTeeKmsClient = trusTeeKmsClient,
         verboseGrpcLogging = false,
+        trusTeeV2EventMessageDescriptor = TestEvent.getDescriptor(),
+        trusTeeV2PrivacyParams = trusTeeV2PrivacyParams,
       )
     }
   }
@@ -279,7 +286,7 @@ class InProcessCmmsComponents(
         .createPopulation(
           createPopulationRequest {
             parent = populationDataProviderResource.name
-            population = population { populationSpec = POPULATION_SPEC }
+            population = population { populationSpec = modelLinePopulationSpec }
           }
         )
 
@@ -337,7 +344,7 @@ class InProcessCmmsComponents(
   fun getPopulationData(): PopulationData {
     return PopulationData(
       populationDataProviderName = populationDataProviderResource.name,
-      POPULATION_SPEC,
+      modelLinePopulationSpec,
     )
   }
 
@@ -419,7 +426,9 @@ class InProcessCmmsComponents(
         checkNotNull(it.subjectKeyIdentifier)
       }
     private val EVENT_GROUP_MEDIA_TYPES = setOf(MediaType.VIDEO, MediaType.DISPLAY)
-    private val POPULATION_SPEC: PopulationSpec = SyntheticGenerationSpecs.POPULATION_SPEC_LARGE
+    /** The [PopulationSpec] of the model line's `Population` unless one is specified. */
+    val DEFAULT_MODEL_LINE_POPULATION_SPEC: PopulationSpec =
+      SyntheticGenerationSpecs.POPULATION_SPEC_LARGE
 
     @JvmStatic
     fun initConfig(

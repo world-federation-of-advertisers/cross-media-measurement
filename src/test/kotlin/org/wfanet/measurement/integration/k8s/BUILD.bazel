@@ -12,6 +12,47 @@ load(
 package(default_testonly = True)
 
 kt_jvm_library(
+    name = "impression_metadata_query_scale_test",
+    srcs = ["ImpressionMetadataQueryScaleTest.kt"],
+    deps = [
+        "//src/main/kotlin/org/wfanet/measurement/edpaggregator/dataavailability:data_availability_sync_lease_runner",
+        "//src/main/proto/wfa/measurement/edpaggregator/v1alpha:data_availability_sync_lease_kt_jvm_proto",
+        "//src/main/proto/wfa/measurement/edpaggregator/v1alpha:data_availability_sync_lease_service_kt_jvm_grpc_proto",
+        "//src/main/proto/wfa/measurement/edpaggregator/v1alpha:impression_metadata_kt_jvm_proto",
+        "//src/main/proto/wfa/measurement/edpaggregator/v1alpha:impression_metadata_service_kt_jvm_grpc_proto",
+        "@wfa_common_jvm//imports/java/com/google/common/truth",
+        "@wfa_common_jvm//imports/java/com/google/devtools/build/runfiles",
+        "@wfa_common_jvm//imports/java/com/google/protobuf",
+        "@wfa_common_jvm//imports/java/io/grpc:api",
+        "@wfa_common_jvm//imports/java/org/junit",
+        "@wfa_common_jvm//imports/kotlin/com/google/type:interval_kt_jvm_proto",
+        "@wfa_common_jvm//imports/kotlin/kotlinx/coroutines:core",
+        "@wfa_common_jvm//src/main/kotlin/org/wfanet/measurement/common",
+        "@wfa_common_jvm//src/main/kotlin/org/wfanet/measurement/common/crypto:signing_certs",
+        "@wfa_common_jvm//src/main/kotlin/org/wfanet/measurement/common/grpc",
+    ],
+)
+
+java_test(
+    name = "ImpressionMetadataQueryScaleTest",
+    timeout = "eternal",
+    data = [
+        "//src/main/k8s/testing/secretfiles:data_availability_tls.key",
+        "//src/main/k8s/testing/secretfiles:data_availability_tls.pem",
+        "//src/main/k8s/testing/secretfiles:edp_aggregator_root.pem",
+    ],
+    env = {"EDPA_PUBLIC_API_TARGET": TEST_EDPA_SETTINGS.public_api_target},
+    tags = [
+        "exclusive",
+        "external",
+        "manual",
+        "no-remote-exec",
+    ],
+    test_class = "org.wfanet.measurement.integration.k8s.ImpressionMetadataQueryScaleTest",
+    runtime_deps = [":impression_metadata_query_scale_test"],
+)
+
+kt_jvm_library(
     name = "abstract_correctness_test",
     srcs = ["AbstractCorrectnessTest.kt"],
     data = [
@@ -523,4 +564,72 @@ java_test(
     ],
     test_class = "org.wfanet.measurement.integration.k8s.DashboardIsolationTest",
     runtime_deps = [":dashboard_isolation_test_lib"],
+)
+
+kt_jvm_library(
+    name = "entity_key_report_cloud_test",
+    srcs = ["EntityKeyReportCloudTest.kt"],
+    deps = [
+        "//src/main/kotlin/org/wfanet/measurement/integration/testing:entity_key_report_test",
+        "//src/main/kotlin/org/wfanet/measurement/integration/testing:entity_key_report_test_scenario",
+        "@wfa_common_jvm//imports/java/org/junit",
+        "@wfa_common_jvm//imports/kotlin/kotlinx/coroutines:core",
+    ],
+)
+
+java_test(
+    name = "EntityKeyReportCloudTest",
+    timeout = "eternal",
+    data = [":edpa_reporting_integration_test_config.textproto"],
+    tags = [
+        "external",
+        "manual",
+        "no-remote-exec",
+    ],
+    test_class = "org.wfanet.measurement.integration.k8s.EntityKeyReportCloudTest",
+    runtime_deps = [":entity_key_report_cloud_test"],
+)
+
+kt_jvm_library(
+    name = "multi_edp_entity_key_report_cloud_test",
+    srcs = [
+        "MultiEdpEntityKeyReportCloudTest.kt",
+        "MultiEdpFrequencyCloudTest.kt",
+    ],
+    data = ["//src/main/terraform/gcloud/cmms:entity_key_report_test_configs"],
+    deps = [
+        "//src/main/kotlin/org/wfanet/measurement/integration/testing:entity_key_report_test",
+        "//src/main/kotlin/org/wfanet/measurement/integration/testing:entity_key_report_test_scenario",
+        "//src/main/proto/wfa/measurement/config/edpaggregator:event_data_provider_configs_kt_jvm_proto",
+        "@wfa_common_jvm//imports/java/com/google/devtools/build/runfiles",
+        "@wfa_common_jvm//imports/java/org/junit",
+        "@wfa_common_jvm//imports/kotlin/kotlinx/coroutines:core",
+        "@wfa_common_jvm//src/main/kotlin/org/wfanet/measurement/common",
+    ],
+)
+
+java_test(
+    name = "MultiEdpEntityKeyReportCloudTest",
+    timeout = "eternal",
+    data = [":edpa_reporting_integration_test_config.textproto"],
+    tags = [
+        "external",
+        "manual",
+        "no-remote-exec",
+    ],
+    test_class = "org.wfanet.measurement.integration.k8s.MultiEdpEntityKeyReportCloudTest",
+    runtime_deps = [":multi_edp_entity_key_report_cloud_test"],
+)
+
+java_test(
+    name = "MultiEdpFrequencyCloudTest",
+    timeout = "eternal",
+    data = [":edpa_reporting_integration_test_config.textproto"],
+    tags = [
+        "external",
+        "manual",
+        "no-remote-exec",
+    ],
+    test_class = "org.wfanet.measurement.integration.k8s.MultiEdpFrequencyCloudTest",
+    runtime_deps = [":multi_edp_entity_key_report_cloud_test"],
 )

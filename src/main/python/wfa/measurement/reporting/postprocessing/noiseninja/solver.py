@@ -224,10 +224,19 @@ class Solver:
     self._add_gt_term(variables)
 
   def _add_loss_term(self, variables: np.array, k: float):
-    for v1, coeff1 in enumerate(variables):
+    # Measurement targets have one nonzero coefficient. Iterating over all pairs
+    # of report variables makes each target quadratic in the report size, even
+    # though only its own diagonal entry changes. Retain the order and products
+    # of the nonzero entries for general loss terms as well.
+    # Nonfinite inputs retain the original IEEE behavior, including zero * NaN.
+    indices = (np.flatnonzero(variables)
+               if np.isfinite(k) and np.all(np.isfinite(variables))
+               else range(len(variables)))
+    for v1 in indices:
+      coeff1 = variables[v1]
       self.q[0][v1] += coeff1 * k
-      for v2, coeff2 in enumerate(variables):
-        self.P[v1][v2] += coeff1 * coeff2
+      for v2 in indices:
+        self.P[v1][v2] += coeff1 * variables[v2]
 
   def _add_eq_term(self, variables: np.array, k: float):
     self.A.append(variables)

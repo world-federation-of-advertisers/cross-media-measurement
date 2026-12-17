@@ -459,6 +459,9 @@ class EmptyClusterCorrectnessTest : AbstractCorrectnessTest(measurementSystem) {
       val okHttpReportingClient =
         OkHttpClient.Builder()
           .sslSocketFactory(certificates.sslSocketFactory(), certificates.trustManager)
+          // Creation waits for Kingdom writes. Let the server return its result instead of
+          // cancelling that work after OkHttp's default 10-second read timeout.
+          .readTimeout(Duration.ofMinutes(1))
           .build()
 
       val accessPublicPod: V1Pod = getPod(ACCESS_PUBLIC_API_DEPLOYMENT_NAME)

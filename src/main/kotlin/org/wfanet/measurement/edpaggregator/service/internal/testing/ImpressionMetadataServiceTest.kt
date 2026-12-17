@@ -3009,6 +3009,238 @@ abstract class ImpressionMetadataServiceTest {
   }
 
   @Test
+  fun `listImpressionMetadata deduplicates overlapping entity keys before pagination`(): Unit =
+    runBlocking {
+      for (id in listOf("z", "a", "m")) {
+        service.createImpressionMetadata(
+          createImpressionMetadataRequest {
+            synchronizationAttemptId = SYNCHRONIZATION_ATTEMPT_ID
+            impressionMetadata =
+              IMPRESSION_METADATA_WITH_ENTITY_KEYS.copy {
+                impressionMetadataResourceId = id
+                blobUri = "blob-$id"
+              }
+          }
+        )
+      }
+      for (view in
+        listOf(
+          ImpressionMetadataView.IMPRESSION_METADATA_VIEW_BASIC,
+          ImpressionMetadataView.IMPRESSION_METADATA_VIEW_FULL,
+        )) {
+        val request = listImpressionMetadataRequest {
+          dataProviderResourceId = DATA_PROVIDER_RESOURCE_ID
+          pageSize = 1
+          this.view = view
+          filter =
+            ListImpressionMetadataRequestKt.filter {
+              entityKeys += ENTITY_KEY_AD_1
+              entityKeys += ENTITY_KEY_CAMPAIGN_1
+              entityKeys += ENTITY_KEY_AD_1
+            }
+        }
+        val first = service.listImpressionMetadata(request)
+        assertThat(first.impressionMetadataList.map { it.impressionMetadataResourceId })
+          .containsExactly("a")
+        assertThat(first.hasNextPageToken()).isTrue()
+        val second =
+          service.listImpressionMetadata(
+            request.copy {
+              pageSize = 2
+              pageToken = first.nextPageToken
+            }
+          )
+        assertThat(second.impressionMetadataList.map { it.impressionMetadataResourceId })
+          .containsExactly("m", "z")
+          .inOrder()
+        assertThat(second.hasNextPageToken()).isFalse()
+        for (metadata in first.impressionMetadataList + second.impressionMetadataList) {
+          if (view == ImpressionMetadataView.IMPRESSION_METADATA_VIEW_BASIC) {
+            assertThat(metadata.entityKeysList).isEmpty()
+          } else {
+            assertThat(metadata.entityKeysList)
+              .containsExactly(ENTITY_KEY_AD_1, ENTITY_KEY_CAMPAIGN_1)
+          }
+        }
+      }
+    }
+
+  @Test
+  fun `listImpressionMetadata entity keys respect provider model interval and state`(): Unit =
+    runBlocking {
+      val matching =
+        IMPRESSION_METADATA_2.copy {
+          entityKeys += ENTITY_KEY_AD_1
+          entityKeys += ENTITY_KEY_CAMPAIGN_1
+        }
+      val inputs =
+        listOf(
+          matching,
+          matching.copy {
+            impressionMetadataResourceId = "other-model"
+            blobUri = "other-model"
+            cmmsModelLine = MODEL_LINE_3
+          },
+          matching.copy {
+            impressionMetadataResourceId = "before"
+            blobUri = "before"
+            interval = interval {
+              startTime = timestamp { seconds = 1 }
+              endTime = timestamp { seconds = 100 }
+            }
+          },
+          matching.copy {
+            impressionMetadataResourceId = "after"
+            blobUri = "after"
+            interval = interval {
+              startTime = timestamp { seconds = 200 }
+              endTime = timestamp { seconds = 300 }
+            }
+          },
+          matching.copy {
+            impressionMetadataResourceId = "deleted"
+            blobUri = "deleted"
+          },
+          matching.copy {
+            impressionMetadataResourceId = "other-type"
+            blobUri = "other-type"
+            entityKeys.clear()
+            entityKeys += entityKey {
+              entityType = "campaign"
+              entityId = ENTITY_KEY_AD_1.entityId
+            }
+          },
+          matching.copy { dataProviderResourceId = "data-provider-2" },
+        )
+      for (input in inputs) {
+        service.createImpressionMetadata(
+          createImpressionMetadataRequest {
+            synchronizationAttemptId = SYNCHRONIZATION_ATTEMPT_ID
+            impressionMetadata = input
+          }
+        )
+      }
+      service.deleteImpressionMetadata(
+        deleteImpressionMetadataRequest {
+          dataProviderResourceId = DATA_PROVIDER_RESOURCE_ID
+          impressionMetadataResourceId = "deleted"
+        }
+      )
+      val request = listImpressionMetadataRequest {
+        dataProviderResourceId = DATA_PROVIDER_RESOURCE_ID
+        filter =
+          ListImpressionMetadataRequestKt.filter {
+            entityKeys += ENTITY_KEY_AD_1
+            entityKeys += ENTITY_KEY_CAMPAIGN_1
+            cmmsModelLine = MODEL_LINE_2
+            intervalOverlaps = matching.interval
+            state = State.IMPRESSION_METADATA_STATE_ACTIVE
+          }
+      }
+      val active = service.listImpressionMetadata(request)
+      assertThat(active.impressionMetadataList.map { it.impressionMetadataResourceId })
+        .containsExactly(matching.impressionMetadataResourceId)
+      val includingDeleted =
+        service.listImpressionMetadata(
+          request.copy {
+            filter = filter.copy { state = State.IMPRESSION_METADATA_STATE_UNSPECIFIED }
+          }
+        )
+      assertThat(includingDeleted.impressionMetadataList.map { it.impressionMetadataResourceId })
+        .containsExactly(matching.impressionMetadataResourceId, "deleted")
+    }
+
+  @Test
+  fun `listImpressionMetadata combines entity keys with indexed reference and prefix filters`():
+    Unit = runBlocking {
+    for (input in listOf(IMPRESSION_METADATA_2, IMPRESSION_METADATA_3)) {
+      service.createImpressionMetadata(
+        createImpressionMetadataRequest {
+          synchronizationAttemptId = SYNCHRONIZATION_ATTEMPT_ID
+          impressionMetadata = input.copy { entityKeys += ENTITY_KEY_AD_1 }
+        }
+      )
+    }
+    // Matches both the reference and prefix filters, but must be excluded by its entity key.
+    service.createImpressionMetadata(
+      createImpressionMetadataRequest {
+        synchronizationAttemptId = SYNCHRONIZATION_ATTEMPT_ID
+        impressionMetadata =
+          IMPRESSION_METADATA_2.copy {
+            impressionMetadataResourceId = "nonmatching-key"
+            blobUri = "${IMPRESSION_METADATA_2.blobUri}/nonmatching-key"
+            eventGroupReferenceId = IMPRESSION_METADATA_3.eventGroupReferenceId
+            entityKeys += ENTITY_KEY_AD_2
+          }
+      }
+    )
+    val request = listImpressionMetadataRequest {
+      dataProviderResourceId = DATA_PROVIDER_RESOURCE_ID
+      filter =
+        ListImpressionMetadataRequestKt.filter {
+          entityKeys += ENTITY_KEY_AD_1
+          cmmsModelLine = MODEL_LINE_2
+          eventGroupReferenceIds += IMPRESSION_METADATA_3.eventGroupReferenceId
+        }
+    }
+    val byReference = service.listImpressionMetadata(request)
+    assertThat(byReference.impressionMetadataList.map { it.impressionMetadataResourceId })
+      .containsExactly(IMPRESSION_METADATA_3.impressionMetadataResourceId)
+    val byPrefix =
+      service.listImpressionMetadata(
+        request.copy {
+          filter =
+            filter.copy {
+              eventGroupReferenceIds.clear()
+              blobUriPrefix = IMPRESSION_METADATA_2.blobUri
+            }
+        }
+      )
+    assertThat(byPrefix.impressionMetadataList.map { it.impressionMetadataResourceId })
+      .containsExactly(IMPRESSION_METADATA_2.impressionMetadataResourceId)
+  }
+
+  @Test
+  fun `listImpressionMetadata combines entity keys with exact blob URI filters`(): Unit =
+    runBlocking {
+      val matching = IMPRESSION_METADATA_2.copy { entityKeys += ENTITY_KEY_AD_1 }
+      val nonmatchingKey =
+        IMPRESSION_METADATA_2.copy {
+          impressionMetadataResourceId = "nonmatching-key"
+          blobUri = "nonmatching-key"
+          entityKeys += ENTITY_KEY_AD_2
+        }
+      val inputs =
+        listOf(
+          matching,
+          IMPRESSION_METADATA_3.copy { entityKeys += ENTITY_KEY_AD_1 },
+          nonmatchingKey,
+        )
+      for (input in inputs) {
+        service.createImpressionMetadata(
+          createImpressionMetadataRequest {
+            synchronizationAttemptId = SYNCHRONIZATION_ATTEMPT_ID
+            impressionMetadata = input
+          }
+        )
+      }
+      val response =
+        service.listImpressionMetadata(
+          listImpressionMetadataRequest {
+            dataProviderResourceId = DATA_PROVIDER_RESOURCE_ID
+            filter =
+              ListImpressionMetadataRequestKt.filter {
+                cmmsModelLine = MODEL_LINE_2
+                entityKeys += ENTITY_KEY_AD_1
+                blobUris += listOf(matching.blobUri, nonmatchingKey.blobUri)
+              }
+          }
+        )
+      assertThat(response.impressionMetadataList.map { it.impressionMetadataResourceId })
+        .containsExactly(matching.impressionMetadataResourceId)
+    }
+
+  @Test
   fun `listImpressionMetadata without entity_key filter returns all rows`() = runBlocking {
     service.createImpressionMetadata(
       createImpressionMetadataRequest {

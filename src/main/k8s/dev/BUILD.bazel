@@ -1,5 +1,5 @@
 load("@wfa_common_jvm//build:defs.bzl", "expand_template")
-load("@wfa_rules_cue//cue:defs.bzl", "cue_library")
+load("@wfa_rules_cue//cue:defs.bzl", "cue_export", "cue_library")
 load(
     "//build:variables.bzl",
     "AWS_SETTINGS",
@@ -751,5 +751,40 @@ kustomization_dir(
         ":edp7_tls",
         ":edp_aggregator_config",
         ":edp_aggregator_tls",
+    ],
+)
+
+# Render the actual deployment defaults for the cleanup-job regression.
+cue_export(
+    name = "reporting_v2_defaults_test",
+    testonly = True,
+    srcs = ["reporting_v2_gke.cue"],
+    cue_tags = {
+        "secret_name": "signing",
+        "mc_config_secret_name": "mc-config",
+        "container_registry": "example.invalid",
+        "image_repo_prefix": "test",
+        "image_tag": "test",
+        "basic_reports_enabled": "true",
+        "reporting_set_reporting_unit_components_enabled": "true",
+        "public_api_address_name": "reporting-public",
+        "event_message_type_url": "type.googleapis.com/wfa.measurement.api.v2alpha.event_templates.testing.TestEvent",
+        "google_cloud_project": "test-project",
+        "spanner_instance": "test-instance",
+        "postgres_instance": "test-postgres",
+        "postgres_region": "us-central1",
+        "kingdom_public_api_target": "kingdom.test:8443",
+        "pdp_name": "dataProviders/test",
+        "mcp_host": "",
+        "oauth_issuer": "",
+        "oauth_protected_resource": "",
+    },
+    expression = "listObject",
+    filetype = "json",
+    visibility = ["//src/test/kotlin/org/wfanet/measurement/reporting/job:__pkg__"],
+    deps = [
+        ":base_gke",
+        ":config_gke",
+        "//src/main/k8s:reporting_v2",
     ],
 )

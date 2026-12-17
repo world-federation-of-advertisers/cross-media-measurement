@@ -75,6 +75,18 @@ jobs:
               .github/env-configs/dev/cmms.json > /dev/null
           done
 
+      - name: Set up Terraform for fetcher plan regressions
+        uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: "1.14.8"
+          terraform_wrapper: false
+
+      - name: Test the CMMS fetcher memory profile
+        run: |
+          terraform -chdir=src/main/terraform/gcloud/modules/http-cloud-function init -backend=false -input=false
+          terraform -chdir=src/main/terraform/gcloud/modules/http-cloud-function test -filter=tests/memory.tftest.hcl -no-color
+          python3 src/test/terraform/gcloud/cmms/requisition_fetcher_memory_test.py
+
       - name: Set up Bazel
         uses: world-federation-of-advertisers/actions/setup-bazel@390a9ea948eef416333f8c257ef6116552a42d23 # v2.6.0
 

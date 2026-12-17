@@ -72,9 +72,11 @@ import org.wfanet.measurement.api.v2alpha.EventGroupKt
 import org.wfanet.measurement.api.v2alpha.EventGroupsGrpcKt.EventGroupsCoroutineImplBase
 import org.wfanet.measurement.api.v2alpha.EventGroupsGrpcKt.EventGroupsCoroutineStub
 import org.wfanet.measurement.api.v2alpha.GetEventGroupRequest
+import org.wfanet.measurement.api.v2alpha.GetModelLineRequest
 import org.wfanet.measurement.api.v2alpha.GetRequisitionRequest
 import org.wfanet.measurement.api.v2alpha.ListRequisitionsRequest
 import org.wfanet.measurement.api.v2alpha.MeasurementSpecKt
+import org.wfanet.measurement.api.v2alpha.ModelLinesGrpcKt.ModelLinesCoroutineImplBase
 import org.wfanet.measurement.api.v2alpha.RefuseRequisitionRequest
 import org.wfanet.measurement.api.v2alpha.Requisition
 import org.wfanet.measurement.api.v2alpha.RequisitionSpecKt
@@ -82,6 +84,7 @@ import org.wfanet.measurement.api.v2alpha.RequisitionsGrpcKt
 import org.wfanet.measurement.api.v2alpha.copy
 import org.wfanet.measurement.api.v2alpha.eventGroup
 import org.wfanet.measurement.api.v2alpha.listRequisitionsResponse
+import org.wfanet.measurement.api.v2alpha.modelLine
 import org.wfanet.measurement.api.v2alpha.requisition
 import org.wfanet.measurement.api.v2alpha.signedMessage
 import org.wfanet.measurement.api.v2alpha.unpack
@@ -294,8 +297,16 @@ class RequisitionFetcherTest {
         }
     }
 
+  private val modelLinesServiceMock: ModelLinesCoroutineImplBase = mockService {
+    onBlocking { getModelLine(any()) }
+      .thenAnswer { invocation ->
+        modelLine { name = invocation.getArgument<GetModelLineRequest>(0).name }
+      }
+  }
+
   @get:Rule
   val grpcTestServerRule = GrpcTestServerRule {
+    addService(modelLinesServiceMock)
     addService(requisitionsServiceMock)
     addService(eventGroupsServiceMock)
     addService(requisitionMetadataServiceMock)
@@ -3411,6 +3422,63 @@ class RequisitionFetcherTest {
     assertThat(blobsList()).hasLength(2)
     assertThat(counterValue("edpa.requisition_fetcher.buffer_splits")).isEqualTo(1)
   }
+
+  @Test
+  fun `cutover rejects either leg that differs from the advertiser-visible version`() =
+    runBlocking {
+      val external = "modelProviders/provider/modelSuites/suite/modelLines/external"
+      val historical = "modelProviders/provider/modelSuites/suite/modelLines/historical"
+      val replacement = "modelProviders/provider/modelSuites/suite/modelLines/replacement"
+      val cutover =
+        ModelLineCutover(
+          external,
+          historical,
+          replacement,
+          LocalDate.of(2026, 10, 5),
+          LocalDate.of(2027, 1, 3),
+          Duration.ofDays(90),
+        )
+      val start = Instant.parse("2026-10-01T00:00:00Z")
+      val spec =
+        TestRequisitionData.MEASUREMENT_SPEC.copy {
+          modelLine = external
+          reportingMetadata =
+            reportingMetadata.copy {
+              reportInterval = interval {
+                startTime = start.toProtoTime()
+                endTime = start.plus(Duration.ofDays(30)).toProtoTime()
+              }
+            }
+        }
+      val requisition =
+        TestRequisitionData.REQUISITION.copy {
+          measurementSpec = signMeasurementSpec(spec, TestRequisitionData.MC_SIGNING_KEY)
+          updateTime = timestamp { seconds = 10 }
+        }
+      whenever(requisitionsServiceMock.listRequisitions(any()))
+        .thenReturn(listRequisitionsResponse { requisitions += requisition })
+      installStatefulMetadataMock()
+
+      // The report selects the historical leg. The replacement must be checked independently.
+      for ((index, versionsByLeg) in listOf(2 to 1, 1 to 2, 2 to 2).withIndex()) {
+        val (historicalVersion, replacementVersion) = versionsByLeg
+        val versions = mapOf(historical to historicalVersion, replacement to replacementVersion)
+        whenever(modelLinesServiceMock.getModelLine(any())).thenAnswer { invocation ->
+          val requested = invocation.getArgument<GetModelLineRequest>(0).name
+          modelLine {
+            name = requested
+            versions[requested]?.let { eventTemplateVersion = it }
+          }
+        }
+
+        createFetcher(modelLineCutovers = listOf(cutover)).fetchAndStoreRequisitions()
+
+        assertThat(counterValue("edpa.requisition_fetcher.report_failures"))
+          .isEqualTo((index + 1).toLong())
+      }
+      verify(requisitionMetadataServiceMock, times(0)).resolveReportRoutingDecision(any())
+      assertThat(blobsList()).isEmpty()
+    }
 
   @Test
   fun `separate fetch runs preserve one model line after cutover config changes`() = runBlocking {

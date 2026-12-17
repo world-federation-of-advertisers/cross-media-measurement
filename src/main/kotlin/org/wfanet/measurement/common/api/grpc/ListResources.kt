@@ -18,7 +18,6 @@ package org.wfanet.measurement.common.api.grpc
 
 import com.google.protobuf.Message
 import io.grpc.Status
-import io.grpc.StatusException
 import io.grpc.kotlin.AbstractCoroutineStub
 import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -130,19 +129,17 @@ inline fun <R : Message, reified T, S : AbstractCoroutineStub<S>> S
     while (true) {
       coroutineContext.ensureActive()
 
-      var resourceList: ResourceList<R, T>? = null
-      while (resourceList == null) {
-        try {
-          resourceList = list(nextPageToken, pageSize)
-        } catch (e: StatusException) {
-          if (e.status.code != Status.Code.RESOURCE_EXHAUSTED || pageSize <= minPageSize) {
-            throw e
-          }
-          val reduced = (pageSize / 2).coerceAtLeast(minPageSize)
-          onPageSizeReduced(pageSize, reduced)
-          pageSize = reduced
+      val result =
+        AdaptiveRequestSize.call(
+          startingSize = pageSize,
+          minimumSize = minPageSize,
+          shouldReduceSize = { it.status.code == Status.Code.RESOURCE_EXHAUSTED },
+          onSizeReduced = { oldSize, newSize -> onPageSizeReduced(oldSize, newSize) },
+        ) { size ->
+          list(nextPageToken, size)
         }
-      }
+      val resourceList = result.response
+      pageSize = result.requestSize
       emit(resourceList)
 
       nextPageToken = resourceList.nextPageToken

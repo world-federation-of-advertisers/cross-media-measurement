@@ -7,8 +7,10 @@ load(
 package(default_visibility = [
     "//src/main/kotlin/org/wfanet/measurement/edpaggregator:__subpackages__",
     "//src/main/kotlin/org/wfanet/measurement/integration/common:__subpackages__",
+    "//src/main/kotlin/org/wfanet/measurement/integration/testing:__pkg__",
     "//src/test/kotlin/org/wfanet/measurement/edpaggregator:__subpackages__",
     "//src/test/kotlin/org/wfanet/measurement/integration/k8s:__subpackages__",
+    "//src/test/kotlin/org/wfanet/measurement/integration/testing:__pkg__",
 ])
 
 IMPORT_PREFIX = "/src/main/proto"
