@@ -157,8 +157,10 @@ locals {
       duration = "0s"
       action   = "Check the EDPA Overview or Event Groups dashboard and look up the affected provider in the function execution logs."
     }
+    # TODO(#5339): Enable after verifying consecutive report failures in Dev.
     fetcher_report_failures = {
-      name = "Requisition Fetcher report failures on consecutive passes"
+      enabled = false
+      name    = "Requisition Fetcher report failures on consecutive passes"
       query = join(" ", [
         "((${local.fetcher_checkpoint_failed} == ${local.fetcher_checkpoint_latest}) > ((time() - ${var.edpa_fetcher_freshness_wait_minutes * 60}) * 1000))",
         "and (${local.fetcher_checkpoint_start} > ((time() - ${local.fetcher_checkpoint_history_seconds}) * 1000))",
@@ -179,13 +181,17 @@ locals {
       duration = "0s"
       action   = "Inspect this provider and operation in the Event Groups dashboard; invalid input and function aborts have separate policies."
     }
+    # TODO(#5339): Enable after verifying per-provider freshness in Dev.
     fetcher_recent_invocation_missing = {
+      enabled  = false
       name     = "Requisition Fetcher provider has not completed a pass in ${var.edpa_fetcher_freshness_wait_minutes} minutes"
       query    = local.edpa_schedule_alert_queries.fetcher_recent_invocation_missing
       duration = "0s"
       action   = "Find the affected EDP in EDPA Overview, compare report failures, and check Scheduler and Fetcher logs."
     }
+    # TODO(#5339): Enable after verifying repeated 5xx responses and slow timeouts in Dev.
     requisition_fetcher_http_failures = {
+      enabled  = false
       name     = "Requisition fetcher: all recent requests fail"
       query    = "(sum by (service_name) (increase({\"run.googleapis.com/request_count\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"cloud_run_revision\",service_name=${jsonencode(var.cloud_function_configs.requisition_fetcher.function_name)},response_code_class=\"5xx\"}[15m])) == sum by (service_name) (increase({\"run.googleapis.com/request_count\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"cloud_run_revision\",service_name=${jsonencode(var.cloud_function_configs.requisition_fetcher.function_name)}}[15m]))) and on (service_name) (sum by (service_name) (increase({\"run.googleapis.com/request_count\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"cloud_run_revision\",service_name=${jsonencode(var.cloud_function_configs.requisition_fetcher.function_name)}}[15m])) >= 3)"
       duration = "0s"
@@ -240,9 +246,12 @@ resource "google_monitoring_alert_policy" "edpa_function_and_job" {
   project      = local.google_project_id
   display_name = "EDPA: ${each.value.name}"
   combiner     = "OR"
-  enabled = var.operator_alert_notification_channels != null && (length(lookup(local.edpa_schedule_alert_identities, each.key, ["unscheduled"])) > 0) && (
-    var.edpa_function_metric_policies_enabled || !contains(local.edpa_function_telemetry_dependent, each.key)
-  )
+  enabled = alltrue([
+    try(each.value.enabled, true),
+    var.operator_alert_notification_channels != null,
+    length(lookup(local.edpa_schedule_alert_identities, each.key, ["unscheduled"])) > 0,
+    var.edpa_function_metric_policies_enabled || !contains(local.edpa_function_telemetry_dependent, each.key),
+  ])
   notification_channels = coalesce(var.operator_alert_notification_channels, [])
   severity              = try(each.value.severity, "ERROR")
   user_labels           = each.key == "fetcher_recent_invocation_missing" ? { edpa_rollout_target = "fetcher-freshness" } : {}
@@ -251,6 +260,7 @@ resource "google_monitoring_alert_policy" "edpa_function_and_job" {
     precondition {
       condition = (
         each.key != "fetcher_recent_invocation_missing" ||
+        !try(each.value.enabled, true) ||
         var.operator_alert_notification_channels == null ||
         !var.edpa_function_metric_policies_enabled ||
         var.edpa_fetcher_data_providers != null
