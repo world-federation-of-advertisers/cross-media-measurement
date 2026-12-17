@@ -170,7 +170,7 @@ class EventGroupsService(
             request.showDeleted
         ) {
           for (eventGroup in response.eventGroupsList) {
-            // Older Kingdom servers ignore update-time bounds and omit update_time.
+            // Require a valid stored timestamp within the requested window.
             if (
               !eventGroup.hasUpdateTime() ||
                 !Timestamps.isValid(eventGroup.updateTime) ||

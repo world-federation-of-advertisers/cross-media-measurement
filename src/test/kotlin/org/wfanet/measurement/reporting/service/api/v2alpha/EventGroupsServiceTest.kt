@@ -185,7 +185,7 @@ class EventGroupsServiceTest {
   }
 
   @Test
-  fun `listEventGroups rejects unsupported backend update-time responses`() {
+  fun `listEventGroups rejects invalid backend update-time responses`() {
     val lower = Instant.parse("2026-01-01T00:00:00Z").toProtoTime()
     val upper = Instant.parse("2026-01-02T00:00:00Z").toProtoTime()
     val invalid = com.google.protobuf.Timestamp.newBuilder().setNanos(-1).build()

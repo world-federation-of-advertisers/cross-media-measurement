@@ -17,8 +17,10 @@
 package org.wfanet.measurement.edpaggregator.dataavailability
 
 import io.opentelemetry.api.common.AttributeKey
+import io.opentelemetry.api.common.Attributes
 import io.opentelemetry.api.metrics.LongCounter
 import io.opentelemetry.api.metrics.LongGauge
+import java.time.Instant
 import org.wfanet.measurement.common.Instrumentation
 
 /** Encapsulates the OpenTelemetry instruments used by [DataAvailabilityMonitor]. */
@@ -78,6 +80,115 @@ object DataAvailabilityMonitorMetrics {
         .setUnit("{resource}")
         .ofLongs()
         .build()
+
+  // These instruments have their own names so that mixed deployments can keep writing
+  // the original stale-days and shared sync/monitor date-count descriptors.
+  val providerStaleDays: LongGauge
+    get() = gauge("latest_completed_upload_stale_days", "Age of the latest completed upload", "d")
+
+  val providerOverdue: LongGauge
+    get() =
+      gauge("upload_overdue", "Latest completed upload exceeds the configured delivery age", "1")
+
+  val providerGapDates: LongGauge
+    get() = gauge("monitor_gap_dates", "Missing dates found by the availability monitor", "{date}")
+
+  val providerOverdueGapDates: LongGauge
+    get() =
+      gauge(
+        "monitor_overdue_gap_dates",
+        "Missing dates past the configured delivery grace",
+        "{date}",
+      )
+
+  /** Total dated and undated deletions found by the latest completed, enabled check. */
+  val spuriousDeletionCount: LongGauge
+    get() =
+      gauge(
+        "monitor_spurious_deletion_count",
+        "Spurious deletions found by the availability monitor",
+        "{resource}",
+      )
+
+  /** Count of spurious deletion findings grouped by the affected record's data date. */
+  val spuriousDeletionCountByDate: LongCounter
+    get() =
+      Instrumentation.meter
+        .counterBuilder("edpa.data_availability.monitor_spurious_deletion_count_by_date")
+        .setDescription("Spurious deletion findings by data date")
+        .setUnit("{resource}")
+        .build()
+
+  /** Count of spurious deletions with no known data date in the latest completed check. */
+  val spuriousDeletionCountWithoutDate: LongGauge
+    get() =
+      gauge(
+        "monitor_spurious_deletion_count_without_date",
+        "Spurious deletion findings whose data date could not be determined",
+        "{resource}",
+      )
+
+  /** Wall-clock time of the check, independent of how often the exporter flushes. */
+  val spuriousDeletionCheckTime: LongGauge
+    get() =
+      gauge(
+        "monitor_spurious_deletion_check_time",
+        "Unix time of the completed spurious deletion check",
+        "ms",
+      )
+
+  val noCompletedUpload: LongGauge
+    get() = gauge("no_completed_upload", "Active model line has no completed upload", "1")
+
+  /** Record the check, even if it found stale or missing data. Only success advances the clock. */
+  fun recordCheck(
+    path: String,
+    provider: String?,
+    modelLine: String,
+    storageRoot: String?,
+    success: Boolean,
+    now: Instant,
+  ) {
+    val labels = attributes(path, provider, modelLine, storageRoot)
+    Instrumentation.meter
+      .counterBuilder("edpa.data_availability.monitor_runs")
+      .setDescription("Availability monitor check executions")
+      .build()
+      .add(1, labels.toBuilder().put(OUTCOME_ATTR, if (success) "success" else "error").build())
+    if (success) {
+      gauge("monitor_last_success", "Unix time of the latest completed availability check", "s")
+        .set(now.epochSecond, labels)
+    }
+  }
+
+  fun attributes(
+    path: String,
+    provider: String?,
+    modelLine: String,
+    storageRoot: String?,
+  ): Attributes =
+    Attributes.builder()
+      .put(EDP_IMPRESSION_PATH_ATTR, path)
+      .put(MODEL_LINE_ATTR, modelLine)
+      .apply {
+        if (provider != null) put(PROVIDER_ATTR, provider)
+        if (storageRoot != null) put(STORAGE_ROOT_ATTR, storageRoot)
+      }
+      .build()
+
+  private fun gauge(name: String, description: String, unit: String): LongGauge =
+    Instrumentation.meter
+      .gaugeBuilder("edpa.data_availability.$name")
+      .setDescription(description)
+      .setUnit(unit)
+      .ofLongs()
+      .build()
+
+  private val PROVIDER_ATTR: AttributeKey<String> = AttributeKey.stringKey("data_provider_name")
+  val STORAGE_ROOT_ATTR: AttributeKey<String> =
+    AttributeKey.stringKey("edpa.data_availability_monitor.storage_root")
+
+  private val OUTCOME_ATTR: AttributeKey<String> = AttributeKey.stringKey("outcome")
 
   val MODEL_LINE_ATTR: AttributeKey<String> =
     AttributeKey.stringKey("edpa.data_availability_monitor.model_line")

@@ -474,6 +474,12 @@ class EventGroupsService(
       )
 
     grpcRequire(request.pageSize >= 0) { "Page size cannot be less than 0" }
+    grpcRequire(request.filter.parentEventGroupInList.isEmpty()) {
+      "filter.parent_event_group_in is not supported"
+    }
+    grpcRequire(request.filter.entityPathStartsWithList.isEmpty()) {
+      "filter.entity_path_starts_with is not supported"
+    }
     if (request.filter.hasUpdatedAfter()) {
       grpcRequire(Timestamps.isValid(request.filter.updatedAfter)) {
         "filter.updated_after is invalid"

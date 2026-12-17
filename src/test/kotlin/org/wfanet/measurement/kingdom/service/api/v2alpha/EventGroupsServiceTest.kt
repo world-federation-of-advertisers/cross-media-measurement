@@ -525,6 +525,46 @@ class EventGroupsServiceTest {
   }
 
   @Test
+  fun `listEventGroups rejects unsupported parent event group filter`() {
+    val error =
+      withMeasurementConsumerPrincipal(MEASUREMENT_CONSUMER_NAME) {
+        assertFailsWith<StatusRuntimeException> {
+          runBlocking {
+            service.listEventGroups(
+              listEventGroupsRequest {
+                parent = MEASUREMENT_CONSUMER_NAME
+                filter = filter { parentEventGroupIn += EVENT_GROUP_NAME }
+              }
+            )
+          }
+        }
+      }
+    assertThat(error.status.code).isEqualTo(Status.Code.INVALID_ARGUMENT)
+    assertThat(error.status.description).contains("parent_event_group_in")
+    verify(internalEventGroupsMock, org.mockito.kotlin.never()).streamEventGroups(any())
+  }
+
+  @Test
+  fun `listEventGroups rejects unsupported entity path filter`() {
+    val error =
+      withMeasurementConsumerPrincipal(MEASUREMENT_CONSUMER_NAME) {
+        assertFailsWith<StatusRuntimeException> {
+          runBlocking {
+            service.listEventGroups(
+              listEventGroupsRequest {
+                parent = MEASUREMENT_CONSUMER_NAME
+                filter = filter { entityPathStartsWith += EVENT_GROUP.entityKey }
+              }
+            )
+          }
+        }
+      }
+    assertThat(error.status.code).isEqualTo(Status.Code.INVALID_ARGUMENT)
+    assertThat(error.status.description).contains("entity_path_starts_with")
+    verify(internalEventGroupsMock, org.mockito.kotlin.never()).streamEventGroups(any())
+  }
+
+  @Test
   fun `listEventGroups rejects invalid update timestamps and reversed bounds`() {
     val invalid = timestamp { nanos = -1 }
     val filters =
