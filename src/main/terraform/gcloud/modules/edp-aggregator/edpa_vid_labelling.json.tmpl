@@ -1,0 +1,1328 @@
+{
+  "displayName": "Halo Ops - EDPA - VID labelling",
+  "dashboardFilters": [
+    {
+      "filterType": "METRIC_LABEL",
+      "labelKey": "edpa_vid_labeler_data_provider"
+    },
+    {
+      "filterType": "METRIC_LABEL",
+      "labelKey": "edpa_vid_labeler_model_line"
+    },
+    {
+      "filterType": "METRIC_LABEL",
+      "labelKey": "edpa_vid_labeler_app_data_provider"
+    },
+    {
+      "filterType": "METRIC_LABEL",
+      "labelKey": "edpa_vid_labeler_app_model_line"
+    },
+    {
+      "filterType": "METRIC_LABEL",
+      "labelKey": "edpa_vid_labeling_monitor_data_provider"
+    },
+    {
+      "filterType": "METRIC_LABEL",
+      "labelKey": "data_provider"
+    },
+    {
+      "filterType": "METRIC_LABEL",
+      "labelKey": "edpa_vid_labeler_memoized_index_data_provider"
+    },
+    {
+      "filterType": "METRIC_LABEL",
+      "labelKey": "edpa_vid_labeler_memoized_index_model_line"
+    }
+  ],
+  "mosaicLayout": {
+    "columns": 48,
+    "tiles": [
+      {
+        "xPos": 0,
+        "yPos": 0,
+        "width": 48,
+        "height": 5,
+        "widget": {
+          "title": "VID labelling",
+          "text": {
+            "content": "Compare throughput and queue age by phase. Phase 2 charts have separate provider and model line filters for application and WorkItem metrics. An idle queue or successful fallback dispatch does not prove the daily health check ran. Heap is grouped by VM. Current deployment uses a shared telemetry service name, so the heap panel contains both fulfilment and VID workers.",
+            "format": "MARKDOWN"
+          }
+        }
+      },
+      {
+        "xPos": 0,
+        "yPos": 5,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Phase 0 events assigned",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "minAlignmentPeriod": "300s",
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.subpool_assigner.events_labeled\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"gce_instance\"",
+                    "aggregation": {
+                      "alignmentPeriod": "300s",
+                      "perSeriesAligner": "ALIGN_DELTA",
+                      "crossSeriesReducer": "REDUCE_SUM"
+                    }
+                  }
+                }
+              }
+            ],
+            "yAxis": {
+              "label": "events / 5 min",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 24,
+        "yPos": 5,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Phase 1 subpools ranked",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "minAlignmentPeriod": "300s",
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.vid_rank_builder.subpools_ranked\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"gce_instance\"",
+                    "aggregation": {
+                      "alignmentPeriod": "300s",
+                      "perSeriesAligner": "ALIGN_DELTA",
+                      "crossSeriesReducer": "REDUCE_SUM"
+                    }
+                  }
+                }
+              }
+            ],
+            "yAxis": {
+              "label": "subpools / 5 min",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 0,
+        "yPos": 19,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Phase 1 ranks allocated",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "minAlignmentPeriod": "300s",
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.vid_rank_builder.ranks_allocated\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"gce_instance\"",
+                    "aggregation": {
+                      "alignmentPeriod": "300s",
+                      "perSeriesAligner": "ALIGN_DELTA",
+                      "crossSeriesReducer": "REDUCE_SUM"
+                    }
+                  }
+                }
+              }
+            ],
+            "yAxis": {
+              "label": "ranks / 5 min",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 24,
+        "yPos": 19,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Phase 1 overflow fingerprints",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "minAlignmentPeriod": "300s",
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.vid_rank_builder.overflow_fingerprints\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"gce_instance\"",
+                    "aggregation": {
+                      "alignmentPeriod": "300s",
+                      "perSeriesAligner": "ALIGN_DELTA",
+                      "crossSeriesReducer": "REDUCE_SUM"
+                    }
+                  }
+                }
+              }
+            ],
+            "yAxis": {
+              "label": "fingerprints / 5 min",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 0,
+        "yPos": 33,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Phase 2 WorkItems processed",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "minAlignmentPeriod": "300s",
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.vid_labeler_app.work_items_processed\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"gce_instance\"",
+                    "aggregation": {
+                      "alignmentPeriod": "300s",
+                      "perSeriesAligner": "ALIGN_DELTA",
+                      "crossSeriesReducer": "REDUCE_SUM",
+                      "groupByFields": [
+                        "metric.labels.edpa_vid_labeler_app_data_provider",
+                        "metric.labels.edpa_vid_labeler_app_model_line"
+                      ]
+                    }
+                  }
+                }
+              }
+            ],
+            "yAxis": {
+              "label": "items / 5 min",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 24,
+        "yPos": 33,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Phase 2 WorkItem duration p95",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "minAlignmentPeriod": "300s",
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.vid_labeler_app.work_item_duration\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"gce_instance\"",
+                    "aggregation": {
+                      "alignmentPeriod": "300s",
+                      "perSeriesAligner": "ALIGN_DELTA",
+                      "crossSeriesReducer": "REDUCE_PERCENTILE_95",
+                      "groupByFields": [
+                        "metric.labels.edpa_vid_labeler_app_data_provider",
+                        "metric.labels.edpa_vid_labeler_app_model_line"
+                      ]
+                    }
+                  }
+                }
+              }
+            ],
+            "yAxis": {
+              "label": "seconds",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 0,
+        "yPos": 47,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Phase 2 impressions labelled",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "minAlignmentPeriod": "300s",
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.vid_labeler.impressions_labeled\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"gce_instance\"",
+                    "aggregation": {
+                      "alignmentPeriod": "300s",
+                      "perSeriesAligner": "ALIGN_DELTA",
+                      "crossSeriesReducer": "REDUCE_SUM",
+                      "groupByFields": [
+                        "metric.labels.edpa_vid_labeler_data_provider",
+                        "metric.labels.edpa_vid_labeler_model_line"
+                      ]
+                    }
+                  }
+                }
+              }
+            ],
+            "yAxis": {
+              "label": "impressions / 5 min",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 24,
+        "yPos": 47,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Phase 2 labelling errors",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "minAlignmentPeriod": "300s",
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.vid_labeler.labeling_errors\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"gce_instance\"",
+                    "aggregation": {
+                      "alignmentPeriod": "300s",
+                      "perSeriesAligner": "ALIGN_DELTA",
+                      "crossSeriesReducer": "REDUCE_SUM",
+                      "groupByFields": [
+                        "metric.labels.edpa_vid_labeler_data_provider",
+                        "metric.labels.edpa_vid_labeler_model_line"
+                      ]
+                    }
+                  }
+                }
+              }
+            ],
+            "yAxis": {
+              "label": "errors / 5 min",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      }
+%{ if vid_subscriptions != "" ~},
+      {
+        "xPos": 0,
+        "yPos": 61,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Oldest unacknowledged delivery",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "minAlignmentPeriod": "300s",
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type = \"pubsub.googleapis.com/subscription/oldest_unacked_message_age\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"pubsub_subscription\" AND resource.labels.subscription_id = one_of(${vid_subscriptions})",
+                    "aggregation": {
+                      "alignmentPeriod": "300s",
+                      "perSeriesAligner": "ALIGN_MAX",
+                      "crossSeriesReducer": "REDUCE_MAX",
+                      "groupByFields": [
+                        "resource.labels.subscription_id"
+                      ]
+                    }
+                  }
+                }
+              }
+            ],
+            "yAxis": {
+              "label": "seconds",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      }
+%{ endif ~}
+%{ if vid_subscriptions != "" ~},
+      {
+        "xPos": 24,
+        "yPos": 61,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "New dead letters",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "minAlignmentPeriod": "300s",
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type = \"pubsub.googleapis.com/subscription/dead_letter_message_count\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"pubsub_subscription\" AND resource.labels.subscription_id = one_of(${vid_subscriptions}) AND metric.labels.response_code = \"success\"",
+                    "aggregation": {
+                      "alignmentPeriod": "300s",
+                      "perSeriesAligner": "ALIGN_SUM",
+                      "crossSeriesReducer": "REDUCE_SUM",
+                      "groupByFields": [
+                        "resource.labels.subscription_id"
+                      ]
+                    }
+                  }
+                }
+              }
+            ],
+            "yAxis": {
+              "label": "deliveries / 5 min",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      }
+%{ endif ~}
+%{ if vid_dlq_subscriptions != "" ~},
+      {
+        "xPos": 0,
+        "yPos": 75,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Undrained dead letters",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "minAlignmentPeriod": "300s",
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type = \"pubsub.googleapis.com/subscription/num_undelivered_messages\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"pubsub_subscription\" AND resource.labels.subscription_id = one_of(${vid_dlq_subscriptions})",
+                    "aggregation": {
+                      "alignmentPeriod": "300s",
+                      "perSeriesAligner": "ALIGN_MAX",
+                      "crossSeriesReducer": "REDUCE_MAX",
+                      "groupByFields": [
+                        "resource.labels.subscription_id"
+                      ]
+                    }
+                  }
+                }
+              }
+            ],
+            "yAxis": {
+              "label": "messages",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      }
+%{ endif ~},
+      {
+        "xPos": 24,
+        "yPos": 75,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Stuck uploads",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "minAlignmentPeriod": "300s",
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.vid_labeling_monitor.uploads_stuck\" AND resource.labels.project_id = \"${project}\"",
+                    "aggregation": {
+                      "alignmentPeriod": "300s",
+                      "perSeriesAligner": "ALIGN_MAX",
+                      "crossSeriesReducer": "REDUCE_MAX",
+                      "groupByFields": [
+                        "metric.labels.edpa_vid_labeling_monitor_data_provider"
+                      ]
+                    }
+                  }
+                }
+              }
+            ],
+            "yAxis": {
+              "label": "uploads",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 0,
+        "yPos": 89,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Failed uploads",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "minAlignmentPeriod": "300s",
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.vid_labeling_monitor.failed_uploads\" AND resource.labels.project_id = \"${project}\"",
+                    "aggregation": {
+                      "alignmentPeriod": "300s",
+                      "perSeriesAligner": "ALIGN_MAX",
+                      "crossSeriesReducer": "REDUCE_MAX",
+                      "groupByFields": [
+                        "metric.labels.edpa_vid_labeling_monitor_data_provider"
+                      ]
+                    }
+                  }
+                }
+              }
+            ],
+            "yAxis": {
+              "label": "uploads",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 24,
+        "yPos": 89,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Fallback dispatch errors",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "minAlignmentPeriod": "300s",
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.vid_labeling_monitor.dispatch_errors\" AND resource.labels.project_id = \"${project}\"",
+                    "aggregation": {
+                      "alignmentPeriod": "300s",
+                      "perSeriesAligner": "ALIGN_MAX",
+                      "crossSeriesReducer": "REDUCE_MAX",
+                      "groupByFields": [
+                        "metric.labels.edpa_vid_labeling_monitor_data_provider"
+                      ]
+                    }
+                  }
+                }
+              }
+            ],
+            "yAxis": {
+              "label": "errors",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 0,
+        "yPos": 103,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Missing labelled outputs",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "minAlignmentPeriod": "300s",
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.vid_labeling_monitor.missing_labeled_outputs\" AND resource.labels.project_id = \"${project}\"",
+                    "aggregation": {
+                      "alignmentPeriod": "300s",
+                      "perSeriesAligner": "ALIGN_MAX",
+                      "crossSeriesReducer": "REDUCE_MAX",
+                      "groupByFields": [
+                        "metric.labels.edpa_vid_labeling_monitor_data_provider"
+                      ]
+                    }
+                  }
+                }
+              }
+            ],
+            "yAxis": {
+              "label": "dates",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 24,
+        "yPos": 103,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Missing raw files",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "minAlignmentPeriod": "300s",
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.vid_labeling_monitor.missing_raw_files\" AND resource.labels.project_id = \"${project}\"",
+                    "aggregation": {
+                      "alignmentPeriod": "300s",
+                      "perSeriesAligner": "ALIGN_MAX",
+                      "crossSeriesReducer": "REDUCE_MAX",
+                      "groupByFields": [
+                        "metric.labels.edpa_vid_labeling_monitor_data_provider"
+                      ]
+                    }
+                  }
+                }
+              }
+            ],
+            "yAxis": {
+              "label": "files",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 0,
+        "yPos": 117,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Data quality check failures",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "minAlignmentPeriod": "300s",
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.vid_labeling_monitor.data_quality_check_failed\" AND resource.labels.project_id = \"${project}\"",
+                    "aggregation": {
+                      "alignmentPeriod": "300s",
+                      "perSeriesAligner": "ALIGN_MAX",
+                      "crossSeriesReducer": "REDUCE_MAX",
+                      "groupByFields": [
+                        "metric.labels.edpa_vid_labeling_monitor_data_provider"
+                      ]
+                    }
+                  }
+                }
+              }
+            ],
+            "yAxis": {
+              "label": "status",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 24,
+        "yPos": 117,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Uploads queued by fallback",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "minAlignmentPeriod": "300s",
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.vid_labeling_monitor.uploads_queued\" AND resource.labels.project_id = \"${project}\"",
+                    "aggregation": {
+                      "alignmentPeriod": "300s",
+                      "perSeriesAligner": "ALIGN_MAX",
+                      "crossSeriesReducer": "REDUCE_MAX",
+                      "groupByFields": [
+                        "metric.labels.edpa_vid_labeling_monitor_data_provider"
+                      ]
+                    }
+                  }
+                }
+              }
+            ],
+            "yAxis": {
+              "label": "uploads",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 0,
+        "yPos": 131,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Exhausted phase transition recovery",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "minAlignmentPeriod": "300s",
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.vid_labeling_monitor.recovery_exhausted\" AND resource.labels.project_id = \"${project}\"",
+                    "aggregation": {
+                      "alignmentPeriod": "300s",
+                      "perSeriesAligner": "ALIGN_MAX",
+                      "crossSeriesReducer": "REDUCE_MAX",
+                      "groupByFields": [
+                        "metric.labels.edpa_vid_labeling_monitor_data_provider"
+                      ]
+                    }
+                  }
+                }
+              }
+            ],
+            "yAxis": {
+              "label": "transitions",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 24,
+        "yPos": 131,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Unrecoverable phase transitions",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "minAlignmentPeriod": "300s",
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.vid_labeling_monitor.recovery_unrecoverable\" AND resource.labels.project_id = \"${project}\"",
+                    "aggregation": {
+                      "alignmentPeriod": "300s",
+                      "perSeriesAligner": "ALIGN_MAX",
+                      "crossSeriesReducer": "REDUCE_MAX",
+                      "groupByFields": [
+                        "metric.labels.edpa_vid_labeling_monitor_data_provider"
+                      ]
+                    }
+                  }
+                }
+              }
+            ],
+            "yAxis": {
+              "label": "transitions",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 0,
+        "yPos": 145,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Oldest pending availability publication",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "minAlignmentPeriod": "300s",
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.vid_labeling_monitor.pending_availability_age\" AND resource.labels.project_id = \"${project}\"",
+                    "aggregation": {
+                      "alignmentPeriod": "300s",
+                      "perSeriesAligner": "ALIGN_MAX",
+                      "crossSeriesReducer": "REDUCE_MAX",
+                      "groupByFields": [
+                        "metric.labels.edpa_vid_labeling_monitor_data_provider"
+                      ]
+                    }
+                  }
+                }
+              }
+            ],
+            "yAxis": {
+              "label": "seconds",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 24,
+        "yPos": 145,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Age of availability publication",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "minAlignmentPeriod": "300s",
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.vid_labeling_monitor.availability_publication_age\" AND resource.labels.project_id = \"${project}\"",
+                    "aggregation": {
+                      "alignmentPeriod": "300s",
+                      "perSeriesAligner": "ALIGN_MAX",
+                      "crossSeriesReducer": "REDUCE_MAX",
+                      "groupByFields": [
+                        "metric.labels.edpa_vid_labeling_monitor_data_provider"
+                      ]
+                    }
+                  }
+                }
+              }
+            ],
+            "yAxis": {
+              "label": "seconds",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 0,
+        "yPos": 159,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Failed availability executions",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "minAlignmentPeriod": "300s",
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.vid_labeling_monitor.failed_availability_executions\" AND resource.labels.project_id = \"${project}\"",
+                    "aggregation": {
+                      "alignmentPeriod": "300s",
+                      "perSeriesAligner": "ALIGN_MAX",
+                      "crossSeriesReducer": "REDUCE_MAX",
+                      "groupByFields": [
+                        "metric.labels.edpa_vid_labeling_monitor_data_provider"
+                      ]
+                    }
+                  }
+                }
+              }
+            ],
+            "yAxis": {
+              "label": "executions",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 24,
+        "yPos": 159,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Terminal availability failures",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "minAlignmentPeriod": "300s",
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.vid_labeling_monitor.terminal_availability_failures\" AND resource.labels.project_id = \"${project}\"",
+                    "aggregation": {
+                      "alignmentPeriod": "300s",
+                      "perSeriesAligner": "ALIGN_MAX",
+                      "crossSeriesReducer": "REDUCE_MAX",
+                      "groupByFields": [
+                        "metric.labels.edpa_vid_labeling_monitor_data_provider"
+                      ]
+                    }
+                  }
+                }
+              }
+            ],
+            "yAxis": {
+              "label": "failures",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 0,
+        "yPos": 173,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Availability monitoring errors",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "minAlignmentPeriod": "300s",
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.vid_labeling_monitor.availability_monitoring_errors\" AND resource.labels.project_id = \"${project}\"",
+                    "aggregation": {
+                      "alignmentPeriod": "300s",
+                      "perSeriesAligner": "ALIGN_MAX",
+                      "crossSeriesReducer": "REDUCE_MAX",
+                      "groupByFields": [
+                        "metric.labels.edpa_vid_labeling_monitor_data_provider"
+                      ]
+                    }
+                  }
+                }
+              }
+            ],
+            "yAxis": {
+              "label": "errors",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 24,
+        "yPos": 173,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Healing approvals pending",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "minAlignmentPeriod": "300s",
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.vid_labeling.healing.approval_pending\" AND resource.labels.project_id = \"${project}\"",
+                    "aggregation": {
+                      "alignmentPeriod": "300s",
+                      "perSeriesAligner": "ALIGN_DELTA",
+                      "crossSeriesReducer": "REDUCE_SUM",
+                      "groupByFields": [
+                        "metric.labels.data_provider"
+                      ]
+                    }
+                  }
+                }
+              }
+            ],
+            "yAxis": {
+              "label": "observations / 5 min",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 0,
+        "yPos": 187,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Stalled healing operations",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "minAlignmentPeriod": "300s",
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.vid_labeling.healing.stalled\" AND resource.labels.project_id = \"${project}\"",
+                    "aggregation": {
+                      "alignmentPeriod": "300s",
+                      "perSeriesAligner": "ALIGN_DELTA",
+                      "crossSeriesReducer": "REDUCE_SUM",
+                      "groupByFields": [
+                        "metric.labels.data_provider"
+                      ]
+                    }
+                  }
+                }
+              }
+            ],
+            "yAxis": {
+              "label": "observations / 5 min",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 24,
+        "yPos": 187,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Healing manifest mismatches",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "minAlignmentPeriod": "300s",
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.vid_labeling.healing.manifest_mismatch\" AND resource.labels.project_id = \"${project}\"",
+                    "aggregation": {
+                      "alignmentPeriod": "300s",
+                      "perSeriesAligner": "ALIGN_DELTA",
+                      "crossSeriesReducer": "REDUCE_SUM",
+                      "groupByFields": [
+                        "metric.labels.data_provider"
+                      ]
+                    }
+                  }
+                }
+              }
+            ],
+            "yAxis": {
+              "label": "observations / 5 min",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 0,
+        "yPos": 201,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Healing blocked by retention",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "minAlignmentPeriod": "300s",
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.vid_labeling.healing.out_of_retention\" AND resource.labels.project_id = \"${project}\"",
+                    "aggregation": {
+                      "alignmentPeriod": "300s",
+                      "perSeriesAligner": "ALIGN_DELTA",
+                      "crossSeriesReducer": "REDUCE_SUM",
+                      "groupByFields": [
+                        "metric.labels.data_provider"
+                      ]
+                    }
+                  }
+                }
+              }
+            ],
+            "yAxis": {
+              "label": "observations / 5 min",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 24,
+        "yPos": 201,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Healing operations needing attention",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "minAlignmentPeriod": "300s",
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.vid_labeling.healing.needs_attention\" AND resource.labels.project_id = \"${project}\"",
+                    "aggregation": {
+                      "alignmentPeriod": "300s",
+                      "perSeriesAligner": "ALIGN_DELTA",
+                      "crossSeriesReducer": "REDUCE_SUM",
+                      "groupByFields": [
+                        "metric.labels.data_provider"
+                      ]
+                    }
+                  }
+                }
+              }
+            ],
+            "yAxis": {
+              "label": "observations / 5 min",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 0,
+        "yPos": 215,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Shared EDPA worker VM heap used and limit",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "minAlignmentPeriod": "300s",
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type = \"workload.googleapis.com/jvm.memory.used\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"gce_instance\" AND metric.labels.jvm_memory_type = \"heap\" AND metric.labels.service_name = monitoring.regex.full_match(\"edpa[.]results_fulfiller\")",
+                    "aggregation": {
+                      "alignmentPeriod": "300s",
+                      "perSeriesAligner": "ALIGN_MAX",
+                      "crossSeriesReducer": "REDUCE_SUM",
+                      "groupByFields": [
+                        "metric.labels.service_name",
+                        "resource.labels.instance_id"
+                      ]
+                    }
+                  }
+                },
+                "legendTemplate": "Used"
+              },
+              {
+                "plotType": "LINE",
+                "minAlignmentPeriod": "300s",
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type = \"workload.googleapis.com/jvm.memory.limit\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"gce_instance\" AND metric.labels.jvm_memory_type = \"heap\" AND metric.labels.service_name = monitoring.regex.full_match(\"edpa[.]results_fulfiller\")",
+                    "aggregation": {
+                      "alignmentPeriod": "300s",
+                      "perSeriesAligner": "ALIGN_MAX",
+                      "crossSeriesReducer": "REDUCE_SUM",
+                      "groupByFields": [
+                        "metric.labels.service_name",
+                        "resource.labels.instance_id"
+                      ]
+                    }
+                  }
+                },
+                "legendTemplate": "Limit"
+              }
+            ],
+            "yAxis": {
+              "label": "bytes per VM",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      }
+%{ if vid_subscriptions != "" ~},
+      {
+        "xPos": 24,
+        "yPos": 215,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Main subscription backlog depth",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "minAlignmentPeriod": "300s",
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type = \"pubsub.googleapis.com/subscription/num_undelivered_messages\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"pubsub_subscription\" AND resource.labels.subscription_id = one_of(${vid_subscriptions})",
+                    "aggregation": {
+                      "alignmentPeriod": "300s",
+                      "perSeriesAligner": "ALIGN_MAX",
+                      "crossSeriesReducer": "REDUCE_MAX",
+                      "groupByFields": [
+                        "resource.labels.subscription_id"
+                      ]
+                    }
+                  }
+                }
+              }
+            ],
+            "yAxis": {
+              "label": "messages",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      }
+%{ endif ~},
+      {
+        "xPos": 0,
+        "yPos": 229,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Phase 0 unrouted events",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "minAlignmentPeriod": "300s",
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.subpool_assigner.events_unrouted\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"gce_instance\"",
+                    "aggregation": {
+                      "alignmentPeriod": "300s",
+                      "perSeriesAligner": "ALIGN_DELTA",
+                      "crossSeriesReducer": "REDUCE_SUM"
+                    }
+                  }
+                }
+              }
+            ],
+            "yAxis": {
+              "label": "events / 5 min",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 24,
+        "yPos": 229,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Shared raw impression reader throughput",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "minAlignmentPeriod": "300s",
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.raw_impression_source.rows_read\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"gce_instance\"",
+                    "aggregation": {
+                      "alignmentPeriod": "300s",
+                      "perSeriesAligner": "ALIGN_DELTA",
+                      "crossSeriesReducer": "REDUCE_SUM"
+                    }
+                  }
+                }
+              }
+            ],
+            "yAxis": {
+              "label": "events / 5 min",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 0,
+        "yPos": 243,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Phase 1 backfill rank collisions",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "minAlignmentPeriod": "300s",
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.vid_rank_builder.backfill_rank_collisions\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"gce_instance\"",
+                    "aggregation": {
+                      "alignmentPeriod": "300s",
+                      "perSeriesAligner": "ALIGN_DELTA",
+                      "crossSeriesReducer": "REDUCE_SUM"
+                    }
+                  }
+                }
+              }
+            ],
+            "yAxis": {
+              "label": "events / 5 min",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 24,
+        "yPos": 243,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Phase 2 index cold start p95",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "minAlignmentPeriod": "300s",
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.vid_labeler.memoized_index.cold_start_duration\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"gce_instance\"",
+                    "aggregation": {
+                      "alignmentPeriod": "300s",
+                      "perSeriesAligner": "ALIGN_DELTA",
+                      "crossSeriesReducer": "REDUCE_PERCENTILE_95",
+                      "groupByFields": [
+                        "metric.labels.edpa_vid_labeler_memoized_index_data_provider",
+                        "metric.labels.edpa_vid_labeler_memoized_index_model_line"
+                      ]
+                    }
+                  }
+                }
+              }
+            ],
+            "yAxis": {
+              "label": "seconds",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 0,
+        "yPos": 257,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Phase 2 memoized index entries",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "minAlignmentPeriod": "300s",
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.vid_labeler.memoized_index.entry_count\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"gce_instance\"",
+                    "aggregation": {
+                      "alignmentPeriod": "300s",
+                      "perSeriesAligner": "ALIGN_MAX",
+                      "crossSeriesReducer": "REDUCE_MAX",
+                      "groupByFields": [
+                        "metric.labels.edpa_vid_labeler_memoized_index_data_provider",
+                        "metric.labels.edpa_vid_labeler_memoized_index_model_line",
+                        "metric.labels.edpa_vid_labeler_memoized_index_pool_offset"
+                      ]
+                    }
+                  }
+                }
+              }
+            ],
+            "yAxis": {
+              "label": "entries",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      }
+    ]
+  }
+}

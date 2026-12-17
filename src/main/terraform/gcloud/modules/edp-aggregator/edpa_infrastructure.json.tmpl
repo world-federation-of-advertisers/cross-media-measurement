@@ -1,0 +1,587 @@
+{
+  "displayName": "Halo Ops - EDPA - Infrastructure",
+  "dashboardFilters": [],
+  "mosaicLayout": {
+    "columns": 48,
+    "tiles": [
+      {
+        "xPos": 0,
+        "yPos": 0,
+        "width": 48,
+        "height": 5,
+        "widget": {
+          "title": "Infrastructure",
+          "text": {
+            "content": "Use Cloud Run request errors and latency, Pub/Sub age, API pod restarts and Spanner performance to isolate platform failures. Cloud Run instance changes reflect scaling and do not identify application restarts.",
+            "format": "MARKDOWN"
+          }
+        }
+      },
+      {
+        "xPos": 0,
+        "yPos": 5,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Cloud Run function failures",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "minAlignmentPeriod": "300s",
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type = \"run.googleapis.com/request_count\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"cloud_run_revision\" AND resource.labels.service_name = one_of(${edpa_services}) AND metric.labels.response_code_class = one_of(\"4xx\", \"5xx\")",
+                    "aggregation": {
+                      "alignmentPeriod": "300s",
+                      "perSeriesAligner": "ALIGN_SUM",
+                      "crossSeriesReducer": "REDUCE_SUM",
+                      "groupByFields": [
+                        "resource.labels.service_name",
+                        "metric.labels.response_code_class"
+                      ]
+                    }
+                  }
+                }
+              }
+            ],
+            "yAxis": {
+              "label": "requests / 5 min",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 24,
+        "yPos": 5,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Cloud Run function request latency p95",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "minAlignmentPeriod": "300s",
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type = \"run.googleapis.com/request_latencies\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"cloud_run_revision\" AND resource.labels.service_name = one_of(${edpa_services})",
+                    "aggregation": {
+                      "alignmentPeriod": "300s",
+                      "perSeriesAligner": "ALIGN_SUM",
+                      "crossSeriesReducer": "REDUCE_PERCENTILE_95",
+                      "groupByFields": [
+                        "resource.labels.service_name"
+                      ]
+                    }
+                  }
+                }
+              }
+            ],
+            "yAxis": {
+              "label": "milliseconds",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 0,
+        "yPos": 19,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Cloud Run instance memory p95",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "minAlignmentPeriod": "300s",
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type = \"run.googleapis.com/container/memory/utilizations\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"cloud_run_revision\" AND resource.labels.service_name = one_of(${edpa_services})",
+                    "aggregation": {
+                      "alignmentPeriod": "300s",
+                      "perSeriesAligner": "ALIGN_SUM",
+                      "crossSeriesReducer": "REDUCE_PERCENTILE_95",
+                      "groupByFields": [
+                        "resource.labels.service_name"
+                      ]
+                    }
+                  }
+                }
+              }
+            ],
+            "yAxis": {
+              "label": "utilization",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 24,
+        "yPos": 19,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "DataWatcher traffic by response class",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "minAlignmentPeriod": "300s",
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type = \"run.googleapis.com/request_count\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"cloud_run_revision\" AND resource.labels.service_name = one_of(${data_watcher_services})",
+                    "aggregation": {
+                      "alignmentPeriod": "300s",
+                      "perSeriesAligner": "ALIGN_SUM",
+                      "crossSeriesReducer": "REDUCE_SUM",
+                      "groupByFields": [
+                        "resource.labels.service_name",
+                        "metric.labels.response_code_class"
+                      ]
+                    }
+                  }
+                }
+              }
+            ],
+            "yAxis": {
+              "label": "requests / 5 min",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 0,
+        "yPos": 33,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "DataWatcher request latency p95",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "minAlignmentPeriod": "300s",
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type = \"run.googleapis.com/request_latencies\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"cloud_run_revision\" AND resource.labels.service_name = one_of(${data_watcher_services})",
+                    "aggregation": {
+                      "alignmentPeriod": "300s",
+                      "perSeriesAligner": "ALIGN_SUM",
+                      "crossSeriesReducer": "REDUCE_PERCENTILE_95",
+                      "groupByFields": [
+                        "resource.labels.service_name"
+                      ]
+                    }
+                  }
+                }
+              }
+            ],
+            "yAxis": {
+              "label": "milliseconds",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 24,
+        "yPos": 33,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Oldest unacknowledged delivery",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "minAlignmentPeriod": "300s",
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type = \"pubsub.googleapis.com/subscription/oldest_unacked_message_age\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"pubsub_subscription\" AND resource.labels.subscription_id = one_of(${main_subscriptions})",
+                    "aggregation": {
+                      "alignmentPeriod": "300s",
+                      "perSeriesAligner": "ALIGN_MAX",
+                      "crossSeriesReducer": "REDUCE_MAX",
+                      "groupByFields": [
+                        "resource.labels.subscription_id"
+                      ]
+                    }
+                  }
+                }
+              }
+            ],
+            "yAxis": {
+              "label": "seconds",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 0,
+        "yPos": 47,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "New dead letters",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "minAlignmentPeriod": "300s",
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type = \"pubsub.googleapis.com/subscription/dead_letter_message_count\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"pubsub_subscription\" AND resource.labels.subscription_id = one_of(${main_subscriptions}) AND metric.labels.response_code = \"success\"",
+                    "aggregation": {
+                      "alignmentPeriod": "300s",
+                      "perSeriesAligner": "ALIGN_SUM",
+                      "crossSeriesReducer": "REDUCE_SUM",
+                      "groupByFields": [
+                        "resource.labels.subscription_id"
+                      ]
+                    }
+                  }
+                }
+              }
+            ],
+            "yAxis": {
+              "label": "deliveries / 5 min",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 24,
+        "yPos": 47,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Undrained dead letters",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "minAlignmentPeriod": "300s",
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type = \"pubsub.googleapis.com/subscription/num_undelivered_messages\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"pubsub_subscription\" AND resource.labels.subscription_id = one_of(${dead_letter_subscriptions})",
+                    "aggregation": {
+                      "alignmentPeriod": "300s",
+                      "perSeriesAligner": "ALIGN_MAX",
+                      "crossSeriesReducer": "REDUCE_MAX",
+                      "groupByFields": [
+                        "resource.labels.subscription_id"
+                      ]
+                    }
+                  }
+                }
+              }
+            ],
+            "yAxis": {
+              "label": "messages",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 0,
+        "yPos": 61,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "API pod container restarts",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "minAlignmentPeriod": "300s",
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type = \"kubernetes.io/container/restart_count\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"k8s_container\" AND resource.labels.container_name = one_of(\"edp-aggregator-internal-api-server-container\",\"edp-aggregator-system-api-server-container\",\"secure-computation-public-api-server-container\",\"secure-computation-internal-api-server-container\")",
+                    "aggregation": {
+                      "alignmentPeriod": "300s",
+                      "perSeriesAligner": "ALIGN_DELTA",
+                      "crossSeriesReducer": "REDUCE_SUM",
+                      "groupByFields": [
+                        "resource.labels.container_name"
+                      ]
+                    }
+                  }
+                }
+              }
+            ],
+            "yAxis": {
+              "label": "restarts / 5 min",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 24,
+        "yPos": 61,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "API pod memory relative to limit",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "minAlignmentPeriod": "300s",
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type = \"kubernetes.io/container/memory/limit_utilization\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"k8s_container\" AND resource.labels.container_name = one_of(\"edp-aggregator-internal-api-server-container\",\"edp-aggregator-system-api-server-container\",\"secure-computation-public-api-server-container\",\"secure-computation-internal-api-server-container\")",
+                    "aggregation": {
+                      "alignmentPeriod": "300s",
+                      "perSeriesAligner": "ALIGN_MAX",
+                      "crossSeriesReducer": "REDUCE_MAX",
+                      "groupByFields": [
+                        "resource.labels.container_name"
+                      ]
+                    }
+                  }
+                }
+              }
+            ],
+            "yAxis": {
+              "label": "maximum across pods",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 0,
+        "yPos": 75,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Spanner CPU by EDPA database",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "minAlignmentPeriod": "300s",
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type = \"spanner.googleapis.com/instance/cpu/utilization\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"spanner_instance\" AND resource.labels.instance_id = \"${spanner_instance}\" AND metric.labels.database = one_of(\"${metadata_database}\", \"secure-computation\")",
+                    "aggregation": {
+                      "alignmentPeriod": "300s",
+                      "perSeriesAligner": "ALIGN_MAX",
+                      "crossSeriesReducer": "REDUCE_MAX",
+                      "groupByFields": [
+                        "metric.labels.database"
+                      ]
+                    }
+                  }
+                }
+              }
+            ],
+            "yAxis": {
+              "label": "utilization",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 24,
+        "yPos": 75,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Spanner API latency p95",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "minAlignmentPeriod": "300s",
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type = \"spanner.googleapis.com/api/request_latencies\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"spanner_instance\" AND resource.labels.instance_id = \"${spanner_instance}\" AND metric.labels.database = one_of(\"${metadata_database}\", \"secure-computation\")",
+                    "aggregation": {
+                      "alignmentPeriod": "300s",
+                      "perSeriesAligner": "ALIGN_SUM",
+                      "crossSeriesReducer": "REDUCE_PERCENTILE_95",
+                      "groupByFields": [
+                        "metric.labels.database",
+                        "metric.labels.method"
+                      ]
+                    }
+                  }
+                }
+              }
+            ],
+            "yAxis": {
+              "label": "milliseconds",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 0,
+        "yPos": 89,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "API RPC calls by method and gRPC status",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "minAlignmentPeriod": "300s",
+                "timeSeriesQuery": {
+                  "prometheusQuery": "sum by (container_name, rpc_service, rpc_method, rpc_grpc_status_code) (increase({\"workload.googleapis.com/rpc.server.duration_count\",monitored_resource=\"k8s_container\",project_id=\"${project}\",container_name=~\"(edp-aggregator-internal-api-server|edp-aggregator-system-api-server|secure-computation-public-api-server|secure-computation-internal-api-server)-container\"}[5m]))"
+                }
+              }
+            ],
+            "yAxis": {
+              "label": "calls / 5 min",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 24,
+        "yPos": 89,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "API RPC non-OK rate by method",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "minAlignmentPeriod": "300s",
+                "timeSeriesQuery": {
+                  "prometheusQuery": "100 * ((sum by (container_name, rpc_service, rpc_method) (increase({\"workload.googleapis.com/rpc.server.duration_count\",monitored_resource=\"k8s_container\",project_id=\"${project}\",container_name=~\"(edp-aggregator-internal-api-server|edp-aggregator-system-api-server|secure-computation-public-api-server|secure-computation-internal-api-server)-container\",rpc_grpc_status_code!=\"0\"}[5m]))) or (0 * sum by (container_name, rpc_service, rpc_method) (increase({\"workload.googleapis.com/rpc.server.duration_count\",monitored_resource=\"k8s_container\",project_id=\"${project}\",container_name=~\"(edp-aggregator-internal-api-server|edp-aggregator-system-api-server|secure-computation-public-api-server|secure-computation-internal-api-server)-container\"}[5m])))) / (sum by (container_name, rpc_service, rpc_method) (increase({\"workload.googleapis.com/rpc.server.duration_count\",monitored_resource=\"k8s_container\",project_id=\"${project}\",container_name=~\"(edp-aggregator-internal-api-server|edp-aggregator-system-api-server|secure-computation-public-api-server|secure-computation-internal-api-server)-container\"}[5m])) > 0)"
+                }
+              }
+            ],
+            "yAxis": {
+              "label": "percent",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 0,
+        "yPos": 103,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "API RPC median latency",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "minAlignmentPeriod": "300s",
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type = \"workload.googleapis.com/rpc.server.duration\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"k8s_container\" AND resource.labels.container_name = one_of(\"edp-aggregator-internal-api-server-container\",\"edp-aggregator-system-api-server-container\",\"secure-computation-public-api-server-container\",\"secure-computation-internal-api-server-container\")",
+                    "aggregation": {
+                      "alignmentPeriod": "300s",
+                      "perSeriesAligner": "ALIGN_DELTA",
+                      "crossSeriesReducer": "REDUCE_PERCENTILE_50",
+                      "groupByFields": [
+                        "resource.labels.container_name",
+                        "metric.labels.rpc_service",
+                        "metric.labels.rpc_method"
+                      ]
+                    }
+                  }
+                }
+              }
+            ],
+            "yAxis": {
+              "label": "milliseconds",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 24,
+        "yPos": 103,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "API RPC p95 latency",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "minAlignmentPeriod": "300s",
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type = \"workload.googleapis.com/rpc.server.duration\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"k8s_container\" AND resource.labels.container_name = one_of(\"edp-aggregator-internal-api-server-container\",\"edp-aggregator-system-api-server-container\",\"secure-computation-public-api-server-container\",\"secure-computation-internal-api-server-container\")",
+                    "aggregation": {
+                      "alignmentPeriod": "300s",
+                      "perSeriesAligner": "ALIGN_DELTA",
+                      "crossSeriesReducer": "REDUCE_PERCENTILE_95",
+                      "groupByFields": [
+                        "resource.labels.container_name",
+                        "metric.labels.rpc_service",
+                        "metric.labels.rpc_method"
+                      ]
+                    }
+                  }
+                }
+              }
+            ],
+            "yAxis": {
+              "label": "milliseconds",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 0,
+        "yPos": 117,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Main subscription backlog depth",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "minAlignmentPeriod": "300s",
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type = \"pubsub.googleapis.com/subscription/num_undelivered_messages\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"pubsub_subscription\" AND resource.labels.subscription_id = one_of(${main_subscriptions})",
+                    "aggregation": {
+                      "alignmentPeriod": "300s",
+                      "perSeriesAligner": "ALIGN_MAX",
+                      "crossSeriesReducer": "REDUCE_MAX",
+                      "groupByFields": [
+                        "resource.labels.subscription_id"
+                      ]
+                    }
+                  }
+                }
+              }
+            ],
+            "yAxis": {
+              "label": "messages",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      }
+    ]
+  }
+}
