@@ -4920,6 +4920,23 @@ class ResultsFulfillerTest {
   }
 
   @Test
+  fun `runWork fulfills TrusTeeV2 without reporting raw clipping when minimum thresholds are absent`() =
+    runBlocking {
+      val fulfillment =
+        fulfillTrusTeeV2Requisition(
+          TRUSTEE_V2_REQUISITION,
+          resultMinimumThresholds = null,
+          vidCounts = twoClippedVidCounts,
+          trusTeeV2ImpressionCountMode = ImpressionCountMode.UNNOISED,
+          enableTrusTeeV2ClippingMetric = true,
+        )
+
+      assertThat(decryptFulfillmentDetails(fulfillment).impression.value).isEqualTo(460L)
+      assertThat(collectMetrics().map { it.name })
+        .doesNotContain("edpa.results_fulfiller.frequency_vector_impressions_clipped")
+    }
+
+  @Test
   fun `runWork omits raw clipping below the EDP minimum users threshold`() = runBlocking {
     fulfillTrusTeeV2Requisition(
       TRUSTEE_V2_REQUISITION,
@@ -4953,7 +4970,7 @@ class ResultsFulfillerTest {
     val fulfillment =
       fulfillTrusTeeV2Requisition(
         TRUSTEE_V2_REQUISITION,
-        resultMinimumThresholds = null,
+        resultMinimumThresholds = ResultMinimumThresholds(minUsers = 1, minImpressions = 73),
         vidCounts = skewedVidCounts,
         trusTeeV2ImpressionCountMode = ImpressionCountMode.NOISED,
         enableTrusTeeV2ClippingMetric = true,
@@ -4974,7 +4991,7 @@ class ResultsFulfillerTest {
   fun `runWork does not report raw clipping when the TrusTeeV2 cap is dynamic`() = runBlocking {
     fulfillTrusTeeV2Requisition(
       TRUSTEE_V2_REQUISITION,
-      resultMinimumThresholds = null,
+      resultMinimumThresholds = ResultMinimumThresholds(minUsers = 1, minImpressions = 73),
       vidCounts = skewedVidCounts,
       trusTeeV2ImpressionCountMode = ImpressionCountMode.NOISED,
       enableTrusTeeV2ClippingMetric = true,

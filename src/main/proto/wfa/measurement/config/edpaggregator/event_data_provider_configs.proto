@@ -130,8 +130,8 @@ message EventDataProviderConfig {
   int32 retention_days = 6;
 
   // Enables raw TrusTEE v2 frequency-vector clipping telemetry for this data
-  // provider. Defaults to false. The impression-count mode and minimum
-  // thresholds still apply when enabled.
+  // provider. Defaults to false. Requires UNNOISED impression-count mode
+  // and both configured minimum thresholds to be met.
   bool enable_trus_tee_v2_clipping_metric = 7;
 }
 

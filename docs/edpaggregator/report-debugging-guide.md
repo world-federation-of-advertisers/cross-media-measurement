@@ -824,7 +824,7 @@ Useful metric families (all under the `edpa.*` namespace unless noted):
 | Fetcher throughput/health | `edpa.requisition_fetcher.requisitions_fetched`, `edpa.requisition_fetcher.storage_writes`, `edpa.requisition_fetcher.report_failures`, `edpa.requisition_fetcher.report_refusals`, `edpa.requisition_fetcher.fetch_latency` | whether S4-A stage 2 is fetching, storing, and how many reports it is failing/refusing |
 | Impression data availability | `edpa.data_availability.records_synced`, `edpa.data_availability.cmms_rpc_errors`, `edpa.data_availability.sync_duration`, `edpa.data_availability.date_count` | whether the EDP's impression metadata is being registered (a precondition for S4-A fulfillment), and Kingdom RPC errors during sync |
 | Fulfillment | `edpa.results_fulfiller.requisitions_processed` (dimensioned by `status`=`success`/`failure`), `edpa.results_fulfiller.requisition_fulfillment_latency`, `edpa.results_fulfiller.report_fulfillment_latency` | whether S4-A stage 4 is processing and succeeding (`status=failure` counts failures) |
-| Frequency vector clipping | `edpa.results_fulfiller.frequency_vector_impressions_clipped` | TrusTEE v2 base-vector impression excess after the first acknowledged fulfillment, when the EDP opts in, uses `UNNOISED` mode and meets its configured minimums |
+| Frequency vector clipping | `edpa.results_fulfiller.frequency_vector_impressions_clipped` | TrusTEE v2 base-vector impression excess after the first acknowledged fulfillment, when the EDP opts in, uses `UNNOISED` mode, and configures and meets both minimum thresholds |
 | Work dispatch | RequisitionFetcher logs and `RequisitionMetadata.WorkItem` | whether S4-A dispatched a WorkItem to the results-fulfiller queue |
 | Event-group sync | `edpa.event_group.sync_success`, `edpa.event_group.sync_failure`, `edpa.event_group.invalid_event_group_failure`, `edpa.event_group.sync_deleted`, `edpa.event_group.sync_latency` | event-group registration health; invalid input is counted separately from operational sync failures |
 | Duchy computation | Duchy mill emits `stage_wall_clock_duration_ms`, `crypto_wall_clock_duration_ms`, `crypto_cpu_duration_ms` | S5 stage progress / where a computation spends time or stalls |
@@ -834,7 +834,7 @@ The EDPA clipping counter is a best-effort diagnostic for EDPs that set
 [config entry](deployment-guide.md#edp-config-event_data_provider_configs) and
 use explicit `UNNOISED` impression-count mode. It counts each impression
 discarded at the base vector's signed-byte limit of 127, before VID sampling.
-When the EDP sets `k_anonymity_params`, the distinct VIDs that lost impressions
+The EDP must set `k_anonymity_params`. The distinct VIDs that lost impressions
 and the total impressions lost must meet `min_users` and `min_impressions`,
 respectively. The counter is independent of `--log-measurement-values`.
 

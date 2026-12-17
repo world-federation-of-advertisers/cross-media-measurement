@@ -198,9 +198,13 @@ class DefaultFulfillerSelector(
   private val enableTrusTeeV2ClippingMetric: Boolean,
 ) : FulfillerSelector {
 
-  override val tracksTrusTeeV2Clipping: Boolean =
-    enableTrusTeeV2ClippingMetric &&
-      trusTeeV2ImpressionCountMode == TrusTeeV2Config.ImpressionCountMode.UNNOISED
+  private val clippingMetricThresholds: ResultMinimumThresholds? =
+    resultMinimumThresholds?.takeIf {
+      enableTrusTeeV2ClippingMetric &&
+        trusTeeV2ImpressionCountMode == TrusTeeV2Config.ImpressionCountMode.UNNOISED
+    }
+
+  override val tracksTrusTeeV2Clipping: Boolean = clippingMetricThresholds != null
 
   init {
     val keyNamePattern = Regex("[a-zA-Z0-9_-]{1,63}")
@@ -295,10 +299,8 @@ class DefaultFulfillerSelector(
           )
         },
         onFulfilled =
-          if (tracksTrusTeeV2Clipping) {
-            { recordClippingMetric(frequencyVector) }
-          } else {
-            null
+          clippingMetricThresholds?.let { thresholds ->
+            { recordClippingMetric(frequencyVector, thresholds) }
           },
       )
     } else if (requisition.protocolConfig.protocolsList.any { it.hasTrusTee() }) {
@@ -394,13 +396,13 @@ class DefaultFulfillerSelector(
     }
   }
 
-  private fun recordClippingMetric(frequencyVector: StripedByteFrequencyVector) {
+  private fun recordClippingMetric(
+    frequencyVector: StripedByteFrequencyVector,
+    thresholds: ResultMinimumThresholds,
+  ) {
     val stats = frequencyVector.takeClippingStats() ?: return
     // These thresholds apply to the clipped contribution from this EDP's base vector.
-    if (
-      stats.vids >= (resultMinimumThresholds?.minUsers ?: 0) &&
-        stats.impressions >= (resultMinimumThresholds?.minImpressions ?: 0)
-    ) {
+    if (stats.vids >= thresholds.minUsers && stats.impressions >= thresholds.minImpressions) {
       metrics.frequencyVectorImpressionsClipped.add(stats.impressions)
     }
   }

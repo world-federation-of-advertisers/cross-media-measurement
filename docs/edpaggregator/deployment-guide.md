@@ -81,9 +81,11 @@ The Results Fulfiller's [TrusTEE v2 clipping counter](report-debugging-guide.md#
 is off by default. For an EDP in `UNNOISED` impression-count mode, set
 `enable_trus_tee_v2_clipping_metric: true` in the
 [EDP's config entry](#edp-config-event_data_provider_configs) after confirming
-that the metrics destination is approved for raw impression diagnostics. Any
-configured `k_anonymity_params` apply to the clipped impressions and VIDs in the
-base vector. This setting is independent of the measurement-value logging flag.
+that the metrics destination is approved for raw impression diagnostics. The
+counter requires [`k_anonymity_params`](#resultsfulfiller-parameters). The distinct
+VIDs that lost impressions and the total impressions lost in the base vector
+must meet `min_users` and `min_impressions`, respectively. This setting is
+independent of the measurement-value logging flag.
 
 See [Measurement value diagnostics](/docs/edpaggregator/report-debugging-guide.md#measurement-value-diagnostics)
 for the values controlled by each flag. Full gRPC request/response debug logging
