@@ -19,6 +19,13 @@ variable "log_measurement_values" {
   nullable    = false
 }
 
+variable "edpa_operator_dashboards_enabled" {
+  description = "Deploy the six EDPA operator dashboards after verifying their metric producers and configured scheduled jobs."
+  type        = bool
+  default     = false
+  nullable    = false
+}
+
 variable "cluster_location" {
   description = "Location of Kubernetes clusters. Defaults to provider zone."
   type        = string
@@ -714,4 +721,31 @@ variable "impression_deletion_scale_test" {
   description = "Use the larger worker profile for the opt-in synthetic deletion benchmark."
   type        = bool
   default     = false
+}
+
+variable "edpa_fetcher_data_providers" {
+  description = "Data provider resource names from the validated deployed Requisition Fetcher configuration."
+  type        = set(string)
+  default     = null
+}
+
+variable "edpa_fetcher_freshness_wait_minutes" {
+  description = "Minutes without a completed provider pass before the Requisition Fetcher is overdue."
+  type        = number
+  default     = 20
+  nullable    = false
+}
+
+# Job labels are the stable series identity exported to Cloud Monitoring.
+variable "edpa_scheduled_job_inventory" {
+  description = "Deployed EDPA schedules by stable ID. Omit retired and undeployed jobs. Leave paused unset to use the deployment epoch; set it to true before suspending and false after resuming to start a new monitoring window."
+  type = map(object({
+    job                   = string
+    labels                = optional(map(string), {})
+    enabled_since_seconds = number
+    max_age_seconds       = number
+    paused                = optional(bool)
+  }))
+  default  = {}
+  nullable = false
 }
