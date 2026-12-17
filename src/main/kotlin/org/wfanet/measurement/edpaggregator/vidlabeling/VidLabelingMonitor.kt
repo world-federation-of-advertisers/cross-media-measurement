@@ -192,6 +192,8 @@ class VidLabelingMonitor(
     val queuedUploads: Int,
     /** Whether the dispatch sequencer threw this run (dispatch is broken for this DataProvider). */
     val dispatchError: Boolean,
+    /** Whether the availability owner scan or publication observation did not complete. */
+    val availabilityCheckFailed: Boolean,
   )
 
   /** Outcome of a health monitor run (the slow cadence) for a DataProvider. */
@@ -218,6 +220,10 @@ class VidLabelingMonitor(
     val missingRawFiles: Long,
     /** Whether the non-blocking data-quality crawl failed and its counts are unavailable. */
     val dataQualityCheckFailed: Boolean,
+    /** Whether the availability observation did not complete. */
+    val availabilityCheckFailed: Boolean,
+    /** Whether the phase recovery check could not complete. */
+    val phaseRecoveryCheckFailed: Boolean,
     /** Stuck phase transitions the Monitor re-triggered this run. */
     val recoveredTransitions: Int,
     /** Stuck transitions whose bounded recovery is exhausted (the Monitor has given up; page). */
@@ -264,17 +270,22 @@ class VidLabelingMonitor(
     }
 
   private suspend fun runDispatchInternal(): DispatchOnlyResult {
-    try {
-      val owners =
-        listUploads(listOf(RawImpressionUpload.State.ACTIVE, RawImpressionUpload.State.FAILED))
-      recoverPendingAvailability(RunSnapshot(owners.groupBy { it.state }))
-    } catch (e: CancellationException) {
-      throw e
-    } catch (e: Exception) {
-      metrics.availabilityMonitoringErrorsGauge.set(1L, dataProviderAttributes())
-      metrics.recoveryStepFailuresCounter.add(1, recoveryStepAttributes("list_availability_owners"))
-      logger.log(Level.WARNING, "Availability recovery scan failed for $dataProviderName", e)
-    }
+    val availabilityCheckFailed =
+      try {
+        val owners =
+          listUploads(listOf(RawImpressionUpload.State.ACTIVE, RawImpressionUpload.State.FAILED))
+        recoverPendingAvailability(RunSnapshot(owners.groupBy { it.state })).observationIncomplete
+      } catch (e: CancellationException) {
+        throw e
+      } catch (e: Exception) {
+        metrics.availabilityMonitoringErrorsGauge.set(1L, dataProviderAttributes())
+        metrics.recoveryStepFailuresCounter.add(
+          1,
+          recoveryStepAttributes("list_availability_owners"),
+        )
+        logger.log(Level.WARNING, "Availability recovery scan failed for $dataProviderName", e)
+        true
+      }
     val dispatch: VidLabelingDispatchSequencer.DispatchResult =
       try {
         dispatchSequencer.dispatchNext()
@@ -286,7 +297,12 @@ class VidLabelingMonitor(
         // broken" apart from "no work to do".
         metrics.dispatchErrorsGauge.set(1, dataProviderAttributes())
         logger.log(Level.SEVERE, "Dispatch failed for $dataProviderName", e)
-        return DispatchOnlyResult(dispatchedUpload = null, queuedUploads = 0, dispatchError = true)
+        return DispatchOnlyResult(
+          dispatchedUpload = null,
+          queuedUploads = 0,
+          dispatchError = true,
+          availabilityCheckFailed = availabilityCheckFailed,
+        )
       }
     metrics.dispatchErrorsGauge.set(0, dataProviderAttributes())
 
@@ -299,6 +315,7 @@ class VidLabelingMonitor(
       dispatchedUpload = dispatch.dispatchedUpload,
       queuedUploads = dispatch.queuedUploads,
       dispatchError = false,
+      availabilityCheckFailed = availabilityCheckFailed,
     )
   }
 
@@ -359,6 +376,8 @@ class VidLabelingMonitor(
       ambiguousDoneMarkerLayouts = dataQuality.ambiguousDoneMarkerLayouts,
       missingRawFiles = dataQuality.missingRawFiles,
       dataQualityCheckFailed = dataQuality.checkFailed,
+      availabilityCheckFailed = availabilityRecovery.observationIncomplete,
+      phaseRecoveryCheckFailed = phaseRecovery.observationIncomplete,
       recoveredTransitions = recovery.recovered,
       recoveryExhausted = recovery.exhausted,
       unrecoverableRecoveries = recovery.unrecoverable,
@@ -687,6 +706,22 @@ class VidLabelingMonitor(
         )
       }
       // The crawl completed, so the gauges above are fresh and trustworthy this run.
+      val hasUploadHygieneIssue =
+        maxOf(
+          rawInput.missingDoneDirectories,
+          rawInput.dataFilesAfterDone,
+          rawInput.unregisteredDoneDirectories,
+          rawInput.ambiguousDoneLayouts,
+          rawInput.doneWithoutDataDirectories,
+        ) > 0
+      metrics.uploadHygieneIssuesGauge.set(if (hasUploadHygieneIssue) 1L else 0L, attrs)
+      metrics.uploadHygieneCheckTimeGauge.set(
+        clock.instant().toEpochMilli(),
+        attrs
+          .toBuilder()
+          .put("check_result", if (hasUploadHygieneIssue) "findings" else "clean")
+          .build(),
+      )
       metrics.dataQualityCheckFailedGauge.set(0, attrs)
       DataQualityResult(
         missingLabeledOutputs = missingLabeled,
@@ -704,7 +739,14 @@ class VidLabelingMonitor(
       // Non-blocking: a bad crawl never fails the monitor run. The per-signal gauges above now hold
       // stale values from a previous run, so raise dataQualityCheckFailed=1 (an alertable signal)
       // and log at SEVERE so operators know those numbers are not trustworthy this run.
-      metrics.dataQualityCheckFailedGauge.set(1, dataProviderAttributes())
+      val attrs = dataProviderAttributes()
+      // Only a completed crawl can make a hygiene finding. Report this failure independently.
+      metrics.uploadHygieneIssuesGauge.set(0, attrs)
+      metrics.uploadHygieneCheckTimeGauge.set(
+        clock.instant().toEpochMilli(),
+        attrs.toBuilder().put("check_result", "failed").build(),
+      )
+      metrics.dataQualityCheckFailedGauge.set(1, attrs)
       logger.log(
         Level.SEVERE,
         "Data-quality checks failed for $dataProviderName; gauges may be stale (non-blocking)",
@@ -1248,7 +1290,9 @@ class VidLabelingMonitor(
      * retrying without an external correction never resolves it.
      */
     UNRECOVERABLE,
-    /** Nothing to do (not stuck, precondition unmet, or a transient failure to retry next tick). */
+    /** A read or publish failed; retry on the next invocation. */
+    INCOMPLETE,
+    /** Nothing to do (not stuck or a precondition was not met). */
     NOOP,
   }
 
@@ -1257,6 +1301,7 @@ class VidLabelingMonitor(
     val recovered: Int,
     val exhausted: Int,
     val unrecoverable: Int,
+    val observationIncomplete: Boolean = false,
   )
 
   /**
@@ -1280,6 +1325,7 @@ class VidLabelingMonitor(
     var recovered = 0
     var exhausted = 0
     var unrecoverable = 0
+    var observationIncomplete = false
     for (upload in snapshot.uploads(RawImpressionUpload.State.ACTIVE)) {
       for (modelLine in snapshot.modelLines(upload.name)) {
         if (nowNanos - Timestamps.toNanos(modelLine.updateTime) <= thresholdNanos) {
@@ -1316,6 +1362,7 @@ class VidLabelingMonitor(
                 "required"
             )
           }
+          RecoveryOutcome.INCOMPLETE -> observationIncomplete = true
           RecoveryOutcome.NOOP -> {}
         }
       }
@@ -1327,6 +1374,7 @@ class VidLabelingMonitor(
       recovered = recovered,
       exhausted = exhausted,
       unrecoverable = unrecoverable,
+      observationIncomplete = observationIncomplete,
     )
   }
 
@@ -1389,6 +1437,7 @@ class VidLabelingMonitor(
             metrics.phaseTransitionsRecoveredCounter.add(1, dataProviderAttributes())
           }
           RecoveryOutcome.UNRECOVERABLE -> unrecoverable++
+          RecoveryOutcome.INCOMPLETE -> health.incomplete = true
           RecoveryOutcome.EXHAUSTED,
           RecoveryOutcome.NOOP -> {}
         }
@@ -1441,11 +1490,9 @@ class VidLabelingMonitor(
       attributes,
     )
     metrics.availabilityPublicationAgeGauge.set(maximumPublicationAge, attributes)
-    metrics.availabilityMonitoringErrorsGauge.set(
-      if (scanIncomplete || healthByModelLine.values.any { it.incomplete }) 1L else 0L,
-      attributes,
-    )
-    return RecoverySummary(recovered, 0, unrecoverable)
+    val observationIncomplete = scanIncomplete || healthByModelLine.values.any { it.incomplete }
+    metrics.availabilityMonitoringErrorsGauge.set(if (observationIncomplete) 1L else 0L, attributes)
+    return RecoverySummary(recovered, 0, unrecoverable, observationIncomplete)
   }
 
   private suspend fun recoverAvailabilitySyncing(
@@ -1774,8 +1821,8 @@ class VidLabelingMonitor(
    * Returns [RecoveryOutcome.RECOVERED] when it publishes a new recovery WorkItem this tick;
    * [RecoveryOutcome.EXHAUSTED] when all [MAX_RECOVERY_ATTEMPTS] already exist (the Monitor gives
    * up); [RecoveryOutcome.UNRECOVERABLE] when the original WorkItem is gone (NOT_FOUND), so it can
-   * never be cloned and a human must intervene; [RecoveryOutcome.NOOP] when the original fetch or a
-   * create fails with a transient error, or an existing recovery is recent or has no creation time.
+   * never be cloned and a human must intervene; [RecoveryOutcome.INCOMPLETE] when an RPC fails; or
+   * [RecoveryOutcome.NOOP] when an existing recovery is recent or has no creation time.
    */
   private suspend fun republishWorkItem(workItemId: String): RecoveryOutcome =
     Tracing.traceSuspending(
@@ -1810,7 +1857,7 @@ class VidLabelingMonitor(
         logger.warning("Cannot recover: WorkItem $workItemId unavailable (${e.status.code})")
         XmmTracing.recordFailure(Span.current(), e)
         metrics.recoveryStepFailuresCounter.add(1, recoveryStepAttributes("get_original"))
-        return RecoveryOutcome.NOOP
+        return RecoveryOutcome.INCOMPLETE
       }
     for (attempt in 1..WorkItemIds.MAX_MONITOR_RECOVERY_ATTEMPTS) {
       val recoveryId = WorkItemIds.forMonitorRecovery(workItemId, attempt)
@@ -1881,7 +1928,7 @@ class VidLabelingMonitor(
         logger.warning("Recovery publish failed for $recoveryId (${e.status.code})")
         XmmTracing.recordFailure(Span.current(), e)
         metrics.recoveryStepFailuresCounter.add(1, recoveryStepAttributes("publish"))
-        return RecoveryOutcome.NOOP
+        return RecoveryOutcome.INCOMPLETE
       }
     }
     return RecoveryOutcome.EXHAUSTED

@@ -1,0 +1,20 @@
+load("@wfa_rules_kotlin_jvm//kotlin:defs.bzl", "kt_jvm_library")
+
+package(
+    default_visibility = [
+        "//src/main/kotlin/org/wfanet/measurement/access/deploy/gcloud/spanner:__pkg__",
+        "//src/main/kotlin/org/wfanet/measurement/kingdom/deploy/gcloud/server:__pkg__",
+        "//src/test/kotlin/org/wfanet/measurement/access/deploy/gcloud/spanner:__pkg__",
+        "//src/test/kotlin/org/wfanet/measurement/kingdom/deploy/gcloud/server:__pkg__",
+    ],
+)
+
+kt_jvm_library(
+    name = "spanner",
+    srcs = ["SpannerServer.kt"],
+    deps = [
+        "@wfa_common_jvm//imports/java/com/google/cloud/spanner",
+        "@wfa_common_jvm//imports/kotlin/kotlinx/coroutines:core",
+        "@wfa_common_jvm//src/main/kotlin/org/wfanet/measurement/gcloud/spanner",
+    ],
+)
