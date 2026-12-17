@@ -107,6 +107,11 @@ class EdpaObservabilityTest(unittest.TestCase):
                             self.plans[run][address]["notification_channels"], channels
                         )
 
+    def test_function_policy_activation(self):
+        address = EDPA + POLICY + 'edpa_function_and_job["availability_spurious_deletions"]'
+        self.assertIs(self.plans["function_policies_default"][address]["enabled"], False)
+        self.assertIs(self.plans["function_policies_enabled"][address]["enabled"], True)
+
 
 if __name__ == "__main__":
     unittest.main()
