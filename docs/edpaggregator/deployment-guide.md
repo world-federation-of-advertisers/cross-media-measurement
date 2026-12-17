@@ -1217,9 +1217,13 @@ For each affected alert, compare `notification_channels` with the approved
 channel IDs (or confirm the list is empty for an approved opt-out). Check that
 existing alert policies are not marked for deletion or replacement. Run this
 review against the environment's existing Terraform state before adding a
-managed route. For a plan-only check in Dev, run
-`terraform test -filter=tests/edpa_observability.tftest.hcl -var-file=envs/dev.tfvars`
-from the CMMS Terraform directory. This uses mocked providers.
+managed route. To verify the notification channels for every targeted policy using
+mocked Terraform plans, run these commands from the repository root:
+
+```shell
+terraform -chdir=src/main/terraform/gcloud/cmms init -backend=false
+python3 src/test/terraform/gcloud/cmms/edpa_observability_test.py
+```
 
 An approved opt-out still needs an `owner` and a nonempty `opt_out_reason`; omit
 `channels` for that case. An omitted route preserves the legacy channel inputs

@@ -1081,17 +1081,3 @@ locals {
     )
   }
 }
-
-variable "edpa_function_metric_policies_enabled" {
-  description = "Enable EDPA function and schedule alerts that depend on verified telemetry."
-  type        = bool
-  default     = false
-  nullable    = false
-}
-
-variable "edpa_worker_metric_policies_enabled" {
-  description = "Enable EDPA worker alerts that depend on verified telemetry."
-  type        = bool
-  default     = false
-  nullable    = false
-}
