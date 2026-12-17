@@ -3,7 +3,8 @@
   "dashboardFilters": [
     {
       "filterType": "METRIC_LABEL",
-      "labelKey": "data_provider_name"
+      "labelKey": "data_provider_name",
+      "templateVariable": "scheduled_provider"
     }
   ],
   "mosaicLayout": {
@@ -17,7 +18,7 @@
         "widget": {
           "title": "Event Groups",
           "text": {
-            "content": "Compare item sync with activity reconciliation. Provider filters apply to provider-labelled application series; clear the filter to see errors that occurred before resolving a provider.",
+            "content": "Compare item sync with activity reconciliation. Provider filters apply to provider-labelled application series; clear the filter to see errors that occurred before resolving a provider. The histogram records one failure ratio per attempted write operation for each provider run. Unchanged groups and deletes without a match are excluded. Invalid inputs and function failures have separate signals.",
             "format": "MARKDOWN"
           }
         }
@@ -36,7 +37,7 @@
                 "minAlignmentPeriod": "300s",
                 "timeSeriesQuery": {
                   "timeSeriesFilter": {
-                    "filter": "metric.type = \"workload.googleapis.com/edpa.event_group.sync_attempts\" AND resource.labels.project_id = \"${project}\"",
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.event_group.sync_attempts\" AND resource.labels.project_id = \"${project}\" $${scheduled_provider}",
                     "aggregation": {
                       "alignmentPeriod": "300s",
                       "perSeriesAligner": "ALIGN_DELTA",
@@ -70,7 +71,7 @@
                 "minAlignmentPeriod": "300s",
                 "timeSeriesQuery": {
                   "timeSeriesFilter": {
-                    "filter": "metric.type = \"workload.googleapis.com/edpa.event_group.sync_success\" AND resource.labels.project_id = \"${project}\"",
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.event_group.sync_success\" AND resource.labels.project_id = \"${project}\" $${scheduled_provider}",
                     "aggregation": {
                       "alignmentPeriod": "300s",
                       "perSeriesAligner": "ALIGN_DELTA",
@@ -104,7 +105,7 @@
                 "minAlignmentPeriod": "300s",
                 "timeSeriesQuery": {
                   "timeSeriesFilter": {
-                    "filter": "metric.type = \"workload.googleapis.com/edpa.event_group.sync_failure\" AND resource.labels.project_id = \"${project}\"",
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.event_group.sync_failure\" AND resource.labels.project_id = \"${project}\" $${scheduled_provider}",
                     "aggregation": {
                       "alignmentPeriod": "300s",
                       "perSeriesAligner": "ALIGN_DELTA",
@@ -138,7 +139,7 @@
                 "minAlignmentPeriod": "300s",
                 "timeSeriesQuery": {
                   "timeSeriesFilter": {
-                    "filter": "metric.type = \"workload.googleapis.com/edpa.event_group.sync_latency\" AND resource.labels.project_id = \"${project}\"",
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.event_group.sync_latency\" AND resource.labels.project_id = \"${project}\" $${scheduled_provider}",
                     "aggregation": {
                       "alignmentPeriod": "300s",
                       "perSeriesAligner": "ALIGN_DELTA",
@@ -164,6 +165,37 @@
         "width": 24,
         "height": 14,
         "widget": {
+          "title": "Item sync failures across all providers",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "minAlignmentPeriod": "300s",
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.event_group.sync_failure\" AND resource.labels.project_id = \"${project}\"",
+                    "aggregation": {
+                      "alignmentPeriod": "300s",
+                      "perSeriesAligner": "ALIGN_DELTA",
+                      "crossSeriesReducer": "REDUCE_SUM"
+                    }
+                  }
+                }
+              }
+            ],
+            "yAxis": {
+              "label": "items / 5 min",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 0,
+        "yPos": 47,
+        "width": 24,
+        "height": 14,
+        "widget": {
           "title": "Invalid Event Groups by provider",
           "xyChart": {
             "dataSets": [
@@ -172,7 +204,7 @@
                 "minAlignmentPeriod": "300s",
                 "timeSeriesQuery": {
                   "timeSeriesFilter": {
-                    "filter": "metric.type = \"workload.googleapis.com/edpa.event_group.invalid_event_group_failure\" AND resource.labels.project_id = \"${project}\"",
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.event_group.invalid_event_group_failure\" AND resource.labels.project_id = \"${project}\" $${scheduled_provider}",
                     "aggregation": {
                       "alignmentPeriod": "300s",
                       "perSeriesAligner": "ALIGN_DELTA",
@@ -194,7 +226,7 @@
       },
       {
         "xPos": 24,
-        "yPos": 33,
+        "yPos": 47,
         "width": 24,
         "height": 14,
         "widget": {
@@ -206,7 +238,7 @@
                 "minAlignmentPeriod": "300s",
                 "timeSeriesQuery": {
                   "timeSeriesFilter": {
-                    "filter": "metric.type = \"workload.googleapis.com/edpa.event_group.sync_deleted\" AND resource.labels.project_id = \"${project}\"",
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.event_group.sync_deleted\" AND resource.labels.project_id = \"${project}\" $${scheduled_provider}",
                     "aggregation": {
                       "alignmentPeriod": "300s",
                       "perSeriesAligner": "ALIGN_DELTA",
@@ -228,7 +260,7 @@
       },
       {
         "xPos": 0,
-        "yPos": 47,
+        "yPos": 61,
         "width": 24,
         "height": 14,
         "widget": {
@@ -240,7 +272,7 @@
                 "minAlignmentPeriod": "300s",
                 "timeSeriesQuery": {
                   "timeSeriesFilter": {
-                    "filter": "metric.type = \"workload.googleapis.com/edpa.event_group.sync_function_failure\" AND resource.labels.project_id = \"${project}\"",
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.event_group.sync_function_failure\" AND resource.labels.project_id = \"${project}\" $${scheduled_provider}",
                     "aggregation": {
                       "alignmentPeriod": "300s",
                       "perSeriesAligner": "ALIGN_DELTA",
@@ -262,7 +294,7 @@
       },
       {
         "xPos": 24,
-        "yPos": 47,
+        "yPos": 61,
         "width": 24,
         "height": 14,
         "widget": {
@@ -274,7 +306,7 @@
                 "minAlignmentPeriod": "300s",
                 "timeSeriesQuery": {
                   "timeSeriesFilter": {
-                    "filter": "metric.type = \"workload.googleapis.com/edpa.event_group_activity.unmapped_entity_keys\" AND resource.labels.project_id = \"${project}\"",
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.event_group_activity.unmapped_entity_keys\" AND resource.labels.project_id = \"${project}\" $${scheduled_provider}",
                     "aggregation": {
                       "alignmentPeriod": "300s",
                       "perSeriesAligner": "ALIGN_DELTA",
@@ -296,7 +328,7 @@
       },
       {
         "xPos": 0,
-        "yPos": 61,
+        "yPos": 75,
         "width": 24,
         "height": 14,
         "widget": {
@@ -308,7 +340,7 @@
                 "minAlignmentPeriod": "300s",
                 "timeSeriesQuery": {
                   "timeSeriesFilter": {
-                    "filter": "metric.type = \"workload.googleapis.com/edpa.event_group_activity.map_records_missing_entity_key\" AND resource.labels.project_id = \"${project}\"",
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.event_group_activity.map_records_missing_entity_key\" AND resource.labels.project_id = \"${project}\" $${scheduled_provider}",
                     "aggregation": {
                       "alignmentPeriod": "300s",
                       "perSeriesAligner": "ALIGN_DELTA",
@@ -330,7 +362,7 @@
       },
       {
         "xPos": 24,
-        "yPos": 61,
+        "yPos": 75,
         "width": 24,
         "height": 14,
         "widget": {
@@ -342,75 +374,7 @@
                 "minAlignmentPeriod": "300s",
                 "timeSeriesQuery": {
                   "timeSeriesFilter": {
-                    "filter": "metric.type = \"workload.googleapis.com/edpa.event_group_activity.activities_created\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"k8s_container\"",
-                    "aggregation": {
-                      "alignmentPeriod": "300s",
-                      "perSeriesAligner": "ALIGN_DELTA",
-                      "crossSeriesReducer": "REDUCE_SUM",
-                      "groupByFields": [
-                        "metric.labels.data_provider_name"
-                      ]
-                    }
-                  }
-                }
-              }
-            ],
-            "yAxis": {
-              "label": "activities / 5 min",
-              "scale": "LINEAR"
-            }
-          }
-        }
-      },
-      {
-        "xPos": 0,
-        "yPos": 75,
-        "width": 24,
-        "height": 14,
-        "widget": {
-          "title": "Activities deleted",
-          "xyChart": {
-            "dataSets": [
-              {
-                "plotType": "LINE",
-                "minAlignmentPeriod": "300s",
-                "timeSeriesQuery": {
-                  "timeSeriesFilter": {
-                    "filter": "metric.type = \"workload.googleapis.com/edpa.event_group_activity.activities_deleted\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"k8s_container\"",
-                    "aggregation": {
-                      "alignmentPeriod": "300s",
-                      "perSeriesAligner": "ALIGN_DELTA",
-                      "crossSeriesReducer": "REDUCE_SUM",
-                      "groupByFields": [
-                        "metric.labels.data_provider_name"
-                      ]
-                    }
-                  }
-                }
-              }
-            ],
-            "yAxis": {
-              "label": "activities / 5 min",
-              "scale": "LINEAR"
-            }
-          }
-        }
-      },
-      {
-        "xPos": 24,
-        "yPos": 75,
-        "width": 24,
-        "height": 14,
-        "widget": {
-          "title": "Activities unchanged",
-          "xyChart": {
-            "dataSets": [
-              {
-                "plotType": "LINE",
-                "minAlignmentPeriod": "300s",
-                "timeSeriesQuery": {
-                  "timeSeriesFilter": {
-                    "filter": "metric.type = \"workload.googleapis.com/edpa.event_group_activity.activities_unchanged\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"k8s_container\"",
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.event_group_activity.activities_created\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"k8s_container\" $${scheduled_provider}",
                     "aggregation": {
                       "alignmentPeriod": "300s",
                       "perSeriesAligner": "ALIGN_DELTA",
@@ -436,6 +400,74 @@
         "width": 24,
         "height": 14,
         "widget": {
+          "title": "Activities deleted",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "minAlignmentPeriod": "300s",
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.event_group_activity.activities_deleted\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"k8s_container\" $${scheduled_provider}",
+                    "aggregation": {
+                      "alignmentPeriod": "300s",
+                      "perSeriesAligner": "ALIGN_DELTA",
+                      "crossSeriesReducer": "REDUCE_SUM",
+                      "groupByFields": [
+                        "metric.labels.data_provider_name"
+                      ]
+                    }
+                  }
+                }
+              }
+            ],
+            "yAxis": {
+              "label": "activities / 5 min",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 24,
+        "yPos": 89,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Activities unchanged",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "minAlignmentPeriod": "300s",
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.event_group_activity.activities_unchanged\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"k8s_container\" $${scheduled_provider}",
+                    "aggregation": {
+                      "alignmentPeriod": "300s",
+                      "perSeriesAligner": "ALIGN_DELTA",
+                      "crossSeriesReducer": "REDUCE_SUM",
+                      "groupByFields": [
+                        "metric.labels.data_provider_name"
+                      ]
+                    }
+                  }
+                }
+              }
+            ],
+            "yAxis": {
+              "label": "activities / 5 min",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 0,
+        "yPos": 103,
+        "width": 24,
+        "height": 14,
+        "widget": {
           "title": "Activity sync failed Event Groups",
           "xyChart": {
             "dataSets": [
@@ -444,7 +476,7 @@
                 "minAlignmentPeriod": "300s",
                 "timeSeriesQuery": {
                   "timeSeriesFilter": {
-                    "filter": "metric.type = \"workload.googleapis.com/edpa.event_group_activity.event_groups_processed\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"k8s_container\" AND metric.labels.outcome = \"failed\"",
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.event_group_activity.event_groups_processed\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"k8s_container\" AND metric.labels.outcome = \"failed\" $${scheduled_provider}",
                     "aggregation": {
                       "alignmentPeriod": "300s",
                       "perSeriesAligner": "ALIGN_DELTA",
@@ -466,7 +498,7 @@
       },
       {
         "xPos": 24,
-        "yPos": 89,
+        "yPos": 103,
         "width": 24,
         "height": 14,
         "widget": {
@@ -478,7 +510,7 @@
                 "minAlignmentPeriod": "300s",
                 "timeSeriesQuery": {
                   "timeSeriesFilter": {
-                    "filter": "metric.type = \"workload.googleapis.com/edpa.event_group_activity.sync_errors\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"k8s_container\"",
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.event_group_activity.sync_errors\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"k8s_container\" $${scheduled_provider}",
                     "aggregation": {
                       "alignmentPeriod": "300s",
                       "perSeriesAligner": "ALIGN_DELTA",
@@ -500,7 +532,7 @@
       },
       {
         "xPos": 0,
-        "yPos": 103,
+        "yPos": 117,
         "width": 24,
         "height": 14,
         "widget": {
@@ -534,7 +566,7 @@
       },
       {
         "xPos": 24,
-        "yPos": 103,
+        "yPos": 117,
         "width": 24,
         "height": 14,
         "widget": {
@@ -568,7 +600,7 @@
       },
       {
         "xPos": 0,
-        "yPos": 117,
+        "yPos": 131,
         "width": 24,
         "height": 14,
         "widget": {
@@ -602,7 +634,7 @@
       },
       {
         "xPos": 24,
-        "yPos": 117,
+        "yPos": 131,
         "width": 24,
         "height": 14,
         "widget": {
@@ -637,7 +669,7 @@
       },
       {
         "xPos": 0,
-        "yPos": 131,
+        "yPos": 145,
         "width": 24,
         "height": 14,
         "widget": {
@@ -649,7 +681,7 @@
                 "minAlignmentPeriod": "300s",
                 "timeSeriesQuery": {
                   "timeSeriesFilter": {
-                    "filter": "metric.type = \"workload.googleapis.com/edpa.event_group.unmapped\" AND resource.labels.project_id = \"${project}\"",
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.event_group.unmapped\" AND resource.labels.project_id = \"${project}\" $${scheduled_provider}",
                     "aggregation": {
                       "alignmentPeriod": "300s",
                       "perSeriesAligner": "ALIGN_DELTA",
@@ -671,7 +703,7 @@
       },
       {
         "xPos": 24,
-        "yPos": 131,
+        "yPos": 145,
         "width": 24,
         "height": 14,
         "widget": {
@@ -683,7 +715,7 @@
                 "minAlignmentPeriod": "300s",
                 "timeSeriesQuery": {
                   "timeSeriesFilter": {
-                    "filter": "metric.type = \"workload.googleapis.com/edpa.event_group.unmapped_client_accounts\" AND resource.labels.project_id = \"${project}\"",
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.event_group.unmapped_client_accounts\" AND resource.labels.project_id = \"${project}\" $${scheduled_provider}",
                     "aggregation": {
                       "alignmentPeriod": "300s",
                       "perSeriesAligner": "ALIGN_DELTA",
@@ -705,7 +737,7 @@
       },
       {
         "xPos": 0,
-        "yPos": 145,
+        "yPos": 159,
         "width": 24,
         "height": 14,
         "widget": {
@@ -732,6 +764,30 @@
             ],
             "yAxis": {
               "label": "messages",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 24,
+        "yPos": 159,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Event Group sync runs above 5% failures by provider and operation",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "timeSeriesQuery": {
+                  "prometheusQuery": "sum by (data_provider_name, operation) (increase({\"workload.googleapis.com/edpa.event_group.sync_run_operation_failure_ratio_bucket\",project_id=\"${project}\",monitored_resource=\"generic_task\",le=\"+Inf\", $${scheduled_provider}}[5m])) - sum by (data_provider_name, operation) (increase({\"workload.googleapis.com/edpa.event_group.sync_run_operation_failure_ratio_bucket\",project_id=\"${project}\",monitored_resource=\"generic_task\",le=\"0.05\", $${scheduled_provider}}[5m]))"
+                },
+                "minAlignmentPeriod": "300s"
+              }
+            ],
+            "yAxis": {
+              "label": "runs / 5 min",
               "scale": "LINEAR"
             }
           }

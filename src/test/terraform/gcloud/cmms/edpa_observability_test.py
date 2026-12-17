@@ -65,6 +65,7 @@ LEGACY = {
     },
 }
 
+FULFILMENT_QUEUE_LABELS = {"edpa_secure_computation_queue": "results-fulfiller-queue"}
 WORKER_POLICY = EDPA + POLICY + "edpa_worker_and_infrastructure"
 WORKER_TELEMETRY_RULES = {
     "fulfilment_failure_ratio",
@@ -104,11 +105,116 @@ class EdpaObservabilityTest(unittest.TestCase):
             event["@testrun"]: {
                 resource["address"]: resource["change"]["after"]
                 for resource in event["test_plan"]["resource_changes"]
-                if resource["type"] == "google_monitoring_alert_policy"
+                if resource["type"] in ("google_monitoring_alert_policy", "google_monitoring_dashboard")
             }
             for event in events
             if event["type"] == "test_plan"
         }
+
+    def dashboard(self, name):
+        address = EDPA + f'google_monitoring_dashboard.edpa["{name}"]'
+        return json.loads(self.plans["dashboard_panels"][address]["dashboard_json"])
+
+    def dashboard_widgets(self, name):
+        dashboard = self.dashboard(name)
+        return {tile["widget"].get("title"): tile["widget"] for tile in dashboard["mosaicLayout"]["tiles"]}
+
+    @unittest.skipUnless(PROMTOOL, "Set PROMTOOL_BIN to test the rendered PromQL")
+    def test_work_item_age_chart_uses_latest_valid_read(self):
+        widget = self.dashboard_widgets("edpa_fulfilment")["Oldest queued or running WorkItem by queue"]
+        [dataset] = widget["xyChart"]["dataSets"]
+        query = dataset["timeSeriesQuery"]["prometheusQuery"]
+        project = self.plans["dashboard_panels"][EDPA + 'google_monitoring_dashboard.edpa["edpa_fulfilment"]']["project"]
+        self.assert_work_item_age_query(query, project, empty_queue_value=0)
+
+    @unittest.skipUnless(PROMTOOL, "Set PROMTOOL_BIN to test the rendered PromQL")
+    def test_work_item_count_chart_uses_latest_valid_read(self):
+        widget = self.dashboard_widgets("edpa_fulfilment")["WorkItems by queue and state"]
+        [dataset] = widget["xyChart"]["dataSets"]
+        query = dataset["timeSeriesQuery"]["prometheusQuery"]
+        address = EDPA + 'google_monitoring_dashboard.edpa["edpa_fulfilment"]'
+        series = self.work_item_series(self.plans["dashboard_panels"][address]["project"])
+        state_label = "edpa_secure_computation_work_item_state"
+        counts = {"queued": 4, "running": 2, "failed": 1, "succeeded": 0}
+        inputs = [
+            series("replica-a", "work_item_snapshot_time", "_ 55000000+0x13"),
+            series("replica-a", "work_item_snapshot_valid", "_ 1+0x13"),
+            # B's count poll times out, then succeeds with an empty queue.
+            series("replica-b", "work_item_snapshot_time", "_ _ 115000000 175000000+0x11"),
+            series("replica-b", "work_item_snapshot_valid", "_ _ 0 1+0x11"),
+            # The independent age polls on B have the opposite outcomes.
+            series("replica-b", "work_item_age_snapshot_time", "_ _ 115000000 175000000+0x11"),
+            series("replica-b", "work_item_age_snapshot_valid", "_ _ 1 0+0x11"),
+        ]
+        populated = []
+        empty = []
+        for state, count in counts.items():
+            attributes = {state_label: state}
+            inputs.append(series("replica-a", "work_items_by_state", f"_ {count}+0x13", **attributes))
+            inputs.append(series("replica-b", "work_items_by_state", "_ _ _ 0+0x11", **attributes))
+            labels = self.promql_labels({**FULFILMENT_QUEUE_LABELS, **attributes})
+            populated.append({"labels": labels, "value": count})
+            empty.append({"labels": labels, "value": 0})
+        self.assert_work_item_query(query, inputs, {
+            "1m": populated,
+            "2m": populated,  # The newer timeout does not hide A's counts.
+            "3m": empty,  # B's newer successful zero counts replace A's.
+            "12m": empty,
+            "14m": [],  # A repeated export does not extend the freshness of the read.
+        })
+
+    def test_spurious_deletion_dashboard_matches_alert_identity(self):
+        widgets = self.dashboard_widgets("edpa_data_availability")
+        identity = (
+            "data_provider_name",
+            "edpa_data_availability_monitor_model_line",
+            "edpa_data_availability_monitor_edp_impression_path",
+            "edpa_data_availability_monitor_storage_root",
+        )
+        undated = widgets["Spurious deletions without a data date"]
+        undated_filter = undated["xyChart"]["dataSets"][0]["timeSeriesQuery"]["timeSeriesFilter"]
+        self.assertCountEqual(
+            undated_filter["aggregation"]["groupByFields"],
+            [f"metric.labels.{label}" for label in identity],
+        )
+        dated = widgets["Spurious deletions by data date (last 30 minutes)"]
+        dated_query = dated["timeSeriesTable"]["dataSets"][0]["timeSeriesQuery"]["prometheusQuery"]
+        grouping = ",".join((*identity, "edpa_data_availability_monitor_data_date"))
+        self.assertTrue(dated_query.startswith(f"sum by ({grouping}) ("), dated_query)
+        for filter_name in ("scheduled_provider", "availability_storage_root"):
+            with self.subTest(filter_name=filter_name):
+                self.assertIn(f"${{{filter_name}}}", undated_filter["filter"])
+                self.assertIn(f"${{{filter_name}}}", dated_query)
+
+    def test_dashboard_gates_all_upload_hygiene_counts(self):
+        provider = "edpa_vid_labeling_monitor_data_provider"
+        dashboard = self.dashboard("edpa_vid_labelling")
+        self.assertIn(
+            {"filterType": "METRIC_LABEL", "labelKey": provider}, dashboard["dashboardFilters"]
+        )
+        widgets = self.dashboard_widgets("edpa_vid_labelling")
+        status = widgets["Upload hygiene crawl status"]
+        status_query = status["timeSeriesTable"]["dataSets"][0]["timeSeriesQuery"]["prometheusQuery"]
+        self.assertIn('"Crawl failed"', status_query)
+        self.assertIn("upload_hygiene_check_time", status_query)
+        self.assertEqual(status_query.count("@ end()"), 3, status_query)
+        self.assertIn("604800000", status_query)  # Seven days, in milliseconds.
+        # A widget matcher for the same label overrides the dashboard's pinned provider filter.
+        for operator in ("=", "!"):
+            self.assertNotIn(provider + operator, status_query)
+        for title, metric in (
+            ("Upload folders missing a done blob", "missing_done_blobs"),
+            ("Files arriving after the done blob", "late_arriving_files"),
+            ("Unregistered done blobs", "unregistered_done_blobs"),
+            ("Ambiguous done marker layouts", "ambiguous_done_marker_layouts"),
+            ("Done folders with zero impressions", "zero_impression_dates"),
+        ):
+            with self.subTest(title=title):
+                query = widgets[title]["xyChart"]["dataSets"][0]["timeSeriesQuery"]["prometheusQuery"]
+                self.assertIn(f'edpa.vid_labeling_monitor.{metric}"', query)
+                self.assertIn("upload_hygiene_check_time", query)
+                for operator in ("=", "!"):
+                    self.assertNotIn(provider + operator, query)
 
     def test_existing_policy_routes(self):
         for run, expected in (
@@ -185,10 +291,9 @@ class EdpaObservabilityTest(unittest.TestCase):
                         self.assertEqual(planned["notification_channels"], channels)
                         self.assertIs(planned["enabled"], address in enabled)
 
-    def assert_work_item_age_query(self, query, project, empty_queue_value):
-        queue = {"edpa_secure_computation_queue": "results-fulfiller-queue"}
+    def work_item_series(self, project):
         resource = {
-            **queue,
+            **FULFILMENT_QUEUE_LABELS,
             "project_id": project,
             "monitored_resource": "k8s_container",
             "location": "us-central1-a",
@@ -197,11 +302,21 @@ class EdpaObservabilityTest(unittest.TestCase):
             "container_name": "secure-computation-internal-api-server-container",
         }
 
-        def series(pod, metric, values):
+        def series(pod, metric, values, **labels):
             name = f"workload.googleapis.com/edpa.secure_computation.{metric}"
-            labels = ",".join(f"{k}={json.dumps(v)}" for k, v in {**resource, "pod_name": pod}.items())
-            return {"series": f"{{{json.dumps(name)},{labels}}}", "values": values}
+            labels = {**resource, "pod_name": pod, **labels}
+            return {"series": self.promql_labels(labels, name), "values": values}
 
+        return series
+
+    @staticmethod
+    def promql_labels(labels, metric=None):
+        fields = [json.dumps(metric)] if metric is not None else []
+        fields.extend(f"{key}={json.dumps(value)}" for key, value in labels.items())
+        return "{" + ",".join(fields) + "}"
+
+    def assert_work_item_age_query(self, query, project, empty_queue_value):
+        series = self.work_item_series(project)
         snapshot_time = "work_item_age_snapshot_time"
         valid = "work_item_age_snapshot_valid"
         age = "oldest_active_work_item_age"
@@ -215,7 +330,6 @@ class EdpaObservabilityTest(unittest.TestCase):
             series("replica-b", valid, "_ _ 0 1+0x11"),
             series("replica-b", age, "_ _ _ 0+0x11"),
         ]
-        queue_labels = "{" + ",".join(f"{k}={json.dumps(v)}" for k, v in queue.items()) + "}"
         cases = {
             "1m": 11400,
             "2m": 11400,  # Timeout cannot suppress replica A.
@@ -223,6 +337,13 @@ class EdpaObservabilityTest(unittest.TestCase):
             "12m": empty_queue_value,
             "14m": None,  # A re-export is not a fresh read.
         }
+        queue = self.promql_labels(FULFILMENT_QUEUE_LABELS)
+        self.assert_work_item_query(query, inputs, {
+            time: [] if value is None else [{"labels": queue, "value": value}]
+            for time, value in cases.items()
+        })
+
+    def assert_work_item_query(self, query, inputs, cases):
         fixture = {
             "evaluation_interval": "1m",
             "tests": [{
@@ -232,16 +353,14 @@ class EdpaObservabilityTest(unittest.TestCase):
                     {
                         "expr": query,
                         "eval_time": time,
-                        "exp_samples": [] if value is None else [
-                            {"labels": queue_labels, "value": value}
-                        ],
+                        "exp_samples": expected_samples,
                     }
-                    for time, value in cases.items()
+                    for time, expected_samples in cases.items()
                 ],
             }],
         }
         with TemporaryDirectory() as directory:
-            path = Path(directory) / "work-item-age.json"
+            path = Path(directory) / "work-item-snapshot.json"
             path.write_text(json.dumps(fixture))
             result = subprocess.run(
                 [PROMTOOL, "test", "rules", str(path)], capture_output=True, text=True
