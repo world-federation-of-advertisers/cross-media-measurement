@@ -62,9 +62,6 @@ class RequisitionOverviewBasicReportQueryTest :
     val endDay: String?,
   )
 
-  /** The comma-separated result group titles and metric frequencies of one output row. */
-  private data class ResultGroups(val titles: String?, val metricFrequencies: String?)
-
   @Test
   fun `start date is read from either report start field`() {
     val rows: Map<String, Struct> = runPushedDownQuery(PERIOD_FIXTURES)
@@ -83,27 +80,40 @@ class RequisitionOverviewBasicReportQueryTest :
   }
 
   @Test
-  fun `titles and metric frequencies list result groups in the same order`() {
+  fun `metric frequencies list the frequency of each result group in order`() {
     val rows: Map<String, Struct> = runPushedDownQuery(RESULT_GROUP_FIXTURES)
 
-    assertThat(
-        rows.mapValues { (_, row) ->
-          ResultGroups(
-            row.stringOrNull("ResultGroupTitles"),
-            row.stringOrNull("ResultGroupMetricFrequencies"),
-          )
-        }
-      )
+    assertThat(rows.mapValues { (_, row) -> row.stringOrNull("ResultGroupMetricFrequencies") })
       .containsExactly(
         WEEKLY_THEN_TOTAL,
-        ResultGroups("Weekly reach,Total reach", "weekly,total"),
+        "weekly,total",
         TOTAL_THEN_WEEKLY,
-        ResultGroups("Total reach,Weekly reach", "total,weekly"),
-        // An untitled result group keeps its position so titles stay aligned with frequencies.
+        "total,weekly",
         UNTITLED_THEN_TITLED,
-        ResultGroups(",Total reach", "weekly,total"),
+        "weekly,total",
+        PUNCTUATED_TITLES,
+        "total,weekly",
         NO_RESULT_GROUPS,
-        ResultGroups(null, null),
+        null,
+      )
+  }
+
+  @Test
+  fun `result group titles list titles in result group order`() {
+    val rows: Map<String, Struct> = runPushedDownQuery(RESULT_GROUP_FIXTURES)
+
+    assertThat(rows.mapValues { (_, row) -> row.stringOrNull("ResultGroupTitles") })
+      .containsExactly(
+        WEEKLY_THEN_TOTAL,
+        "Weekly reach,Total reach",
+        TOTAL_THEN_WEEKLY,
+        "Total reach,Weekly reach",
+        UNTITLED_THEN_TITLED,
+        ",Total reach",
+        PUNCTUATED_TITLES,
+        "Reach, frequency,Weekly \"reach\"",
+        NO_RESULT_GROUPS,
+        null,
       )
   }
 
@@ -161,6 +171,7 @@ class RequisitionOverviewBasicReportQueryTest :
     private const val WEEKLY_THEN_TOTAL = "weekly-then-total"
     private const val TOTAL_THEN_WEEKLY = "total-then-weekly"
     private const val UNTITLED_THEN_TITLED = "untitled-then-titled"
+    private const val PUNCTUATED_TITLES = "punctuated-titles"
     private const val NO_RESULT_GROUPS = "no-result-groups"
 
     private const val DEFAULT_FILTERS = "default-filters"
@@ -233,8 +244,8 @@ class RequisitionOverviewBasicReportQueryTest :
 
     /**
      * BasicReport details keyed by report ID, with result groups using each member of the
-     * `MetricFrequencySpec.selector` oneof in both orders, one untitled result group, and none at
-     * all.
+     * `MetricFrequencySpec.selector` oneof in both orders, one untitled result group, titles with
+     * commas and quotes, and none at all.
      */
     private val RESULT_GROUP_FIXTURES: Map<String, BasicReportDetails> =
       mapOf(
@@ -266,6 +277,17 @@ class RequisitionOverviewBasicReportQueryTest :
             resultGroupSpecs += resultGroupSpec {
               title = "Total reach"
               metricFrequency = TOTAL
+            }
+          },
+        PUNCTUATED_TITLES to
+          basicReportDetails {
+            resultGroupSpecs += resultGroupSpec {
+              title = "Reach, frequency"
+              metricFrequency = TOTAL
+            }
+            resultGroupSpecs += resultGroupSpec {
+              title = "Weekly \"reach\""
+              metricFrequency = WEEKLY
             }
           },
         NO_RESULT_GROUPS to basicReportDetails { title = "no result groups" },
@@ -317,7 +339,8 @@ class RequisitionOverviewBasicReportQueryTest :
       val printer = JsonFormat.printer().omittingInsignificantWhitespace()
       val rows =
         fixtures.entries.withIndex().joinToString("\n  UNION ALL\n  ") { (index, entry) ->
-          val json = printer.print(entry.value).replace("'", "\\'")
+          // Escape backslashes before quotes so the JSON survives the SQL string literal.
+          val json = printer.print(entry.value).replace("\\", "\\\\").replace("'", "\\'")
           "SELECT ${index + 1} AS BasicReportId, 4 AS State, '${entry.key}' AS ExternalReportId, " +
             "JSON '$json' AS BasicReportDetails"
         }

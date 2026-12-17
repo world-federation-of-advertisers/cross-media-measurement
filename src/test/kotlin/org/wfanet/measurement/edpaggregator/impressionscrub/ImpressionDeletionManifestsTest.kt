@@ -20,7 +20,6 @@ import com.google.cloud.storage.BlobInfo
 import com.google.cloud.storage.Storage
 import com.google.cloud.storage.StorageException
 import com.google.common.truth.Truth.assertThat
-import java.time.LocalDate
 import java.util.Properties
 import kotlin.test.assertFailsWith
 import kotlinx.coroutines.CompletableDeferred
@@ -42,28 +41,18 @@ import org.mockito.kotlin.whenever
 import org.wfanet.measurement.edpaggregator.impressionscrub.GcsImpressionScrubFiles.ObjectPrefix
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionDeletionManifests.StagedReplacement
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionDeletionManifests.StagingState
-import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubFileFamily.Generation
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionDeletionBatchReceipt
-import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionDeletionPlanManifest
 
 class ImpressionDeletionManifestsTest {
   @Test
-  fun `refuses a sealed plan from a worker that only cleared the matching column`() =
+  fun `refuses a sealed plan from before registered-file planning`() =
     runBlocking<Unit> {
       val objects = MemoryImpressionDeletionManifestObjects()
-      objects.create(
-        "plan.pb",
-        ImpressionDeletionPlanManifest.newBuilder()
-          .setPlannerAttempt(1)
-          .setMaxConcurrentBatches(1)
-          .build()
-          .toByteArray(),
-      )
+      // A preview plan with planner attempt, batch count, lane count, and inventory count all 1.
+      objects.create("plan.pb", byteArrayOf(0x08, 1, 0x10, 1, 0x18, 1, 0x20, 1))
       val failure =
         assertFailsWith<IllegalStateException> { ImpressionDeletionManifests(objects).getPlan() }
-      assertThat(failure)
-        .hasMessageThat()
-        .contains("without support for clearing all configured identities")
+      assertThat(failure).hasMessageThat().contains("before registered-file planning")
     }
 
   @Test
@@ -71,13 +60,7 @@ class ImpressionDeletionManifestsTest {
     runBlocking<Unit> {
       val objects = MemoryImpressionDeletionManifestObjects()
       val manifests = ImpressionDeletionManifests(objects)
-      val family =
-        ImpressionScrubFileFamily(
-          "gs://fixture/raw/file.parquet",
-          LocalDate.of(2025, 1, 1),
-          Generation(1, 100),
-          emptyList(),
-        )
+      val family = family(1)
       val plan = manifests.seal(1, ImpressionDeletionBatchConfiguration(), flowOf(family))
       val batch = manifests.loadBatch(plan, 0)
       objects.create(
@@ -122,7 +105,11 @@ class ImpressionDeletionManifestsTest {
         }
 
       assertThat(state.outstandingAttempts).containsExactly(1, 2)
-      val metadata = argumentCaptor<Map<String, String>>()
+      val createInfo = argumentCaptor<BlobInfo>()
+      verify(storage)
+        .create(createInfo.capture(), any<ByteArray>(), eq(Storage.BlobTargetOption.doesNotExist()))
+      assertThat(createInfo.firstValue.metadata).doesNotContainKey("recoverable-attempts")
+      val metadata = argumentCaptor<Map<String, String?>>()
       verify(builder).setMetadata(metadata.capture())
       assertThat(metadata.firstValue)
         .containsExactly(
@@ -134,6 +121,8 @@ class ImpressionDeletionManifestsTest {
           "false",
           "session-record-format",
           "per-upload",
+          "recoverable-attempts",
+          null,
         )
       verify(storage)
         .update(
@@ -141,6 +130,75 @@ class ImpressionDeletionManifestsTest {
           Storage.BlobTargetOption.generationMatch(),
           Storage.BlobTargetOption.metagenerationMatch(),
         )
+    }
+
+  @Test
+  fun `clearing the last recoverable writer removes the metadata key`() =
+    runBlocking<Unit> {
+      val storage: Storage = mock()
+      val blob: Blob = mock()
+      val builder: Blob.Builder = mock()
+      val key = "attempt-1/writers/0"
+      val prefix = ObjectPrefix("private", "deletion-manifests/request")
+      val id = BlobId.of(prefix.bucket, "${prefix.key}/$key")
+      val cloudMetadata =
+        mutableMapOf(
+          "latest-attempt" to "1",
+          "outstanding-attempts" to "1",
+          "recoverable-attempts" to "1",
+          "session-record-format" to "per-upload",
+          "closed" to "false",
+        )
+      whenever(storage.get(id)).thenReturn(blob)
+      whenever(blob.metadata).thenAnswer { cloudMetadata.toMap() }
+      whenever(blob.toBuilder()).thenReturn(builder)
+      val patch = argumentCaptor<Map<String, String?>>()
+      whenever(builder.setMetadata(patch.capture())).thenReturn(builder)
+      whenever(builder.build()).thenReturn(blob)
+      whenever(
+          storage.update(
+            eq(blob),
+            eq(Storage.BlobTargetOption.generationMatch()),
+            eq(Storage.BlobTargetOption.metagenerationMatch()),
+          )
+        )
+        .thenAnswer {
+          for ((name, value) in patch.firstValue) {
+            if (value == null) cloudMetadata.remove(name) else cloudMetadata[name] = value
+          }
+          blob
+        }
+
+      val objects = GcsImpressionDeletionManifestObjects(storage, prefix)
+      val settled =
+        objects.updateStagingState(key) {
+          it.copy(outstandingAttempts = emptySet(), recoverableAttempts = emptySet())
+        }
+      assertThat(patch.firstValue).containsEntry("recoverable-attempts", null)
+      assertThat(cloudMetadata).doesNotContainKey("recoverable-attempts")
+      assertThat(objects.readStagingState(key)).isEqualTo(settled)
+    }
+
+  @Test
+  fun `stale recovery metadata is ignored for a settled attempt`() =
+    runBlocking<Unit> {
+      val storage: Storage = mock()
+      val blob: Blob = mock()
+      val key = "attempt-1/writers/0"
+      val prefix = ObjectPrefix("private", "deletion-manifests/request")
+      whenever(storage.get(BlobId.of(prefix.bucket, "${prefix.key}/$key"))).thenReturn(blob)
+      whenever(blob.metadata)
+        .thenReturn(
+          mapOf(
+            "latest-attempt" to "1",
+            "outstanding-attempts" to "",
+            "recoverable-attempts" to "1",
+            "session-record-format" to "per-upload",
+            "closed" to "false",
+          )
+        )
+      val objects = GcsImpressionDeletionManifestObjects(storage, prefix)
+      assertThat(objects.readStagingState(key)).isEqualTo(StagingState(latestAttempt = 1))
     }
 
   @Test
@@ -367,7 +425,7 @@ class ImpressionDeletionManifestsTest {
           config,
           flow {
             emit(family(1))
-            error("Storage listing interrupted")
+            error("Metadata Storage listing interrupted")
           },
         )
       }
@@ -376,45 +434,29 @@ class ImpressionDeletionManifestsTest {
       val plan = manifests.seal(2, config, flowOf(family(2), family(3)))
       assertThat(plan.attempt).isEqualTo(2)
       assertThat(plan.dispatch.maxConcurrentBatches).isEqualTo(3)
-      assertThat(manifests.loadBatch(plan, 0).families)
-        .containsExactly(family(2).withoutPlanningSizes())
-      assertThat(manifests.loadBatch(plan, 1).families)
-        .containsExactly(family(3).withoutPlanningSizes())
+      assertThat(manifests.loadBatch(plan, 0).files).containsExactly(family(2).version)
+      assertThat(manifests.loadBatch(plan, 1).files).containsExactly(family(3).version)
       val retry = manifests.seal(3, configuration(lanes = 4), emptyFlow())
       assertThat(retry).isEqualTo(plan)
-      assertThat(manifests.baseline(plan).toList())
-        .containsExactlyElementsIn(listOf(0, 1).flatMap { manifests.loadBatch(plan, it).families })
+      assertThat(
+          (0 until retry.dispatch.batchCount).flatMap { manifests.loadBatch(retry, it).files }
+        )
+        .containsExactly(family(2).version, family(3).version)
         .inOrder()
     }
 
   @Test
-  fun `mixed-date batches preserve per-file dates and inventory assignments`() =
+  fun `manifests preserve two exact generations with the same URI`() =
     runBlocking<Unit> {
       val manifests = ImpressionDeletionManifests(MemoryImpressionDeletionManifestObjects())
-      val early = family(1)
-      val later = checkNotNull(early.eventDate).plusDays(1)
-      val b = family(2).copy(eventDate = later)
-      val c = family(3).copy(eventDate = later)
-      val config =
-        ImpressionDeletionBatchConfiguration(ImpressionScrubBatchLimits(maxFilesPerBatch = 2))
-
-      val plan = manifests.seal(1, config, flowOf(early, b, c))
-
-      assertThat(manifests.loadBatch(plan, 0).families)
-        .containsExactly(early.withoutPlanningSizes(), b.withoutPlanningSizes())
-        .inOrder()
-      assertThat(manifests.loadBatch(plan, 1).families).containsExactly(c.withoutPlanningSizes())
-      assertThat(manifests.indexedBaseline(plan).toList())
-        .containsExactly(
-          ImpressionDeletionManifests.IndexedFamily(early.withoutPlanningSizes(), 0),
-          ImpressionDeletionManifests.IndexedFamily(b.withoutPlanningSizes(), 0),
-          ImpressionDeletionManifests.IndexedFamily(c.withoutPlanningSizes(), 1),
-        )
-        .inOrder()
+      val a = family(1)
+      val b = family(2).copy(version = a.version.copy(generation = 2))
+      val plan = manifests.seal(1, ImpressionDeletionBatchConfiguration(), flowOf(a, b))
+      assertThat(manifests.loadBatch(plan, 0).files).containsExactly(a.version, b.version).inOrder()
     }
 
   @Test
-  fun `empty receipts are durable and the last receipt in each lane proves completion`() =
+  fun `empty receipts are durable and retained with all completed batches`() =
     runBlocking<Unit> {
       val storage = MemoryImpressionDeletionManifestObjects()
       val manifests = ImpressionDeletionManifests(storage)
@@ -432,7 +474,7 @@ class ImpressionDeletionManifestsTest {
 
       val replacement =
         StagedReplacement(
-          ScrubObjectVersion(family(3).uri, 3),
+          family(3).version,
           ScrubObjectVersion("gs://staging/verified.parquet", 10),
         )
       assertFailsWith<IllegalStateException> {
@@ -459,14 +501,14 @@ class ImpressionDeletionManifestsTest {
       val batch = manifests.loadBatch(plan, 1)
       storage.readKeys.clear()
 
-      assertFailsWith<IllegalStateException> { manifests.assertPredecessorStaged(plan, 1) }
+      assertFailsWith<IllegalStateException> { manifests.assertPredecessorRecorded(plan, 1) }
 
       // This object passes the metadata check but cannot prove that its batch completed.
       storage.create(
         "attempt-1/receipts/0.pb",
         ImpressionDeletionBatchReceipt.newBuilder().setIndex(7).build().toByteArray(),
       )
-      manifests.assertPredecessorStaged(plan, 1)
+      manifests.assertPredecessorRecorded(plan, 1)
       assertThat(storage.readKeys).isEmpty()
 
       assertFailsWith<IllegalStateException> { manifests.recordReceipt(plan, batch, emptyList()) }
@@ -481,7 +523,7 @@ class ImpressionDeletionManifestsTest {
       val batch = manifests.loadBatch(plan, 0)
       val failure =
         assertFailsWith<IllegalStateException> {
-          manifests.recordReceipt(plan, batch.copy(families = emptyList()), emptyList())
+          manifests.recordReceipt(plan, batch.copy(files = emptyList()), emptyList())
         }
       assertThat(failure).hasMessageThat().contains("does not match the sealed batch")
       assertThat(manifests.loadReceipt(plan, batch)).isNull()
@@ -503,19 +545,17 @@ class ImpressionDeletionManifestsTest {
 
   @Test
   fun `rejects a different generation at the same source URI as staging`() {
-    val source = ScrubObjectVersion(family(1).uri, 1L)
+    val source = family(1).version
     assertFailsWith<IllegalArgumentException> {
       StagedReplacement(source, source.copy(generation = 2L))
     }
   }
 
   @Test
-  fun `byte limits apply before saving live and archived generations without sizes`() =
+  fun `uses registered file sizes to plan exact versions`() =
     runBlocking<Unit> {
       val manifests = ImpressionDeletionManifests(MemoryImpressionDeletionManifestObjects())
-      val first =
-        family(1)
-          .copy(archived = listOf(Generation(3, 40), Generation(4, 80, isSoftDeleted = true)))
+      val first = family(1).copy(sizeBytes = 120)
       val second = family(2)
       val config =
         ImpressionDeletionBatchConfiguration(ImpressionScrubBatchLimits(maxBytesPerBatch = 200))
@@ -523,10 +563,8 @@ class ImpressionDeletionManifestsTest {
       val plan = manifests.seal(1, config, flowOf(first, second))
 
       assertThat(plan.dispatch.batchCount).isEqualTo(2)
-      assertThat(manifests.loadBatch(plan, 0).families)
-        .containsExactly(first.withoutPlanningSizes())
-      assertThat(manifests.loadBatch(plan, 1).families)
-        .containsExactly(second.withoutPlanningSizes())
+      assertThat(manifests.loadBatch(plan, 0).files).containsExactly(first.version)
+      assertThat(manifests.loadBatch(plan, 1).files).containsExactly(second.version)
     }
 
   @Test
@@ -547,18 +585,7 @@ class ImpressionDeletionManifestsTest {
 
   private companion object {
     fun family(index: Long) =
-      ImpressionScrubFileFamily(
-        "gs://fixture/raw/$index.parquet",
-        LocalDate.of(2026, 12, 2),
-        Generation(index, 100),
-        emptyList(),
-      )
-
-    fun ImpressionScrubFileFamily.withoutPlanningSizes() =
-      copy(
-        live = live?.copy(sizeBytes = null),
-        archived = archived.map { it.copy(sizeBytes = null) },
-      )
+      RegisteredImpressionFile(ScrubObjectVersion("gs://fixture/raw/$index.parquet", index), 100)
 
     fun configuration(lanes: Int) =
       ImpressionDeletionBatchConfiguration(ImpressionScrubBatchLimits(maxFilesPerBatch = 1), lanes)

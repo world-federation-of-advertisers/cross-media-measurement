@@ -60,18 +60,17 @@ message ImpressionScrubPublication {
   message Rank {
     string raw_impression_upload_resource_id = 1;
     string rank_index_blob_resource_id = 2;
-    bytes old_checksum = 4;
-    bytes new_checksum = 5;
-    string replacement_blob_uri = 6;
+    bytes old_checksum = 3;
+    bytes new_checksum = 4;
+    string replacement_blob_uri = 5;
   }
 
   ObjectVersion original = 1;
   ObjectVersion staged = 2;
   oneof target {
     Raw raw = 3;
-    // Separate tag from the legacy in-place publication target.
-    Rank rank = 6;
-    RelocatedRaw relocated_raw = 7;
+    Rank rank = 4;
+    RelocatedRaw relocated_raw = 5;
   }
 }
 
@@ -97,7 +96,7 @@ message LookupPendingImpressionScrubPublicationResponse {
 
 message CommitImpressionScrubPublicationRequest {
   ImpressionScrubOperation operation = 1;
-  string publication_token = 5;
+  string publication_token = 2;
   int64 published_generation = 3;
   optional int64 published_size_bytes = 4;
 }

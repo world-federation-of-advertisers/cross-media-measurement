@@ -20,6 +20,7 @@ import com.google.cloud.Timestamp
 import com.google.cloud.spanner.Key
 import com.google.cloud.spanner.Struct
 import org.wfanet.measurement.edpaggregator.ImpressionDeletionIdentity.deletionPublicationOperationId
+import org.wfanet.measurement.edpaggregator.ImpressionDeletionIdentity.deletionRankCleanupOperationId
 import org.wfanet.measurement.gcloud.spanner.AsyncDatabaseClient
 import org.wfanet.measurement.internal.edpaggregator.ImpressionDeletion.State
 import org.wfanet.measurement.internal.edpaggregator.ImpressionDeletionDetails
@@ -103,6 +104,16 @@ private suspend fun AsyncDatabaseClient.ReadContext.getFenceDeletion(
   columns: List<String>,
 ): Struct? {
   val id = getActiveImpressionDeletionId(provider) ?: return null
-  if (deletionPublicationOperationId(provider, id) != operation) return null
-  return readRow("ImpressionDeletions", Key.of(provider, id), columns)
+  val raw = deletionPublicationOperationId(provider, id)
+  val ranks = deletionRankCleanupOperationId(provider, id)
+  if (operation != raw && operation != ranks) return null
+  val row =
+    readRow(
+      "ImpressionDeletions",
+      Key.of(provider, id),
+      (columns + listOf("Details", "State")).distinct(),
+    ) ?: return null
+  val details = ImpressionDeletionDetails.parseFrom(row.getBytes("Details").toByteArray())
+  val expected = if (details.purgeRankMaps && row.state() != State.RANKS_CLEANED) ranks else raw
+  return row.takeIf { operation == expected }
 }

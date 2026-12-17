@@ -109,7 +109,7 @@ LEFT JOIN (
       )), 'null') AS ImpressionQualificationFilters,
       JSON_VALUE(TO_JSON(br.BasicReportDetails), '$.title') AS ReportTitle,
       -- Titles and metric frequencies list result groups in the same order, with an
-      -- empty entry for a missing title, so each position refers to one result group.
+      -- empty entry for a missing title. Titles are free text and can contain commas.
       NULLIF(ARRAY_TO_STRING(ARRAY(
         SELECT COALESCE(JSON_VALUE(rgs, '$.title'), '')
         FROM UNNEST(JSON_QUERY_ARRAY(
