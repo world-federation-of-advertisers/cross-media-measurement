@@ -155,6 +155,14 @@ class ReportProtocolTestContextTest {
   }
 
   @Test
+  fun `TrusTEE v2 leaves capabilities unchanged`() = runTest {
+    val result = context().run(ProtocolCase.TRUS_TEE_V2) { 42 }
+    assertThat(result).isEqualTo(42)
+    assertThat(values.values).containsExactly(original, original, original)
+    assertThat(writes).isEmpty()
+  }
+
+  @Test
   fun `TrusTEE leaves capabilities unchanged`() = runTest {
     context().run(ProtocolCase.TRUS_TEE) {
       assertThat(values.values).containsExactly(original, original, original)

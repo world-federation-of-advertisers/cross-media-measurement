@@ -67,6 +67,8 @@ import org.wfanet.measurement.api.v2alpha.EventGroup
 import org.wfanet.measurement.api.v2alpha.EventGroupKt
 import org.wfanet.measurement.api.v2alpha.EventGroupsGrpcKt.EventGroupsCoroutineStub
 import org.wfanet.measurement.api.v2alpha.ListEventGroupsRequestKt
+import org.wfanet.measurement.api.v2alpha.ListMeasurementsRequestKt
+import org.wfanet.measurement.api.v2alpha.Measurement
 import org.wfanet.measurement.api.v2alpha.MeasurementsGrpcKt.MeasurementsCoroutineStub
 import org.wfanet.measurement.api.v2alpha.MediaType
 import org.wfanet.measurement.api.v2alpha.ModelLineKey
@@ -82,6 +84,7 @@ import org.wfanet.measurement.api.v2alpha.event_templates.testing.v1.display
 import org.wfanet.measurement.api.v2alpha.event_templates.testing.v1.testEvent
 import org.wfanet.measurement.api.v2alpha.event_templates.testing.v1.video
 import org.wfanet.measurement.api.v2alpha.listEventGroupsRequest
+import org.wfanet.measurement.api.v2alpha.listMeasurementsRequest
 import org.wfanet.measurement.api.withAuthenticationKey
 import org.wfanet.measurement.common.api.grpc.batchResourcesWithAdaptiveBatchSize
 import org.wfanet.measurement.common.crypto.SigningCerts
@@ -334,7 +337,11 @@ class EntityKeyReportTest(
           )
       }
     assertThat(report.state).isEqualTo(BasicReport.State.SUCCEEDED)
-    if (expectedProtocol != null) verifyProtocols(report, expectedProtocol)
+    if (expectedProtocol == ProtocolCase.TRUS_TEE_V2) {
+      verifyMultimeasurements(report)
+    } else if (expectedProtocol != null) {
+      verifyProtocols(report, expectedProtocol)
+    }
     assertThat(report.resultGroupsList).isNotEmpty()
     val reportingSets =
       ReportingSetsCoroutineStub(
@@ -401,6 +408,49 @@ class EntityKeyReportTest(
     logger.info(
       "Report ${report.name} SUCCEEDED for ${scenario.totalAds} ad keys across ${fixtures.size} DataProviders in ${scenario.totalFiles} campaign files"
     )
+  }
+
+  /**
+   * Verifies that [report] was computed by one succeeded TrusTEE v2 multimeasurement per impression
+   * qualification filter. Such a BasicReport has no Report to find them by.
+   */
+  private suspend fun verifyMultimeasurements(report: BasicReport) {
+    val measurementsStub =
+      MeasurementsCoroutineStub(
+          channel(CONFIG.kingdomPublicApiTarget, "mc_tls", "mc_trusted_certs")
+        )
+        .withAuthenticationKey(CONFIG.apiAuthenticationKey)
+    val measurements = mutableListOf<Measurement>()
+    var pageToken = ""
+    do {
+      val response =
+        measurementsStub
+          .withDeadlineAfter(60, TimeUnit.SECONDS)
+          .listMeasurements(
+            listMeasurementsRequest {
+              parent = CONFIG.measurementConsumer
+              // A multimeasurement may be several megabytes.
+              pageSize = 1
+              this.pageToken = pageToken
+              filter = ListMeasurementsRequestKt.filter { createdAfter = report.createTime }
+            }
+          )
+      measurements +=
+        response.measurementsList.filter {
+          it.unsignedMeasurementSpec.reportingMetadata.basicReport == report.name
+        }
+      pageToken = response.nextPageToken
+    } while (pageToken.isNotEmpty())
+
+    assertThat(measurements).hasSize(checkNotNull(multiEdpChecks).qualificationFilters.size)
+    for (measurement in measurements) {
+      assertThat(measurement.state).isEqualTo(Measurement.State.SUCCEEDED)
+      assertThat(measurement.protocolConfig.protocolsList.map { it.protocolCase })
+        .containsExactly(ProtocolCase.TRUS_TEE_V2)
+      assertThat(measurement.multimeasurement.dataProviderVectorsList.map { it.dataProvider })
+        .containsExactlyElementsIn(scenario.dataProviders.map { it.name })
+    }
+    logger.info("Verified multimeasurements of ${report.name}: ${measurements.map { it.name }}")
   }
 
   private suspend fun verifyProtocols(report: BasicReport, protocol: ProtocolCase) {
