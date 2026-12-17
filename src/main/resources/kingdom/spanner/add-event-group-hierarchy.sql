@@ -56,7 +56,7 @@ ALTER TABLE EventGroups
 
 -- Path from the root of the EventGroup's hierarchy to the EventGroup,
 -- inclusive, as alternating entity type and ID segments with a trailing
--- delimiter, e.g. "dv360-campaign/X/dv360-line-item/L1/". Cleared on deletion.
+-- delimiter, e.g. "dv360-campaign/X/dv360-line-item/L1/". Retained on deletion.
 --
 -- The trailing delimiter is required: without it, "dv360-campaign/X" is also a
 -- string prefix of "dv360-campaign/X2/...". EntityType and the value of a
@@ -64,6 +64,15 @@ ALTER TABLE EventGroups
 -- contain "/".
 ALTER TABLE EventGroups
   ADD COLUMN EntityPath STRING(MAX);
+
+-- A deleted EventGroup (State = 2) retains its entity key without reserving it.
+ALTER TABLE EventGroups
+  ADD COLUMN ActiveEntityId STRING(MAX) AS (IF(State = 2, NULL, EntityId));
+
+CREATE UNIQUE NULL_FILTERED INDEX EventGroupsByActiveEntityKey
+  ON EventGroups(DataProviderId, MeasurementConsumerId, EntityType, ActiveEntityId);
+
+DROP INDEX EventGroupsByEntityKey;
 
 -- Subtree scans: STARTS_WITH(EntityPath, prefix).
 CREATE NULL_FILTERED INDEX EventGroupsByEntityPath
