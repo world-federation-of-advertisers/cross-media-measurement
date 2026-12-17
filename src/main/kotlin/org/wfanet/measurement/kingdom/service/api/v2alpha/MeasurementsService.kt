@@ -59,6 +59,7 @@ import org.wfanet.measurement.api.v2alpha.MeasurementSpec
 import org.wfanet.measurement.api.v2alpha.MeasurementsGrpcKt.MeasurementsCoroutineImplBase
 import org.wfanet.measurement.api.v2alpha.ModelLineKey
 import org.wfanet.measurement.api.v2alpha.ProtocolConfig.NoiseMechanism
+import org.wfanet.measurement.api.v2alpha.RequisitionSpec
 import org.wfanet.measurement.api.v2alpha.SignedMessage
 import org.wfanet.measurement.api.v2alpha.batchCreateMeasurementsResponse
 import org.wfanet.measurement.api.v2alpha.batchGetMeasurementsResponse
@@ -80,6 +81,8 @@ import org.wfanet.measurement.common.identity.ExternalId
 import org.wfanet.measurement.common.identity.apiIdToExternalId
 import org.wfanet.measurement.common.telemetry.ReportTraceAttributes
 import org.wfanet.measurement.common.telemetry.ReportTracing
+import org.wfanet.measurement.internal.kingdom.BaseVectorSpec as InternalBaseVectorSpec
+import org.wfanet.measurement.internal.kingdom.BaseVectorSpecKt
 import org.wfanet.measurement.internal.kingdom.CreateMeasurementRequest as InternalCreateMeasurementRequest
 import org.wfanet.measurement.internal.kingdom.DataProviderCapabilities as InternalDataProviderCapabilities
 import org.wfanet.measurement.internal.kingdom.DataProvidersGrpcKt.DataProvidersCoroutineStub as InternalDataProvidersCoroutineStub
@@ -976,36 +979,22 @@ private fun Measurement.MultiMeasurement.toValidatedInternalBaseVectors(
       grpcRequire(dataProviderKeys.add(dataProviderKey)) {
         "$entryPath.data_provider is duplicated"
       }
-      grpcRequire(entry.eventGroupVectorsList.isNotEmpty()) {
-        "$entryPath.event_group_vectors is empty"
-      }
-      val eventGroupIdSets = mutableSetOf<Set<Long>>()
-      for ((groupIndex, eventGroupVectors) in entry.eventGroupVectorsList.withIndex()) {
-        val groupPath = "$entryPath.event_group_vectors[$groupIndex]"
-        val externalEventGroupIds: List<Long> =
-          eventGroupVectors.toValidatedExternalEventGroupIds(groupPath, dataProviderKey)
-        grpcRequire(eventGroupIdSets.add(externalEventGroupIds.toSet())) {
-          "$groupPath.event_groups is duplicated"
-        }
-        grpcRequire(eventGroupVectors.vectorsList.isNotEmpty()) { "$groupPath.vectors is empty" }
-        for ((vectorListIndex, vector) in eventGroupVectors.vectorsList.withIndex()) {
-          val vectorPath = "$groupPath.vectors[$vectorListIndex]"
-          grpcRequire(vector.hasIndex()) { "$vectorPath.index is unspecified" }
-          grpcRequire(vector.collectionInterval.isValid()) {
-            "$vectorPath.collection_interval is unspecified or invalid"
+      grpcRequire(entry.vectorsList.isNotEmpty()) { "$entryPath.vectors is empty" }
+      for ((vectorListIndex, vector) in entry.vectorsList.withIndex()) {
+        val vectorPath = "$entryPath.vectors[$vectorListIndex]"
+        grpcRequire(vector.hasIndex()) { "$vectorPath.index is unspecified" }
+        grpcRequire(vector.hasRequisitionSpec()) { "$vectorPath.requisition_spec is unspecified" }
+        add(
+          baseVector {
+            externalDataProviderId = ApiId(dataProviderKey.dataProviderId).externalId.value
+            vectorIndex = vector.index
+            spec =
+              vector.requisitionSpec.toValidatedInternalBaseVectorSpec(
+                "$vectorPath.requisition_spec",
+                dataProviderKey,
+              )
           }
-          add(
-            baseVector {
-              externalDataProviderId = ApiId(dataProviderKey.dataProviderId).externalId.value
-              vectorIndex = vector.index
-              spec = baseVectorSpec {
-                this.externalEventGroupIds += externalEventGroupIds
-                collectionInterval = vector.collectionInterval
-                filter = vector.filter.expression
-              }
-            }
-          )
-        }
+        )
       }
     }
   }
@@ -1017,27 +1006,48 @@ private fun Measurement.MultiMeasurement.toValidatedInternalBaseVectors(
 }
 
 /**
- * Validates the `event_groups` of this [Measurement.MultiMeasurement.EventGroupVectors] and
- * converts them to external IDs.
+ * Validates this [RequisitionSpec] of a base vector and converts it to an [InternalBaseVectorSpec].
+ *
+ * Fields that have no effect on a base vector are rejected, as they are not stored.
  */
-private fun Measurement.MultiMeasurement.EventGroupVectors.toValidatedExternalEventGroupIds(
+@Suppress("DEPRECATION") // Deprecated fields are read in order to reject them.
+private fun RequisitionSpec.toValidatedInternalBaseVectorSpec(
   fieldPath: String,
   dataProviderKey: DataProviderKey,
-): List<Long> {
-  grpcRequire(eventGroupsList.isNotEmpty()) { "$fieldPath.event_groups is empty" }
-  val externalEventGroupIds = mutableSetOf<Long>()
-  for ((index, eventGroup) in eventGroupsList.withIndex()) {
-    val eventGroupPath = "$fieldPath.event_groups[$index]"
-    val eventGroupKey =
-      grpcRequireNotNull(EventGroupKey.fromName(eventGroup)) { "$eventGroupPath is invalid" }
-    grpcRequire(eventGroupKey.parentKey == dataProviderKey) {
-      "$eventGroupPath does not belong to ${dataProviderKey.toName()}"
-    }
-    grpcRequire(externalEventGroupIds.add(ApiId(eventGroupKey.eventGroupId).externalId.value)) {
-      "$eventGroupPath is duplicated"
+): InternalBaseVectorSpec {
+  val source = this
+  grpcRequire(!source.hasMeasurementPublicKey()) {
+    "$fieldPath.measurement_public_key must not be set for a Measurement of type MULTI"
+  }
+  grpcRequire(source.serializedMeasurementPublicKey.isEmpty) {
+    "$fieldPath.serialized_measurement_public_key must not be set"
+  }
+  grpcRequire(source.nonce == 0L) { "$fieldPath.nonce must not be set" }
+  grpcRequire(source.eventGroupsList.isEmpty()) { "$fieldPath.event_groups must not be set" }
+  grpcRequire(source.events.eventGroupsList.isNotEmpty()) {
+    "$fieldPath.events.event_groups is empty"
+  }
+  return baseVectorSpec {
+    for ((index, entry) in source.events.eventGroupsList.withIndex()) {
+      val eventGroupPath = "$fieldPath.events.event_groups[$index]"
+      val eventGroupKey =
+        grpcRequireNotNull(EventGroupKey.fromName(entry.key)) {
+          "$eventGroupPath.key is either unspecified or invalid"
+        }
+      grpcRequire(eventGroupKey.parentKey == dataProviderKey) {
+        "$eventGroupPath.key does not belong to ${dataProviderKey.toName()}"
+      }
+      grpcRequire(entry.value.collectionInterval.isValid()) {
+        "$eventGroupPath.value.collection_interval is unspecified or invalid"
+      }
+      eventGroups +=
+        BaseVectorSpecKt.eventGroupEntry {
+          externalEventGroupId = ApiId(eventGroupKey.eventGroupId).externalId.value
+          collectionInterval = entry.value.collectionInterval
+          filter = entry.value.filter.expression
+        }
     }
   }
-  return externalEventGroupIds.toList()
 }
 
 /** Whether this [Interval] has both a start and an end, and the start is before the end. */

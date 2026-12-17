@@ -115,6 +115,7 @@ import org.wfanet.measurement.common.testing.captureFirst
 import org.wfanet.measurement.common.testing.verifyProtoArgument
 import org.wfanet.measurement.common.toInstant
 import org.wfanet.measurement.common.toProtoTime
+import org.wfanet.measurement.internal.kingdom.BaseVectorSpecKt
 import org.wfanet.measurement.internal.kingdom.FulfillRequisitionRequestKt.directRequisitionParams
 import org.wfanet.measurement.internal.kingdom.HonestMajorityShareShuffleParams
 import org.wfanet.measurement.internal.kingdom.Measurement as InternalMeasurement
@@ -1696,9 +1697,12 @@ class RequisitionsServiceTest {
           }
         details = requisitionDetails {
           baseVectorSpec = baseVectorSpec {
-            externalEventGroupIds += EXTERNAL_EVENT_GROUP_ID
-            collectionInterval = COLLECTION_INTERVAL
-            filter = EVENT_FILTER
+            eventGroups +=
+              BaseVectorSpecKt.eventGroupEntry {
+                externalEventGroupId = EXTERNAL_EVENT_GROUP_ID
+                collectionInterval = COLLECTION_INTERVAL
+                filter = EVENT_FILTER
+              }
           }
         }
         vectorIndex = 1

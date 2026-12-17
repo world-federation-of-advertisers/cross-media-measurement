@@ -41,6 +41,7 @@ import org.wfanet.measurement.common.identity.IdGenerator
 import org.wfanet.measurement.common.identity.RandomIdGenerator
 import org.wfanet.measurement.common.toInstant
 import org.wfanet.measurement.internal.kingdom.AccountsGrpcKt.AccountsCoroutineImplBase
+import org.wfanet.measurement.internal.kingdom.BaseVectorSpecKt
 import org.wfanet.measurement.internal.kingdom.CancelMeasurementRequest
 import org.wfanet.measurement.internal.kingdom.Certificate
 import org.wfanet.measurement.internal.kingdom.CertificatesGrpcKt
@@ -4158,12 +4159,15 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
       this.externalDataProviderId = externalDataProviderId
       this.vectorIndex = vectorIndex
       spec = baseVectorSpec {
-        externalEventGroupIds += 100L + vectorIndex
-        collectionInterval = interval {
-          startTime = timestamp { seconds = 100 }
-          endTime = timestamp { seconds = 200 }
-        }
-        filter = "video_ad.viewed == true"
+        eventGroups +=
+          BaseVectorSpecKt.eventGroupEntry {
+            externalEventGroupId = 100L + vectorIndex
+            collectionInterval = interval {
+              startTime = timestamp { seconds = 100 }
+              endTime = timestamp { seconds = 200 }
+            }
+            filter = "video_ad.viewed == true"
+          }
       }
     }
 

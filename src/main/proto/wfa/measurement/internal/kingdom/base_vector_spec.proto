@@ -23,14 +23,19 @@ option java_multiple_files = true;
 
 // Events that a base vector of a `Measurement` of type `MULTI` covers.
 message BaseVectorSpec {
-  // External IDs of `EventGroup`s that belong to the `DataProvider` of the base
-  // vector.
-  repeated fixed64 external_event_group_ids = 1;
+  message EventGroupEntry {
+    // External ID of the `EventGroup`, which belongs to the `DataProvider` of
+    // the base vector.
+    fixed64 external_event_group_id = 1;
 
-  // Time interval over which events of every `EventGroup` are collected.
-  google.type.Interval collection_interval = 2;
+    google.type.Interval collection_interval = 2;
 
-  // Common Expression Language (CEL) expression over the event message, applied
-  // to events of every `EventGroup`. All events match when empty.
-  string filter = 3;
+    // Common Expression Language (CEL) expression over the event message. All
+    // events match when empty.
+    string filter = 3;
+  }
+  // TODO(world-federation-of-advertisers/cross-media-measurement#5337): Consider
+  // storing these in a table with a foreign key to `EventGroups`, so that the
+  // schema enforces that they exist.
+  repeated EventGroupEntry event_groups = 1;
 }

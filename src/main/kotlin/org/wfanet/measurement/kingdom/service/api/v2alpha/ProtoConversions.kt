@@ -30,7 +30,6 @@ import org.wfanet.measurement.api.v2alpha.DifferentialPrivacyParams
 import org.wfanet.measurement.api.v2alpha.DuchyCertificateKey
 import org.wfanet.measurement.api.v2alpha.EncryptionPublicKey
 import org.wfanet.measurement.api.v2alpha.EventGroup
-import org.wfanet.measurement.api.v2alpha.EventGroupKey
 import org.wfanet.measurement.api.v2alpha.Exchange
 import org.wfanet.measurement.api.v2alpha.ExchangeStep
 import org.wfanet.measurement.api.v2alpha.ExchangeStepAttempt
@@ -87,7 +86,6 @@ import org.wfanet.measurement.api.v2alpha.ProtocolConfigKt.reachOnlyLiquidLegion
 import org.wfanet.measurement.api.v2alpha.ProtocolConfigKt.trusTee
 import org.wfanet.measurement.api.v2alpha.Query
 import org.wfanet.measurement.api.v2alpha.Requisition
-import org.wfanet.measurement.api.v2alpha.RequisitionSpecKt
 import org.wfanet.measurement.api.v2alpha.SignedMessage
 import org.wfanet.measurement.api.v2alpha.TrusTeeV2Methodology
 import org.wfanet.measurement.api.v2alpha.VectorSet
@@ -1142,30 +1140,15 @@ private fun InternalMeasurement.toMultiMeasurement(): Measurement.MultiMeasureme
       dataProviderVectors +=
         MultiMeasurementKt.dataProviderVectors {
           dataProvider = DataProviderKey(externalIdToApiId(externalDataProviderId)).toName()
-          val baseVectorsByEventGroups: Map<List<Long>, List<InternalMeasurement.BaseVector>> =
-            baseVectors.groupBy { it.spec.externalEventGroupIdsList }
-          for ((externalEventGroupIds, eventGroupBaseVectors) in baseVectorsByEventGroups) {
-            eventGroupVectors +=
-              MultiMeasurementKt.eventGroupVectors {
-                for (externalEventGroupId in externalEventGroupIds) {
-                  eventGroups +=
-                    EventGroupKey(
-                        externalIdToApiId(externalDataProviderId),
-                        externalIdToApiId(externalEventGroupId),
-                      )
-                      .toName()
-                }
-                for (baseVector in eventGroupBaseVectors) {
-                  vectors +=
-                    MultiMeasurementKt.vector {
-                      index = baseVector.vectorIndex
-                      collectionInterval = baseVector.spec.collectionInterval
-                      if (baseVector.spec.filter.isNotEmpty()) {
-                        filter =
-                          RequisitionSpecKt.eventFilter { expression = baseVector.spec.filter }
-                      }
-                    }
-                }
+          for (baseVector in baseVectors) {
+            vectors +=
+              MultiMeasurementKt.vector {
+                index = baseVector.vectorIndex
+                requisitionSpec =
+                  MultiMeasurementSpecs.buildRequisitionSpec(
+                    externalDataProviderId,
+                    baseVector.spec,
+                  )
               }
           }
         }
