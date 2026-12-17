@@ -106,10 +106,12 @@ class EdpaObservabilityTest(unittest.TestCase):
             if event["type"] == "test_plan"
         }
 
-    def dashboard_widgets(self, name):
+    def dashboard(self, name):
         address = EDPA + f'google_monitoring_dashboard.edpa["{name}"]'
-        dashboard_json = self.plans["dashboard_panels"][address]["dashboard_json"]
-        dashboard = json.loads(dashboard_json)
+        return json.loads(self.plans["dashboard_panels"][address]["dashboard_json"])
+
+    def dashboard_widgets(self, name):
+        dashboard = self.dashboard(name)
         return {tile["widget"].get("title"): tile["widget"] for tile in dashboard["mosaicLayout"]["tiles"]}
 
     def test_spurious_deletion_dashboard_matches_alert_identity(self):
@@ -136,12 +138,20 @@ class EdpaObservabilityTest(unittest.TestCase):
                 self.assertIn(f"${{{filter_name}}}", dated_query)
 
     def test_dashboard_gates_all_upload_hygiene_counts(self):
+        provider = "edpa_vid_labeling_monitor_data_provider"
+        dashboard = self.dashboard("edpa_vid_labelling")
+        self.assertIn(
+            {"filterType": "METRIC_LABEL", "labelKey": provider}, dashboard["dashboardFilters"]
+        )
         widgets = self.dashboard_widgets("edpa_vid_labelling")
         status = widgets["Upload hygiene crawl status"]
         status_query = status["timeSeriesTable"]["dataSets"][0]["timeSeriesQuery"]["prometheusQuery"]
         self.assertIn('"Crawl failed"', status_query)
         self.assertIn("upload_hygiene_check_time", status_query)
         self.assertEqual(status_query.count("@ end()"), 2, status_query)
+        # A widget matcher for the same label overrides the dashboard's pinned provider filter.
+        for operator in ("=", "!"):
+            self.assertNotIn(provider + operator, status_query)
         for title, metric in (
             ("Upload folders missing a done blob", "missing_done_blobs"),
             ("Files arriving after the done blob", "late_arriving_files"),
@@ -153,6 +163,8 @@ class EdpaObservabilityTest(unittest.TestCase):
                 query = widgets[title]["xyChart"]["dataSets"][0]["timeSeriesQuery"]["prometheusQuery"]
                 self.assertIn(f'edpa.vid_labeling_monitor.{metric}"', query)
                 self.assertIn("upload_hygiene_check_time", query)
+                for operator in ("=", "!"):
+                    self.assertNotIn(provider + operator, query)
 
     def test_existing_policy_routes(self):
         for run, expected in (
