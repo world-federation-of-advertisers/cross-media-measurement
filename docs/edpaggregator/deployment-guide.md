@@ -313,6 +313,21 @@ and independent test triggers still need idempotent handling. Instance concurren
 alone is not a durable lock. See the [Metadata Operator Guide](metadata-operator-guide.md)
 for sizing.
 
+The consecutive report failures alert uses one checkpoint per provider under
+`fetcher-monitoring/pass-outcomes/` in that provider's configured
+`requisition_storage.gcs.bucket_name` bucket. The checkpoint stores only whether each of the two
+latest completed passes had report failures. A clean pass, including an empty pass, breaks the
+streak. If writing the checkpoint fails, the Fetcher logs the error and reports a gap. The
+alert waits for two observed failing passes after the gap and does not count a first failure more
+than 24 hours old. Checkpoint work has a two-second budget per provider pass. A missing or aborted
+pass is covered by the separate freshness alert.
+
+Grant the Fetcher service account `storage.objects.get` to read the checkpoint,
+`storage.objects.create` to create it, and `storage.objects.update` to update its metadata.
+For a custom role, scope these permissions to the checkpoint prefix. The bucket's
+**Storage Object Admin** role (`roles/storage.objectAdmin`) also satisfies these requirements
+and is already granted by the standard Terraform deployment.
+
 Config: [`RequisitionFetcherConfig`](#requisitionfetcher-config-requisitionfetcherconfig).
 
 ### DataAvailabilitySync

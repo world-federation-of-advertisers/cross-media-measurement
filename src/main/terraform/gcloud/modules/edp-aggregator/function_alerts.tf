@@ -86,6 +86,18 @@ locals {
 }
 
 locals {
+  # Keep the last checkpoint between passes. Select by checkpoint version, not export time:
+  # an older instance can export late and must not revive a failure after a clean pass.
+  fetcher_checkpoint_metric = "{\"workload.googleapis.com/edpa.requisition_fetcher.report_failure_checkpoint\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"generic_task\""
+  fetcher_checkpoint_window = "${var.edpa_fetcher_freshness_wait_minutes}m"
+  fetcher_checkpoint_latest = "max by (edpa_data_provider_name) (max_over_time(${local.fetcher_checkpoint_metric},edpa_fetcher_pass_state=~\"failing|below_threshold\"}[${local.fetcher_checkpoint_window}]))"
+  fetcher_checkpoint_failed = "max by (edpa_data_provider_name) (max_over_time(${local.fetcher_checkpoint_metric},edpa_fetcher_pass_state=\"failing\"}[${local.fetcher_checkpoint_window}]))"
+  fetcher_checkpoint_start  = "max by (edpa_data_provider_name) (max_over_time(${local.fetcher_checkpoint_metric},edpa_fetcher_pass_state=\"streak_start\"}[${local.fetcher_checkpoint_window}]))"
+  # Use the same history for the earliest allowed failure and missed checkpoints. This keeps an
+  # old streak from reappearing when evidence of an intervening gap leaves the lookback.
+  fetcher_checkpoint_history_seconds = 24 * 60 * 60
+  fetcher_checkpoint_gap             = "max by (edpa_data_provider_name) (max_over_time(${local.fetcher_checkpoint_metric},edpa_fetcher_pass_state=\"checkpoint_gap\"}[${local.fetcher_checkpoint_history_seconds}s]))"
+
   edpa_function_alert_rules = {
     queue_function_http_errors = {
       name     = "Event and queue functions: sustained non-2xx responses"
@@ -146,9 +158,13 @@ locals {
       action   = "Check the EDPA Overview or Event Groups dashboard and look up the affected provider in the function execution logs."
     }
     fetcher_report_failures = {
-      name     = "Requisition Fetcher persistent reporting failures"
-      query    = "sum by (edpa_data_provider_name) (increase({\"workload.googleapis.com/edpa.requisition_fetcher.report_failures\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"generic_task\"}[5m])) > 0"
-      duration = "1800s"
+      name = "Requisition Fetcher report failures on consecutive passes"
+      query = join(" ", [
+        "((${local.fetcher_checkpoint_failed} == ${local.fetcher_checkpoint_latest}) > ((time() - ${var.edpa_fetcher_freshness_wait_minutes * 60}) * 1000))",
+        "and (${local.fetcher_checkpoint_start} > ((time() - ${local.fetcher_checkpoint_history_seconds}) * 1000))",
+        "unless (${local.fetcher_checkpoint_start} <= ${local.fetcher_checkpoint_gap})",
+      ])
+      duration = "0s"
       action   = "Check the EDPA Overview or Event Groups dashboard and look up the affected provider in the function execution logs."
     }
     fetcher_report_refusals = {
