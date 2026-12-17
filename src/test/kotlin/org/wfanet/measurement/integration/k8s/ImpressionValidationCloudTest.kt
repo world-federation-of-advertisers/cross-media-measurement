@@ -25,7 +25,10 @@ import com.google.devtools.build.runfiles.Runfiles
 import com.google.protobuf.TypeRegistry
 import com.google.protobuf.util.JsonFormat
 import com.google.type.Interval
+import com.google.type.date
+import com.google.type.dateTime
 import com.google.type.interval
+import com.google.type.timeZone
 import io.grpc.ManagedChannel
 import io.grpc.Status
 import io.grpc.StatusException
@@ -55,14 +58,23 @@ import org.wfanet.measurement.api.v2alpha.EventGroup
 import org.wfanet.measurement.api.v2alpha.EventGroupKt
 import org.wfanet.measurement.api.v2alpha.EventGroupsGrpcKt.EventGroupsCoroutineStub
 import org.wfanet.measurement.api.v2alpha.ListEventGroupsRequestKt
+import org.wfanet.measurement.api.v2alpha.ListMeasurementsRequestKt
+import org.wfanet.measurement.api.v2alpha.Measurement
+import org.wfanet.measurement.api.v2alpha.MeasurementSpec
+import org.wfanet.measurement.api.v2alpha.MeasurementsGrpcKt.MeasurementsCoroutineStub
+import org.wfanet.measurement.api.v2alpha.MediaType
 import org.wfanet.measurement.api.v2alpha.ModelLineKey
 import org.wfanet.measurement.api.v2alpha.PopulationSpec
 import org.wfanet.measurement.api.v2alpha.copy
 import org.wfanet.measurement.api.v2alpha.createEventGroupRequest
 import org.wfanet.measurement.api.v2alpha.event_templates.testing.v1.Common
 import org.wfanet.measurement.api.v2alpha.event_templates.testing.v1.TestEvent
+import org.wfanet.measurement.api.v2alpha.event_templates.testing.v1.Video
 import org.wfanet.measurement.api.v2alpha.event_templates.testing.v1.testEvent
 import org.wfanet.measurement.api.v2alpha.listEventGroupsRequest
+import org.wfanet.measurement.api.v2alpha.listMeasurementsRequest
+import org.wfanet.measurement.api.v2alpha.unpack
+import org.wfanet.measurement.api.withAuthenticationKey
 import org.wfanet.measurement.aws.kms.AwsKmsClientFactory
 import org.wfanet.measurement.common.crypto.SigningCerts
 import org.wfanet.measurement.common.crypto.tink.AwsWebIdentityCredentials
@@ -99,39 +111,44 @@ import org.wfanet.measurement.loadtest.dataprovider.EntityKeyedLabeledEventDateS
 import org.wfanet.measurement.loadtest.dataprovider.EntityKeysWithLabeledEvents
 import org.wfanet.measurement.loadtest.dataprovider.LabeledEvent
 import org.wfanet.measurement.loadtest.edpaggregator.testing.ImpressionsWriter
-import org.wfanet.measurement.reporting.v2alpha.MetricCalculationSpecsGrpcKt.MetricCalculationSpecsCoroutineStub
-import org.wfanet.measurement.reporting.v2alpha.MetricSpecKt
-import org.wfanet.measurement.reporting.v2alpha.Report
-import org.wfanet.measurement.reporting.v2alpha.ReportKt
+import org.wfanet.measurement.reporting.v2alpha.BasicReport
+import org.wfanet.measurement.reporting.v2alpha.BasicReportsGrpcKt.BasicReportsCoroutineStub
+import org.wfanet.measurement.reporting.v2alpha.Metric
+import org.wfanet.measurement.reporting.v2alpha.MetricsGrpcKt.MetricsCoroutineStub
+import org.wfanet.measurement.reporting.v2alpha.ReportingInterval
 import org.wfanet.measurement.reporting.v2alpha.ReportingSetKt
 import org.wfanet.measurement.reporting.v2alpha.ReportingSetsGrpcKt.ReportingSetsCoroutineStub
-import org.wfanet.measurement.reporting.v2alpha.ReportsGrpcKt.ReportsCoroutineStub
-import org.wfanet.measurement.reporting.v2alpha.createMetricCalculationSpecRequest
-import org.wfanet.measurement.reporting.v2alpha.createReportRequest
+import org.wfanet.measurement.reporting.v2alpha.ResultGroupMetricSpecKt
+import org.wfanet.measurement.reporting.v2alpha.basicReport
+import org.wfanet.measurement.reporting.v2alpha.createBasicReportRequest
 import org.wfanet.measurement.reporting.v2alpha.createReportingSetRequest
-import org.wfanet.measurement.reporting.v2alpha.getReportRequest
-import org.wfanet.measurement.reporting.v2alpha.metricCalculationSpec
-import org.wfanet.measurement.reporting.v2alpha.metricSpec
-import org.wfanet.measurement.reporting.v2alpha.report
+import org.wfanet.measurement.reporting.v2alpha.dimensionSpec
+import org.wfanet.measurement.reporting.v2alpha.getBasicReportRequest
+import org.wfanet.measurement.reporting.v2alpha.getMetricRequest
+import org.wfanet.measurement.reporting.v2alpha.metricFrequencySpec
+import org.wfanet.measurement.reporting.v2alpha.reportingImpressionQualificationFilter
+import org.wfanet.measurement.reporting.v2alpha.reportingInterval
 import org.wfanet.measurement.reporting.v2alpha.reportingSet
-import org.wfanet.measurement.reporting.v2alpha.timeIntervals
+import org.wfanet.measurement.reporting.v2alpha.reportingUnit
+import org.wfanet.measurement.reporting.v2alpha.resultGroupMetricSpec
+import org.wfanet.measurement.reporting.v2alpha.resultGroupSpec
 
 /**
- * Runs one Report per impression validation verdict against the deployed Meta impression-query
- * function.
+ * Runs one ungrouped BasicReport per impression validation verdict against the deployed Meta
+ * impression-query function.
  *
- * Each Report counts the impressions of a real Meta campaign whose own impression count is known,
- * from a fixture this test writes with that count, a count in the warning band or a count past the
- * failure band. Regular Reports are used because every BasicReport requisition carries an
- * impression qualification filter, which the function does not translate, so it would skip the
- * comparison.
+ * Each BasicReport counts the impressions of a real Meta campaign whose own impression count is
+ * known, from a fixture this test writes with that count, a count in the warning band or a count
+ * past the failure band. Its AMI requisition's filter only checks for media types the campaign's
+ * EventGroup declares, so Results Fulfiller asks the function for an unfiltered count and compares
+ * it. Its MRC requisition's viewability filter is skipped with `FILTER_NOT_SUPPORTED`.
  *
  * Results Fulfiller selects impressions by entity key, so the three fixtures share the campaign's
- * key and only the current case's metadata is active. PASS and WARNING Reports both succeed, so
- * this test can only tell FAIL apart; the workflow checks the exported validation metrics after it
- * for the PASS and WARNING verdicts. Never log the campaign or its counts: they are advertiser data
- * and the test log is public. The impressions writer does log each date it writes, which reveals
- * the campaign's flight dates but not its identity.
+ * key and only the current case's metadata is active. This test checks that the AMI Measurement of
+ * the FAIL case is refused and the others succeed; the workflow checks the exported validation
+ * metrics after it for the PASS and WARNING verdicts. Never log the campaign or its counts: they
+ * are advertiser data and the test log is public. The impressions writer does log each date it
+ * writes, which reveals the campaign's flight dates but not its identity.
  */
 class ImpressionValidationCloudTest {
   private val channels = mutableListOf<ManagedChannel>()
@@ -188,20 +205,43 @@ class ImpressionValidationCloudTest {
           }
 
           val reporting = Reporting()
+          val measurements =
+            MeasurementsCoroutineStub(
+                channel(CONFIG.kingdomPublicApiTarget, "mc_tls", "kingdom_root")
+              )
+              .withAuthenticationKey(CONFIG.apiAuthenticationKey)
           val runId = UUID.randomUUID().toString().take(8)
-          val reportingSet = reporting.createReportingSet(eventGroup.name, runId)
-          val metricCalculationSpec = reporting.createMetricCalculationSpec(runId)
+          val startTime = Instant.now()
+          val campaignGroup = reporting.createCampaignGroup(eventGroup.name, runId)
           for (verdict in Verdict.entries) {
             activateOnly(metadata, leases, fixtures.getValue(verdict))
-            val report =
-              reporting.runReport(reportingSet, metricCalculationSpec, "$runId-${verdict.slug}")
-            // A failure band refusal fails the requisition, which fails the Report.
-            val expectedState =
-              if (verdict == Verdict.FAIL) Report.State.FAILED else Report.State.SUCCEEDED
-            check(report.state == expectedState) {
-              "The $verdict Report ended ${report.state}, expected $expectedState"
+            val basicReport = reporting.runBasicReport(campaignGroup, "$runId-${verdict.slug}")
+            val amiMeasurement =
+              amiMeasurement(measurements, reporting, basicReport.name, startTime)
+            // A failure band refusal refuses the AMI requisition, which fails the BasicReport.
+            if (verdict == Verdict.FAIL) {
+              check(
+                amiMeasurement.state == Measurement.State.FAILED &&
+                  amiMeasurement.failure.reason == Measurement.Failure.Reason.REQUISITION_REFUSED
+              ) {
+                "The FAIL AMI Measurement ended ${amiMeasurement.state} " +
+                  "(${amiMeasurement.failure.reason}), expected a refused requisition"
+              }
+              check(basicReport.state == BasicReport.State.FAILED) {
+                "The FAIL BasicReport ended ${basicReport.state}, expected FAILED"
+              }
+            } else {
+              check(amiMeasurement.state == Measurement.State.SUCCEEDED) {
+                "The $verdict AMI Measurement ended ${amiMeasurement.state}, expected SUCCEEDED"
+              }
+              check(basicReport.state == BasicReport.State.SUCCEEDED) {
+                "The $verdict BasicReport ended ${basicReport.state}, expected SUCCEEDED"
+              }
             }
-            logger.info("The $verdict Report ended ${report.state}")
+            logger.info(
+              "The $verdict BasicReport ended ${basicReport.state} and its AMI Measurement " +
+                "${amiMeasurement.state}"
+            )
           }
         }
       } catch (e: Throwable) {
@@ -256,6 +296,9 @@ class ImpressionValidationCloudTest {
           ) {
             "The campaign's EventGroup has a different entity key"
           }
+          check(group.mediaTypesList.toSet() == EVENT_GROUP_MEDIA_TYPES) {
+            "The campaign's EventGroup declares different media types"
+          }
           return group
         }
         if (template == null && group.entityKey.entityId.startsWith("high-overlap-")) {
@@ -284,6 +327,9 @@ class ImpressionValidationCloudTest {
                 dataAvailabilityInterval = campaign.interval
                 // Describe the campaign, not the synthetic EventGroup this was copied from.
                 eventGroupMetadata = eventGroupMetadata.copy { clearEntityMetadata() }
+                // AMI then covers every declared media type, so it is validated unfiltered.
+                mediaTypes.clear()
+                mediaTypes += EVENT_GROUP_MEDIA_TYPES
                 aggregatedActivities.clear()
                 entityKey =
                   EventGroupKt.entityKey {
@@ -388,7 +434,8 @@ class ImpressionValidationCloudTest {
    * a new fixture rather than reusing a stale one, without putting the count in a logged path.
    */
   private inner class Fixture(val verdict: Verdict, private val count: Long) {
-    private val prefix = "$fixtureRoot/${verdict.slug}-${campaign.digestWith("$verdict/$count")}"
+    private val prefix =
+      "$fixtureRoot/${verdict.slug}-${campaign.digestWith("video/$verdict/$count")}"
     private val start: Instant = campaign.interval.startTime.toInstant()
     private val end: Instant = campaign.interval.endTime.toInstant()
     private val dates: List<LocalDate> = run {
@@ -506,6 +553,54 @@ class ImpressionValidationCloudTest {
     }
   }
 
+  /**
+   * Returns the AMI impression Measurement of [basicReport], whose requisition impression
+   * validation compares.
+   *
+   * The MRC Measurement's filter also checks viewability, while the AMI filter only checks media
+   * types.
+   */
+  private suspend fun amiMeasurement(
+    measurements: MeasurementsCoroutineStub,
+    reporting: Reporting,
+    basicReport: String,
+    startTime: Instant,
+  ): Measurement {
+    val impressionMeasurements = mutableListOf<Measurement>()
+    var pageToken = ""
+    do {
+      val page = retryKingdom {
+        measurements
+          .withDeadlineAfter(RPC_DEADLINE_SECONDS, TimeUnit.SECONDS)
+          .listMeasurements(
+            listMeasurementsRequest {
+              parent = CONFIG.measurementConsumer
+              pageSize = 100
+              this.pageToken = pageToken
+              filter = ListMeasurementsRequestKt.filter { updatedAfter = startTime.toProtoTime() }
+            }
+          )
+      }
+      impressionMeasurements +=
+        page.measurementsList.filter {
+          val spec = it.measurementSpec.unpack<MeasurementSpec>()
+          spec.hasImpression() && spec.reportingMetadata.basicReport == basicReport
+        }
+      pageToken = page.nextPageToken
+      if (pageToken.isNotEmpty()) delay(KINGDOM_PAGE_INTERVAL)
+    } while (pageToken.isNotEmpty())
+
+    val ami =
+      impressionMeasurements.filter { measurement ->
+        val metric = measurement.measurementSpec.unpack<MeasurementSpec>().reportingMetadata.metric
+        reporting.getMetric(metric).filtersList.all { MEDIA_PRESENCE_ONLY.matches(it) }
+      }
+    return checkNotNull(ami.singleOrNull()) {
+      "Expected one AMI impression Measurement, found ${ami.size} of " +
+        "${impressionMeasurements.size} impression Measurements"
+    }
+  }
+
   /** Reporting API calls as the MeasurementConsumer user the reporting suites use. */
   private inner class Reporting {
     private val channel = channel(CONFIG.reportingPublicApiTarget, "mc_tls", "reporting_root")
@@ -530,92 +625,101 @@ class ImpressionValidationCloudTest {
         .generateCredentials(
           audience = CONFIG.reportingTokenAudience,
           subject = REPORTING_SUBJECT,
-          // CreateReport creates Metrics on the caller's behalf.
+          // CreateBasicReport creates Reports, Metrics and MetricCalculationSpecs on the caller's
+          // behalf.
           scopes =
             setOf(
               "reporting.reportingSets.createPrimitive",
-              "reporting.metricCalculationSpecs.create",
+              "reporting.basicReports.create",
+              "reporting.basicReports.get",
               "reporting.reports.create",
-              "reporting.reports.get",
+              "reporting.metricCalculationSpecs.create",
               "reporting.metrics.create",
+              "reporting.metrics.get",
             ),
           ttl = Duration.ofHours(3),
         )
     }
     private val reportingSets = ReportingSetsCoroutineStub(channel).withCallCredentials(credentials)
-    private val metricCalculationSpecs =
-      MetricCalculationSpecsCoroutineStub(channel).withCallCredentials(credentials)
-    private val reports = ReportsCoroutineStub(channel).withCallCredentials(credentials)
+    private val basicReports = BasicReportsCoroutineStub(channel).withCallCredentials(credentials)
+    private val metrics = MetricsCoroutineStub(channel).withCallCredentials(credentials)
 
-    suspend fun createReportingSet(eventGroup: String, runId: String): String =
-      reportingSets
+    /** Creates a campaign group of the campaign's EventGroup. */
+    suspend fun createCampaignGroup(eventGroup: String, runId: String): String {
+      val reportingSetId = "$FIXTURE_NAME-$runId"
+      return reportingSets
         .withDeadlineAfter(1, TimeUnit.MINUTES)
         .createReportingSet(
           createReportingSetRequest {
             parent = CONFIG.measurementConsumer
-            reportingSetId = "$FIXTURE_NAME-$runId"
+            this.reportingSetId = reportingSetId
             reportingSet = reportingSet {
               displayName = "Impression validation campaign"
               primitive = ReportingSetKt.primitive { cmmsEventGroups += eventGroup }
+              campaignGroup = "${CONFIG.measurementConsumer}/reportingSets/$reportingSetId"
             }
           }
         )
         .name
+    }
 
-    /** Impression count with no filter, which the Meta function compares rather than skips. */
-    suspend fun createMetricCalculationSpec(runId: String): String =
-      metricCalculationSpecs
-        .withDeadlineAfter(1, TimeUnit.MINUTES)
-        .createMetricCalculationSpec(
-          createMetricCalculationSpecRequest {
-            parent = CONFIG.measurementConsumer
-            metricCalculationSpecId = "$FIXTURE_NAME-$runId"
-            metricCalculationSpec = metricCalculationSpec {
-              displayName = "Impression count"
-              metricSpecs += metricSpec { impressionCount = MetricSpecKt.impressionCountParams {} }
-              modelLine = CONFIG.modelLine
-            }
-          }
-        )
-        .name
-
-    suspend fun runReport(
-      reportingSet: String,
-      metricCalculationSpec: String,
-      reportId: String,
-    ): Report {
+    /**
+     * Runs an ungrouped BasicReport of the campaign's AMI and MRC impressions over its interval and
+     * returns it once it ends.
+     */
+    suspend fun runBasicReport(campaignGroup: String, basicReportId: String): BasicReport {
       val created =
-        reports
+        basicReports
           .withDeadlineAfter(5, TimeUnit.MINUTES)
-          .createReport(
-            createReportRequest {
+          .createBasicReport(
+            createBasicReportRequest {
               parent = CONFIG.measurementConsumer
-              this.reportId = "$FIXTURE_NAME-$reportId"
+              this.basicReportId = "$FIXTURE_NAME-$basicReportId"
               requestId = UUID.randomUUID().toString()
-              report = report {
-                reportingMetricEntries +=
-                  ReportKt.reportingMetricEntry {
-                    key = reportingSet
-                    value =
-                      ReportKt.reportingMetricCalculationSpec {
-                        metricCalculationSpecs += metricCalculationSpec
+              basicReport = basicReport {
+                title = "Impression validation"
+                this.campaignGroup = campaignGroup
+                modelLine = CONFIG.modelLine
+                reportingInterval = campaign.reportingInterval()
+                for (filter in listOf(AMI_FILTER, MRC_FILTER)) {
+                  impressionQualificationFilters += reportingImpressionQualificationFilter {
+                    impressionQualificationFilter = filter
+                  }
+                }
+                resultGroupSpecs += resultGroupSpec {
+                  title = "Impressions"
+                  reportingUnit = reportingUnit { components += dataProvider }
+                  metricFrequency = metricFrequencySpec { total = true }
+                  dimensionSpec = dimensionSpec {}
+                  resultGroupMetricSpec = resultGroupMetricSpec {
+                    reportingUnit =
+                      ResultGroupMetricSpecKt.reportingUnitMetricSetSpec {
+                        cumulative =
+                          ResultGroupMetricSpecKt.basicMetricSetSpec { impressions = true }
                       }
                   }
-                timeIntervals = timeIntervals { timeIntervals += campaign.interval }
+                }
               }
             }
           )
       while (true) {
-        val report =
-          reports
+        val basicReport =
+          basicReports
             .withDeadlineAfter(1, TimeUnit.MINUTES)
-            .getReport(getReportRequest { name = created.name })
-        if (report.state == Report.State.SUCCEEDED || report.state == Report.State.FAILED) {
-          return report
+            .getBasicReport(getBasicReportRequest { name = created.name })
+        when (basicReport.state) {
+          BasicReport.State.SUCCEEDED,
+          BasicReport.State.FAILED -> return basicReport
+          BasicReport.State.INVALID -> error("The BasicReport is INVALID")
+          else -> delay(REPORT_POLL_INTERVAL)
         }
-        delay(REPORT_POLL_INTERVAL)
       }
     }
+
+    suspend fun getMetric(name: String): Metric =
+      metrics
+        .withDeadlineAfter(1, TimeUnit.MINUTES)
+        .getMetric(getMetricRequest { this.name = name })
   }
 
   private val kmsClient by lazy {
@@ -683,6 +787,38 @@ class ImpressionValidationCloudTest {
      */
     fun digestWith(suffix: String): String = digestOf("$identity/$suffix")
 
+    /**
+     * The campaign's interval as a BasicReport interval, which starts on a whole UTC hour and ends
+     * at that hour on its end date.
+     */
+    fun reportingInterval(): ReportingInterval {
+      val start = interval.startTime.toInstant().atZone(ZoneOffset.UTC)
+      val end = interval.endTime.toInstant().atZone(ZoneOffset.UTC)
+      require(
+        start.minute == 0 &&
+          start.second == 0 &&
+          end.minute == 0 &&
+          end.second == 0 &&
+          start.hour == end.hour
+      ) {
+        "The impression validation interval must start and end at the same whole UTC hour"
+      }
+      return reportingInterval {
+        reportStart = dateTime {
+          year = start.year
+          month = start.monthValue
+          day = start.dayOfMonth
+          hours = start.hour
+          timeZone = timeZone { id = "UTC" }
+        }
+        reportEnd = date {
+          year = end.year
+          month = end.monthValue
+          day = end.dayOfMonth
+        }
+      }
+    }
+
     companion object {
       private fun digestOf(value: String): String =
         MessageDigest.getInstance("SHA-256").digest(value.toByteArray()).take(8).joinToString("") {
@@ -745,6 +881,13 @@ class ImpressionValidationCloudTest {
     private const val OUTPUT_KEY = "campaign"
     private const val AWS_ROLE_SESSION_NAME = "impression-validation-cloud-test"
     private const val REPORTING_SUBJECT = "mc-user@example.com"
+    private const val AMI_FILTER = "impressionQualificationFilters/ami"
+    private const val MRC_FILTER = "impressionQualificationFilters/mrc"
+    private val EVENT_GROUP_MEDIA_TYPES: Set<MediaType> = setOf(MediaType.DISPLAY, MediaType.VIDEO)
+
+    /** A filter of only event template presence checks, as the AMI filter is. */
+    private val MEDIA_PRESENCE_ONLY =
+      Regex("""^[\s(]*\w+\s*!=\s*null[\s)]*(\|\|[\s(]*\w+\s*!=\s*null[\s)]*)*$""")
     private const val METADATA_BATCH_SIZE = 100
     private const val RPC_DEADLINE_SECONDS = 20L
     private val KINGDOM_PAGE_INTERVAL = 1.seconds
@@ -778,7 +921,8 @@ class ImpressionValidationCloudTest {
     private val POPULATION_SIZE: Long by lazy {
       VID_RANGES.sumOf { it.endVidInclusive - it.startVid + 1 }
     }
-    private val EVENT: TestEvent = testEvent {}
+    // Sets a media template, so the AMI filter selects every impression.
+    private val EVENT: TestEvent = testEvent { video = Video.getDefaultInstance() }
 
     private val Verdict.slug: String
       get() = name.lowercase()

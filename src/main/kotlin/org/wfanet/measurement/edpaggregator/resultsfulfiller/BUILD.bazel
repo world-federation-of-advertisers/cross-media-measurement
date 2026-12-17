@@ -145,9 +145,17 @@ kt_jvm_library(
 
 kt_jvm_library(
     name = "requisition_impression_validator",
-    srcs = ["RequisitionImpressionValidator.kt"],
+    srcs = [
+        "ImpressionValidationFilter.kt",
+        "RequisitionImpressionValidator.kt",
+    ],
     deps = [
         ":resolved_event_group",
+        "//imports/java/com/google:cel-generated-pb",
+        "//imports/java/org/projectnessie/cel",
+        "//src/main/proto/wfa/measurement/api/v2alpha:event_annotations_kt_jvm_proto",
+        "//src/main/proto/wfa/measurement/api/v2alpha:media_type_kt_jvm_proto",
+        "@wfa_common_jvm//imports/java/com/google/protobuf",
         "//src/main/kotlin/org/wfanet/measurement/api/v2alpha:resource_key",
         "//src/main/kotlin/org/wfanet/measurement/edpaggregator/validation:edp_validation_metrics",
         "//src/main/kotlin/org/wfanet/measurement/edpaggregator/validation:edp_validation_post_processor",
@@ -167,6 +175,7 @@ kt_jvm_library(
     srcs = ["ResolvedEventGroup.kt"],
     deps = [
         "//src/main/kotlin/org/wfanet/measurement/api/v2alpha:resource_key",
+        "//src/main/proto/wfa/measurement/api/v2alpha:media_type_kt_jvm_proto",
         "//src/main/kotlin/org/wfanet/measurement/edpaggregator:event_group_reference_id_entity_key_mapping",
         "//src/main/proto/wfa/measurement/edpaggregator/v1alpha:grouped_requisitions_kt_jvm_proto",
         "//src/main/proto/wfa/measurement/edpaggregator/v1alpha:labeled_impression_kt_jvm_proto",

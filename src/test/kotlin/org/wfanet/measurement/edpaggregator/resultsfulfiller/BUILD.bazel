@@ -17,6 +17,7 @@ kt_jvm_test(
     ],
     test_class = "org.wfanet.measurement.edpaggregator.resultsfulfiller.ResultsFulfillerTest",
     deps = [
+        "//src/main/proto/wfa/measurement/api/v2alpha:media_type_kt_jvm_proto",
         "//imports/java/com/google/auth:oauth_http2",
         "//src/main/kotlin/org/wfanet/measurement/api/v2alpha/testing",
         "//src/main/kotlin/org/wfanet/measurement/common/telemetry:report_tracing",
@@ -629,5 +630,20 @@ kt_jvm_test(
         "@wfa_common_jvm//src/main/kotlin/org/wfanet/measurement/common",
         "@wfa_common_jvm//src/main/kotlin/org/wfanet/measurement/gcloud/gcs",
         "@wfa_common_jvm//src/main/kotlin/org/wfanet/measurement/storage:client",
+    ],
+)
+
+kt_jvm_test(
+    name = "ImpressionValidationFilterTest",
+    srcs = ["ImpressionValidationFilterTest.kt"],
+    test_class = "org.wfanet.measurement.edpaggregator.resultsfulfiller.ImpressionValidationFilterTest",
+    deps = [
+        "//src/main/kotlin/org/wfanet/measurement/edpaggregator/resultsfulfiller:requisition_impression_validator",
+        "//src/main/proto/wfa/measurement/api/v2alpha:media_type_kt_jvm_proto",
+        "//src/main/proto/wfa/measurement/api/v2alpha/event_templates/testing/v1:test_event_kt_jvm_proto",
+        "@wfa_common_jvm//imports/java/com/google/common/truth",
+        "@wfa_common_jvm//imports/java/com/google/protobuf",
+        "@wfa_common_jvm//imports/java/org/junit",
+        "@wfa_common_jvm//imports/kotlin/kotlin/test",
     ],
 )

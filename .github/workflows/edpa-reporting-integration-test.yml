@@ -347,9 +347,10 @@ jobs:
             --expect-result=SKIPPED \
             --expect-skip-reason=FILTER_NOT_SUPPORTED
 
-  # Runs one regular Report per impression validation verdict for a real Meta campaign whose count
-  # the deployed function knows, and checks that Results Fulfiller recorded PASS, WARNING and FAIL.
-  # It runs after check-impression-validation so neither check sees the other's validations.
+  # Runs one ungrouped BasicReport per impression validation verdict for a real Meta campaign whose
+  # count the deployed function knows, and checks that Results Fulfiller recorded PASS, WARNING and
+  # FAIL for the AMI requisitions and skipped the MRC requisitions with FILTER_NOT_SUPPORTED. It runs
+  # after check-impression-validation so neither check sees the other's validations.
   impression-validation:
     needs: [check-impression-validation]
     if: >-
@@ -492,9 +493,11 @@ jobs:
             --start="$STARTED_AT" \
             --expect-result=PASSED \
             --expect-result=FAILED \
+            --expect-result=SKIPPED \
             --expect-verdict=PASS \
             --expect-verdict=WARNING \
-            --expect-verdict=FAIL
+            --expect-verdict=FAIL \
+            --expect-skip-reason=FILTER_NOT_SUPPORTED
 
       - name: Locate Bazel testlogs
         id: testlogs
