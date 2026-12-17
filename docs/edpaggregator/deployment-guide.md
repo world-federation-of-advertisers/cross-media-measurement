@@ -1270,6 +1270,27 @@ queued VID dispatch cutover, the failed-dispatch and retry-exhausted policies
 must be deployed on a nonempty approved route with confirmed test delivery.
 An opt-out cannot satisfy this prerequisite.
 
+### Impression validation alerts
+
+Results Fulfiller impression validation has four alert policies on the operator route:
+
+| Policy | Severity | Fires when |
+|---|---|---|
+| `impression_validation_failure` | `ERROR` | A deviation exceeds an EDP's failure band, so a requisition was refused. |
+| `impression_validation_warning` | `WARNING` | A deviation exceeds an EDP's warning band. The requisition was fulfilled. |
+| `impression_validation_request_errors` | `WARNING` | A call to an EDP's impression query endpoint did not complete, so requisitions were fulfilled without validation. |
+| `impression_validation_errors` | `ERROR` | Validation failed unexpectedly, usually from a bug, so requisitions were fulfilled without validation. |
+
+Incidents are grouped by DataProvider. The policies are created disabled and are enabled only
+when `edpa_operator_alert_route` sets channels and
+`edpa_impression_validation_metric_policies_enabled` is `true`. Set it in an environment after
+validation is running there and its metrics appear in Cloud Monitoring. Their metrics appear in Cloud Monitoring only after validation runs for an EDP, so the
+policies can be deployed before any EDP enables validation.
+
+Cloud Monitoring is stateful: every mismatch counts toward its policy, but a DataProvider's open
+incident notifies once and re-notifies daily, so further mismatches while it is open do not send
+separate notifications. An incident closes an hour after the last event.
+
 ## Config file formats
 
 All examples use generic placeholders. Each file is uploaded to `EDPA_CONFIG_BUCKET`

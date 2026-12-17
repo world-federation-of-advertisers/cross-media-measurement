@@ -325,3 +325,37 @@ run "dashboard_panels" {
     edpa_fetcher_data_providers      = []
   }
 }
+
+# Check that each combination of route and flag plans for the impression validation alerts.
+# Review the policies in the saved CMMS plan before applying.
+run "impression_validation_alerts" {
+  command = plan
+  plan_options {
+    target = [module.edp_aggregator.google_monitoring_alert_policy.impression_validation]
+  }
+  variables {
+    edpa_operator_alert_route                          = { owner = "Fixture Operator", channels = ["projects/halo-cmm-dev/notificationChannels/1234"] }
+    edpa_impression_validation_metric_policies_enabled = true
+  }
+}
+
+run "impression_validation_alerts_off_by_default" {
+  command = plan
+  plan_options {
+    target = [module.edp_aggregator.google_monitoring_alert_policy.impression_validation]
+  }
+  variables {
+    edpa_operator_alert_route = { owner = "Fixture Operator", channels = ["projects/halo-cmm-dev/notificationChannels/1234"] }
+  }
+}
+
+run "impression_validation_alerts_off_without_route" {
+  command = plan
+  plan_options {
+    target = [module.edp_aggregator.google_monitoring_alert_policy.impression_validation]
+  }
+  variables {
+    edpa_operator_alert_route                          = null
+    edpa_impression_validation_metric_policies_enabled = true
+  }
+}

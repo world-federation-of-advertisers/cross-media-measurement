@@ -735,6 +735,8 @@ module "edp_aggregator" {
   event_group_sync_memory               = var.event_group_sync_memory
   source                                = "../modules/edp-aggregator"
 
+  edpa_impression_validation_metric_policies_enabled = var.edpa_impression_validation_metric_policies_enabled
+
   depends_on = [google_project_iam_member.terraform_metric_writer]
 
   impression_scrub_image_tag = var.image_tag
