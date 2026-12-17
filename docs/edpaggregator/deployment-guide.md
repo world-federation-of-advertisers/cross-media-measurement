@@ -77,6 +77,16 @@ applicable processes. Identifiers, stages, verdicts, and failure types remain
 available. The impression verifier omits raw impression fields from both sample
 and failure logs regardless of the count-logging setting.
 
+The Results Fulfiller's [TrusTEE v2 clipping counter](report-debugging-guide.md#telemetry-metrics-and-traces-check-before-grepping-logs)
+is off by default. For an EDP in `UNNOISED` impression-count mode, set
+`enable_trus_tee_v2_clipping_metric: true` in the
+[EDP's config entry](#edp-config-event_data_provider_configs) after confirming
+that the metrics destination is approved for raw impression diagnostics. The
+counter requires [`k_anonymity_params`](#resultsfulfiller-parameters). The distinct
+VIDs that lost impressions and the total impressions lost in the base vector
+must meet `min_users` and `min_impressions`, respectively. This setting is
+independent of the measurement-value logging flag.
+
 See [Measurement value diagnostics](/docs/edpaggregator/report-debugging-guide.md#measurement-value-diagnostics)
 for the values controlled by each flag. Full gRPC request/response debug logging
 has its own setting; markets that disable value logging should review that
@@ -1945,13 +1955,17 @@ To enable the spurious-deletion check, set these two fields in the selected `con
 ### EDP config (`event_data_provider_configs`)
 
 Proto: `wfa/measurement/config/edpaggregator/event_data_provider_configs.proto`.
-Read by the ResultsFulfiller TEE. One `event_data_provider_config` per EDP; carries
-that EDP's KMS, TLS, and consent material.
+The Results Fulfiller, VID Labeler, VID Rank Builder, and Subpool Assigner
+workers read the shared file. It has one `event_data_provider_config` entry
+per EDP. The Results Fulfiller rejects duplicate `data_provider` values at
+startup.
 
 ```textproto
 # proto-message: wfa.measurement.config.edpaggregator.EventDataProviderConfigs
 event_data_provider_config {
   data_provider: "dataProviders/DATA_PROVIDER_ID"
+  # Optional. Set to true to enable TrusTEE v2 clipping telemetry for this EDP.
+  # enable_trus_tee_v2_clipping_metric: true
   kms_config {
     kms_type: GCP                                  # or an AWS type; see common onboarding
     kms_audience: "//iam.googleapis.com/projects/EDP_PROJECT_NUMBER/locations/global/workloadIdentityPools/POOL/providers/PROVIDER"
@@ -1975,6 +1989,14 @@ fields without `kms_audience` or `service_account`. The alternative
 `kms_type: AWS` uses a GCP-WIF hop and therefore requires those two GCP fields as
 well. Both paths are documented in the
 [common onboarding guide](README.md#aws-kms).
+
+The setting controls telemetry only. Leave it absent during the standard image
+upgrade. Older worker images reject unknown fields in this shared file, so
+upgrade every reader before enabling it. Update the config through its normal
+deployment path and restart the Results Fulfiller workers to read the new
+setting. Verify the counter in the approved metrics destination after an
+eligible fulfillment with clipping. Remove the field before rolling back
+any reader to an image that does not recognize it.
 
 ### ResultsFulfiller parameters
 
