@@ -1,3 +1,4 @@
+diff --git a/src/main/kotlin/org/wfanet/measurement/common/grpc/Channel.kt b/src/main/kotlin/org/wfanet/measurement/common/grpc/Channel.kt
 --- a/src/main/kotlin/org/wfanet/measurement/common/grpc/Channel.kt
 +++ b/src/main/kotlin/org/wfanet/measurement/common/grpc/Channel.kt
 @@ -20,6 +20,9 @@
@@ -26,6 +27,7 @@
        sslContext(trustedServerCerts.toClientTlsContext())
        if (hostName != null) {
          overrideAuthority(hostName)
+diff --git a/src/main/kotlin/org/wfanet/measurement/common/grpc/CommonServer.kt b/src/main/kotlin/org/wfanet/measurement/common/grpc/CommonServer.kt
 --- a/src/main/kotlin/org/wfanet/measurement/common/grpc/CommonServer.kt
 +++ b/src/main/kotlin/org/wfanet/measurement/common/grpc/CommonServer.kt
 @@ -60,6 +60,7 @@
