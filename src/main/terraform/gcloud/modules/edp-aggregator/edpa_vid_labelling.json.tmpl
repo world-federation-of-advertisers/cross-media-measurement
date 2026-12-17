@@ -1514,17 +1514,7 @@
                 "plotType": "LINE",
                 "minAlignmentPeriod": "300s",
                 "timeSeriesQuery": {
-                  "timeSeriesFilter": {
-                    "filter": "metric.type = \"workload.googleapis.com/edpa.vid_labeling_monitor.missing_done_blobs\" AND resource.labels.project_id = \"${project}\"",
-                    "aggregation": {
-                      "alignmentPeriod": "300s",
-                      "perSeriesAligner": "ALIGN_MAX",
-                      "crossSeriesReducer": "REDUCE_MAX",
-                      "groupByFields": [
-                        "metric.labels.edpa_vid_labeling_monitor_data_provider"
-                      ]
-                    }
-                  }
+                  "prometheusQuery": ${vid_hygiene_counts.missing_done_blobs}
                 }
               }
             ],
@@ -1548,17 +1538,7 @@
                 "plotType": "LINE",
                 "minAlignmentPeriod": "300s",
                 "timeSeriesQuery": {
-                  "timeSeriesFilter": {
-                    "filter": "metric.type = \"workload.googleapis.com/edpa.vid_labeling_monitor.late_arriving_files\" AND resource.labels.project_id = \"${project}\"",
-                    "aggregation": {
-                      "alignmentPeriod": "300s",
-                      "perSeriesAligner": "ALIGN_MAX",
-                      "crossSeriesReducer": "REDUCE_MAX",
-                      "groupByFields": [
-                        "metric.labels.edpa_vid_labeling_monitor_data_provider"
-                      ]
-                    }
-                  }
+                  "prometheusQuery": ${vid_hygiene_counts.late_arriving_files}
                 }
               }
             ],
@@ -1582,17 +1562,7 @@
                 "plotType": "LINE",
                 "minAlignmentPeriod": "300s",
                 "timeSeriesQuery": {
-                  "timeSeriesFilter": {
-                    "filter": "metric.type = \"workload.googleapis.com/edpa.vid_labeling_monitor.unregistered_done_blobs\" AND resource.labels.project_id = \"${project}\"",
-                    "aggregation": {
-                      "alignmentPeriod": "300s",
-                      "perSeriesAligner": "ALIGN_MAX",
-                      "crossSeriesReducer": "REDUCE_MAX",
-                      "groupByFields": [
-                        "metric.labels.edpa_vid_labeling_monitor_data_provider"
-                      ]
-                    }
-                  }
+                  "prometheusQuery": ${vid_hygiene_counts.unregistered_done_blobs}
                 }
               }
             ],
@@ -1616,17 +1586,7 @@
                 "plotType": "LINE",
                 "minAlignmentPeriod": "300s",
                 "timeSeriesQuery": {
-                  "timeSeriesFilter": {
-                    "filter": "metric.type = \"workload.googleapis.com/edpa.vid_labeling_monitor.ambiguous_done_marker_layouts\" AND resource.labels.project_id = \"${project}\"",
-                    "aggregation": {
-                      "alignmentPeriod": "300s",
-                      "perSeriesAligner": "ALIGN_MAX",
-                      "crossSeriesReducer": "REDUCE_MAX",
-                      "groupByFields": [
-                        "metric.labels.edpa_vid_labeling_monitor_data_provider"
-                      ]
-                    }
-                  }
+                  "prometheusQuery": ${vid_hygiene_counts.ambiguous_done_marker_layouts}
                 }
               }
             ],
@@ -1650,17 +1610,7 @@
                 "plotType": "LINE",
                 "minAlignmentPeriod": "300s",
                 "timeSeriesQuery": {
-                  "timeSeriesFilter": {
-                    "filter": "metric.type = \"workload.googleapis.com/edpa.vid_labeling_monitor.zero_impression_dates\" AND resource.labels.project_id = \"${project}\"",
-                    "aggregation": {
-                      "alignmentPeriod": "300s",
-                      "perSeriesAligner": "ALIGN_MAX",
-                      "crossSeriesReducer": "REDUCE_MAX",
-                      "groupByFields": [
-                        "metric.labels.edpa_vid_labeling_monitor_data_provider"
-                      ]
-                    }
-                  }
+                  "prometheusQuery": ${vid_hygiene_counts.zero_impression_dates}
                 }
               }
             ],
@@ -1703,6 +1653,25 @@
               "label": "seconds",
               "scale": "LINEAR"
             }
+          }
+        }
+      },
+      {
+        "xPos": 0,
+        "yPos": 355,
+        "width": 48,
+        "height": 8,
+        "widget": {
+          "title": "Upload hygiene crawl status",
+          "timeSeriesTable": {
+            "dataSets": [
+              {
+                "timeSeriesQuery": {
+                  "prometheusQuery": ${vid_hygiene_failed}
+                },
+                "minAlignmentPeriod": "300s"
+              }
+            ]
           }
         }
       }
