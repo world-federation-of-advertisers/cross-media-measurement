@@ -162,8 +162,12 @@ data class FilterSpecIndex(
  *   multiple requisitions specify identical filters.
  *
  * @param privateEncryptionKey Private key used to decrypt requisition specs.
+ * @param trackTrusTeeV2Clipping Whether uncapped TrusTEE v2 fulfillments track byte saturation.
  */
-class EventProcessingOrchestrator<T : Message>(private val privateEncryptionKey: PrivateKeyHandle) {
+class EventProcessingOrchestrator<T : Message>(
+  private val privateEncryptionKey: PrivateKeyHandle,
+  private val trackTrusTeeV2Clipping: Boolean,
+) {
 
   /**
    * Runs the event processing pipeline for a list of requisitions.
@@ -224,6 +228,17 @@ class EventProcessingOrchestrator<T : Message>(private val privateEncryptionKey:
         FilterSpecIndex.fromRequisitions(requisitions, resolvedEventGroups, privateEncryptionKey)
       logger.info("Found ${filterSpecIndex.filterSpecToRequisitionNames.size} unique filter specs")
 
+      val filtersTrackingClipping =
+        if (trackTrusTeeV2Clipping) {
+          requisitions.asSequence().filter(RequisitionSpecs::isMultimeasurement).mapTo(
+            mutableSetOf()
+          ) {
+            filterSpecIndex.requisitionNameToFilterSpec.getValue(it.name)
+          }
+        } else {
+          emptySet()
+        }
+
       // Create one sink per unique FilterSpec
       val sinkByFilterSpec =
         createSinksFromFilterSpecs(
@@ -232,6 +247,7 @@ class EventProcessingOrchestrator<T : Message>(private val privateEncryptionKey:
           populationSpec = populationSpec,
           eventDescriptor = eventDescriptor,
           eventTemplateVersion = eventTemplateVersion,
+          filtersTrackingClipping = filtersTrackingClipping,
         )
 
       val sinks = sinkByFilterSpec.values.mapNotNull { it.getOrNull() }
@@ -348,14 +364,16 @@ class EventProcessingOrchestrator<T : Message>(private val privateEncryptionKey:
    * @param populationSpec Population describing the vector size.
    * @param eventDescriptor Descriptor of the packed event messages.
    * @param eventTemplateVersion Event template version of the model line, or `null` if unknown.
+   * @param filtersTrackingClipping Filters backed by a TrusTEE v2 requisition that tracks clipping.
    * @return Map from [FilterSpec] to a configured sink or its filter validation failure.
    */
-  fun createSinksFromFilterSpecs(
+  private fun createSinksFromFilterSpecs(
     filterSpecs: Collection<FilterSpec>,
     vidIndexMap: VidIndexMap,
     populationSpec: PopulationSpec,
     eventDescriptor: Descriptors.Descriptor,
     eventTemplateVersion: Int?,
+    filtersTrackingClipping: Set<FilterSpec>,
   ): Map<FilterSpec, Result<FrequencyVectorSink<T>>> {
     return filterSpecs.associateWith { spec ->
       val filterProcessor =
@@ -364,10 +382,17 @@ class EventProcessingOrchestrator<T : Message>(private val privateEncryptionKey:
         } catch (e: EventFilterValidationException) {
           return@associateWith Result.failure(e)
         }
+      val populationSize = populationSpec.size.toInt()
+      val frequencyVector =
+        if (spec in filtersTrackingClipping) {
+          StripedByteFrequencyVector.trackingClippedImpressions(populationSize)
+        } else {
+          StripedByteFrequencyVector(populationSize)
+        }
       Result.success(
         FrequencyVectorSink<T>(
           filterProcessor = filterProcessor,
-          frequencyVector = StripedByteFrequencyVector(populationSpec.size.toInt()),
+          frequencyVector = frequencyVector,
           vidIndexMap = vidIndexMap,
         )
       )
