@@ -229,3 +229,24 @@ run "reject_foreign_project" {
   }
   expect_failures = [var.edpa_operator_alert_route]
 }
+
+run "function_policies_default" {
+  command = plan
+  plan_options {
+    target = [module.edp_aggregator.google_monitoring_alert_policy.edpa_function_and_job["availability_spurious_deletions"]]
+  }
+  variables {
+    edpa_operator_alert_route = { owner = "Fixture Operator", channels = ["projects/halo-cmm-dev/notificationChannels/1234"] }
+  }
+}
+
+run "function_policies_enabled" {
+  command = plan
+  plan_options {
+    target = [module.edp_aggregator.google_monitoring_alert_policy.edpa_function_and_job["availability_spurious_deletions"]]
+  }
+  variables {
+    edpa_operator_alert_route             = { owner = "Fixture Operator", channels = ["projects/halo-cmm-dev/notificationChannels/1234"] }
+    edpa_function_metric_policies_enabled = true
+  }
+}

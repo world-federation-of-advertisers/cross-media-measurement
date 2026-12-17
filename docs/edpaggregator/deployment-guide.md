@@ -313,6 +313,21 @@ and independent test triggers still need idempotent handling. Instance concurren
 alone is not a durable lock. See the [Metadata Operator Guide](metadata-operator-guide.md)
 for sizing.
 
+The consecutive report failures rule uses one checkpoint per provider under
+`fetcher-monitoring/pass-outcomes/` in that provider's configured
+`requisition_storage.gcs.bucket_name` bucket. The checkpoint stores only whether each of the two
+latest completed passes had report failures. A clean pass, including an empty pass, breaks the
+streak. If writing the checkpoint fails, the Fetcher logs the error and reports a gap. The
+alert waits for two observed failing passes after the gap and does not count a first failure more
+than 24 hours old. Checkpoint work has a two-second budget per provider pass. Once enabled,
+the separate freshness alert covers missing or aborted passes.
+
+Grant the Fetcher service account `storage.objects.get` to read the checkpoint,
+`storage.objects.create` to create it, and `storage.objects.update` to update its metadata.
+For a custom role, scope these permissions to the checkpoint prefix. The bucket's
+**Storage Object Admin** role (`roles/storage.objectAdmin`) also satisfies these requirements
+and is already granted by the standard Terraform deployment.
+
 Config: [`RequisitionFetcherConfig`](#requisitionfetcher-config-requisitionfetcherconfig).
 
 ### DataAvailabilitySync
@@ -1198,6 +1213,14 @@ TODO(world-federation-of-advertisers/cross-media-measurement#4912): Configure
 approved routes in the managed environments and record test notification receipt.
 Track this work in [issue #4912](https://github.com/world-federation-of-advertisers/cross-media-measurement/issues/4912).
 
+The weekly recovery completion check uses the existing recovery errors metric. On CMMS rollback to
+a revision without its Terraform descriptor resource, remove that resource from the CMMS Terraform
+state before applying the earlier revision so it cannot delete the descriptor:
+
+```sh
+terraform state rm module.edp_aggregator.google_monitoring_metric_descriptor.availability_recovery_errors
+```
+
 For each CMMS environment, record the team responsible for receiving EDPA alerts.
 Set `edpa_operator_alert_route` in that environment's Terraform inputs. Set
 `owner` to the responsible team and `channels` to the approved Cloud Monitoring
@@ -2036,6 +2059,36 @@ terraform plan
 terraform apply
 ```
 
+For Requisition Fetcher freshness in the Overview dashboard, derive
+`edpa_fetcher_data_providers` from the same config you
+deploy. From the repository root, set `CONFIG_DIR` to the directory with the two
+deployed configs and `SECURE_COMPUTATION_PUBLIC_API_TARGET` to the deployed public
+API target, then run:
+
+```bash
+FETCHER_MONITORING_DIR=$(mktemp -d)
+bazelisk run \
+  //src/main/kotlin/org/wfanet/measurement/edpaggregator/deploy/gcloud/requisitionfetcher:ValidateRequisitionFetcherConfig \
+  -- \
+  --requisition-fetcher-config="$CONFIG_DIR/requisition-fetcher-config.textproto" \
+  --data-watcher-config="$CONFIG_DIR/data-watcher-config.textproto" \
+  --control-plane-target="$SECURE_COMPUTATION_PUBLIC_API_TARGET" \
+  --data-providers-output="$FETCHER_MONITORING_DIR/providers"
+jq -Rn '{edpa_fetcher_data_providers: [inputs]}' \
+  < "$FETCHER_MONITORING_DIR/providers" > "$FETCHER_MONITORING_DIR/fetcher.tfvars.json"
+```
+
+In the Terraform root, include `-var-file="$FETCHER_MONITORING_DIR/fetcher.tfvars.json"`
+when saving the plan and apply that saved plan. If you wrap the module in your own
+Terraform root, declare `edpa_fetcher_data_providers` as a `set(string)` input and
+forward it to the module. Set `edpa_fetcher_freshness_wait_minutes` in your deployment
+variables to change the wait for both the alert and Overview. If you resume Cloud Scheduler through
+Terraform outside **Update CMMS**, include one `-replace` per configured provider when planning the
+resume, for example `-replace='module.edp_aggregator.time_static.edpa_fetcher_provider_enabled["dataProviders/ID"]'`
+(adjust the address for your Terraform root). This gives each provider a full new grace window.
+Terraform requires the derived list when enabling the dashboard. An explicitly empty
+list is valid if the deployed config has no providers.
+
 Both GKE services are populated by applying a K8s **Kustomization** generated from
 [CUE](https://cuelang.org/) via Bazel. The `src/main/k8s/dev` configuration is a
 usable base — substitute your own values. The steps below are one valid path; adjust
@@ -2163,9 +2216,11 @@ open an incident again. Record the policy, subscription IDs, and incident and ex
 
 The opt-in maintenance workflow performs the following order:
 
-1. Pause the RequisitionFetcher scheduler after image publication and configuration validation.
-   Record the confirmed pause time; control-plane and Terraform preparation count toward the
-   full thirty-minute Scheduler attempt window.
+1. After image publication and configuration validation, pause the Requisition Fetcher scheduler.
+   If an existing freshness policy is enabled, start a three-hour Cloud Monitoring snooze
+   before pausing; the Terraform service account needs `roles/monitoring.snoozeEditor` for that
+   step. Record the confirmed pause time. Control-plane and Terraform preparation count toward
+   the full thirty-minute Scheduler attempt window.
 2. Roll `secure-computation-internal-api-server` and
    `secure-computation-public-api-server` with WorkItem publication, legacy reconciliation, and
    dead-letter consumption paused. The APIs remain available to producers and existing workers;
@@ -2186,6 +2241,17 @@ The opt-in maintenance workflow performs the following order:
    the TEE autoscalers, changes both process-level gates to enabled, and starts only the new worker
    version.
 8. Continue the remaining deployment and tests normally.
+
+The Fetcher freshness rule and Overview use the same validated provider list and
+`edpa_fetcher_freshness_wait_minutes` setting. A completed empty pass resets the clock.
+If deployed, the dashboard continues to show freshness during the pause. Resuming Scheduler starts
+a full new window; an apply while Scheduler is already enabled preserves the clock. For manual
+deployments, see [the Terraform setup](#step-2--deploy-infrastructure-with-terraform).
+
+If the workflow started a snooze, activation requires at least 30 minutes left on it.
+A successful resume ends the snooze; a failed rollout leaves it to expire at its original
+deadline. Retries cannot extend it. If less than 30 minutes remain, start a new coordinated
+rollout after it expires. A rollout without a snooze skips these checks.
 
 If the workflow fails after pausing RequisitionFetcher but before the final Terraform apply, leave
 RequisitionFetcher and any quiesced TEE consumers paused and rerun the complete **Update CMMS**
@@ -2540,3 +2606,78 @@ response: CREATED, update_time equal to create_time, the creation-time etag and 
 error_message. Identity and immutable membership are retained. GetVidLabelingJob
 exposes current lifecycle metadata and full stored diagnostics. Original creation
 responses prevent later failure text from inflating creation replay batches.
+
+### Respond to a function or scheduled job alert
+
+Inspect the affected function or CronJob and its latest logs before replaying
+work. A successful scheduled check can still report late or missing data. A
+provider series that has never reported does not satisfy history based checks;
+verify the enabled provider and job inventory independently before activation.
+Leave `edpa_function_metric_policies_enabled` off until verification passes;
+routing and legacy alert delivery are independent from this setting.
+Confirm the fallback VID schedule and observe distinct dispatch, health and
+healing series before changing the route. In the saved Terraform plan, check
+that scheduled policies select the expected schedules and that the telemetry
+switch and route produce the intended enabled state. For an inventory schedule with `paused = true`, confirm its identity is absent from the missed-run
+query. During a coordinated rollout, Fetcher keeps the configured providers in Overview. On the
+first resume apply, Terraform assigns the new timestamp during apply, so the query can be unknown
+at plan time.
+
+Keep the existing **Metadata cleanup WorkItem requires operator retry** log
+alert and its configured route. The Data availability dashboard also shows
+`edpa.data_availability.cleanup_work_item_failures` for diagnosis; it counts the
+same failure and has no separate policy.
+
+Deploy the availability and VID monitor producers before enabling the new
+metric policies. Dashboards can be enabled independently. Confirm that a fresh
+finding produces one result per delivery (EDP, model line, impression path and
+storage root) for spurious deletions and one result per EDP for VID upload
+hygiene. Confirm that a clean check clears each result and that a failed VID
+crawl raises its own signal without reusing the previous findings. Compare
+dated and undated deletions on Data availability and the five reason panels on
+VID labelling. If a legacy metadata key matches no configured impression path,
+the enabled monitor with the widest deletion lookback reports it once for that
+bucket and model line; inspect the logs for the actual key. If an earlier alert catalog is already deployed, verify the new
+queries and panels before applying a plan that removes the superseded policies.
+Keep the existing availability alerts while comparing coverage.
+
+Weekly recovery uses the EDP7 CronJob container and tracks the raw and VID
+labelled impression paths separately in Dev, Head, and QA. Any error count
+sample counts as completion. A nonzero count also raises the run error alert.
+The separate correctness policy covers missing records and deleted records
+with blobs, including cases the job repaired. Use the two correctness charts
+and the failed blob and failed undelete charts to investigate.
+
+The Fetcher per-provider freshness, HTTP failure, and consecutive report failure policies
+stay disabled pending Dev verification in [#5339](https://github.com/world-federation-of-advertisers/cross-media-measurement/issues/5339).
+Use the dashboard to check provider freshness and report failures when those panels are available.
+Otherwise, check Fetcher execution logs for provider completions and report failures. For invocation
+failures, check Cloud Run request logs; the Infrastructure dashboard also shows Cloud Run errors
+when deployed.
+
+For VID dispatch, use the p95 chart to inspect runtime by EDP and dispatch status. Its HTTP policy
+covers repeated direct invocation failures. The existing queued
+dispatch policies cover a failed WorkItem and exhausted delivery retries;
+verify both and their routes before enabling queued dispatch. The scheduled
+fallback has its own completion and dispatch error signals.
+
+### Choose a response by impact
+
+Use the impact category to choose a runbook. `WARNING` marks early warnings;
+it does not change who is notified. Notification channels and delivery
+verification are tracked in [#4912](https://github.com/world-federation-of-advertisers/cross-media-measurement/issues/4912).
+
+| Impact category | Policies and signals | First response |
+| --- | --- | --- |
+| Customer-visible | Fulfilment failure rate and latency, empty metadata retries, Fulfilment queue age and dead letters, and oldest active WorkItem; Fetcher freshness, HTTP errors and report failures in dashboards, and storage failure and report refusal alerts; System API RPC errors | Identify the affected EDP or API method. Check report deadlines, queued work, and the failing dependency before retrying. |
+| Data delayed | Event and queue function HTTP errors; Event Group Sync function and per-operation failures, and Activity Sync completion and failed items; availability sync RPC and unmapped keys, overdue or first uploads, overdue or incomplete dates, check execution and completion, cleanup queue and WorkItems, and recovery errors or missed runs; VID dispatch, health and healing completion; VID HTTP errors, stuck or failed uploads, fallback errors and recovery failures; VID worker errors and WorkItem latency; queue age and dead letters outside Fulfilment, other old active WorkItems and abandoned attempts; non-System API RPC errors and pod restarts; Dashboard Compliance missed or failed runs | Open the component dashboard for the provider or resource named in the incident. Check recent executions, subscription or WorkItem progress, and downstream deadlines. Repair the failure before replaying work. |
+| Data correctness | Snapshot validation, spurious deletions and weekly recovery discrepancies; VID correction candidates, missing raw files or labelled outputs, unrouted or dropped impressions, rank overflow and backfill collisions, backfills outside retention, metadata state write failures, and healing operation failures | Identify the model line, input or metadata that is wrong. Compare with storage and the run logs before repairing or replaying work. |
+| EDP hygiene | Invalid or unmapped Event Groups; VID upload hygiene issues | Find the affected EDP. Use the diagnostics to identify input or mapping changes and coordinate the fix with the provider. |
+| Early warning or capacity | Cloud Run memory and instance limits, DataWatcher processing latency, Event Group account reconciliation, Fulfilment and VID instance group limits, VID memoized rank usage, API RPC p95 and memory, and high priority Spanner CPU | Look for sustained growth and check load, downstream latency or scaling limits before capacity is exhausted. |
+
+The VID crawl failure alert is **Data delayed**: inspect the failing check
+before interpreting the hygiene panels. Shared infrastructure is grouped by
+the resource the operator can act on, such as a Pub/Sub subscription,
+Scheduler job, Cloud Run service or Spanner instance. The System API RPC
+error and latency queries require RPC samples. A total outage can leave both
+queries empty; use a separate availability signal to check for an outage.
