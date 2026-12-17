@@ -188,7 +188,9 @@ class BasicReportsMultimeasurementResultsJob(
             )
 
         for (cell in queryResult.cellsList) {
-          if (cell.suppressed) {
+          if (cell.suppressed && cell.populationSize == 0L) {
+            // The query's filter excludes everyone in the cell, and the post-processor rejects a
+            // result with no population.
             continue
           }
           val dimension: ReportingSetResult.Dimension =
