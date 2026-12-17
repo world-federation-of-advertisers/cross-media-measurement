@@ -250,3 +250,24 @@ run "function_policies_enabled" {
     edpa_function_metric_policies_enabled = true
   }
 }
+
+run "worker_policies_default" {
+  command = plan
+  plan_options {
+    target = [module.edp_aggregator.google_monitoring_alert_policy.edpa_worker_and_infrastructure["work_item_abandoned_replacement"]]
+  }
+  variables {
+    edpa_operator_alert_route = { owner = "Fixture Operator", channels = ["projects/halo-cmm-dev/notificationChannels/1234"] }
+  }
+}
+
+run "worker_policies_enabled" {
+  command = plan
+  plan_options {
+    target = [module.edp_aggregator.google_monitoring_alert_policy.edpa_worker_and_infrastructure["work_item_abandoned_replacement"]]
+  }
+  variables {
+    edpa_operator_alert_route           = { owner = "Fixture Operator", channels = ["projects/halo-cmm-dev/notificationChannels/1234"] }
+    edpa_worker_metric_policies_enabled = true
+  }
+}

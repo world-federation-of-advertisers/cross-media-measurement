@@ -112,6 +112,11 @@ class EdpaObservabilityTest(unittest.TestCase):
         self.assertIs(self.plans["function_policies_default"][address]["enabled"], False)
         self.assertIs(self.plans["function_policies_enabled"][address]["enabled"], True)
 
+    def test_worker_policy_activation(self):
+        address = EDPA + POLICY + 'edpa_worker_and_infrastructure["work_item_abandoned_replacement"]'
+        self.assertIs(self.plans["worker_policies_default"][address]["enabled"], False)
+        self.assertIs(self.plans["worker_policies_enabled"][address]["enabled"], True)
+
 
 if __name__ == "__main__":
     unittest.main()
