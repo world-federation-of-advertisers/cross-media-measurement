@@ -55,10 +55,11 @@ locals {
   edpa_vid_hygiene_time     = "\"workload.googleapis.com/edpa.vid_labeling_monitor.upload_hygiene_check_time\",${local.edpa_vid_hygiene_scope}"
 
   # Compare the reported crawl times, not the times when exporters sent their samples.
-  edpa_vid_hygiene_latest_result_query = "(max_over_time({${local.edpa_vid_hygiene_time},check_result=%s}[7d]%s) == on (${local.edpa_vid_hygiene_provider}) group_left max by (${local.edpa_vid_hygiene_provider}) (max_over_time({${local.edpa_vid_hygiene_time}}[7d]%s)))"
+  # Expire an observation by its reported time even if a warm exporter keeps resending it.
+  edpa_vid_hygiene_latest_result_query = "(max_over_time({${local.edpa_vid_hygiene_time},check_result=%s}[7d]%s) == on (${local.edpa_vid_hygiene_provider}) group_left max by (${local.edpa_vid_hygiene_provider}) (max_over_time({${local.edpa_vid_hygiene_time}}[7d]%s)) > (%s * 1000 - 604800000))"
   edpa_vid_hygiene_latest_result = {
     for result in ["findings", "clean", "failed"] : result => format(
-      local.edpa_vid_hygiene_latest_result_query, jsonencode(result), "", "",
+      local.edpa_vid_hygiene_latest_result_query, jsonencode(result), "", "", "time()",
     )
   }
 
@@ -98,7 +99,14 @@ locals {
     local.edpa_vid_hygiene_provider,
     # A table takes the most recent point for each series over the whole range.
     # Use the range end so a recovered EDP cannot leave a historical failure row.
-    format(local.edpa_vid_hygiene_latest_result_query, jsonencode("failed"), " @ end()", " @ end()"),
+    format(
+      local.edpa_vid_hygiene_latest_result_query,
+      jsonencode("failed"),
+      " @ end()",
+      " @ end()",
+      # The subquery rounds down to a second. Use its upper bound to avoid reviving an old result.
+      "(scalar(max_over_time(vector(time())[1s:1s] @ end())) + 1)",
+    ),
     local.edpa_vid_hygiene_provider,
   ))
 }
