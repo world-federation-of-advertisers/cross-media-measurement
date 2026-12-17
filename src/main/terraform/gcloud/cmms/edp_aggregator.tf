@@ -727,6 +727,10 @@ module "edp_aggregator" {
   operator_alert_notification_channels  = var.edpa_operator_alert_route == null ? null : var.edpa_operator_alert_route.channels
   edpa_function_metric_policies_enabled = var.edpa_function_metric_policies_enabled
   edpa_worker_metric_policies_enabled   = var.edpa_worker_metric_policies_enabled
+
+  operator_dashboard_project   = data.google_client_config.default.project
+  operator_dashboard_templates = local.edpa_operator_dashboard_template_names
+
   vid_labeling_dispatch_work_item_queue = local.vid_labeling_dispatch_work_item_queue
   event_group_sync_memory               = var.event_group_sync_memory
   source                                = "../modules/edp-aggregator"

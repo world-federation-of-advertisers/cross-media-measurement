@@ -1,0 +1,751 @@
+{
+  "displayName": "Halo Ops - EDPA - Fulfilment",
+  "dashboardFilters": [
+    {
+      "filterType": "METRIC_LABEL",
+      "labelKey": "edpa_data_provider_name",
+      "templateVariable": "fulfilment_provider"
+    }
+  ],
+  "mosaicLayout": {
+    "columns": 48,
+    "tiles": [
+      {
+        "xPos": 0,
+        "yPos": 0,
+        "width": 48,
+        "height": 5,
+        "widget": {
+          "title": "Fulfilment",
+          "text": {
+            "content": "Use oldest queue delivery age to spot stalled work. Latencies only include completions. The instance group threshold is its configured maximum. Confidential Space does not expose application restarts; changes in VM count can be autoscaling. Heap is grouped by VM. Current deployment uses a shared telemetry service name, so the heap panel contains both fulfilment and VID workers. The overall charts use the existing worker-wide metrics. The per-provider charts show data once workers export the separate provider metrics. A missing fresh WorkItem snapshot is unknown; zero means the snapshot included the queue but saw no WorkItems for that state. The age chart is blank for an empty queue; a real WorkItem can have an age of zero seconds.",
+            "format": "MARKDOWN"
+          }
+        }
+      },
+      {
+        "xPos": 0,
+        "yPos": 5,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Requisition outcomes by status",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "minAlignmentPeriod": "300s",
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.results_fulfiller.requisitions_processed\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"gce_instance\"",
+                    "aggregation": {
+                      "alignmentPeriod": "300s",
+                      "perSeriesAligner": "ALIGN_DELTA",
+                      "crossSeriesReducer": "REDUCE_SUM",
+                      "groupByFields": [
+                        "metric.labels.edpa_results_fulfiller_status"
+                      ]
+                    }
+                  }
+                }
+              }
+            ],
+            "yAxis": {
+              "label": "requisitions / 5 min",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 24,
+        "yPos": 5,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Report fulfilment latency p95",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "minAlignmentPeriod": "300s",
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.results_fulfiller.report_fulfillment_latency\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"gce_instance\"",
+                    "aggregation": {
+                      "alignmentPeriod": "300s",
+                      "perSeriesAligner": "ALIGN_DELTA",
+                      "crossSeriesReducer": "REDUCE_PERCENTILE_95"
+                    }
+                  }
+                }
+              }
+            ],
+            "yAxis": {
+              "label": "seconds",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 0,
+        "yPos": 19,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Requisition fulfilment latency p95",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "minAlignmentPeriod": "300s",
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.results_fulfiller.requisition_fulfillment_latency\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"gce_instance\"",
+                    "aggregation": {
+                      "alignmentPeriod": "300s",
+                      "perSeriesAligner": "ALIGN_DELTA",
+                      "crossSeriesReducer": "REDUCE_PERCENTILE_95"
+                    }
+                  }
+                }
+              }
+            ],
+            "yAxis": {
+              "label": "seconds",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 24,
+        "yPos": 19,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Oldest unacknowledged delivery",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "minAlignmentPeriod": "300s",
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type = \"pubsub.googleapis.com/subscription/oldest_unacked_message_age\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"pubsub_subscription\" AND resource.labels.subscription_id = \"${fulfiller_subscription}\"",
+                    "aggregation": {
+                      "alignmentPeriod": "300s",
+                      "perSeriesAligner": "ALIGN_MAX",
+                      "crossSeriesReducer": "REDUCE_MAX",
+                      "groupByFields": [
+                        "resource.labels.subscription_id"
+                      ]
+                    }
+                  }
+                }
+              }
+            ],
+            "yAxis": {
+              "label": "seconds",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 0,
+        "yPos": 33,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "New dead letters",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "minAlignmentPeriod": "300s",
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type = \"pubsub.googleapis.com/subscription/dead_letter_message_count\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"pubsub_subscription\" AND resource.labels.subscription_id = \"${fulfiller_subscription}\" AND metric.labels.response_code = \"success\"",
+                    "aggregation": {
+                      "alignmentPeriod": "300s",
+                      "perSeriesAligner": "ALIGN_SUM",
+                      "crossSeriesReducer": "REDUCE_SUM",
+                      "groupByFields": [
+                        "resource.labels.subscription_id"
+                      ]
+                    }
+                  }
+                }
+              }
+            ],
+            "yAxis": {
+              "label": "deliveries / 5 min",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 24,
+        "yPos": 33,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Undrained dead letters",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "minAlignmentPeriod": "300s",
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type = \"pubsub.googleapis.com/subscription/num_undelivered_messages\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"pubsub_subscription\" AND resource.labels.subscription_id = \"${fulfiller_dlq_subscription}\"",
+                    "aggregation": {
+                      "alignmentPeriod": "300s",
+                      "perSeriesAligner": "ALIGN_MAX",
+                      "crossSeriesReducer": "REDUCE_MAX",
+                      "groupByFields": [
+                        "resource.labels.subscription_id"
+                      ]
+                    }
+                  }
+                }
+              }
+            ],
+            "yAxis": {
+              "label": "messages",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 0,
+        "yPos": 47,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Results Fulfiller instance group size",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "minAlignmentPeriod": "300s",
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type = \"compute.googleapis.com/instance_group/size\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"instance_group\" AND resource.labels.instance_group_name = \"${fulfiller_mig}\"",
+                    "aggregation": {
+                      "alignmentPeriod": "300s",
+                      "perSeriesAligner": "ALIGN_MAX",
+                      "crossSeriesReducer": "REDUCE_MAX",
+                      "groupByFields": [
+                        "resource.labels.instance_group_name"
+                      ]
+                    }
+                  }
+                }
+              }
+            ],
+            "yAxis": {
+              "label": "VMs",
+              "scale": "LINEAR"
+            },
+            "thresholds": [
+              {
+                "label": "Configured maximum",
+                "value": ${fulfiller_max},
+                "targetAxis": "Y1"
+              }
+            ]
+          }
+        }
+      },
+      {
+        "xPos": 24,
+        "yPos": 47,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Shared EDPA worker VM heap used and limit",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "minAlignmentPeriod": "300s",
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type = \"workload.googleapis.com/jvm.memory.used\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"gce_instance\" AND metric.labels.jvm_memory_type = \"heap\" AND metric.labels.service_name = monitoring.regex.full_match(\"edpa[.]results_fulfiller\")",
+                    "aggregation": {
+                      "alignmentPeriod": "300s",
+                      "perSeriesAligner": "ALIGN_MAX",
+                      "crossSeriesReducer": "REDUCE_SUM",
+                      "groupByFields": [
+                        "metric.labels.service_name",
+                        "resource.labels.instance_id"
+                      ]
+                    }
+                  }
+                },
+                "legendTemplate": "Used"
+              },
+              {
+                "plotType": "LINE",
+                "minAlignmentPeriod": "300s",
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type = \"workload.googleapis.com/jvm.memory.limit\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"gce_instance\" AND metric.labels.jvm_memory_type = \"heap\" AND metric.labels.service_name = monitoring.regex.full_match(\"edpa[.]results_fulfiller\")",
+                    "aggregation": {
+                      "alignmentPeriod": "300s",
+                      "perSeriesAligner": "ALIGN_MAX",
+                      "crossSeriesReducer": "REDUCE_SUM",
+                      "groupByFields": [
+                        "metric.labels.service_name",
+                        "resource.labels.instance_id"
+                      ]
+                    }
+                  }
+                },
+                "legendTemplate": "Limit"
+              }
+            ],
+            "yAxis": {
+              "label": "bytes per VM",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 0,
+        "yPos": 61,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Processing phase latency p95",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "minAlignmentPeriod": "300s",
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.results_fulfiller.frequency_vector_duration\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"gce_instance\"",
+                    "aggregation": {
+                      "alignmentPeriod": "300s",
+                      "perSeriesAligner": "ALIGN_DELTA",
+                      "crossSeriesReducer": "REDUCE_PERCENTILE_95"
+                    }
+                  }
+                },
+                "legendTemplate": "Frequency vector"
+              },
+              {
+                "plotType": "LINE",
+                "minAlignmentPeriod": "300s",
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.results_fulfiller.network_tasks_duration\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"gce_instance\"",
+                    "aggregation": {
+                      "alignmentPeriod": "300s",
+                      "perSeriesAligner": "ALIGN_DELTA",
+                      "crossSeriesReducer": "REDUCE_PERCENTILE_95"
+                    }
+                  }
+                },
+                "legendTemplate": "Network"
+              },
+              {
+                "plotType": "LINE",
+                "minAlignmentPeriod": "300s",
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.results_fulfiller.send_duration\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"gce_instance\"",
+                    "aggregation": {
+                      "alignmentPeriod": "300s",
+                      "perSeriesAligner": "ALIGN_DELTA",
+                      "crossSeriesReducer": "REDUCE_PERCENTILE_95"
+                    }
+                  }
+                },
+                "legendTemplate": "Send"
+              },
+              {
+                "plotType": "LINE",
+                "minAlignmentPeriod": "300s",
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.results_fulfiller.vid_index_build_duration\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"gce_instance\"",
+                    "aggregation": {
+                      "alignmentPeriod": "300s",
+                      "perSeriesAligner": "ALIGN_DELTA",
+                      "crossSeriesReducer": "REDUCE_PERCENTILE_95"
+                    }
+                  }
+                },
+                "legendTemplate": "VID index"
+              }
+            ],
+            "yAxis": {
+              "label": "seconds",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 24,
+        "yPos": 61,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Events skipped with VID zero",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "minAlignmentPeriod": "300s",
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.results_fulfiller.zero_vids_skipped\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"gce_instance\"",
+                    "aggregation": {
+                      "alignmentPeriod": "300s",
+                      "perSeriesAligner": "ALIGN_DELTA",
+                      "crossSeriesReducer": "REDUCE_SUM"
+                    }
+                  }
+                }
+              }
+            ],
+            "yAxis": {
+              "label": "events / 5 min",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 0,
+        "yPos": 75,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Main subscription backlog depth",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "minAlignmentPeriod": "300s",
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type = \"pubsub.googleapis.com/subscription/num_undelivered_messages\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"pubsub_subscription\" AND resource.labels.subscription_id = \"${fulfiller_subscription}\"",
+                    "aggregation": {
+                      "alignmentPeriod": "300s",
+                      "perSeriesAligner": "ALIGN_MAX",
+                      "crossSeriesReducer": "REDUCE_MAX",
+                      "groupByFields": [
+                        "resource.labels.subscription_id"
+                      ]
+                    }
+                  }
+                }
+              }
+            ],
+            "yAxis": {
+              "label": "messages",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 24,
+        "yPos": 75,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Requisition outcomes by data provider",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.results_fulfiller.requisitions_processed_by_provider\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"gce_instance\" $${fulfilment_provider}",
+                    "aggregation": {
+                      "alignmentPeriod": "300s",
+                      "perSeriesAligner": "ALIGN_DELTA",
+                      "crossSeriesReducer": "REDUCE_SUM",
+                      "groupByFields": [
+                        "metric.labels.edpa_data_provider_name",
+                        "metric.labels.edpa_results_fulfiller_status"
+                      ]
+                    }
+                  }
+                },
+                "minAlignmentPeriod": "300s"
+              }
+            ],
+            "yAxis": {
+              "label": "requisitions / 5 min",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 0,
+        "yPos": 89,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Requisition failure rate by EDP (past hour)",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "minAlignmentPeriod": "60s",
+                "timeSeriesQuery": {
+                  "prometheusQuery": ${fulfilment_dashboard_queries.ratio}
+                }
+              }
+            ],
+            "yAxis": {
+              "label": "failures (%)",
+              "scale": "LINEAR"
+            },
+            "thresholds": [
+              {
+                "value": 5,
+                "label": "5% threshold"
+              }
+            ]
+          }
+        }
+      },
+      {
+        "xPos": 24,
+        "yPos": 89,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Persistent requisition failures by EDP (last three 5-minute windows)",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "minAlignmentPeriod": "60s",
+                "timeSeriesQuery": {
+                  "prometheusQuery": ${fulfilment_dashboard_queries.persistent}
+                }
+              }
+            ],
+            "yAxis": {
+              "label": "1 = condition met; 0 = not met",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 0,
+        "yPos": 103,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Failed requisitions by EDP (past hour)",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "minAlignmentPeriod": "60s",
+                "timeSeriesQuery": {
+                  "prometheusQuery": ${fulfilment_dashboard_queries.failed}
+                }
+              }
+            ],
+            "yAxis": {
+              "label": "requisitions",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 24,
+        "yPos": 103,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Total requisition outcomes by EDP (past hour)",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "minAlignmentPeriod": "60s",
+                "timeSeriesQuery": {
+                  "prometheusQuery": ${fulfilment_dashboard_queries.total}
+                }
+              }
+            ],
+            "yAxis": {
+              "label": "requisitions",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 0,
+        "yPos": 117,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Report p95 by data provider",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.results_fulfiller.report_fulfillment_latency_by_provider\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"gce_instance\" $${fulfilment_provider}",
+                    "aggregation": {
+                      "alignmentPeriod": "300s",
+                      "perSeriesAligner": "ALIGN_DELTA",
+                      "crossSeriesReducer": "REDUCE_PERCENTILE_95",
+                      "groupByFields": [
+                        "metric.labels.edpa_data_provider_name"
+                      ]
+                    }
+                  }
+                },
+                "minAlignmentPeriod": "300s"
+              }
+            ],
+            "yAxis": {
+              "label": "seconds",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 24,
+        "yPos": 117,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Requisition p95 by data provider",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.results_fulfiller.requisition_fulfillment_latency_by_provider\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"gce_instance\" $${fulfilment_provider}",
+                    "aggregation": {
+                      "alignmentPeriod": "300s",
+                      "perSeriesAligner": "ALIGN_DELTA",
+                      "crossSeriesReducer": "REDUCE_PERCENTILE_95",
+                      "groupByFields": [
+                        "metric.labels.edpa_data_provider_name"
+                      ]
+                    }
+                  }
+                },
+                "minAlignmentPeriod": "300s"
+              }
+            ],
+            "yAxis": {
+              "label": "seconds",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 0,
+        "yPos": 131,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Oldest queued or running WorkItem by queue",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "timeSeriesQuery": {
+                  "prometheusQuery": ${fulfiller_work_item_age}
+                },
+                "minAlignmentPeriod": "300s"
+              }
+            ],
+            "yAxis": {
+              "label": "seconds",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 24,
+        "yPos": 131,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "WorkItems by queue and state",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "timeSeriesQuery": {
+                  "prometheusQuery": "max by (edpa_secure_computation_queue, edpa_secure_computation_work_item_state) ({\"workload.googleapis.com/edpa.secure_computation.work_items_by_state\",project_id=\"${project}\",monitored_resource=\"k8s_container\",container_name=\"secure-computation-internal-api-server-container\",edpa_secure_computation_queue=\"${fulfiller_queue}\"} and on (edpa_secure_computation_queue, project_id, location, cluster_name, namespace_name, pod_name, container_name) (topk by (edpa_secure_computation_queue) (1, ({\"workload.googleapis.com/edpa.secure_computation.work_item_snapshot_time\",project_id=\"${project}\",monitored_resource=\"k8s_container\",container_name=\"secure-computation-internal-api-server-container\",edpa_secure_computation_queue=\"${fulfiller_queue}\"} > (time() * 1000000 - 600000000)) and on (edpa_secure_computation_queue, project_id, location, cluster_name, namespace_name, pod_name, container_name) ({\"workload.googleapis.com/edpa.secure_computation.work_item_snapshot_valid\",project_id=\"${project}\",monitored_resource=\"k8s_container\",container_name=\"secure-computation-internal-api-server-container\",edpa_secure_computation_queue=\"${fulfiller_queue}\"} == 1))))"
+                },
+                "minAlignmentPeriod": "300s"
+              }
+            ],
+            "yAxis": {
+              "label": "items",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 0,
+        "yPos": 145,
+        "width": 24,
+        "height": 14,
+        "widget": {
+          "title": "Abandoned attempts replaced by queue",
+          "xyChart": {
+            "dataSets": [
+              {
+                "plotType": "LINE",
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type = \"workload.googleapis.com/edpa.secure_computation.work_item_attempts_replaced\" AND resource.labels.project_id = \"${project}\" AND resource.type = \"k8s_container\" AND metric.labels.edpa_secure_computation_queue = \"${fulfiller_queue}\" AND resource.labels.container_name = \"secure-computation-internal-api-server-container\"",
+                    "aggregation": {
+                      "alignmentPeriod": "300s",
+                      "perSeriesAligner": "ALIGN_DELTA",
+                      "crossSeriesReducer": "REDUCE_SUM",
+                      "groupByFields": [
+                        "metric.labels.edpa_secure_computation_queue"
+                      ]
+                    }
+                  }
+                },
+                "minAlignmentPeriod": "300s"
+              }
+            ],
+            "yAxis": {
+              "label": "attempts / 5 min",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      }
+    ]
+  }
+}
