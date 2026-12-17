@@ -288,9 +288,9 @@ query, and `impression_variance` carries the uncertainty.
 When a summand carries no count, the cell keeps its own impressions from the
 vectors. Reach and the frequency histogram always come from the vectors.
 
-The cell is released or suppressed on its own noised figures (see below)
-*before* the counts replace its impressions, so a `DataProvider`'s count, which
-may be exact, never decides whether the cell is shown.
+The cell is released or suppressed on the impressions it would report (see
+below): the sum of the counts when every summand carries one, and the
+impressions from the vectors otherwise.
 
 ### Totals in reports
 
@@ -313,12 +313,13 @@ queries, and the Mill evaluates them like any other.
 Each noised cell is then thresholded as a result in its own right, the same way
 TrusTEE v1 and the EDP Aggregator threshold a result:
 
-*   If the cell's noised reach is below `min_users`, or its noised impressions
-    are below `min_impressions`, its reach and impressions are zero.
-*   Its frequency histogram is folded down from the top bin. A bin whose noised
-    count is below `min_users`, or whose frequency times count is below
-    `min_impressions`, is zeroed and its count is added to the next lower bin,
-    which is then tested in turn.
+*   If the cell's noised reach is below `min_users`, or its impressions are
+    below `min_impressions`, the whole cell is suppressed: its reach,
+    impressions and frequency bins are zero.
+*   Otherwise, its frequency histogram is folded down from the top bin. A bin
+    whose noised count is below `min_users`, or whose frequency times count is
+    below `min_impressions`, is zeroed and its count is added to the next lower
+    bin, which is then tested in turn.
 
 This is the second of two levels. The slice test, under Suppression and the
 corrective pass, is the first: it decides which `DataProviders` contribute to
