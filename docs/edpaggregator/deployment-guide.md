@@ -371,6 +371,11 @@ group by `edpa_data_availability_monitor_data_date`,
 the data-date label. Aggregating away the data-date label preserves the total count but loses the
 date that an operator needs for targeted recovery. Healthy-date and legitimate-deletion count
 points omit the data-date label to avoid creating non-actionable per-date series.
+For the dedicated spurious-deletion diagnostics, use
+`edpa.data_availability.monitor_spurious_deletion_count_by_date` for findings grouped by data date
+and `edpa.data_availability.monitor_spurious_deletion_count_without_date` for the latest count of
+findings without a determinable date. The older diagnostics are retained for existing queries.
+
 Alert when `edpa.data_availability.noncanonical_spurious_deletion_count` is greater than zero. This
 gauge counts spurious deletions whose blob URI does not contain the expected model-line prefix and
 `YYYY-MM-DD` folder, so the monitor cannot attach
@@ -1782,8 +1787,9 @@ model_line_cutovers {
 
 For every nonempty DataAvailabilitySync `external_impression_path`, configure the same
 `data_provider_name`, storage backend and root, and normalized `edp_impression_path` here.
-`data_provider_name` is also required when the spurious-deletion check is enabled. VidLabelingMonitor retains internal pipeline recovery. DataAvailabilityMonitor may also
-inspect internal cutover contributors with the matching data provider ownership.
+`data_provider_name` is also required when the spurious-deletion check is enabled.
+VidLabelingMonitor retains internal pipeline recovery. DataAvailabilityMonitor may also inspect
+internal cutover contributors with the matching data provider ownership.
 
 Configure the same cutover in RequisitionFetcher, DataAvailabilitySync, and
 DataAvailabilityMonitor. Monitor both contributing model lines. The replacement line is required
@@ -1791,6 +1797,52 @@ from `cutover_date`; the historical line remains required through
 `legacy_required_through_date`. Contributors may be placed in separate `configs` entries so each
 uses its own storage client and `edp_impression_path`. Dates outside the configured windows do not
 produce cutover alerts.
+
+To enable the spurious-deletion check, set these two fields in the selected `configs` entry:
+
+- `spurious_deletion_lookback_days`: a positive lookback in days. Omit it or set it to zero to
+  skip the check. The deleted record's data interval must overlap the lookback.
+- `impression_metadata_connection`: the mounted client certificate, private key, and Metadata
+  Storage trust bundle paths (`cert_file_path`, `private_key_file_path`, and
+  `cert_collection_file_path`). Use the matching `data_provider_name`. The function reads its
+  config at startup.
+
+#### Verify the spurious-deletion incident in Dev
+
+1. Deploy the stack to Dev with **Apply the new configuration**. Deploy the same
+   `data-availability-monitor` artifact and entry point as a separate, private Dev function for
+   this test. Reuse the Dev `IMPRESSION_METADATA_TARGET` and Cloud Monitoring exporter settings.
+   Point `EDPA_CONFIG_STORAGE_BUCKET` and `CONFIG_BLOB_KEY` at a temporary config with only the
+   synthetic delivery below, using a one-day lookback and UTC. Give its service account access
+   to read the config and list and read objects in the synthetic fixture bucket, plus Cloud
+   Monitoring metric write access. Grant it `roles/secretmanager.secretAccessor` on the three
+   existing Dev secrets (data-availability client certificate, key, and Metadata Storage CA),
+   and mount them at the configured paths. Grant the operator `roles/run.invoker` on the
+   temporary function's Cloud Run service for authenticated calls.
+2. Use the synthetic provider `dataProviders/edpa-scrub-cloud-fixture` and its Dev fixture bucket
+   `halo-cmm-dev-edpa-scrub-fixture`. Use impression path `availability-monitor-fixture` and model
+   line `modelProviders/scrub-fixture/modelSuites/scrub-fixture/modelLines/spurious-deletion-monitor`,
+   separate from the scrub test's model line. Upload a uniquely named disposable file under
+   `availability-monitor-fixture/model-line/spurious-deletion-monitor/YYYY-MM-DD/`. Use the
+   authorized Dev client to call `AcquireDataAvailabilitySyncLease` with
+   `name=dataProviders/edpa-scrub-cloud-fixture/dataAvailabilitySyncLeases/<uuid-v4>` and a
+   separate UUIDv4 `request_id`. Call `CreateImpressionMetadata` with the provider as `parent`
+   and the returned lease name as `data_availability_sync_lease`. Supply the exact GCS URI,
+   file type URL, test model line, interval within the lookback, and synthetic entity key or
+   event-group reference. Save the metadata name and etag. Call `ReleaseDataAvailabilitySyncLease`
+   with the lease name, lease etag, and a fresh UUIDv4 request ID.
+3. Save the existing Dev policy settings, then temporarily enable only **EDPA: Availability
+   monitor found spurious deletions**, with no notification channels. Call
+   `MarkImpressionMetadataDeleted` with the metadata name and etag. Leave the file in place and
+   invoke the temporary function. In Cloud Monitoring, save the `findings` point from
+   `edpa.data_availability.monitor_spurious_deletion_check_time` and the open incident link for
+   the test delivery.
+4. Delete only that file generation and invoke the same function again. Verify that a newer
+   `clean` result for the same provider, model line, path, and bucket clears the condition before
+   the ten-minute findings window expires. Save the same incident's closed state. Whether the
+   trial passes or fails, restore the policy settings. If the test record is still active, mark
+   it deleted using its current etag before removing any remaining test file generation. Remove
+   the temporary function, config, and access grants.
 
 ### EDP config (`event_data_provider_configs`)
 
