@@ -82,6 +82,7 @@ import org.wfanet.measurement.api.v2alpha.GetDataProviderRequest
 import org.wfanet.measurement.api.v2alpha.ReplaceDataAvailabilityIntervalsRequest
 import org.wfanet.measurement.api.v2alpha.dataProvider
 import org.wfanet.measurement.common.Instrumentation
+import org.wfanet.measurement.common.flatten
 import org.wfanet.measurement.common.grpc.testing.GrpcTestServerRule
 import org.wfanet.measurement.common.grpc.testing.mockService
 import org.wfanet.measurement.common.throttler.MinimumIntervalThrottler
@@ -2764,6 +2765,148 @@ class DataAvailabilitySyncTest {
   }
 
   @Test
+  fun `external sync rejects impressions without metadata before returning no work`(): Unit =
+    runBlocking {
+      val storage = FakeBlobMetadataStorageClient(FileSystemStorageClient(tempFolder.root))
+      storage.writeBlob("${folderPrefix}impressions", ByteString.copyFromUtf8("impressions"))
+      storage.writeBlob("${folderPrefix}done", ByteString.EMPTY)
+
+      val error =
+        assertFailsWith<IllegalStateException> {
+          newDataAvailabilitySync(storage).sync("$bucket/${folderPrefix}done", DONE_BLOB_GENERATION)
+        }
+
+      assertThat(error.message).contains("dataProviders/dataProvider123")
+      assertThat(error.message).contains(folderPrefix)
+      assertThat(error.message).contains("${folderPrefix}impressions")
+      assertNoExternalSynchronizationEffects()
+      assertThat(storage.updateBlobMetadataCalls).isEmpty()
+    }
+
+  @Test
+  fun `external sync rejects an incomplete pair before persisting complete pairs`(): Unit =
+    runBlocking {
+      val storage = FakeBlobMetadataStorageClient(FileSystemStorageClient(tempFolder.root))
+      seedBlobDetails(storage, folderPrefix, listOf(300L to 400L))
+      storage.writeBlob("${folderPrefix}unpaired", ByteString.copyFromUtf8("impressions"))
+
+      val error =
+        assertFailsWith<IllegalStateException> {
+          newDataAvailabilitySync(storage).sync("$bucket/${folderPrefix}done", DONE_BLOB_GENERATION)
+        }
+
+      assertThat(error.message).contains("${folderPrefix}unpaired")
+      assertNoExternalSynchronizationEffects()
+      assertThat(storage.updateBlobMetadataCalls).isEmpty()
+    }
+
+  @Test
+  fun `external cutover sync rejects an incomplete historical date with ready replacement`(): Unit =
+    runBlocking {
+      val scenario = CutoverAvailabilityScenario()
+      val date = scenario.cutoverDate
+      scenario.writeDate(scenario.replacementLine, date, alreadySynced = true)
+      val done =
+        scenario.writeDate(
+          scenario.historicalLine,
+          date,
+          withMetadata = false,
+          withUnpairedData = true,
+        )
+
+      val error = assertFailsWith<IllegalStateException> { scenario.sync(done) }
+
+      assertThat(error.message).contains("unpaired-impressions")
+      assertThat(error.message).contains(date.toString())
+      assertThat(error.message).contains("historical")
+      assertNoExternalSynchronizationEffects()
+      scenario.assertNotPublished(done)
+    }
+
+  @Test
+  fun `external sync matches data references rather than equal file counts`(): Unit = runBlocking {
+    val storage = FakeBlobMetadataStorageClient(FileSystemStorageClient(tempFolder.root))
+    val metadataKeys = seedBlobDetails(storage, folderPrefix, listOf(300L to 400L, 400L to 500L))
+    val second =
+      BlobDetails.parseFrom(checkNotNull(storage.getBlob(metadataKeys[1])).read().flatten())
+    storage.writeBlob(
+      metadataKeys[1],
+      second.copy { blobUri = "$bucket/${folderPrefix}some_blob_uri_0" }.toByteString(),
+    )
+
+    val error =
+      assertFailsWith<IllegalStateException> {
+        newDataAvailabilitySync(storage).sync("$bucket/${folderPrefix}done", DONE_BLOB_GENERATION)
+      }
+
+    assertThat(error.message).contains("${folderPrefix}some_blob_uri_1")
+    assertNoExternalSynchronizationEffects()
+    assertThat(storage.updateBlobMetadataCalls).isEmpty()
+  }
+
+  @Test
+  fun `external selected recovery validates the folder and persists only selected metadata`():
+    Unit = runBlocking {
+    val storage = FakeBlobMetadataStorageClient(FileSystemStorageClient(tempFolder.root))
+    val metadataKeys = seedBlobDetails(storage, folderPrefix, listOf(300L to 400L, 400L to 500L))
+
+    val outcome =
+      newDataAvailabilitySync(storage)
+        .sync(
+          "$bucket/${folderPrefix}done",
+          TestDataAvailabilitySyncLease.NAME,
+          DONE_BLOB_GENERATION,
+          discoveryMode =
+            DataAvailabilitySync.DiscoveryMode.SelectedMetadataBlobs(setOf(metadataKeys[1])),
+          ensureLeaseActive = {},
+        )
+
+    assertThat(outcome).isEqualTo(DataAvailabilitySync.Outcome.PUBLISHED)
+    val create = argumentCaptor<BatchCreateImpressionMetadataRequest>()
+    verifyBlocking(impressionMetadataServiceMock) {
+      batchCreateImpressionMetadata(create.capture())
+    }
+    assertThat(create.firstValue.requestsList.map { it.impressionMetadata.blobUri })
+      .containsExactly("$bucket/${metadataKeys[1]}")
+    verifyBlocking(impressionMetadataServiceMock, times(0)) { batchUpdateImpressionMetadata(any()) }
+  }
+
+  @Test
+  fun `external selected recovery rejects an orphan outside its selected metadata`(): Unit =
+    runBlocking {
+      val storage = FakeBlobMetadataStorageClient(FileSystemStorageClient(tempFolder.root))
+      val metadataKeys = seedBlobDetails(storage, folderPrefix, listOf(300L to 400L, 400L to 500L))
+      storage.writeBlob("${folderPrefix}unpaired", ByteString.copyFromUtf8("impressions"))
+
+      val error =
+        assertFailsWith<IllegalStateException> {
+          newDataAvailabilitySync(storage)
+            .sync(
+              "$bucket/${folderPrefix}done",
+              TestDataAvailabilitySyncLease.NAME,
+              DONE_BLOB_GENERATION,
+              discoveryMode =
+                DataAvailabilitySync.DiscoveryMode.SelectedMetadataBlobs(setOf(metadataKeys[1])),
+              ensureLeaseActive = {},
+            )
+        }
+
+      assertThat(error.message).contains("${folderPrefix}unpaired")
+      assertNoExternalSynchronizationEffects()
+      assertThat(storage.updateBlobMetadataCalls).isEmpty()
+    }
+
+  private fun assertNoExternalSynchronizationEffects() {
+    verifyBlocking(impressionMetadataServiceMock, times(0)) { batchCreateImpressionMetadata(any()) }
+    verifyBlocking(impressionMetadataServiceMock, times(0)) { batchUpdateImpressionMetadata(any()) }
+    verifyBlocking(impressionMetadataServiceMock, times(0)) {
+      batchUndeleteImpressionMetadata(any())
+    }
+    verifyBlocking(impressionMetadataServiceMock, times(0)) { computeModelLineBounds(any()) }
+    verifyBlocking(dataProvidersServiceMock, times(0)) { replaceDataAvailabilityIntervals(any()) }
+  }
+
+  @Test
   fun `sync returns no work for legitimate empty input`() = runBlocking {
     val fileSystemClient = FileSystemStorageClient(File(tempFolder.root.toString()))
     val storageClient = FakeBlobMetadataStorageClient(fileSystemClient)
@@ -5281,9 +5424,13 @@ class DataAvailabilitySyncTest {
       alreadySynced: Boolean = false,
       writeDone: Boolean = true,
       markerSynced: Boolean = alreadySynced,
+      withUnpairedData: Boolean = false,
     ): String {
       val prefix = "$path/model-line/${modelLine.substringAfterLast('/')}/$date"
       val doneKey = "$prefix/done"
+      if (withUnpairedData) {
+        storage.writeBlob("$prefix/unpaired-impressions", ByteString.copyFromUtf8("impressions"))
+      }
       if (withMetadata) {
         val details = blobDetails {
           blobUri = "$bucket/$prefix/impressions"
@@ -7543,11 +7690,9 @@ class DataAvailabilitySyncTest {
       written += key
     }
 
-    // Create done blob and data file at model-line path for gap checking
+    // Create a genuinely empty finalized date for gap checking.
     val donePrefix = if (edpImpressionPath.isEmpty()) "" else "$edpImpressionPath/"
     val donePath = "${donePrefix}model-line/modelLine1/2026-03-15/done"
-    val dataPath = "${donePrefix}model-line/modelLine1/2026-03-15/data_campaign_1"
-    storageClient.writeBlob(dataPath, ByteString.copyFromUtf8("data"))
     storageClient.writeBlob(donePath, ByteString.copyFromUtf8("done"))
 
     return written
