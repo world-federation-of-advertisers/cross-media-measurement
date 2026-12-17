@@ -679,7 +679,8 @@ class EdpAggregatorReportingIntegrationTest {
 
       expect.withMessage(message).that(contributions).hasSize(EDP_DISPLAY_NAMES.size)
       for (contribution in contributions) {
-        expect.withMessage(message).that(contribution).isAtLeast(0L)
+        // Each contribution is the difference of two separately noised reach values.
+        expect.withMessage(message).that(contribution).isAtLeast(-NOISED_PAIR_REACH_TOLERANCE)
       }
 
       val unionReach = metricSet.cumulative.reach

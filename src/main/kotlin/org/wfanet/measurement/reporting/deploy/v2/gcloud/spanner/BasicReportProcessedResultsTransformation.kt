@@ -788,14 +788,12 @@ object BasicReportProcessedResultsTransformation {
       }
 
       if (reportingUnitMetricSetSpec.stackedIncrementalReach) {
-        // Values that are not noise-corrected can decrease as components are added, so each one is
-        // measured against the largest before it to keep the increments non-negative.
-        var maxReach = 0L
+        var prevReach = 0L
+        // Subtracts the previous reach to get the difference in reach.
         for (reportingSetId in incrementalReportingSetIds) {
           val processedValues = reportResultValuesByExternalReportingSetId.getValue(reportingSetId)
-          val reach: Long = maxOf(maxReach, processedValues.cumulativeResults.reach)
-          stackedIncrementalReach += reach - maxReach
-          maxReach = reach
+          stackedIncrementalReach += processedValues.cumulativeResults.reach - prevReach
+          prevReach = processedValues.cumulativeResults.reach
         }
       }
     }
@@ -837,14 +835,14 @@ object BasicReportProcessedResultsTransformation {
         nonCumulativeUnique =
           ResultGroupKt.MetricSetKt.uniqueMetricSet {
             reach =
-              computeUniqueReach(
-                reportResultValuesByExternalReportingSetId
-                  .getValue(componentReportingSetIds.reportingUnitReportingSetId)
-                  .nonCumulativeResults,
+              reportResultValuesByExternalReportingSetId
+                .getValue(componentReportingSetIds.reportingUnitReportingSetId)
+                .nonCumulativeResults
+                .reach -
                 reportResultValuesByExternalReportingSetId
                   .getValue(componentReportingSetIds.reportingUnitWithoutComponentReportingSetId)
-                  .nonCumulativeResults,
-              )
+                  .nonCumulativeResults
+                  .reach
           }
       }
 
@@ -856,31 +854,17 @@ object BasicReportProcessedResultsTransformation {
         cumulativeUnique =
           ResultGroupKt.MetricSetKt.uniqueMetricSet {
             reach =
-              computeUniqueReach(
-                reportResultValuesByExternalReportingSetId
-                  .getValue(componentReportingSetIds.reportingUnitReportingSetId)
-                  .cumulativeResults,
+              reportResultValuesByExternalReportingSetId
+                .getValue(componentReportingSetIds.reportingUnitReportingSetId)
+                .cumulativeResults
+                .reach -
                 reportResultValuesByExternalReportingSetId
                   .getValue(componentReportingSetIds.reportingUnitWithoutComponentReportingSetId)
-                  .cumulativeResults,
-              )
+                  .cumulativeResults
+                  .reach
           }
       }
     }
-  }
-
-  /**
-   * Returns the reach that only one component of a [ReportingUnit] has, which is never negative.
-   *
-   * @param reportingUnit values of the whole [ReportingUnit]
-   * @param withoutComponent values of the [ReportingUnit] without the component
-   */
-  private fun computeUniqueReach(
-    reportingUnit: ResultGroup.MetricSet.BasicMetricSet,
-    withoutComponent: ResultGroup.MetricSet.BasicMetricSet,
-  ): Long {
-    // Values that are not noise-corrected can be larger without the component than with it.
-    return (reportingUnit.reach - withoutComponent.reach).coerceAtLeast(0L)
   }
 
   /**
