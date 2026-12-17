@@ -108,6 +108,8 @@ import org.wfanet.measurement.internal.kingdom.getEventGroupRequest as internalG
 import org.wfanet.measurement.internal.kingdom.streamEventGroupsRequest
 import org.wfanet.measurement.internal.kingdom.updateEventGroupRequest as internalUpdateEventGroupRequest
 
+private const val DEFAULT_ENTITY_TYPE = "campaign"
+
 class EventGroupsService(
   private val internalEventGroupsStub: InternalEventGroupsCoroutineStub,
   coroutineContext: CoroutineContext = EmptyCoroutineContext,
@@ -792,8 +794,6 @@ class EventGroupsService(
     private val BATCH_REQUEST_FIELD_PREFIX = Regex("^requests\\.(\\d+)\\.")
     private const val DEFAULT_PAGE_SIZE = 10
     private const val MAX_PAGE_SIZE = 2_000
-    /** Substituted into `entity_type_in` when the caller omits the filter. */
-    private const val DEFAULT_ENTITY_TYPE = "campaign"
   }
 
   private fun validateActivityContainsInterval(interval: DateInterval) {
@@ -838,6 +838,15 @@ private fun InternalEventGroup.toEventGroup(): EventGroup {
   return eventGroup {
     name = eventGroupKey.toName()
     state = source.state.toV2Alpha()
+    // Older deletions cleared the ID. Only campaign keys are valid without one.
+    val hasIncompleteDeletedKey =
+      state == EventGroup.State.DELETED &&
+        source.entityKey.entityId.isEmpty() &&
+        source.entityKey.entityType != DEFAULT_ENTITY_TYPE
+    if (source.hasEntityKey() && !hasIncompleteDeletedKey) {
+      entityKey = source.entityKey.toEntityKey()
+    }
+    entityPath += source.entityPathList.map { it.toEntityKey() }
     if (state == EventGroup.State.DELETED) return@eventGroup
 
     measurementConsumer = measurementConsumerKey.toName()
@@ -917,10 +926,6 @@ private fun InternalEventGroup.toEventGroup(): EventGroup {
       }
     }
     aggregatedActivities += source.aggregatedActivitiesList.map { it.toAggregatedActivity() }
-    if (source.hasEntityKey()) {
-      entityKey = source.entityKey.toEntityKey()
-    }
-    entityPath += source.entityPathList.map { it.toEntityKey() }
     if (source.externalParentEventGroupId != 0L) {
       parentEventGroup =
         EventGroupKey(

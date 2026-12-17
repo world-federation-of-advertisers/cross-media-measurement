@@ -135,7 +135,7 @@ private constructor(private val view: EventGroup.View, private val index: Index)
       readContext
         .readUsingIndex(
           "EventGroups",
-          "EventGroupsByEntityKey",
+          "EventGroupsByActiveEntityKey",
           indexKeys,
           listOf("EventGroupId", "MeasurementConsumerId"),
         )
@@ -344,6 +344,18 @@ private constructor(private val view: EventGroup.View, private val index: Index)
       createTime = struct.getTimestamp("CreateTime").toProto()
       updateTime = struct.getTimestamp("UpdateTime").toProto()
       state = struct.getProtoEnum("State", EventGroup.State::forNumber)
+      // EntityType is NOT NULL with a column default of "campaign" (see
+      // add-event-group-entity-key.sql), so every row has an entity_type. EntityId remains
+      // nullable for legacy rows that never specified one.
+      entityKey = entityKey {
+        entityType = struct.getString("EntityType")
+        if (!struct.isNull("EntityId")) {
+          entityId = struct.getString("EntityId")
+        }
+      }
+      if (!struct.isNull("EntityPath")) {
+        entityPath += EventGroupHierarchyPath.decode(struct.getString("EntityPath"))
+      }
       if (state == EventGroup.State.DELETED) return@eventGroup
 
       if (!struct.isNull("ProvidedEventGroupId")) {
@@ -362,21 +374,9 @@ private constructor(private val view: EventGroup.View, private val index: Index)
         details =
           struct.getProtoMessage("EventGroupDetails", EventGroupDetails.getDefaultInstance())
       }
-      // EntityType is NOT NULL with a column default of "campaign" (see
-      // add-event-group-entity-key.sql), so every row has an entity_type. EntityId remains
-      // nullable for legacy rows that never specified one.
-      entityKey = entityKey {
-        entityType = struct.getString("EntityType")
-        if (!struct.isNull("EntityId")) {
-          entityId = struct.getString("EntityId")
-        }
-      }
       if (!struct.isNull("EntityMetadata")) {
         entityMetadata =
           struct.getProtoMessage("EntityMetadata", ProtobufStruct.getDefaultInstance())
-      }
-      if (!struct.isNull("EntityPath")) {
-        entityPath += EventGroupHierarchyPath.decode(struct.getString("EntityPath"))
       }
       if (view == EventGroup.View.WITH_ACTIVITY_SUMMARY) {
         aggregatedActivities += buildAggregatedActivities(struct)

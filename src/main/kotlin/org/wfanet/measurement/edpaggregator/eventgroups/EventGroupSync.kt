@@ -680,8 +680,15 @@ class EventGroupSync(
         if (pendingUpdates.any { it.request.eventGroup.name == action.request.eventGroup.name }) {
           flushUpdates(pendingUpdates)
         }
+        val updatedKey = action.request.eventGroup.entityKey
         pendingUpdates.add(
-          PendingWrite(referenceId, entityType, entityId, itemStartTime, action.request)
+          PendingWrite(
+            referenceId,
+            updatedKey.entityType,
+            updatedKey.entityId,
+            itemStartTime,
+            action.request,
+          )
         )
         if (pendingUpdates.size >= MAX_BATCH_SIZE) {
           flushUpdates(pendingUpdates)
@@ -1356,8 +1363,6 @@ class EventGroupSync(
       dataAvailabilityInterval = eventGroup.dataAvailabilityInterval
       if (eventGroup.hasEntityKey()) {
         this.entityKey = eventGroup.entityKey.toCmmsEntityKey()
-      } else {
-        clearEntityKey()
       }
     }
   }
@@ -1542,8 +1547,8 @@ class EventGroupSync(
 
   /**
    * Builds the [MappedEventGroup] emitted for a successfully-synced item. Populates whichever
-   * identifiers were carried by the source `EventGroup`; the `MappedEventGroup` contract requires
-   * at least one of `event_group_reference_id` / `entity_key` to be set, which
+   * identifiers are carried by the write request; the `MappedEventGroup` contract requires at least
+   * one of `event_group_reference_id` / `entity_key` to be set, which
    * [EventGroupValidator.validate] guarantees upstream.
    */
   private fun buildMappedEventGroup(item: PendingWrite<*>, resourceName: String): MappedEventGroup =

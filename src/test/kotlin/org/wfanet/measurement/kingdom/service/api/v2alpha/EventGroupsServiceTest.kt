@@ -230,11 +230,6 @@ private val EVENT_GROUP: EventGroup = eventGroup {
     }
 }
 
-private val DELETED_EVENT_GROUP: EventGroup = eventGroup {
-  name = EVENT_GROUP_NAME
-  state = EventGroup.State.DELETED
-}
-
 private val INTERNAL_EVENT_GROUP: InternalEventGroup = internalEventGroup {
   externalDataProviderId = DATA_PROVIDER_EXTERNAL_ID
   externalEventGroupId = EVENT_GROUP_EXTERNAL_ID
@@ -298,6 +293,7 @@ private val INTERNAL_DELETED_EVENT_GROUP: InternalEventGroup = internalEventGrou
   providedEventGroupId = EVENT_GROUP.eventGroupReferenceId
   createTime = CREATE_TIME
   entityKey = INTERNAL_EVENT_GROUP.entityKey
+  entityPath += INTERNAL_EVENT_GROUP_WITH_PATH.entityPathList
   state = InternalEventGroup.State.DELETED
 }
 
@@ -421,6 +417,28 @@ class EventGroupsServiceTest {
       )
 
     assertThat(result).isEqualTo(expected)
+  }
+
+  @Test
+  fun `getEventGroup returns a deleted key without an ID only for campaigns`() {
+    val deleted =
+      INTERNAL_DELETED_EVENT_GROUP.copy {
+        entityKey = InternalEventGroupKt.entityKey { entityType = "creative" }
+        entityPath.clear()
+      }
+    val campaign = InternalEventGroupKt.entityKey { entityType = "campaign" }
+    internalEventGroupsMock.stub {
+      onBlocking { getEventGroup(any()) }.thenReturn(deleted, deleted.copy { entityKey = campaign })
+    }
+
+    val request = getEventGroupRequest { name = EVENT_GROUP_NAME }
+    withDataProviderPrincipal(DATA_PROVIDER_NAME) {
+      runBlocking {
+        assertThat(service.getEventGroup(request).hasEntityKey()).isFalse()
+        assertThat(service.getEventGroup(request).entityKey)
+          .isEqualTo(EventGroupKt.entityKey { entityType = "campaign" })
+      }
+    }
   }
 
   @Test
@@ -1354,7 +1372,12 @@ class EventGroupsServiceTest {
         runBlocking { service.deleteEventGroup(request) }
       }
 
-    val expected = DELETED_EVENT_GROUP
+    val expected = eventGroup {
+      name = EVENT_GROUP_NAME
+      state = EventGroup.State.DELETED
+      entityKey = EVENT_GROUP.entityKey
+      entityPath += EVENT_GROUP_WITH_PATH.entityPathList
+    }
 
     verifyProtoArgument(internalEventGroupsMock, EventGroupsCoroutineImplBase::deleteEventGroup)
       .isEqualTo(

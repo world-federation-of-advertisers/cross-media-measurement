@@ -50,7 +50,7 @@ import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.readers.EventGroupRe
  * * [EventGroupNotFoundException] EventGroup not found
  * * [EventGroupStateIllegalException] EventGroup state is DELETED
  * * [EventGroupInvalidArgsException] MeasurementConsumer ids mismatch
- * * [InvalidFieldValueException] EventGroup hierarchy identity changes
+ * * [InvalidFieldValueException] EventGroup identity or hierarchy metadata changes
  * * [EventGroupHierarchyConflictException] EventGroup hierarchy level is pending activation
  */
 class UpdateEventGroup(private val request: EventGroup) : SpannerWriter<EventGroup, EventGroup>() {
@@ -78,7 +78,10 @@ internal data class EventGroupUpdate(
   val stored: EventGroupReader.Result,
   val batchIndex: Int? = null,
 ) {
-  suspend fun validate(hierarchy: EventGroupHierarchyReader): List<EventGroup.EntityKey> {
+  suspend fun validate(
+    hierarchy: EventGroupHierarchyReader,
+    previous: EventGroup,
+  ): List<EventGroup.EntityKey> {
     val externalEventGroupId = ExternalId(request.externalEventGroupId)
     val externalMeasurementConsumerId = ExternalId(request.externalMeasurementConsumerId)
 
@@ -98,7 +101,7 @@ internal data class EventGroupUpdate(
     }
     val eventGroupField =
       if (batchIndex == null) "event_group" else "requests.$batchIndex.event_group"
-    return validateHierarchyIdentity(request, stored, hierarchy, eventGroupField)
+    return validateHierarchyIdentity(request, stored, previous, hierarchy, eventGroupField)
   }
 }
 
@@ -158,6 +161,7 @@ internal fun SpannerWriter.TransactionScope.bufferEventGroupUpdate(
 private suspend fun validateHierarchyIdentity(
   request: EventGroup,
   result: EventGroupReader.Result,
+  previous: EventGroup,
   hierarchy: EventGroupHierarchyReader,
   eventGroupField: String,
 ): List<EventGroup.EntityKey> {
@@ -176,15 +180,16 @@ private suspend fun validateHierarchyIdentity(
     }
   }
 
-  // Standalone EventGroups can migrate their keys. Hierarchy members keep theirs even without a
-  // path.
-  val hierarchyApplies =
-    existingPath.isNotEmpty() ||
+  // A standalone EventGroup may acquire its first key during migration.
+  val keyIsFixed =
+    previous.entityKey.entityId.isNotEmpty() ||
+      existingPath.isNotEmpty() ||
       existingType in activeHierarchies ||
       requestedType in activeHierarchies
   if (
-    hierarchyApplies &&
-      (existingType != requestedType || existing.entityKey.entityId != request.entityKey.entityId)
+    keyIsFixed &&
+      (previous.storedEntityType != requestedType ||
+        previous.entityKey.entityId != request.entityKey.entityId)
   ) {
     throw InvalidFieldValueException("$eventGroupField.entity_key") {
       "$it cannot change on update."

@@ -131,7 +131,7 @@ message StreamEventGroupsRequest {
     DateInterval activity_contains = 16;
 
     // Matches live EventGroups by entity type. Deleted EventGroups returned by
-    // `show_deleted` have no entity key and bypass this filter.
+    // `show_deleted` bypass this filter.
     repeated string entity_type_in = 17;
 
     // Direct children of any of these EventGroups. Each parent is identified

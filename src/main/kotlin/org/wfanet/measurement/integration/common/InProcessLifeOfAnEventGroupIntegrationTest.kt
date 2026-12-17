@@ -190,11 +190,12 @@ abstract class InProcessLifeOfAnEventGroupIntegrationTest {
   }
 
   @Test
-  fun `delete leaves a tombstone and releases the entity key for reuse`(): Unit = runBlocking {
+  fun `delete preserves the assigned entity key and allows its reuse`(): Unit = runBlocking {
     val original = createEventGroupWithEntityKey("first", entityType = "creative", entityId = "1")
     val tombstone = eventGroup {
       name = original.name
       state = EventGroup.State.DELETED
+      entityKey = original.entityKey
     }
 
     assertThat(deleteEventGroup(original.name)).isEqualTo(tombstone)

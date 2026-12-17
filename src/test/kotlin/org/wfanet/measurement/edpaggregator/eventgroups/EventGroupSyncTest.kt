@@ -1299,7 +1299,7 @@ class EventGroupSyncTest {
   }
 
   @Test
-  fun `sync clears entity_key on update when source lacks it and existing has it`() {
+  fun `sync preserves assigned entity_key when updating from a reference-only source`() {
     val eventGroupsMock: EventGroupsCoroutineImplBase = mockService {
       onBlocking { updateEventGroup(any<UpdateEventGroupRequest>()) }
         .thenAnswer { invocation -> invocation.getArgument<UpdateEventGroupRequest>(0).eventGroup }
@@ -1374,7 +1374,7 @@ class EventGroupSyncTest {
             }
             dataAvailabilityInterval = interval {
               startTime = timestamp { seconds = 200 }
-              endTime = timestamp { seconds = 300 }
+              endTime = timestamp { seconds = 301 }
             }
             mediaTypes += listOf(MediaType.VIDEO, MediaType.DISPLAY)
           }
@@ -1392,14 +1392,24 @@ class EventGroupSyncTest {
               eventGroupReferenceIdEntityKeyMapping = null,
             )
 
-          runBlocking { eventGroupSync.sync().collect() }
+          val mapping = runBlocking { eventGroupSync.sync().toList().single() }
 
           val updateCaptor = argumentCaptor<BatchUpdateEventGroupsRequest>()
           verifyBlocking(eventGroupsMock, times(1)) {
             batchUpdateEventGroups(updateCaptor.capture())
           }
           val updated = updateCaptor.firstValue.requestsList.single().eventGroup
-          assertThat(updated.hasEntityKey()).isFalse()
+          assertThat(updated.entityKey)
+            .isEqualTo(
+              cmmsEntityKey {
+                entityType = "creative"
+                entityId = "cr-existing"
+              }
+            )
+          assertThat(updated.dataAvailabilityInterval)
+            .isEqualTo(sourceEventGroup.dataAvailabilityInterval)
+          assertThat(mapping.entityKey.entityType).isEqualTo(updated.entityKey.entityType)
+          assertThat(mapping.entityKey.entityId).isEqualTo(updated.entityKey.entityId)
         }
       }
 

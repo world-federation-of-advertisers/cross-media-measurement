@@ -2167,7 +2167,7 @@ abstract class EventGroupsServiceTest<T : EventGroupsCoroutineImplBase> {
   }
 
   @Test
-  fun `deleteEventGroup clears resource data including the entity key`() = runBlocking {
+  fun `deleteEventGroup clears mutable resource data and retains the entity key`() = runBlocking {
     val measurementConsumer =
       population.createMeasurementConsumer(measurementConsumersService, accountsService)
     val dataProvider = population.createDataProvider(dataProvidersService)
@@ -2206,6 +2206,7 @@ abstract class EventGroupsServiceTest<T : EventGroupsCoroutineImplBase> {
           externalMeasurementConsumerId = created.externalMeasurementConsumerId
           createTime = created.createTime
           updateTime = deleted.updateTime
+          entityKey = ENTITY_KEY
           state = EventGroup.State.DELETED
         }
       )
@@ -2332,7 +2333,7 @@ abstract class EventGroupsServiceTest<T : EventGroupsCoroutineImplBase> {
       )
 
     assertThat(response).isEqualTo(deletedEventGroup)
-    assertThat(response.hasEntityKey()).isFalse()
+    assertThat(response.entityKey).isEqualTo(eventGroup.entityKey)
   }
 
   @Test
@@ -4576,7 +4577,7 @@ abstract class EventGroupsServiceTest<T : EventGroupsCoroutineImplBase> {
   }
 
   @Test
-  fun `updateEventGroup changes entity_key`(): Unit = runBlocking {
+  fun `updateEventGroup assigns the first standalone key`(): Unit = runBlocking {
     val measurementConsumer =
       population.createMeasurementConsumer(measurementConsumersService, accountsService)
     val dataProvider = population.createDataProvider(dataProvidersService)
@@ -4587,7 +4588,6 @@ abstract class EventGroupsServiceTest<T : EventGroupsCoroutineImplBase> {
             externalDataProviderId = dataProvider.externalDataProviderId
             externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
             details = DETAILS
-            entityKey = ENTITY_KEY
           }
         }
       )
@@ -4607,7 +4607,7 @@ abstract class EventGroupsServiceTest<T : EventGroupsCoroutineImplBase> {
   }
 
   @Test
-  fun `updateEventGroup to existing entity_key fails`(): Unit = runBlocking {
+  fun `updateEventGroup rejects assigning a duplicate live key`(): Unit = runBlocking {
     val measurementConsumer =
       population.createMeasurementConsumer(measurementConsumersService, accountsService)
     val dataProvider = population.createDataProvider(dataProvidersService)
@@ -4618,7 +4618,6 @@ abstract class EventGroupsServiceTest<T : EventGroupsCoroutineImplBase> {
             externalDataProviderId = dataProvider.externalDataProviderId
             externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
             details = DETAILS
-            entityKey = ENTITY_KEY
           }
         }
       )
@@ -4643,7 +4642,7 @@ abstract class EventGroupsServiceTest<T : EventGroupsCoroutineImplBase> {
   }
 
   @Test
-  fun `updateEventGroup without entity_key resets to default entity_type`(): Unit = runBlocking {
+  fun `updateEventGroup rejects changing an assigned key`(): Unit = runBlocking {
     val measurementConsumer =
       population.createMeasurementConsumer(measurementConsumersService, accountsService)
     val dataProvider = population.createDataProvider(dataProvidersService)
@@ -4660,27 +4659,46 @@ abstract class EventGroupsServiceTest<T : EventGroupsCoroutineImplBase> {
         }
       )
 
-    eventGroupsService.updateEventGroup(
-      updateEventGroupRequest {
-        eventGroup =
-          created.copy {
-            clearEntityKey()
-            clearEntityMetadata()
-          }
-      }
-    )
-
-    val fetched =
-      eventGroupsService.getEventGroup(
-        getEventGroupRequest {
-          externalDataProviderId = dataProvider.externalDataProviderId
-          externalEventGroupId = created.externalEventGroupId
+    for (modified in
+      listOf(
+        created.copy { clearEntityKey() },
+        created.copy { entityKey = ENTITY_KEY_OTHER },
+        created.copy { entityKey = entityKey.copy { entityType = ENTITY_KEY_OTHER.entityType } },
+      )) {
+      val error =
+        assertFailsWith<StatusRuntimeException> {
+          eventGroupsService.updateEventGroup(updateEventGroupRequest { eventGroup = modified })
         }
-      )
-    // Update without entity_key writes EntityType="campaign" and EntityId=NULL.
-    assertThat(fetched.entityKey).isEqualTo(entityKey { entityType = "campaign" })
-    assertThat(fetched.hasEntityMetadata()).isFalse()
+      assertThat(error.status.code).isEqualTo(Status.Code.INVALID_ARGUMENT)
+      assertThat(error.errorInfo?.metadataMap).containsEntry("field_name", "event_group.entity_key")
+    }
+    assertThat(fetchEventGroup(created).entityKey).isEqualTo(ENTITY_KEY)
   }
+
+  @Test
+  fun `batchUpdateEventGroup cannot replace a key assigned earlier in the same batch`() =
+    runBlocking {
+      val request = newHierarchicalCreateRequest(hierarchyActive = false)
+      val created =
+        createLegacyEventGroup(request.copy { eventGroup = eventGroup.copy { clearEntityKey() } })
+      val error =
+        assertFailsWith<StatusRuntimeException> {
+          eventGroupsService.batchUpdateEventGroup(
+            batchUpdateEventGroupsRequest {
+              externalDataProviderId = created.externalDataProviderId
+              for (key in listOf(ENTITY_KEY, ENTITY_KEY_OTHER)) {
+                requests += updateEventGroupRequest {
+                  eventGroup = created.copy { entityKey = key }
+                }
+              }
+            }
+          )
+        }
+      assertThat(error.status.code).isEqualTo(Status.Code.INVALID_ARGUMENT)
+      assertThat(error.errorInfo?.metadataMap)
+        .containsEntry("field_name", "requests.1.event_group.entity_key")
+      assertThat(fetchEventGroup(created).entityKey).isEqualTo(created.entityKey)
+    }
 
   @Test
   fun `createEventGroup reuses a deleted EventGroup's entity key`() = runBlocking {
@@ -4708,7 +4726,7 @@ abstract class EventGroupsServiceTest<T : EventGroupsCoroutineImplBase> {
   }
 
   @Test
-  fun `deleteEventGroup clears hierarchy data and releases its path for reuse`() = runBlocking {
+  fun `deleted EventGroup retains its identity after key reuse`() = runBlocking {
     val childRequest = newHierarchicalCreateRequest()
     val (rootRequest, parentRequest) = childRequest.hierarchyParents()
     eventGroupsService.createEventGroup(rootRequest)
@@ -4723,18 +4741,6 @@ abstract class EventGroupsServiceTest<T : EventGroupsCoroutineImplBase> {
         }
       )
 
-    for (result in listOf(deleted, fetchEventGroup(original))) {
-      assertThat(result.state).isEqualTo(EventGroup.State.DELETED)
-      assertThat(result.externalEventGroupId).isEqualTo(original.externalEventGroupId)
-      assertThat(result.hasEntityKey()).isFalse()
-      assertThat(result.entityPathList).isEmpty()
-      assertThat(result.hasEntityMetadata()).isFalse()
-      assertThat(result.hasEffectiveEntityMetadata()).isFalse()
-      assertThat(result.externalParentEventGroupId).isEqualTo(0L)
-      assertThat(result.hasChildren).isFalse()
-    }
-    assertThat(readStoredEntityPaths(original.externalDataProviderId))
-      .containsEntry(original.externalEventGroupId, null)
     val replacement =
       eventGroupsService
         .batchCreateEventGroups(hierarchyBatch(parentRequest))
@@ -4742,7 +4748,69 @@ abstract class EventGroupsServiceTest<T : EventGroupsCoroutineImplBase> {
         .single()
     assertThat(replacement.externalEventGroupId).isNotEqualTo(original.externalEventGroupId)
     assertThat(replacement.entityPathList).isEqualTo(parentRequest.eventGroup.entityPathList)
+    val child = eventGroupsService.createEventGroup(childRequest)
+    assertThat(fetchEventGroup(child).externalParentEventGroupId)
+      .isEqualTo(replacement.externalEventGroupId)
+    for (result in listOf(deleted, fetchEventGroup(original))) {
+      assertThat(result.state).isEqualTo(EventGroup.State.DELETED)
+      assertThat(result.externalEventGroupId).isEqualTo(original.externalEventGroupId)
+      assertThat(result.entityKey).isEqualTo(original.entityKey)
+      assertThat(result.entityPathList).isEqualTo(original.entityPathList)
+      assertThat(result.hasEntityMetadata()).isFalse()
+      assertThat(result.hasEffectiveEntityMetadata()).isFalse()
+      assertThat(result.externalParentEventGroupId).isEqualTo(0L)
+      assertThat(result.hasChildren).isFalse()
+    }
   }
+
+  @Test
+  fun `deleteEventGroup preserves a legacy path derived before clearing metadata`() = runBlocking {
+    val request = newHierarchicalCreateRequest(hierarchyActive = false)
+    val original = createLegacyEventGroup(request)
+    assertThat(readStoredEntityPaths(original.externalDataProviderId))
+      .containsEntry(original.externalEventGroupId, null)
+    configureHierarchy(original.externalDataProviderId)
+
+    val deleted =
+      eventGroupsService.deleteEventGroup(
+        deleteEventGroupRequest {
+          externalDataProviderId = original.externalDataProviderId
+          externalEventGroupId = original.externalEventGroupId
+        }
+      )
+
+    for (result in listOf(deleted, fetchEventGroup(original))) {
+      assertThat(result.entityPathList).isEqualTo(request.eventGroup.entityPathList)
+      assertThat(result.hasEntityMetadata()).isFalse()
+      assertThat(result.hasEffectiveEntityMetadata()).isFalse()
+    }
+  }
+
+  @Test
+  fun `deleteEventGroup keeps legacy metadata when the derived path exceeds the index limit`() =
+    runBlocking {
+      val request =
+        newHierarchicalCreateRequest(hierarchyActive = false)
+          .withCreativePath("X".repeat(4096), "L".repeat(4096), "C1", campaignName = "Campaign")
+      val original = createLegacyEventGroup(request)
+      configureHierarchy(original.externalDataProviderId)
+
+      val exception =
+        assertFailsWith<StatusRuntimeException> {
+          eventGroupsService.deleteEventGroup(
+            deleteEventGroupRequest {
+              externalDataProviderId = original.externalDataProviderId
+              externalEventGroupId = original.externalEventGroupId
+            }
+          )
+        }
+
+      assertThat(exception.status.code).isEqualTo(Status.Code.FAILED_PRECONDITION)
+      val persisted = fetchEventGroup(original)
+      assertThat(persisted.state).isEqualTo(EventGroup.State.ACTIVE)
+      assertThat(persisted.entityMetadata).isEqualTo(request.eventGroup.entityMetadata)
+      assertThat(persisted.entityPathList).isEqualTo(request.eventGroup.entityPathList)
+    }
 
   @Test
   fun `createEventGroup with blank entity_id persists NULL EntityId`(): Unit = runBlocking {

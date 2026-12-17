@@ -55,7 +55,7 @@ class StreamEventGroups(
     val parents: List<ParentPath>,
   )
 
-  // Tombstones have no resource fields to match. Only scope and entity-type filters include them.
+  // Deleted EventGroups are visible to scope and entity-type queries, independent of their type.
   private val includeTombstones =
     requestFilter.showDeleted &&
       hierarchyFilter == null &&

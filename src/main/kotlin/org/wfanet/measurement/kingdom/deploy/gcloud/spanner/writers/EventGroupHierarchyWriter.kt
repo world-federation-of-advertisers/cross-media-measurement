@@ -101,7 +101,12 @@ internal class EventGroupHierarchyWriter(
   }
 
   suspend fun update(updates: List<EventGroupUpdate>): List<EventGroup> {
-    val validated = updates.map { it to it.validate(hierarchy) }
+    val precedingRequests = mutableMapOf<InternalId, EventGroup>()
+    val validated =
+      updates.map { update ->
+        val previous = precedingRequests.put(update.stored.internalEventGroupId, update.request)
+        update to update.validate(hierarchy, previous ?: update.stored.eventGroup)
+      }
     // Synchronize the media types once per row, even if a batch targets a row more than once.
     val finalUpdates = validated.associateBy { (update, _) -> update.stored.internalEventGroupId }
     for ((update, _) in finalUpdates.values) {
@@ -117,14 +122,14 @@ internal class EventGroupHierarchyWriter(
     }
   }
 
-  suspend fun prepareDeletion(row: EventGroupReader.Result) {
+  suspend fun prepareDeletion(row: EventGroupReader.Result): List<EventGroup.EntityKey> {
     val configuration = hierarchy.levels(dataProviderId)
     val entityKey = row.eventGroup.entityKey
     configuration.requireWritable(entityKey.entityType)
     val hierarchies = configuration.activeByType
-    if (entityKey.entityId.isEmpty() || entityKey.entityType !in hierarchies) return
+    val path = effectiveEventGroupPath(row.eventGroup, hierarchies) ?: return emptyList()
+    if (entityKey.entityType !in hierarchies) return path
 
-    val path = effectiveEventGroupPath(row.eventGroup, hierarchies) ?: return
     val member = Member(row.internalMeasurementConsumerId, path)
     val parent = member.parent
     val children = readChildren(setOfNotNull(member, parent), hierarchies)
@@ -135,11 +140,12 @@ internal class EventGroupHierarchyWriter(
     }
 
     if (parent != null) {
-      val parentRow = readAncestors(setOf(parent), hierarchies)[parent] ?: return
+      val parentRow = readAncestors(setOf(parent), hierarchies)[parent] ?: return path
       val isLeaf =
         children[parent].orEmpty().none { it.internalEventGroupId != row.internalEventGroupId }
       updateLeaf(parentRow, isLeaf)
     }
+    return path
   }
 
   private fun updateLeaf(row: EventGroupReader.Result, isLeaf: Boolean) {

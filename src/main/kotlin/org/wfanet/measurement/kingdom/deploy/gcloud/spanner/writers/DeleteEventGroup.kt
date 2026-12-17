@@ -28,6 +28,7 @@ import org.wfanet.measurement.internal.kingdom.EventGroupDetails
 import org.wfanet.measurement.internal.kingdom.copy
 import org.wfanet.measurement.internal.kingdom.eventGroup
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.EventGroupHierarchyConflictException
+import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.EventGroupHierarchyPath
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.EventGroupNotFoundException
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.EventGroupStateIllegalException
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.KingdomInternalException
@@ -58,7 +59,8 @@ class DeleteEventGroup(private val request: DeleteEventGroupRequest) :
         result.eventGroup.state,
       )
     }
-    EventGroupHierarchyWriter(this, result.internalDataProviderId).prepareDeletion(result)
+    val path =
+      EventGroupHierarchyWriter(this, result.internalDataProviderId).prepareDeletion(result)
 
     transactionContext.bufferUpdateMutation("EventGroups") {
       set("DataProviderId" to result.internalDataProviderId.value)
@@ -68,9 +70,18 @@ class DeleteEventGroup(private val request: DeleteEventGroupRequest) :
       set("DataAvailabilityStartTime").to(Value.timestamp(null))
       set("DataAvailabilityEndTime").to(Value.timestamp(null))
       set("EventGroupDetails").to(null, EventGroupDetails.getDescriptor())
-      set("EntityType" to Table.DEFAULT_ENTITY_TYPE)
-      set("EntityId" to null as String?)
-      set("EntityPath" to null as String?)
+      if (result.eventGroup.entityPathCount == 0 && path.isNotEmpty()) {
+        // Preserve a legacy path before clearing the metadata that supplied its IDs.
+        val encoded = EventGroupHierarchyPath.encode(path)
+        if (
+          !EventGroupHierarchyPath.fitsIndexKey(result.eventGroup.entityKey.entityType, encoded)
+        ) {
+          throw EventGroupHierarchyConflictException(
+            "The EventGroup's hierarchy path is too large to preserve on deletion."
+          )
+        }
+        set("EntityPath" to encoded)
+      }
       set("EntityMetadata").to(null, Struct.getDescriptor())
       set("IsLeaf" to true)
       set("UpdateTime" to Value.COMMIT_TIMESTAMP)
@@ -88,6 +99,8 @@ class DeleteEventGroup(private val request: DeleteEventGroupRequest) :
       externalMeasurementConsumerId = result.eventGroup.externalMeasurementConsumerId
       this.externalEventGroupId = result.eventGroup.externalEventGroupId
       createTime = result.eventGroup.createTime
+      entityKey = result.eventGroup.entityKey
+      entityPath += path
       state = EventGroup.State.DELETED
     }
   }
