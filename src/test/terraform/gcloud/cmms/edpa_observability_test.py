@@ -148,7 +148,8 @@ class EdpaObservabilityTest(unittest.TestCase):
         status_query = status["timeSeriesTable"]["dataSets"][0]["timeSeriesQuery"]["prometheusQuery"]
         self.assertIn('"Crawl failed"', status_query)
         self.assertIn("upload_hygiene_check_time", status_query)
-        self.assertEqual(status_query.count("@ end()"), 2, status_query)
+        self.assertEqual(status_query.count("@ end()"), 3, status_query)
+        self.assertIn("604800000", status_query)  # Seven days, in milliseconds.
         # A widget matcher for the same label overrides the dashboard's pinned provider filter.
         for operator in ("=", "!"):
             self.assertNotIn(provider + operator, status_query)
