@@ -193,6 +193,21 @@ kt_jvm_test(
 )
 
 kt_jvm_test(
+    name = "ImpressionValidationCasesTest",
+    srcs = ["ImpressionValidationCasesTest.kt"],
+    test_class = "org.wfanet.measurement.integration.testing.ImpressionValidationCasesTest",
+    deps = [
+        "//src/main/kotlin/org/wfanet/measurement/edpaggregator/validation:tolerance_evaluator",
+        "//src/main/kotlin/org/wfanet/measurement/integration/testing:impression_validation_cases",
+        "//src/main/proto/wfa/measurement/config/edpaggregator:data_provider_validation_config_kt_jvm_proto",
+        "//src/main/proto/wfa/measurement/edpaggregator/v1alpha:results_fulfiller_params_kt_jvm_proto",
+        "@wfa_common_jvm//imports/java/com/google/common/truth",
+        "@wfa_common_jvm//imports/java/org/junit",
+        "@wfa_common_jvm//imports/kotlin/kotlin/test",
+    ],
+)
+
+kt_jvm_test(
     name = "EntityKeyFixtureObjectsTest",
     srcs = ["EntityKeyFixtureObjectsTest.kt"],
     test_class = "org.wfanet.measurement.integration.testing.EntityKeyFixtureObjectsTest",

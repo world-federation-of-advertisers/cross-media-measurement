@@ -1189,6 +1189,13 @@ The ResultsFulfiller calls it to compare its impression count with the count Met
   The workflow then checks that the test's requests reached Cloud Monitoring with the labels the
   dashboard uses, and runs the dashboard's account table query, failing if it errors or shows no
   recent access.
+* **Validation cases.** The EDPA reporting integration test's `impression-validation` suite runs
+  one Report per verdict for the same campaign, from synthetic impressions it writes with the
+  campaign's count, a count in the warning band, and a count past the failure band. Each run
+  therefore records a `PASS`, a `WARNING`, and a `FAIL` impression validation for Meta, and the
+  `FAIL` refuses a requisition. In environments that run it, such as head nightly, leave the
+  impression validation alerts off or route them to a channel only the team watches, so the run
+  does not open incidents every night.
 
 ---
 
