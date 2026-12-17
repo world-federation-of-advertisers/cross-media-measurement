@@ -17,6 +17,7 @@ package org.wfanet.measurement.edpaggregator.impressionscrub
 import io.grpc.Status
 import io.grpc.StatusException
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
@@ -175,7 +176,7 @@ class GrpcImpressionScrubPublicationStore(
   ) : ImpressionScrubPublicationStore.Scope {
     override val eventIdColumns: Set<String> = inventory.eventIdColumns
     private var registeredRanks = emptyMap<ScrubObjectVersion, RankRegistration>()
-    private var pending: Pending? = null
+    private val pending = ConcurrentHashMap<ScrubObjectVersion, Pending>()
 
     override fun rankMaps(modelLines: Set<String>) = flow {
       val files = inventory.rankMaps(modelLines)
@@ -208,7 +209,7 @@ class GrpcImpressionScrubPublicationStore(
             relocatedRaw = relocatedRaw,
           )
         checkAdmitted(publication, raw)
-        pending =
+        pending[publication.original] =
           Pending(
             proto.publicationToken,
             publication.original,
@@ -238,7 +239,7 @@ class GrpcImpressionScrubPublicationStore(
       publication: ImpressionScrubPublicationStore.Publication,
       rank: RankRegistration?,
     ): ImpressionScrubPublicationStore.Publication {
-      val current = pending
+      val current = pending[publication.original]
       check(
         current == null ||
           (publication.relocatedRaw &&
@@ -289,7 +290,7 @@ class GrpcImpressionScrubPublicationStore(
         } else {
           publication
         }
-      pending =
+      pending[prepared.original] =
         Pending(
           response.publicationToken,
           prepared.original,
@@ -304,7 +305,7 @@ class GrpcImpressionScrubPublicationStore(
       publication: ImpressionScrubPublicationStore.Publication,
       published: ScrubObjectVersion,
     ) {
-      val proto = checkNotNull(pending)
+      val proto = checkNotNull(pending[publication.original])
       check(
         proto.original == publication.original &&
           proto.staged == publication.staged &&
@@ -324,7 +325,7 @@ class GrpcImpressionScrubPublicationStore(
             if (size != null) publishedSizeBytes = size
           }
         )
-      pending = null
+      pending.remove(publication.original, proto)
     }
 
     private fun checkAdmitted(

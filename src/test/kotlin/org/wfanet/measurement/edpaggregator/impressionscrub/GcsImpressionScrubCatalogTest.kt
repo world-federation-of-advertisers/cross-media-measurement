@@ -105,7 +105,7 @@ class GcsImpressionScrubCatalogTest {
         ImpressionDeletionFinalizer(
           catalog,
           files,
-          ImpressionDeletionLivePublisher(files, 1),
+          ImpressionDeletionLivePublisher(files, 1, maxPublicationsInParallel = 1),
           emptyMap(),
           1,
         )

@@ -82,3 +82,40 @@ The test uses the existing EDPA cloud-test TLS identity (`data_availability_tls`
 with both public APIs. When the fixture is enabled, Metadata Storage allows this
 identity to submit deletions only for the synthetic provider. The deletion worker
 uses its own certificate to advance those requests.
+
+### Run the dev benchmark
+
+After the small test succeeds and dev is idle, run **Update CMMS** again with
+**dev** and **Apply** selected. Set **Impression deletion scale files** to
+`500` for the pilot and turn off **Run tests** and the standalone small-test
+checkbox. A value of `0` selects the ordinary deployment profile.
+
+For another benchmark on the deployed scale profile, set the file count and
+clear **Apply**. The workflow runs only the benchmark and verifies the VM
+profile before seeding.
+
+To deploy a recovery fix and keep the benchmark worker profile, use the same
+benchmark file count with **Apply** and **Deploy a compatible fix for a stuck
+synthetic deletion**. The workflow skips seeding a new run.
+
+The scale profile allows up to 10 Confidential Space VMs, each with 64 GiB of
+RAM and up to 20 files in flight for staging. Each batch WorkItem receives at
+most 50 files. The finalizer publishes or cleans up to eight files at a time
+on its VM. The group uses normal autoscaling, including scale-in during the run.
+The test writes 100,000 synthetic impressions per file. Sixty percent of files
+have no match, 30% have one matching row, and 10% have 25 matching rows. It
+writes and registers a small rank-map fixture directly. It prints seed, rank,
+raw batch, publication, and verification times, then checks every catalog
+generation and reads sample encrypted files for each match pattern.
+
+Use the pilot to observe worker startup and files completed per minute. For a
+run targeting an hour of active processing, choose a file count based on the
+measured rate, capped at 20,000 files and 500 GiB of generated inputs. Record
+the active VM count and backlog during the run. A run that drains before the
+group reaches 10 active VMs is a pilot, even if the deletion succeeds.
+
+The deployment holds the dev slot until the test completes. It uses the same
+dedicated synthetic provider as the small test. It scales to zero when idle,
+and the next ordinary deployment restores the small worker profile. The
+test logs the deletion resource name and fixture run ID so operators can
+investigate a failure before starting another run.

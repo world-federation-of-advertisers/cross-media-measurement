@@ -24,6 +24,8 @@ import com.google.common.truth.Truth.assertThat
 import java.nio.ByteBuffer
 import java.time.Instant
 import java.time.ZoneOffset
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlin.test.assertFailsWith
 import kotlinx.coroutines.runBlocking
 import org.junit.Test
@@ -246,6 +248,31 @@ class GcsImpressionScrubVersionsTest {
     runBlocking { versions.purgeStagedReplacements(uri, 2) }
     verify(storage).delete(next.blobId, Storage.BlobSourceOption.generationMatch(5L))
   }
+
+  @Test
+  fun `batched cleanup overlaps exact generation deletes and verifies the result`() =
+    runBlocking<Unit> {
+      val path = "edp/private-stage/batched/del-${"a".repeat(32)}-plan"
+      val first = blob(5L, "$path/1/1/first.parquet")
+      val peer = blob(6L, "$path/2/1/peer.parquet")
+      val prefix = Storage.BlobListOption.prefix("$path/")
+      val staged = page(first, peer)
+      val empty = page()
+      whenever(storage.list(activeId.bucket, prefix, Storage.BlobListOption.versions(true)))
+        .thenReturn(staged, empty)
+      val deletes = CountDownLatch(2)
+      whenever(storage.delete(any<BlobId>(), any<Storage.BlobSourceOption>())).thenAnswer {
+        deletes.countDown()
+        check(deletes.await(5, TimeUnit.SECONDS))
+        true
+      }
+
+      versions.purgeBatchedStaging("gs://bucket/$path", maxFilesInParallel = 2)
+
+      verify(storage).delete(first.blobId, Storage.BlobSourceOption.generationMatch(5L))
+      verify(storage).delete(peer.blobId, Storage.BlobSourceOption.generationMatch(6L))
+      verify(storage, times(2)).list(activeId.bucket, prefix, Storage.BlobListOption.versions(true))
+    }
 
   private fun reader(contents: ByteArray): ReadChannel {
     val channel: ReadChannel = mock()

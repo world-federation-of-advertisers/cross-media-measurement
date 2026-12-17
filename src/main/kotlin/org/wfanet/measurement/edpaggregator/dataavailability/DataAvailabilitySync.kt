@@ -266,6 +266,9 @@ class DataAvailabilitySync(
     val metadataBlobs: List<CapturedBlob>
       get() = folderBlobs.values.filter { DataAvailabilityBlobs.isMetadataBlob(it.blob) }
 
+    val listedBlobs: List<StorageClient.Blob>
+      get() = folderBlobs.values.map { it.blob }
+
     suspend fun getReferencedBlob(blobKey: String): CapturedBlob? {
       referencedBlobs[blobKey]?.let {
         return it
@@ -442,6 +445,11 @@ class DataAvailabilitySync(
         }
       }
       val selectedMetadataKeys = (discoveryMode as? DiscoveryMode.SelectedMetadataBlobs)?.blobKeys
+      val externalFolderBlobs =
+        if (vidLabelerOutputs == null && doneBlobUri.key.substringAfterLast('/') == "done") {
+          externalSnapshot?.listedBlobs ?: storageClient.listBlobs(doneBlobFolderPrefix).toList()
+        } else null
+      val discoveryMetadataKeys = if (externalFolderBlobs == null) selectedMetadataKeys else null
       val impressionMetadataBlobs: Flow<MetadataBlobCandidate> =
         when (discoveryMode) {
           DiscoveryMode.FolderScan,
@@ -449,7 +457,7 @@ class DataAvailabilitySync(
             externalSnapshot
               ?.metadataBlobs
               ?.asFlow()
-              ?.filter { selectedMetadataKeys == null || it.blob.blobKey in selectedMetadataKeys }
+              ?.filter { discoveryMetadataKeys == null || it.blob.blobKey in discoveryMetadataKeys }
               ?.map { captured ->
                 MetadataBlobCandidate(
                   blob = captured.blob,
@@ -457,16 +465,15 @@ class DataAvailabilitySync(
                   content = readCapturedBlob(captured),
                 )
               }
-              ?: storageClient
-                .listBlobs(doneBlobFolderPrefix)
-                .filter { selectedMetadataKeys == null || it.blobKey in selectedMetadataKeys }
+              ?: (externalFolderBlobs?.asFlow() ?: storageClient.listBlobs(doneBlobFolderPrefix))
+                .filter { discoveryMetadataKeys == null || it.blobKey in discoveryMetadataKeys }
                 .map { MetadataBlobCandidate(it) }
           is DiscoveryMode.VidLabelerOutputs ->
             discoverVidLabelerMetadataBlobs(discoveryMode, doneBlobUri)
         }
 
       // 1. Retrieve blob details from storage and build a map and validate them
-      val impressionMetadataMap: Map<ModelLineKey, List<ImpressionMetadataWithBlobKey>> =
+      val scannedMetadataMap: Map<ModelLineKey, List<ImpressionMetadataWithBlobKey>> =
         createModelLineToImpressionMetadataMap(
           impressionMetadataBlobs,
           doneBlobUri,
@@ -476,6 +483,24 @@ class DataAvailabilitySync(
           vidLabelerOutputs?.rawImpressionUpload,
           externalSnapshot,
         )
+      if (externalFolderBlobs != null) {
+        validateExternalMetadataCoverage(
+          externalFolderBlobs,
+          scannedMetadataMap,
+          doneBlobFolderPrefix,
+        )
+      }
+      val impressionMetadataMap =
+        if (externalFolderBlobs != null && selectedMetadataKeys != null) {
+          scannedMetadataMap
+            .mapValues { (_, metadata) ->
+              metadata.filter {
+                SelectedStorageClient.parseBlobUri(it.impressionMetadata.blobUri).key in
+                  selectedMetadataKeys
+              }
+            }
+            .filterValues { it.isNotEmpty() }
+        } else scannedMetadataMap
 
       if (
         vidLabelerOutputs == null &&
@@ -1915,6 +1940,26 @@ class DataAvailabilitySync(
           .toList()
       }
       .associateBy { it.blobUri }
+  }
+
+  /** Requires every external data object in a finalized folder to have valid metadata. */
+  private fun validateExternalMetadataCoverage(
+    folderBlobs: List<StorageClient.Blob>,
+    metadataByModelLine: Map<ModelLineKey, List<ImpressionMetadataWithBlobKey>>,
+    folderPrefix: String,
+  ) {
+    val referencedData =
+      metadataByModelLine.values.flatten().mapTo(mutableSetOf()) { it.impressionsBlobKey }
+    val uncovered =
+      folderBlobs.firstOrNull {
+        !DataAvailabilityBlobs.isDoneBlob(it.blobKey) &&
+          !DataAvailabilityBlobs.isMetadataBlob(it) &&
+          it.blobKey !in referencedData
+      } ?: return
+    error(
+      "External upload for $dataProviderName in $folderPrefix contains object " +
+        "${uncovered.blobKey} without a valid metadata sidecar"
+    )
   }
 
   @OptIn(ExperimentalCoroutinesApi::class)
