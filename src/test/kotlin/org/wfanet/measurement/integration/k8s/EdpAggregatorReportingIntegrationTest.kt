@@ -708,7 +708,6 @@ class EdpAggregatorReportingIntegrationTest {
       }
 
     val comparisons = mutableListOf<MetricComparison>()
-    val suppressed = mutableListOf<String>()
     for ((series, results) in weeklySeries(resultGroup)) {
       val byWeek = results.sortedBy { it.metadata.metricEndTime.seconds }
       expect.withMessage("$series weeks").that(byWeek).hasSize(WEEKLY_PERIOD_COUNT)
@@ -740,14 +739,11 @@ class EdpAggregatorReportingIntegrationTest {
             metricSet.nonCumulative.reach.toDouble(),
             expected.nonCumulative.reach,
           )
-        if (midpoint(expected.nonCumulative.reach) > 0.0) {
-          // A suppressed result reads as zero, which the expected range may admit.
-          expect
-            .withMessage("$prefix non-cumulative reach of a week that reaches someone")
-            .that(metricSet.nonCumulative.reach)
-            .isGreaterThan(0L)
-        }
-
+        expectZeroOnlyWhereExpected(
+          "$prefix non-cumulative reach",
+          metricSet.nonCumulative.reach,
+          expected.nonCumulative.reach,
+        )
         comparisons +=
           MetricComparison(
             "$prefix cumulative percent reach",
@@ -760,18 +756,18 @@ class EdpAggregatorReportingIntegrationTest {
         // impression metric's sensitivity is its maximum frequency per user, which is far above
         // what this dataset reaches, so the noise exceeds the values being measured.
 
-        expected.nonCumulative.kPlusReach.forEachIndexed { index, expectedReach ->
+        expect
+          .withMessage("$prefix non-cumulative k+ reach size")
+          .that(metricSet.nonCumulative.kPlusReachList)
+          .hasSize(expected.nonCumulative.kPlusReach.size)
+        for ((index, values) in
+          metricSet.nonCumulative.kPlusReachList
+            .zip(expected.nonCumulative.kPlusReach)
+            .withIndex()) {
+          val (value: Long, expectedReach: ClosedFloatingPointRange<Double>) = values
           val label = "$prefix non-cumulative ${index + 1}+ reach"
-          val value: Long? = metricSet.nonCumulative.kPlusReachList.getOrNull(index)
-          if (value == null) {
-            suppressed += "$label: expected ${midpoint(expectedReach)}"
-            expect
-              .withMessage("$label of suppressed result")
-              .that(midpoint(expectedReach))
-              .isEqualTo(0.0)
-          } else {
-            comparisons += MetricComparison(label, value.toDouble(), expectedReach)
-          }
+          comparisons += MetricComparison(label, value.toDouble(), expectedReach)
+          expectZeroOnlyWhereExpected(label, value, expectedReach)
         }
 
         // Declared by the population spec, so the report returns it unnoised.
@@ -787,35 +783,19 @@ class EdpAggregatorReportingIntegrationTest {
           }
         expect
           .withMessage("$prefix components")
-          .that(expected.componentNonCumulativeReach.keys)
-          .containsAtLeastElementsIn(componentsByEdp.keys)
-        for ((edpName, expectedReach) in expected.componentNonCumulativeReach) {
-          val componentMetricSet = componentsByEdp[edpName]
-          if (componentMetricSet == null) {
-            // TrusTEE v2 suppresses a result below its minimum thresholds, and the report then has
-            // no entry for that component. Every nonzero value in this dataset is well above them.
-            val label = "$prefix $edpName non-cumulative reach"
-            suppressed += "$label: expected ${midpoint(expectedReach)}"
-            expect
-              .withMessage("$label of suppressed component")
-              .that(midpoint(expectedReach))
-              .isEqualTo(0.0)
-            continue
-          }
-          comparisons +=
-            MetricComparison(
-              "$prefix $edpName non-cumulative reach",
-              componentMetricSet.nonCumulative.reach.toDouble(),
-              expectedReach,
-            )
+          .that(componentsByEdp.keys)
+          .containsExactlyElementsIn(expected.componentNonCumulativeReach.keys)
+        for ((edpName, componentMetricSet) in componentsByEdp) {
+          val expectedReach = expected.componentNonCumulativeReach[edpName] ?: continue
+          val label = "$prefix $edpName non-cumulative reach"
+          val reach: Long = componentMetricSet.nonCumulative.reach
+          comparisons += MetricComparison(label, reach.toDouble(), expectedReach)
+          expectZeroOnlyWhereExpected(label, reach, expectedReach)
         }
       }
     }
 
     logger.info(comparisons.joinToString("\n", prefix = "Weekly metrics measured against specs:\n"))
-    logger.info(
-      suppressed.joinToString("\n", prefix = "${suppressed.size} suppressed weekly metrics:\n")
-    )
     return comparisons
   }
 
@@ -1012,6 +992,24 @@ class EdpAggregatorReportingIntegrationTest {
       )
       .that(outOfRange)
       .isEmpty()
+  }
+
+  /**
+   * Checks that [actual] is zero exactly where the specs imply zero.
+   *
+   * TrusTEE v2 reports a result below its minimum thresholds as zero. Every nonzero value in this
+   * dataset is well above them, and the noise cannot lift a zero to them.
+   */
+  private fun expectZeroOnlyWhereExpected(
+    label: String,
+    actual: Long,
+    expected: ClosedFloatingPointRange<Double>,
+  ) {
+    if (midpoint(expected) == 0.0) {
+      expect.withMessage("$label where nobody is reached").that(actual).isEqualTo(0L)
+    } else {
+      expect.withMessage("$label where someone is reached").that(actual).isGreaterThan(0L)
+    }
   }
 
   /** Midpoint of [range], which is the noiseless value the specs imply. */
