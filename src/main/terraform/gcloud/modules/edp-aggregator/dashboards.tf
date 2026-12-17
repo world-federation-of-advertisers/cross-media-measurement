@@ -48,6 +48,60 @@ locals {
   ])
 }
 
+locals {
+  edpa_vid_hygiene_provider = "edpa_vid_labeling_monitor_data_provider"
+  edpa_vid_hygiene_scope    = "project_id=${jsonencode(local.edpa_dashboard_project)},monitored_resource=\"generic_task\",${local.edpa_vid_hygiene_provider}!=\"\""
+  edpa_vid_hygiene_time     = "\"workload.googleapis.com/edpa.vid_labeling_monitor.upload_hygiene_check_time\",${local.edpa_vid_hygiene_scope}"
+
+  # Compare the reported crawl times, not the times when exporters sent their samples.
+  edpa_vid_hygiene_latest_result_query = "(max_over_time({${local.edpa_vid_hygiene_time},check_result=%s}[7d]%s) == on (${local.edpa_vid_hygiene_provider}) group_left max by (${local.edpa_vid_hygiene_provider}) (max_over_time({${local.edpa_vid_hygiene_time}}[7d]%s)))"
+  edpa_vid_hygiene_latest_result = {
+    for result in ["findings", "clean", "failed"] : result => format(
+      local.edpa_vid_hygiene_latest_result_query, jsonencode(result), "", "",
+    )
+  }
+
+  # A failed result wins a timestamp tie. A clean result takes precedence over findings.
+  edpa_vid_hygiene_clean = "(${local.edpa_vid_hygiene_latest_result.clean} unless on (${local.edpa_vid_hygiene_provider}) ${local.edpa_vid_hygiene_latest_result.failed})"
+  edpa_vid_hygiene_findings = format("(%s unless on (%s) (%s or %s))",
+    local.edpa_vid_hygiene_latest_result.findings,
+    local.edpa_vid_hygiene_provider,
+    local.edpa_vid_hygiene_latest_result.clean,
+    local.edpa_vid_hygiene_latest_result.failed,
+  )
+
+  edpa_vid_hygiene_reason = {
+    for metric in ["missing_done_blobs", "late_arriving_files", "unregistered_done_blobs", "ambiguous_done_marker_layouts", "zero_impression_dates"] :
+    metric => "{\"workload.googleapis.com/edpa.vid_labeling_monitor.${metric}\",${local.edpa_vid_hygiene_scope}}"
+  }
+
+  # Keep the winning source, then require a count sample at or after that crawl.
+  # The subquery retains the sample time between scheduled crawls; timestamp()
+  # on the current instant also covers samples newer than the last subquery step.
+  # Only a confirmed clean crawl contributes zero.
+  edpa_vid_hygiene_counts = {
+    for metric, selector in local.edpa_vid_hygiene_reason : metric => jsonencode(format(
+      "max by (%s) (last_over_time(%s[7d]) and (round((timestamp(%s) or max_over_time(timestamp(%s)[7d:5m])) * 1000) >= ignoring (check_result) %s)) or on (%s) (0 * max by (%s) (%s))",
+      local.edpa_vid_hygiene_provider,
+      selector,
+      selector,
+      selector,
+      local.edpa_vid_hygiene_findings,
+      local.edpa_vid_hygiene_provider,
+      local.edpa_vid_hygiene_provider,
+      local.edpa_vid_hygiene_clean,
+    ))
+  }
+  edpa_vid_hygiene_failed = jsonencode(format(
+    "label_replace(max by (%s) (%s) > bool 0, \"crawl_status\", \"Crawl failed\", \"%s\", \".+\")",
+    local.edpa_vid_hygiene_provider,
+    # A table takes the most recent point for each series over the whole range.
+    # Use the range end so a recovered EDP cannot leave a historical failure row.
+    format(local.edpa_vid_hygiene_latest_result_query, jsonencode("failed"), " @ end()", " @ end()"),
+    local.edpa_vid_hygiene_provider,
+  ))
+}
+
 resource "google_monitoring_dashboard" "edpa" {
   for_each = var.operator_dashboard_templates
   project  = local.edpa_dashboard_project
@@ -105,6 +159,8 @@ resource "google_monitoring_dashboard" "edpa" {
       total      = jsonencode(local.edpa_fulfilment_dashboard_total)
       persistent = jsonencode("((${local.edpa_fulfilment_dashboard_persistent}) > bool 0) or on (edpa_data_provider_name) (0 * ${local.edpa_fulfilment_dashboard_total})")
     }
+    vid_hygiene_counts  = local.edpa_vid_hygiene_counts
+    vid_hygiene_failed  = local.edpa_vid_hygiene_failed
     scheduled_job_count = length(local.edpa_scheduled_job_overdue)
     scheduled_job_overdue = jsonencode(
       length(local.edpa_scheduled_job_overdue) == 0
