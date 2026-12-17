@@ -179,6 +179,7 @@ message ListEventGroupsRequest {
 
   // If false or omitted, only `ACTIVE` EventGroups are returned.
   // If true, both `ACTIVE` and retained `DELETED` EventGroups are returned.
+  // Deleted EventGroups may omit `event_group_metadata`.
   bool show_deleted = 8 [(google.api.field_behavior) = OPTIONAL];
 }
 
