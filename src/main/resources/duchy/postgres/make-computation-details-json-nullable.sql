@@ -14,7 +14,7 @@
 -- See the License for the specific language governing permissions and
 -- limitations under the License.
 
--- changeset raimundoltdf:1 dbms:postgresql
+-- changeset raimundoltdf:4 dbms:postgresql
 
 ALTER TABLE Computations
     ALTER COLUMN ComputationDetailsJSON DROP NOT NULL;

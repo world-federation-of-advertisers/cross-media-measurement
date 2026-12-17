@@ -14,7 +14,7 @@
 -- See the License for the specific language governing permissions and
 -- limitations under the License.
 
--- changeset raimundoltdf:1 dbms:cloudspanner
+-- changeset raimundoltdf:6 dbms:cloudspanner
 
 ALTER TABLE Computations
     ALTER COLUMN ComputationDetailsJSON STRING(MAX);
