@@ -57,7 +57,17 @@ concurrency:
   queue: max
 
 jobs:
+  # Bounds the impression validation check to metrics exported since the reporting suites started.
+  record-start:
+    runs-on: ubuntu-24.04
+    outputs:
+      at: ${{ steps.start.outputs.at }}
+    steps:
+      - id: start
+        run: echo "at=$(date +%s)" >> "$GITHUB_OUTPUT"
+
   prepare-fixture:
+    needs: record-start
     if: inputs.test-suite == 'all' || startsWith(inputs.test-suite, 'multi-edp-')
     runs-on: ubuntu-24.04
     permissions:
@@ -152,7 +162,7 @@ jobs:
           path: ${{ steps.testlogs.outputs.path }}
 
   run-tests:
-    needs: prepare-fixture
+    needs: [record-start, prepare-fixture]
     if: ${{ !cancelled() && (needs.prepare-fixture.result == 'success' || needs.prepare-fixture.result == 'skipped') }}
     name: ${{ matrix.suite }}
     strategy:
@@ -279,3 +289,56 @@ jobs:
         with:
           name: bazel-testlogs-${{ matrix.suite }}
           path: ${{ steps.testlogs.outputs.path }}
+
+  # A succeeded report does not show that impression validation compared counts: Results Fulfiller
+  # fulfills a requisition whose query the publisher skipped or whose request failed. The suites'
+  # impression requisitions for the Meta DataProvider, the only one with impression validation
+  # configured, reach the deployed Meta impression-query function. Every BasicReport requisition
+  # carries a media type filter, which the function does not support yet, so each query is skipped
+  # with FILTER_NOT_SUPPORTED. That skip still shows that Results Fulfiller called the configured
+  # function with a valid ID token; a failed call records cf_errors.
+  #
+  # The suites run in parallel and report_results has no DataProvider label, so this checks every
+  # validation since the suites started rather than one suite's. The concurrency group keeps other
+  # reporting runs in the environment from adding to it.
+  check-impression-validation:
+    needs: [record-start, run-tests]
+    if: >-
+      ${{ !cancelled()
+      && (inputs.test-suite == 'all' || inputs.test-suite == 'high-overlap')
+      && (needs.run-tests.result == 'success' || needs.run-tests.result == 'failure') }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+    environment: ${{ inputs.environment }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+
+      - name: Load CMMS environment configuration
+        id: cmms-config
+        uses: ./.github/actions/load-cmms-environment
+        with:
+          environment: ${{ inputs.environment }}
+
+      - name: Authenticate to Google Cloud
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          workload_identity_provider: ${{ fromJSON(steps.cmms-config.outputs.config).WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ fromJSON(steps.cmms-config.outputs.config).TF_SERVICE_ACCOUNT }}
+
+      - name: Check impression validation metrics
+        env:
+          ENVIRONMENT: ${{ inputs.environment }}
+          GCLOUD_PROJECT: ${{ fromJSON(steps.cmms-config.outputs.config).GCLOUD_PROJECT }}
+          TESTS_STARTED_AT: ${{ needs.record-start.outputs.at }}
+        run: |
+          set -euo pipefail
+          config="src/main/terraform/gcloud/cmms/envs/${ENVIRONMENT}/dashboard-config.json"
+          data_provider="dataProviders/$(jq -er '.edps[] | select(.name == "meta") | .resource_id' "$config")"
+          python3 .github/workflows/scripts/check_impression_validation_metrics.py \
+            --project="$GCLOUD_PROJECT" \
+            --data-provider="$data_provider" \
+            --start="$TESTS_STARTED_AT" \
+            --expect-result=SKIPPED \
+            --expect-skip-reason=FILTER_NOT_SUPPORTED

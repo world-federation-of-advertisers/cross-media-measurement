@@ -156,6 +156,7 @@ class RequisitionFetcher(
   private val maxRequisitionsPerGroup: Int = DEFAULT_MAX_REQUISITIONS_PER_GROUP,
   private val channelCapacity: Int = DEFAULT_CHANNEL_CAPACITY,
   private val metrics: RequisitionFetcherMetrics = RequisitionFetcherMetrics.Default,
+  private val checkpointPass: (suspend (Instant, Boolean) -> FetcherPassCheckpointState)? = null,
 ) {
 
   init {
@@ -250,15 +251,32 @@ class RequisitionFetcher(
     logger.info("Executing requisitionFetchingWorkflow for $dataProviderName...")
     val startMark = TimeSource.Monotonic.markNow()
 
-    val totalFetched = streamAndProcess()
+    var hadReportFailures = false
+    val totalFetched = streamAndProcess { hadReportFailures = true }
 
     val latencySeconds = startMark.elapsedNow().inWholeMilliseconds / 1000.0
     metrics.fetchLatency.record(latencySeconds, dataProviderAttrs)
 
     logger.info("Fetched $totalFetched requisitions for $dataProviderName")
+    if (checkpointPass != null) {
+      val completedAt = clock.instant()
+      try {
+        val state = checkpointPass.invoke(completedAt, hadReportFailures)
+        metrics.recordPassCheckpoint(dataProviderAttrs, state)
+      } catch (e: CancellationException) {
+        throw e
+      } catch (e: Exception) {
+        metrics.recordPassCheckpointGap(dataProviderAttrs, completedAt)
+        logger.log(
+          Level.WARNING,
+          "Could not record Fetcher pass checkpoint for $dataProviderName",
+          e,
+        )
+      }
+    }
   }
 
-  private suspend fun streamAndProcess(): Long =
+  private suspend fun streamAndProcess(onReportFailure: () -> Unit): Long =
     traceSuspending(spanName = SPAN_FETCH_REQUISITIONS, attributes = dataProviderAttrs) {
       var totalFetched = 0L
       coroutineScope {
@@ -279,6 +297,7 @@ class RequisitionFetcher(
                 metadataCache,
                 blockedRecoveryGroupIds,
                 terminalRequisitionNames,
+                onReportFailure,
               )
             }
           } finally {
@@ -523,11 +542,12 @@ class RequisitionFetcher(
    * invocation re-streams them and re-runs the report from scratch, self-healing transient failures
    * (metadata-service `UNAVAILABLE`, Spanner `ABORTED`, GCS hiccup) on the next run.
    *
-   * Operationally: the `report_failures` counter (with `error_type` label) is the alerting signal.
-   * A non-transient exception type (e.g. `IllegalStateException`, `NullPointerException`) recurring
-   * on the same `(data_provider, report_id)` across multiple runs is the smoking gun for a code bug
-   * that won't self-heal. Transient exception types (`StatusException` with `UNAVAILABLE` /
-   * `ABORTED` / `DEADLINE_EXCEEDED`) recovering on the next run are normal and should not page.
+   * The `report_failures` counter breaks down individual errors. The completed-pass checkpoint
+   * alerts when the provider has report failures on consecutive completed passes. A non-transient
+   * exception type (e.g. `IllegalStateException`, `NullPointerException`) recurring on the same
+   * `(data_provider, report_id)` across multiple runs is the smoking gun for a code bug that won't
+   * self-heal. Transient exception types (`StatusException` with `UNAVAILABLE` / `ABORTED` /
+   * `DEADLINE_EXCEEDED`) recovering on the next run are normal and should not page.
    */
   private suspend fun processReport(
     unit: ReportWorkUnit,
@@ -535,6 +555,7 @@ class RequisitionFetcher(
     metadataCache: MutableMap<String, List<RequisitionMetadata>>,
     blockedRecoveryGroupIds: MutableSet<String>,
     terminalRequisitionNames: MutableSet<String>,
+    onReportFailure: () -> Unit,
   ) {
     try {
       traceSuspending(
@@ -560,6 +581,7 @@ class RequisitionFetcher(
           metadataCache,
           blockedRecoveryGroupIds,
           terminalRequisitionNames,
+          onReportFailure,
         )
         Span.current().setAttribute(ReportTraceAttributes.OUTCOME, "succeeded")
       }
@@ -583,6 +605,7 @@ class RequisitionFetcher(
           error = failure,
         )
       }
+      onReportFailure()
       metrics.reportFailures.add(
         1,
         Attributes.builder()
@@ -628,6 +651,7 @@ class RequisitionFetcher(
     metadataCache: MutableMap<String, List<RequisitionMetadata>>,
     blockedRecoveryGroupIds: MutableSet<String>,
     terminalRequisitionNames: MutableSet<String>,
+    onReportFailure: () -> Unit,
   ) {
     val cachedMetadata =
       metadataCache.getOrPut(unit.reportId) { listRequisitionMetadataByReportId(unit.reportId) }
@@ -727,7 +751,7 @@ class RequisitionFetcher(
         }
       if (storageClient.getBlob(location.blobKey) != null) {
         metadataCache.remove(unit.reportId)
-        dispatchGroupOrLog(existingGroupId, unit.reportId) {
+        dispatchGroupOrLog(existingGroupId, unit.reportId, onReportFailure) {
           traceDispatchTransaction(
             requisitionNames = metadataList.map { it.cmmsRequisition },
             reportName = unit.reportId,
@@ -772,7 +796,7 @@ class RequisitionFetcher(
             null
           }
         if (rebuilt != null) {
-          dispatchGroupOrLog(existingGroupId, unit.reportId) {
+          dispatchGroupOrLog(existingGroupId, unit.reportId, onReportFailure) {
             traceDispatchTransaction(
               requisitionNames = pending.metadata.map { it.cmmsRequisition },
               reportName = unit.reportId,
@@ -846,7 +870,7 @@ class RequisitionFetcher(
         priorBlobForReport = true
         val newBlobKey = blobKey(directStoragePathPrefix, groupId)
         val newBlobUri = blobUri(directStoragePathPrefix, groupId)
-        dispatchGroupOrLog(groupId, unit.reportId) {
+        dispatchGroupOrLog(groupId, unit.reportId, onReportFailure) {
           traceDispatchTransaction(
             requisitionNames = chunk.map { it.name },
             reportName = unit.reportId,
@@ -1224,6 +1248,7 @@ class RequisitionFetcher(
   private suspend fun dispatchGroupOrLog(
     groupId: String,
     reportId: String,
+    onReportFailure: () -> Unit,
     block: suspend () -> Unit,
   ) {
     try {
@@ -1231,6 +1256,7 @@ class RequisitionFetcher(
     } catch (e: CancellationException) {
       throw e
     } catch (e: Exception) {
+      onReportFailure()
       metrics.reportFailures.add(
         1,
         Attributes.builder()

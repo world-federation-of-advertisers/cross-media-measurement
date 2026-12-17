@@ -409,6 +409,7 @@ class ResultsFulfillerAppTest {
         requisitionsThrottler = FakeThrottler(),
         kingdomThrottler = FakeThrottler(),
         logMeasurementValues = false,
+        dataProvidersWithTrusTeeV2ClippingMetric = emptySet(),
       )
     app.runWork(Any.pack(workItemParams))
 
@@ -548,6 +549,7 @@ class ResultsFulfillerAppTest {
           requisitionsThrottler = FakeThrottler(),
           kingdomThrottler = FakeThrottler(),
           logMeasurementValues = false,
+          dataProvidersWithTrusTeeV2ClippingMetric = emptySet(),
         )
       // Empty metadata is treated as transient (the fetcher writes metadata just after the blob,
       // and DataWatcher dispatches on the blob), so runWork throws to nack the work item for retry
@@ -693,6 +695,7 @@ class ResultsFulfillerAppTest {
         requisitionsThrottler = FakeThrottler(),
         kingdomThrottler = FakeThrottler(),
         logMeasurementValues = false,
+        dataProvidersWithTrusTeeV2ClippingMetric = emptySet(),
       )
     app.runWork(Any.pack(workItemParams))
 
@@ -837,6 +840,7 @@ class ResultsFulfillerAppTest {
         requisitionsThrottler = FakeThrottler(),
         kingdomThrottler = FakeThrottler(),
         logMeasurementValues = false,
+        dataProvidersWithTrusTeeV2ClippingMetric = emptySet(),
       )
     assertFails { app.runWork(Any.pack(workItemParams)) }
 
@@ -968,6 +972,7 @@ class ResultsFulfillerAppTest {
         requisitionsThrottler = FakeThrottler(),
         kingdomThrottler = FakeThrottler(),
         logMeasurementValues = false,
+        dataProvidersWithTrusTeeV2ClippingMetric = emptySet(),
       )
     app.runWork(Any.pack(workItemParams))
 
@@ -1131,6 +1136,7 @@ class ResultsFulfillerAppTest {
         requisitionsThrottler = FakeThrottler(),
         kingdomThrottler = FakeThrottler(),
         logMeasurementValues = false,
+        dataProvidersWithTrusTeeV2ClippingMetric = emptySet(),
       )
     app.runWork(Any.pack(workItemParams))
 
@@ -1291,6 +1297,7 @@ class ResultsFulfillerAppTest {
         requisitionsThrottler = FakeThrottler(),
         kingdomThrottler = FakeThrottler(),
         logMeasurementValues = false,
+        dataProvidersWithTrusTeeV2ClippingMetric = emptySet(),
       )
 
     assertFails { app.runWork(Any.pack(workItemParams)) }
@@ -1457,6 +1464,7 @@ class ResultsFulfillerAppTest {
         requisitionsThrottler = FakeThrottler(),
         kingdomThrottler = FakeThrottler(),
         logMeasurementValues = false,
+        dataProvidersWithTrusTeeV2ClippingMetric = emptySet(),
       )
     app.runWork(Any.pack(workItemParams))
 
@@ -1619,6 +1627,7 @@ class ResultsFulfillerAppTest {
         requisitionsThrottler = FakeThrottler(),
         kingdomThrottler = FakeThrottler(),
         logMeasurementValues = false,
+        dataProvidersWithTrusTeeV2ClippingMetric = emptySet(),
       )
 
     // Should fail because TrusTeeConfig is missing but kekUri is present (impressions exist)
