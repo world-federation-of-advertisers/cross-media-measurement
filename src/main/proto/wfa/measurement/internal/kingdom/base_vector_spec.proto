@@ -34,8 +34,8 @@ message BaseVectorSpec {
     // events match when empty.
     string filter = 3;
   }
-  // TODO(world-federation-of-advertisers/cross-media-measurement#5337): Consider
-  // storing these in a table with a foreign key to `EventGroups`, so that the
-  // schema enforces that they exist.
+  // TODO(world-federation-of-advertisers/cross-media-measurement#5337):
+  // Consider storing these in a table with a foreign key to `EventGroups`, so
+  // that the schema enforces that they exist.
   repeated EventGroupEntry event_groups = 1;
 }
