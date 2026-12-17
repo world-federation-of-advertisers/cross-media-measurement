@@ -50,11 +50,11 @@ class VidLabelerAppMetrics(meter: Meter = Instrumentation.meter) {
       .setDescription("Number of MarkVidLabelingJobSucceeded RPC failures")
       .build()
 
-  /** Counter for non-benign failures of the `MarkRawImpressionUploadModelLineCompleted` RPC. */
-  val markCompletedFailuresCounter: LongCounter =
+  /** Counter for upload model lines that fail to enter availability syncing after recovery. */
+  val markAvailabilitySyncingFailuresCounter: LongCounter =
     meter
-      .counterBuilder("edpa.vid_labeler_app.mark_completed_failures")
-      .setDescription("Number of non-benign MarkRawImpressionUploadModelLineCompleted RPC failures")
+      .counterBuilder("edpa.vid_labeler_app.mark_availability_syncing_failures")
+      .setDescription("Number of failed upload model line availability syncing transitions")
       .build()
 
   /** Counter for `done` marker blobs written under the labeled-impressions prefix. */

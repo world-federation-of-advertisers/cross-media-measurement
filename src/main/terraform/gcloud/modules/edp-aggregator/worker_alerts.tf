@@ -1,4 +1,4 @@
-# Copyright 2025 The Cross-Media Measurement Authors
+# Copyright 2026 The Cross-Media Measurement Authors
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -93,9 +93,10 @@ locals {
       duration = "1800s"
       action   = "Open EDPA Fulfilment or VID labelling. Confirm queue age, WorkItem state, and worker capacity before retrying work."
     }
+    # Keep the policy address stable while switching to the transition-specific counter.
     vid_labeler_app_mark_completed_failures = {
-      name     = "VID Phase 2 marking uploads complete fails repeatedly"
-      query    = "sum by (edpa_vid_labeler_app_data_provider,edpa_vid_labeler_app_model_line) (increase({\"workload.googleapis.com/edpa.vid_labeler_app.mark_completed_failures\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"gce_instance\"}[5m])) > 0"
+      name     = "VID Phase 2 marking uploads availability syncing fails repeatedly"
+      query    = "sum by (edpa_vid_labeler_app_data_provider,edpa_vid_labeler_app_model_line) (increase({\"workload.googleapis.com/edpa.vid_labeler_app.mark_availability_syncing_failures\",project_id=${jsonencode(local.google_project_id)},monitored_resource=\"gce_instance\"}[5m])) > 0"
       duration = "1800s"
       action   = "Open EDPA Fulfilment or VID labelling. Confirm queue age, WorkItem state, and worker capacity before retrying work."
     }

@@ -1070,7 +1070,7 @@ class VidLabelerApp(
       }
       val parentTransition =
         try {
-          markParentAvailabilitySyncing(parent, eventDates, dataProvider)
+          markParentAvailabilitySyncing(parent, eventDates)
         } catch (e: CancellationException) {
           throw e
         } catch (e: Exception) {
@@ -1084,6 +1084,15 @@ class VidLabelerApp(
             e,
             VidLabelingTraceAttributes.RAW_IMPRESSION_UPLOAD_MODEL_LINE_NAME_STRING to parent.name,
             VidLabelingTraceAttributes.MODEL_LINE_NAME_STRING to completedModelLine,
+          )
+          metrics.markAvailabilitySyncingFailuresCounter.add(
+            1,
+            Attributes.of(
+              metrics.DATA_PROVIDER_ATTR,
+              dataProvider,
+              metrics.MODEL_LINE_ATTR,
+              parent.cmmsModelLine,
+            ),
           )
           throw e
         }
@@ -1198,7 +1207,6 @@ class VidLabelerApp(
   private suspend fun markParentAvailabilitySyncing(
     parent: RawImpressionUploadModelLine,
     eventDates: Set<LocalDate>,
-    dataProvider: String,
   ): ParentTransitionResult {
     try {
       val modelLine =
@@ -1225,15 +1233,6 @@ class VidLabelerApp(
       if (
         e.status.code != Status.Code.FAILED_PRECONDITION && e.status.code != Status.Code.ABORTED
       ) {
-        metrics.markCompletedFailuresCounter.add(
-          1,
-          Attributes.of(
-            metrics.DATA_PROVIDER_ATTR,
-            dataProvider,
-            metrics.MODEL_LINE_ATTR,
-            parent.cmmsModelLine,
-          ),
-        )
         throw e
       }
       val current =
@@ -1277,15 +1276,6 @@ class VidLabelerApp(
           }
         return ParentTransitionResult(retried, transitioned = true)
       }
-      metrics.markCompletedFailuresCounter.add(
-        1,
-        Attributes.of(
-          metrics.DATA_PROVIDER_ATTR,
-          dataProvider,
-          metrics.MODEL_LINE_ATTR,
-          parent.cmmsModelLine,
-        ),
-      )
       throw e
     }
   }

@@ -3603,7 +3603,52 @@ class VidLabelerAppTest {
     }
 
   @Test
-  fun `runWork records mark-completed failure metric on a non-benign error`() = runBlocking {
+  fun `runWork counts a direct availability syncing failure`() = runBlocking {
+    checkAvailabilitySyncingMetric(
+      writeErrors = listOf(Status.INTERNAL),
+      refreshedState = RawImpressionUploadModelLine.State.LABELING,
+      expectedFailure = Status.Code.INTERNAL,
+      expectedWrites = 1,
+    )
+  }
+
+  @Test
+  fun `runWork counts a failed availability syncing retry once`() = runBlocking {
+    checkAvailabilitySyncingMetric(
+      writeErrors = listOf(Status.ABORTED, Status.INTERNAL),
+      refreshedState = RawImpressionUploadModelLine.State.LABELING,
+      expectedFailure = Status.Code.INTERNAL,
+      expectedWrites = 2,
+    )
+  }
+
+  @Test
+  fun `runWork does not count a successful availability syncing retry`() = runBlocking {
+    checkAvailabilitySyncingMetric(
+      writeErrors = listOf(Status.ABORTED),
+      refreshedState = RawImpressionUploadModelLine.State.LABELING,
+      expectedFailure = null,
+      expectedWrites = 2,
+    )
+  }
+
+  @Test
+  fun `runWork does not count an availability syncing conflict resolved by rereading`() =
+    runBlocking {
+      checkAvailabilitySyncingMetric(
+        writeErrors = listOf(Status.ABORTED),
+        refreshedState = RawImpressionUploadModelLine.State.AVAILABILITY_SYNCING,
+        expectedFailure = null,
+        expectedWrites = 1,
+      )
+    }
+
+  private suspend fun checkAvailabilitySyncingMetric(
+    writeErrors: List<Status>,
+    refreshedState: RawImpressionUploadModelLine.State,
+    expectedFailure: Status.Code?,
+    expectedWrites: Int,
+  ) {
     seedRankIndexBlob()
     vidLabelingJobsService.stub {
       onBlocking { getVidLabelingJob(any()) } doReturn
@@ -3629,36 +3674,73 @@ class VidLabelerAppTest {
       postMark = listOf(MODEL_LINE to RawImpressionUploadModelLine.State.COMPLETED),
     )
     stubRegisteredEventDate()
-    // A non-benign error (not FAILED_PRECONDITION/ABORTED) propagates and is counted.
+    val writes = AtomicInteger()
     rawImpressionUploadModelLinesService.stub {
-      onBlocking { markRawImpressionUploadModelLineAvailabilitySyncing(any()) } doThrow
-        StatusRuntimeException(Status.INTERNAL)
+      onBlocking { getRawImpressionUploadModelLine(any()) } doReturn
+        rawImpressionUploadModelLine {
+          name = PARENT_NAME
+          cmmsModelLine = MODEL_LINE
+          state = refreshedState
+          etag = "refreshed-etag"
+        }
+      onBlocking { markRawImpressionUploadModelLineAvailabilitySyncing(any()) } doAnswer
+        {
+          val error = writeErrors.getOrNull(writes.getAndIncrement())
+          if (error != null) throw error.asRuntimeException()
+          rawImpressionUploadModelLine {
+            name = PARENT_NAME
+            cmmsModelLine = MODEL_LINE
+            state = RawImpressionUploadModelLine.State.AVAILABILITY_SYNCING
+          }
+        }
     }
 
     val reader = InMemoryMetricReader.create()
     val meter = SdkMeterProvider.builder().registerMetricReader(reader).build().get("test")
-    val app =
-      createApp(writeGcsObject = { _, _, _, _ -> 321L }, metrics = VidLabelerAppMetrics(meter))
+    val metrics = VidLabelerAppMetrics(meter)
+    val app = createApp(writeGcsObject = { _, _, _, _ -> 321L }, metrics = metrics)
+    val message = buildMessage(taskParams())
 
-    assertFailsWith<StatusException> { app.runWork(buildMessage(taskParams())) }
+    if (expectedFailure == null) {
+      app.runWork(message)
+    } else {
+      val error = assertFailsWith<StatusException> { app.runWork(message) }
+      assertThat(error.status.code).isEqualTo(expectedFailure)
+      val failureLog =
+        logRecords.single {
+          it.message.contains("event=edpa.vid_labeling.label.parent_transition ") &&
+            it.message.contains("xmm.outcome=failed")
+        }
+      assertThat(failureLog.message).contains("xmm.lifecycle.stage=label_finalize")
+      assertThat(failureLog.message).contains("xmm.error.code=grpc.${expectedFailure.name}")
+    }
+
+    val transitions = argumentCaptor<MarkRawImpressionUploadModelLineAvailabilitySyncingRequest>()
+    verifyBlocking(rawImpressionUploadModelLinesService, times(expectedWrites)) {
+      markRawImpressionUploadModelLineAvailabilitySyncing(transitions.capture())
+    }
+    if (expectedWrites == 2) {
+      assertThat(transitions.lastValue.etag).isEqualTo("refreshed-etag")
+      assertThat(transitions.lastValue.requestId).isEqualTo(transitions.firstValue.requestId)
+      assertThat(transitions.lastValue.pendingAvailabilityDatesList)
+        .isEqualTo(transitions.firstValue.pendingAvailabilityDatesList)
+    }
 
     val collected = reader.collectAllMetrics().associateBy { it.name }
-    assertThat(
-        collected
-          .getValue("edpa.vid_labeler_app.mark_completed_failures")
-          .longSumData
-          .points
-          .single()
-          .value
-      )
-      .isEqualTo(1L)
-    val failureLog =
-      logRecords.single {
-        it.message.contains("event=edpa.vid_labeling.label.parent_transition ") &&
-          it.message.contains("xmm.outcome=failed")
-      }
-    assertThat(failureLog.message).contains("xmm.lifecycle.stage=label_finalize")
-    assertThat(failureLog.message).contains("xmm.error.code=grpc.INTERNAL")
+    assertThat(collected.keys).doesNotContain("edpa.vid_labeler_app.mark_completed_failures")
+    val failurePoints =
+      collected["edpa.vid_labeler_app.mark_availability_syncing_failures"]
+        ?.longSumData
+        ?.points
+        .orEmpty()
+    if (expectedFailure == null) {
+      assertThat(failurePoints).isEmpty()
+    } else {
+      val point = failurePoints.single()
+      assertThat(point.value).isEqualTo(1L)
+      assertThat(point.attributes.get(metrics.DATA_PROVIDER_ATTR)).isEqualTo(DATA_PROVIDER_NAME)
+      assertThat(point.attributes.get(metrics.MODEL_LINE_ATTR)).isEqualTo(MODEL_LINE)
+    }
   }
 
   @Test
