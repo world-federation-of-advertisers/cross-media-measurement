@@ -1,6 +1,17 @@
 load("@wfa_rules_kotlin_jvm//kotlin:defs.bzl", "kt_jvm_test")
 
 kt_jvm_test(
+    name = "MemoryUsageLoggerTest",
+    srcs = ["MemoryUsageLoggerTest.kt"],
+    test_class = "org.wfanet.measurement.duchy.deploy.common.daemon.mill.trustee.MemoryUsageLoggerTest",
+    deps = [
+        "//src/main/kotlin/org/wfanet/measurement/duchy/deploy/common/daemon/mill/trustee:memory_usage_logger",
+        "@wfa_common_jvm//imports/java/com/google/common/truth",
+        "@wfa_common_jvm//imports/java/org/junit",
+    ],
+)
+
+kt_jvm_test(
     name = "TrusTeeV2MillFlagsTest",
     srcs = ["TrusTeeV2MillFlagsTest.kt"],
     test_class = "org.wfanet.measurement.duchy.deploy.common.daemon.mill.trustee.TrusTeeV2MillFlagsTest",

@@ -277,17 +277,28 @@ private constructor(private val fingerprint: ByteArray, private val maxFrequency
 
     private fun writeZerosUntil(position: Int) {
       while (nextPosition < position) {
-        write(0)
+        if (buffer.remaining() < Int.SIZE_BYTES) {
+          flush()
+        }
+        val count: Int = minOf(position - nextPosition, buffer.remaining() / Int.SIZE_BYTES)
+        val end: Int = buffer.position() + count * Int.SIZE_BYTES
+        buffer.array().fill(0, buffer.position(), end)
+        buffer.position(end)
+        nextPosition += count
       }
     }
 
     private fun write(frequency: Int) {
       if (buffer.remaining() < Int.SIZE_BYTES) {
-        digest.update(buffer.array(), 0, buffer.position())
-        buffer.clear()
+        flush()
       }
       buffer.putInt(frequency)
       nextPosition++
+    }
+
+    private fun flush() {
+      digest.update(buffer.array(), 0, buffer.position())
+      buffer.clear()
     }
   }
 }

@@ -30,6 +30,9 @@ import org.wfanet.measurement.internal.duchy.VidFilter
  * one [Cell] per query per grouping combination that the subpopulations produce, including
  * combinations no VID reached. An evaluator returns its cells once.
  *
+ * Queries are evaluated in parallel on the common pool. Each cell's fingerprint hashes its
+ * positions in order, so work is split between queries rather than between positions.
+ *
  * An evaluator built by [corrective] evaluates only the cells it is given, reading the vectors of
  * each cell's failed `DataProvider`s as zero and leaving those `DataProvider`s out of the cell's
  * slices.
@@ -93,11 +96,11 @@ private constructor(
         require(count >= 0) { "Base vector $vector has a count outside 0..$MAX_VECTOR_COUNT" }
       }
     }
-    for (offset in 0 until length) {
-      val position = chunk.startPosition + offset
-      val subpopulation = subpopulations.subpopulationOf(position)
-      for (query in compiledQueries) {
-        query.add(chunk.counts, offset, position, subpopulation)
+    val chunkSubpopulations =
+      IntArray(length) { subpopulations.subpopulationOf(chunk.startPosition + it) }
+    compiledQueries.parallelStream().forEach { query ->
+      for (offset in 0 until length) {
+        query.add(chunk.counts, offset, chunk.startPosition + offset, chunkSubpopulations[offset])
       }
     }
   }
@@ -111,6 +114,11 @@ private constructor(
   fun cells(): List<Cell> {
     check(!finished) { "The cells have already been returned" }
     finished = true
+    // Finishing a fingerprint hashes the rest of the cell's positions.
+    compiledQueries
+      .flatMap { it.evaluatedAccumulators }
+      .parallelStream()
+      .forEach { it.finishFingerprint() }
     return compiledQueries.flatMap { it.cells() }
   }
 
@@ -144,6 +152,10 @@ private constructor(
 
     val cellKeys: List<CellKey>
       get() = groups.map { CellKey(query.id, it) }
+
+    /** The accumulators of the cells evaluated in this pass. */
+    val evaluatedAccumulators: List<CellAccumulator>
+      get() = accumulators.filterNotNull()
 
     init {
       require(summands.isNotEmpty()) { "Query ${query.id} has no summands" }
@@ -270,7 +282,7 @@ private constructor(
               .filter { accumulator.sliceReach[it] > 0L }
               .associate { queryDataProviders[it] to accumulator.sliceReach[it] },
           dataProviders = sliced.map { queryDataProviders[it] }.toSet(),
-          fingerprint = accumulator.fingerprinter.finish(),
+          fingerprint = accumulator.fingerprint,
         )
       }
   }
@@ -317,6 +329,14 @@ private constructor(
     /** See [Cell.fingerprint]. */
     val fingerprinter =
       DeterministicTruncatedLaplaceResultNoiser.Fingerprinter(vectorSize, contributionCount)
+
+    /** See [Cell.fingerprint]. Set by [finishFingerprint]. */
+    lateinit var fingerprint: ByteArray
+      private set
+
+    fun finishFingerprint() {
+      fingerprint = fingerprinter.finish()
+    }
 
     /** Adds a VID reached [frequency] times. */
     fun addFrequency(frequency: Long) {
