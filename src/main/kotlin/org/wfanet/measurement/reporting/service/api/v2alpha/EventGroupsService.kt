@@ -217,6 +217,8 @@ class EventGroupsService(
             throw Status.INVALID_ARGUMENT.withDescription("Invalid ListEventGroups request")
               .withCause(e)
               .asRuntimeException()
+          // TODO(world-federation-of-advertisers/cross-media-measurement#5352): Consider
+          // adaptive page sizes for oversized list responses.
           Status.Code.RESOURCE_EXHAUSTED ->
             throw Status.RESOURCE_EXHAUSTED.withDescription(
                 "Resource limit reached listing EventGroups from backend"
