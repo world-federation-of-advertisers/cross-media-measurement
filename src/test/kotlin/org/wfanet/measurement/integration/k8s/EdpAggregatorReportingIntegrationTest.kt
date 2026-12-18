@@ -16,6 +16,7 @@
 
 package org.wfanet.measurement.integration.k8s
 
+import com.google.common.truth.Expect
 import com.google.common.truth.Truth.assertThat
 import com.google.common.truth.Truth.assertWithMessage
 import com.google.crypto.tink.InsecureSecretKeyAccess
@@ -35,6 +36,7 @@ import java.time.LocalDate
 import java.time.ZoneId
 import java.util.UUID
 import java.util.logging.Logger
+import kotlin.math.ceil
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.runBlocking
 import okhttp3.HttpUrl
@@ -45,6 +47,7 @@ import okhttp3.tls.HeldCertificate
 import okhttp3.tls.decodeCertificatePem
 import org.junit.ClassRule
 import org.junit.FixMethodOrder
+import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TestRule
 import org.junit.runner.Description
@@ -63,6 +66,7 @@ import org.wfanet.measurement.common.grpc.buildMutualTlsChannel
 import org.wfanet.measurement.common.grpc.testing.OpenIdProvider
 import org.wfanet.measurement.common.parseTextProto
 import org.wfanet.measurement.common.testing.chainRulesSequentially
+import org.wfanet.measurement.computation.DeterministicTruncatedLaplaceParams
 import org.wfanet.measurement.config.access.OpenIdProvidersConfig
 import org.wfanet.measurement.config.reporting.MetricSpecConfig
 import org.wfanet.measurement.integration.common.HighOverlapDataAvailability
@@ -322,6 +326,9 @@ class EdpAggregatorReportingIntegrationTest {
     assertMetricsMatchSpecs(report)
   }
 
+  /** Records the failures of the weekly report's checks, so that none of them hides the others. */
+  @get:Rule val expect: Expect = Expect.create()
+
   @Test
   fun `weekly report grouped by demographic across EDPs succeeds`() = runBlocking {
     check(MODEL_LINE.isNotEmpty()) { "model_line must be set to run this test" }
@@ -347,12 +354,14 @@ class EdpAggregatorReportingIntegrationTest {
       )
 
     assertThat(report.state).isEqualTo(BasicReport.State.SUCCEEDED)
+    val weeklyComparisons = compareWeeklyMetricsToSpecs(report)
+    val wholeIntervalComparisons = compareWholeIntervalMetricsToSpecs(report)
+    assertInRange("weekly", weeklyComparisons)
+    assertInRange("whole-interval", wholeIntervalComparisons)
     assertWeeklyShape(report)
-    assertWeeklyMetricsMatchSpecs(report)
     assertCumulativeReachIsMonotonic(report)
     assertStackedIncrementalReach(report)
     assertPopulationSizeMatchesSpec(report)
-    assertWholeIntervalMetricsMatchSpecs(report)
   }
 
   /** Component EDPs of the weekly reporting unit, in the order the request lists them. */
@@ -551,7 +560,8 @@ class EdpAggregatorReportingIntegrationTest {
     // Every result carries both groupings, so that demographicOf identifies it.
     for (result in resultGroup.resultsList) {
       val groupings = result.metadata.dimensionSpecSummary.groupingsList
-      assertWithMessage("groupings of ${result.metadata.metricEndTime}")
+      expect
+        .withMessage("groupings of ${result.metadata.metricEndTime}")
         .that(groupings.map { it.path })
         .containsExactly(GENDER_FIELD_PATH, AGE_GROUP_FIELD_PATH)
     }
@@ -560,8 +570,9 @@ class EdpAggregatorReportingIntegrationTest {
       .hasSize(EXPECTED_DEMOGRAPHIC_COUNT)
 
     for ((series, results) in weeklySeries(resultGroup)) {
-      assertWithMessage("$series periods").that(results).hasSize(WEEKLY_PERIOD_COUNT)
-      assertWithMessage("$series period ends")
+      expect.withMessage("$series periods").that(results).hasSize(WEEKLY_PERIOD_COUNT)
+      expect
+        .withMessage("$series period ends")
         .that(results.map { it.metadata.metricEndTime.seconds }.toSet())
         .hasSize(WEEKLY_PERIOD_COUNT)
 
@@ -578,36 +589,49 @@ class EdpAggregatorReportingIntegrationTest {
             .cumulative
             .reach
         if (expectedReach.start <= 0.0) {
-          assertWithMessage("$series week $week cumulative reach")
+          expect
+            .withMessage("$series week $week cumulative reach")
             .that(metricSet.cumulative.reach)
             .isAtLeast(0L)
         } else {
-          assertWithMessage("$series week $week cumulative reach")
+          expect
+            .withMessage("$series week $week cumulative reach")
             .that(metricSet.cumulative.reach)
             .isGreaterThan(0L)
         }
-        assertWithMessage("$series week $week non-cumulative reach")
+        expect
+          .withMessage("$series week $week non-cumulative reach")
           .that(metricSet.nonCumulative.reach)
           .isAtLeast(0L)
-        // The union over every EDP reaches at least as many people as any one of them.
+        // The union over every EDP reaches at least as many people as any one of them, up to the
+        // noise on the two separately noised values.
         for ((component, componentMetricSet) in
           result.metricSet.componentsList.associate { it.key to it.value }) {
-          assertWithMessage("$series week $week $component vs union")
+          expect
+            .withMessage("$series week $week $component vs union")
             .that(componentMetricSet.nonCumulative.reach)
-            .isAtMost(metricSet.nonCumulative.reach)
+            .isAtMost(metricSet.nonCumulative.reach + NOISED_PAIR_REACH_TOLERANCE)
         }
       }
     }
   }
 
-  /** Checks that cumulative reach never decreases as the interval extends. */
+  /**
+   * Checks that cumulative reach never decreases as the interval extends, up to the noise on two
+   * separately noised weeks.
+   */
   private fun assertCumulativeReachIsMonotonic(report: BasicReport) {
     for ((series, results) in weeklySeries(resultGroupOf(report, WEEKLY_GROUP_TITLE))) {
       val reachByWeek: List<Long> =
         results
           .sortedBy { it.metadata.metricEndTime.seconds }
           .map { it.metricSet.reportingUnit.cumulative.reach }
-      assertWithMessage("$series cumulative reach by week").that(reachByWeek).isInOrder()
+      for ((week, reach) in reachByWeek.withIndex().drop(1)) {
+        expect
+          .withMessage("$series cumulative reach of week $week, by week: $reachByWeek")
+          .that(reach)
+          .isAtLeast(reachByWeek[week - 1] - NOISED_PAIR_REACH_TOLERANCE)
+      }
     }
   }
 
@@ -633,8 +657,8 @@ class EdpAggregatorReportingIntegrationTest {
         val populationSize = result.metricSet.populationSize
         val message =
           "${resultGroup.title} ${demographicOf(result)}/${filterLabel(result)} population size"
-        assertWithMessage(message).that(populationSize).isGreaterThan(0L)
-        assertWithMessage(message).that(populationSize).isAtMost(expectedPopulationSize)
+        expect.withMessage(message).that(populationSize).isGreaterThan(0L)
+        expect.withMessage(message).that(populationSize).isAtMost(expectedPopulationSize)
       }
     }
   }
@@ -653,25 +677,28 @@ class EdpAggregatorReportingIntegrationTest {
       val contributions: List<Long> = metricSet.stackedIncrementalReachList
       val message = "${demographicOf(result)}/${filterLabel(result)} stacked incremental reach"
 
-      assertWithMessage(message).that(contributions).hasSize(EDP_DISPLAY_NAMES.size)
+      expect.withMessage(message).that(contributions).hasSize(EDP_DISPLAY_NAMES.size)
       for (contribution in contributions) {
-        assertWithMessage(message).that(contribution).isAtLeast(0L)
+        // Each contribution is the difference of two separately noised reach values.
+        expect.withMessage(message).that(contribution).isAtLeast(-NOISED_PAIR_REACH_TOLERANCE)
       }
 
       val unionReach = metricSet.cumulative.reach
-      assertWithMessage("$message sums to union reach $unionReach")
+      expect
+        .withMessage("$message sums to union reach $unionReach")
         .that(contributions.sum().toDouble())
         .isWithin(STACKED_REACH_TOLERANCE * unionReach)
         .of(unionReach.toDouble())
     }
   }
 
-  /** Checks every weekly value against expectations derived from the synthetic specs. */
-  private fun assertWeeklyMetricsMatchSpecs(report: BasicReport) {
+  /** Compares every weekly value to expectations derived from the synthetic specs. */
+  private fun compareWeeklyMetricsToSpecs(report: BasicReport): List<MetricComparison> {
     val resultGroup = resultGroupOf(report, WEEKLY_GROUP_TITLE)
     val expectedByCell = expectedWeeklyMetrics
 
-    assertWithMessage("expected demographic cells")
+    expect
+      .withMessage("expected demographic cells")
       .that(expectedByCell)
       .hasSize(EXPECTED_DEMOGRAPHIC_COUNT)
 
@@ -683,11 +710,11 @@ class EdpAggregatorReportingIntegrationTest {
     val comparisons = mutableListOf<MetricComparison>()
     for ((series, results) in weeklySeries(resultGroup)) {
       val byWeek = results.sortedBy { it.metadata.metricEndTime.seconds }
-      assertWithMessage("$series weeks").that(byWeek).hasSize(WEEKLY_PERIOD_COUNT)
+      expect.withMessage("$series weeks").that(byWeek).hasSize(WEEKLY_PERIOD_COUNT)
 
       val expectedSeries =
         expectedByCell.getValue(demographicOf(byWeek.first())).getValue(filterLabel(byWeek.first()))
-      assertWithMessage("$series expected weeks").that(expectedSeries).hasSize(WEEKLY_PERIOD_COUNT)
+      expect.withMessage("$series expected weeks").that(expectedSeries).hasSize(WEEKLY_PERIOD_COUNT)
 
       byWeek.forEachIndexed { week, result ->
         val expected = expectedSeries[week]
@@ -695,7 +722,8 @@ class EdpAggregatorReportingIntegrationTest {
         val prefix = "$WEEKLY_GROUP_TITLE: $series week $week"
 
         // A period ending elsewhere would silently be compared against the wrong window.
-        assertWithMessage("$prefix period end")
+        expect
+          .withMessage("$prefix period end")
           .that(result.metadata.metricEndTime.seconds)
           .isEqualTo(expectedWeekEnds[week])
 
@@ -711,7 +739,11 @@ class EdpAggregatorReportingIntegrationTest {
             metricSet.nonCumulative.reach.toDouble(),
             expected.nonCumulative.reach,
           )
-
+        expectZeroOnlyWhereExpected(
+          "$prefix non-cumulative reach",
+          metricSet.nonCumulative.reach,
+          expected.nonCumulative.reach,
+        )
         comparisons +=
           MetricComparison(
             "$prefix cumulative percent reach",
@@ -724,19 +756,23 @@ class EdpAggregatorReportingIntegrationTest {
         // impression metric's sensitivity is its maximum frequency per user, which is far above
         // what this dataset reaches, so the noise exceeds the values being measured.
 
-        metricSet.nonCumulative.kPlusReachList.forEachIndexed { index, value ->
-          if (index < expected.nonCumulative.kPlusReach.size) {
-            comparisons +=
-              MetricComparison(
-                "$prefix non-cumulative ${index + 1}+ reach",
-                value.toDouble(),
-                expected.nonCumulative.kPlusReach[index],
-              )
-          }
+        expect
+          .withMessage("$prefix non-cumulative k+ reach size")
+          .that(metricSet.nonCumulative.kPlusReachList)
+          .hasSize(expected.nonCumulative.kPlusReach.size)
+        for ((index, values) in
+          metricSet.nonCumulative.kPlusReachList
+            .zip(expected.nonCumulative.kPlusReach)
+            .withIndex()) {
+          val (value: Long, expectedReach: ClosedFloatingPointRange<Double>) = values
+          val label = "$prefix non-cumulative ${index + 1}+ reach"
+          comparisons += MetricComparison(label, value.toDouble(), expectedReach)
+          expectZeroOnlyWhereExpected(label, value, expectedReach)
         }
 
         // Declared by the population spec, so the report returns it unnoised.
-        assertWithMessage("$prefix population size")
+        expect
+          .withMessage("$prefix population size")
           .that(result.metricSet.populationSize)
           .isEqualTo(expected.nonCumulative.populationSize)
 
@@ -745,45 +781,31 @@ class EdpAggregatorReportingIntegrationTest {
           result.metricSet.componentsList.associate { entry ->
             weeklyEdpNameByDataProvider.getValue(entry.key) to entry.value
           }
-        assertWithMessage("$prefix components")
+        expect
+          .withMessage("$prefix components")
           .that(componentsByEdp.keys)
           .containsExactlyElementsIn(expected.componentNonCumulativeReach.keys)
         for ((edpName, componentMetricSet) in componentsByEdp) {
-          comparisons +=
-            MetricComparison(
-              "$prefix $edpName non-cumulative reach",
-              componentMetricSet.nonCumulative.reach.toDouble(),
-              expected.componentNonCumulativeReach.getValue(edpName),
-            )
+          val expectedReach = expected.componentNonCumulativeReach[edpName] ?: continue
+          val label = "$prefix $edpName non-cumulative reach"
+          val reach: Long = componentMetricSet.nonCumulative.reach
+          comparisons += MetricComparison(label, reach.toDouble(), expectedReach)
+          expectZeroOnlyWhereExpected(label, reach, expectedReach)
         }
       }
     }
 
     logger.info(comparisons.joinToString("\n", prefix = "Weekly metrics measured against specs:\n"))
-    val outOfRange = comparisons.filter { !it.inRange }
-    assertWithMessage(
-        outOfRange.size.toString() +
-          " of " +
-          comparisons.size +
-          " weekly metrics outside the expected range:\n" +
-          comparisons.joinToString("\n")
-      )
-      .that(outOfRange)
-      .isEmpty()
+    return comparisons
   }
 
-  /**
-   * Checks the whole-interval group against the values the synthetic specs imply, per demographic
-   * cell.
-   *
-   * Every metric is compared before anything fails, so one bad cell reads differently from a
-   * systematic shift across all of them.
-   */
-  private fun assertWholeIntervalMetricsMatchSpecs(report: BasicReport) {
+  /** Compares every whole-interval value to expectations derived from the synthetic specs. */
+  private fun compareWholeIntervalMetricsToSpecs(report: BasicReport): List<MetricComparison> {
     val resultGroup = resultGroupOf(report, TOTAL_GROUP_TITLE)
     val expectedByCell = expectedWholeIntervalMetrics
 
-    assertWithMessage("expected demographic cells")
+    expect
+      .withMessage("expected demographic cells")
       .that(expectedByCell)
       .hasSize(EXPECTED_DEMOGRAPHIC_COUNT)
 
@@ -791,10 +813,12 @@ class EdpAggregatorReportingIntegrationTest {
     // qualification filter is reported, not only the one the request named.
     val actualByKey =
       resultGroup.resultsList.associateBy { "${demographicOf(it)}/${filterLabel(it)}" }
-    assertWithMessage("whole-interval results are unique per cell and filter")
+    expect
+      .withMessage("whole-interval results are unique per cell and filter")
       .that(actualByKey)
       .hasSize(resultGroup.resultsList.size)
-    assertWithMessage("demographic cells")
+    expect
+      .withMessage("demographic cells")
       .that(resultGroup.resultsList.map { demographicOf(it) }.toSet())
       .containsExactlyElementsIn(expectedByCell.keys)
 
@@ -804,12 +828,14 @@ class EdpAggregatorReportingIntegrationTest {
       val metricSet = result.metricSet.reportingUnit
       val prefix = "$TOTAL_GROUP_TITLE: $key"
 
-      assertWithMessage("$prefix metric frequency")
+      expect
+        .withMessage("$prefix metric frequency")
         .that(result.metadata.metricFrequency.hasTotal())
         .isTrue()
 
       // Declared by the population spec, so the report returns it unnoised.
-      assertWithMessage("$prefix population size")
+      expect
+        .withMessage("$prefix population size")
         .that(result.metricSet.populationSize)
         .isEqualTo(expected.populationSize)
 
@@ -820,7 +846,8 @@ class EdpAggregatorReportingIntegrationTest {
           expected.reach,
         )
 
-      assertWithMessage("$prefix stacked incremental reach size")
+      expect
+        .withMessage("$prefix stacked incremental reach size")
         .that(metricSet.stackedIncrementalReachList)
         .hasSize(expected.stackedIncrementalReach.size)
       metricSet.stackedIncrementalReachList.forEachIndexed { index, contribution ->
@@ -836,13 +863,21 @@ class EdpAggregatorReportingIntegrationTest {
     logger.info(
       comparisons.joinToString("\n", prefix = "Whole-interval metrics measured against specs:\n")
     )
+    return comparisons
+  }
+
+  /**
+   * Checks that every compared metric is within its expected range.
+   *
+   * The message reports every metric, so one bad cell reads differently from a systematic shift
+   * across all of them.
+   */
+  private fun assertInRange(description: String, comparisons: List<MetricComparison>) {
     val outOfRange = comparisons.filter { !it.inRange }
-    assertWithMessage(
-        outOfRange.size.toString() +
-          " of " +
-          comparisons.size +
-          " whole-interval metrics outside the expected range:\n" +
-          comparisons.joinToString("\n")
+    expect
+      .withMessage(
+        "${outOfRange.size} of ${comparisons.size} $description metrics outside the expected " +
+          "range:\n${comparisons.joinToString("\n")}"
       )
       .that(outOfRange)
       .isEmpty()
@@ -958,6 +993,28 @@ class EdpAggregatorReportingIntegrationTest {
       .that(outOfRange)
       .isEmpty()
   }
+
+  /**
+   * Checks that [actual] is zero exactly where the specs imply zero.
+   *
+   * TrusTEE v2 reports a result below its minimum thresholds as zero. Every nonzero value in this
+   * dataset is well above them, and the noise cannot lift a zero to them.
+   */
+  private fun expectZeroOnlyWhereExpected(
+    label: String,
+    actual: Long,
+    expected: ClosedFloatingPointRange<Double>,
+  ) {
+    if (midpoint(expected) == 0.0) {
+      expect.withMessage("$label where nobody is reached").that(actual).isEqualTo(0L)
+    } else {
+      expect.withMessage("$label where someone is reached").that(actual).isGreaterThan(0L)
+    }
+  }
+
+  /** Midpoint of [range], which is the noiseless value the specs imply. */
+  private fun midpoint(range: ClosedFloatingPointRange<Double>): Double =
+    (range.start + range.endInclusive) / 2
 
   /** One measured metric alongside the range the synthetic specs imply for it. */
   private data class MetricComparison(
@@ -1139,6 +1196,16 @@ class EdpAggregatorReportingIntegrationTest {
      * the relative tolerance the expected reach ranges use.
      */
     private const val STACKED_REACH_TOLERANCE = 0.15
+
+    /**
+     * How far apart the noise can move two separately noised reach values.
+     *
+     * Deterministic truncated-Laplace noise on a reach is rounded from a draw within the truncation
+     * bound, so each value moves by at most that bound rounded up. Reports whose noise is corrected
+     * afterwards already satisfy the relations this tolerance relaxes.
+     */
+    private val NOISED_PAIR_REACH_TOLERANCE: Long =
+      2 * ceil(DeterministicTruncatedLaplaceParams.truncationBound(sensitivity = 1.0)).toLong()
 
     /** Dimension the weekly report groups on. */
     private const val GENDER_FIELD_PATH = "common.gender"

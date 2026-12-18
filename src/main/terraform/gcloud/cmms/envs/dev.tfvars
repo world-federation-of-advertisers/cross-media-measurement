@@ -46,6 +46,12 @@ duchy_worker1_id                             = "worker1"
 duchy_worker2_id                             = "worker2"
 duchy_aggregator_id                          = "aggregator"
 duchy_aggregator_trustee_replicas            = 2
+trustee_v2_mill_flags = [
+  "--trus-tee-v2-enabled=true",
+  "--trus-tee-v2-event-descriptor-set=/tmp/trustee_v2/event_descriptor_set.pb",
+  "--trus-tee-v2-event-descriptor-set-blob-key=trustee-v2/event_descriptor_set.pb",
+  "--trus-tee-v2-event-message-type=wfa.measurement.api.v2alpha.event_templates.testing.v1.TestEvent",
+]
 duchy_aggregator_computations_service_target = "10.128.0.6:8443"
 
 # VID-labeling healing controller uses the same public API and TLS material as the dispatcher.

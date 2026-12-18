@@ -17,16 +17,23 @@
 package org.wfanet.measurement.edpaggregator.resultsfulfiller
 
 import io.grpc.ClientInterceptors
+import io.grpc.serviceconfig.MethodConfig
+import io.grpc.serviceconfig.MethodConfigKt
+import io.grpc.serviceconfig.copy
 import io.opentelemetry.instrumentation.grpc.v1_6.GrpcTelemetry
 import java.io.File
 import java.nio.file.Paths
 import java.time.Duration
+import org.wfanet.measurement.api.v2alpha.RequisitionFulfillmentGrpc
 import org.wfanet.measurement.api.v2alpha.RequisitionFulfillmentGrpcKt.RequisitionFulfillmentCoroutineStub
 import org.wfanet.measurement.api.v2alpha.RequisitionsGrpcKt.RequisitionsCoroutineStub
 import org.wfanet.measurement.common.crypto.SigningCerts
 import org.wfanet.measurement.common.getRuntimePath
+import org.wfanet.measurement.common.grpc.ProtobufServiceConfig
+import org.wfanet.measurement.common.grpc.ServiceConfig
 import org.wfanet.measurement.common.grpc.buildMutualTlsChannel
 import org.wfanet.measurement.common.grpc.withShutdownTimeout
+import org.wfanet.measurement.common.toProtoDuration
 import org.wfanet.measurement.edpaggregator.v1alpha.ResultsFulfillerParams
 
 class DuchyInfo(val target: String, val certHost: String?)
@@ -91,12 +98,40 @@ class RequisitionStubFactoryImpl(
               trustedCertCollectionFile = trustedCertCollection,
             )
           val channel =
-            buildMutualTlsChannel(duchyInfo.target, signingCerts, duchyInfo.certHost)
+            buildMutualTlsChannel(
+                duchyInfo.target,
+                signingCerts,
+                duchyInfo.certHost,
+                FULFILLMENT_SERVICE_CONFIG,
+              )
               .withShutdownTimeout(channelShutdownTimeout)
           ClientInterceptors.intercept(channel, grpcTelemetry.newClientInterceptor())
         }
         duchyResourceName to RequisitionFulfillmentCoroutineStub(publicChannel)
       }
       .toMap()
+  }
+
+  companion object {
+    /**
+     * Timeout for a `FulfillRequisition` call, which covers streaming the whole frequency vector.
+     */
+    private val FULFILL_REQUISITION_TIMEOUT: Duration = Duration.ofMinutes(5)
+
+    private val FULFILLMENT_SERVICE_CONFIG: ServiceConfig =
+      ProtobufServiceConfig.DEFAULT.copy {
+        val defaultMethodConfig: MethodConfig =
+          ProtobufServiceConfig.DEFAULT.message.methodConfigList.single()
+        methodConfig +=
+          defaultMethodConfig.copy {
+            name.clear()
+            name +=
+              MethodConfigKt.name {
+                service = RequisitionFulfillmentGrpc.SERVICE_NAME
+                method = RequisitionFulfillmentGrpc.getFulfillRequisitionMethod().bareMethodName!!
+              }
+            timeout = FULFILL_REQUISITION_TIMEOUT.toProtoDuration()
+          }
+      }
   }
 }

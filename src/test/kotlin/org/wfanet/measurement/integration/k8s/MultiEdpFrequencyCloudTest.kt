@@ -18,5 +18,5 @@ package org.wfanet.measurement.integration.k8s
 
 import org.wfanet.measurement.api.v2alpha.ProtocolConfig.Protocol.ProtocolCase
 
-/** TrusTEE implementation of [AbstractMultiEdpFrequencyCloudTest]. */
-class MultiEdpFrequencyCloudTest : AbstractMultiEdpFrequencyCloudTest(ProtocolCase.TRUS_TEE)
+/** TrusTEE v2 implementation of [AbstractMultiEdpFrequencyCloudTest]. */
+class MultiEdpFrequencyCloudTest : AbstractMultiEdpFrequencyCloudTest(ProtocolCase.TRUS_TEE_V2)

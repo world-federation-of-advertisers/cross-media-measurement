@@ -326,6 +326,7 @@ kt_jvm_library(
         "//imports/java/okhttp3",
         "//imports/java/okhttp3/tls",
         "//src/main/kotlin/org/wfanet/measurement/api/v2alpha:resource_key",
+        "//src/main/kotlin/org/wfanet/measurement/computation:deterministic_truncated_laplace_params",
         "//src/main/kotlin/org/wfanet/measurement/integration/common:event_group_config",
         "//src/main/kotlin/org/wfanet/measurement/integration/common:high_overlap_data_availability",
         "//src/main/kotlin/org/wfanet/measurement/integration/common:high_overlap_dataset",
