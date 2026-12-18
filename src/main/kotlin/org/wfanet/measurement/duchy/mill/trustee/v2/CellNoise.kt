@@ -81,7 +81,7 @@ class CellNoise(private val params: CellPrivacyParams) {
         queryRho = IMPRESSION_QUERY_RHO,
         maxFrequency = QueryEvaluator.MAX_VECTOR_COUNT,
         noiseSource = DeterministicDynamicClippingNoiseSource(cell.fingerprint),
-        // Released in-sample, like reach.
+        // Counted in-sample, like reach. CellReleaser scales both.
         vidSamplingIntervalWidth = 1.0,
         // CellReleaser thresholds the cell.
         resultMinimumThresholds = null,
