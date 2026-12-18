@@ -147,6 +147,8 @@ class BasicReportReportingSetBackfiller(
     val reportingSetsReused: Int,
     val reportingSetsCreated: Int,
     val unresolvedComponents: Int,
+    /** Results blocked by stacked-reach checks when inferring missing DataProvider identities. */
+    val stackedReachConflicts: Int,
     val unresolvableMetricSetComponents: Int,
     val metricSetIdentityConflicts: Int,
     val dataProviderIdsFilled: Int,
@@ -186,6 +188,7 @@ class BasicReportReportingSetBackfiller(
         "reportingSetsReused=$reportingSetsReused, " +
         "reportingSetsCreated=$reportingSetsCreated, " +
         "unresolvedComponents=$unresolvedComponents, " +
+        "stackedReachConflicts=$stackedReachConflicts, " +
         "unresolvableMetricSetComponents=$unresolvableMetricSetComponents, " +
         "metricSetIdentityConflicts=$metricSetIdentityConflicts, " +
         "dataProviderIdsFilled=$dataProviderIdsFilled, " +
@@ -210,6 +213,7 @@ class BasicReportReportingSetBackfiller(
   private val mintedReportingSetIds = mutableSetOf<String>()
   private var reportingSetsCreated = 0
   private var unresolvedComponents = 0
+  private var stackedReachConflicts = 0
   private var unresolvableMetricSetComponents = 0
   private var metricSetIdentityConflicts = 0
   private var dataProviderIdsFilled = 0
@@ -273,6 +277,7 @@ class BasicReportReportingSetBackfiller(
         reportingSetsReused = reusedReportingSetIds.size,
         reportingSetsCreated = reportingSetsCreated,
         unresolvedComponents = unresolvedComponents,
+        stackedReachConflicts = stackedReachConflicts,
         unresolvableMetricSetComponents = unresolvableMetricSetComponents,
         metricSetIdentityConflicts = metricSetIdentityConflicts,
         dataProviderIdsFilled = dataProviderIdsFilled,
@@ -663,10 +668,10 @@ class BasicReportReportingSetBackfiller(
       return
     }
 
-    val stackedReachConflicts =
+    val stackedReachConflictCount =
       countStackedReachConflictsForInferredProviders(basicReport, resolvedResultDetails)
-    unresolvedComponents += stackedReachConflicts
-    if (stackedReachConflicts > 0) {
+    stackedReachConflicts += stackedReachConflictCount
+    if (stackedReachConflictCount > 0) {
       skipped++
       return
     }
@@ -856,6 +861,21 @@ class BasicReportReportingSetBackfiller(
           ?.dataProviderKeys
           ?.dataProviderKeysList
           ?.map { it.cmmsDataProviderId }
+      // One stored DataProvider request cannot distinguish different scopes for that provider.
+      @Suppress("DEPRECATION") // Stored EventGroups identify legacy component scopes.
+      val conflictingScopeProviderIds: Set<String> =
+        group.resultsList
+          .flatMap { it.metadata.reportingUnitSummary.reportingUnitComponentSummaryList }
+          .groupBy { it.cmmsDataProviderId }
+          .filterValues { summaries ->
+            summaries
+              .map { summary ->
+                summary.eventGroupSummariesList.map { it.cmmsEventGroupId }.toSet()
+              }
+              .distinct()
+              .size > 1
+          }
+          .keys
       for ((resultIndex, result) in group.resultsList.withIndex()) {
         val stackedReachCount = result.metricSet.reportingUnit.stackedIncrementalReachCount
         if (stackedReachCount == 0) continue
@@ -876,10 +896,14 @@ class BasicReportReportingSetBackfiller(
         // EventGroup ownership establishes identity, not the order used for stacked reach.
         val reason =
           when {
+            basicReport.details.resultGroupSpecsCount != resultDetails.resultGroupsCount ->
+              "its result groups do not match the stored request groups"
             stackedReachCount != summaries.size ->
               "its stacked reach does not have one value per resolved component"
             summaries.map { it.cmmsDataProviderId } != requestedProviderIds ->
               "its resolved DataProvider order does not match the stored request"
+            summaries.any { it.cmmsDataProviderId in conflictingScopeProviderIds } ->
+              "its DataProvider components have conflicting EventGroup memberships in the result group"
             else -> continue
           }
         conflicts++
@@ -1337,6 +1361,7 @@ class BasicReportReportingSetBackfiller(
         "ReportingSets reused" to result.reportingSetsReused.toString(),
         "ReportingSets created" to result.reportingSetsCreated.toString(),
         "Unresolved components" to result.unresolvedComponents.toString(),
+        "Stacked reach conflicts (results)" to result.stackedReachConflicts.toString(),
         "Unresolvable metric_set components" to result.unresolvableMetricSetComponents.toString(),
         "Conflicting metric_set identities" to result.metricSetIdentityConflicts.toString(),
         "DataProvider identities filled" to result.dataProviderIdsFilled.toString(),

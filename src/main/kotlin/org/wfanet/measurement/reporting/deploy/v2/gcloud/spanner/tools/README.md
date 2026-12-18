@@ -127,14 +127,24 @@ every component, including those with populated ReportingSet IDs:
     components keep their intentionally blank DataProvider ID.
 
 Before filling a blank DataProvider identity on a result with nonempty stacked
-incremental reach, the tool requires one value per resolved component and the
-same component order as the stored DataProvider request. A conflicting result
-leaves the whole BasicReport unchanged, counts under `Unresolved components` and
-`Reports skipped by other checks`, and creates no ReportingSets. The
-`--allow-partial-legacy-results` option does not override this check. Results
-whose provider identities are already recorded and results without stacked
-reach retain their existing repair behavior. Metric values and component order
-are preserved; completing references does not certify historical metrics.
+incremental reach, the tool requires matching request/result group counts, one
+value per resolved component, and the same component order as the stored
+DataProvider request. Every position for a provider in that result group must
+also have the same EventGroup membership, including positions in other results
+with already recorded identities or no stacked reach. Repeated provider positions
+with identical membership remain eligible; EventGroup order and duplicate IDs do
+not change membership. Different scopes for one provider cannot be distinguished
+by the stored provider-only request.
+
+A conflicting result leaves the whole BasicReport unchanged and creates no
+ReportingSets. `Stacked reach conflicts (results)` / `stackedReachConflicts` counts
+affected results separately from `Unresolved components`; the report counts under
+`Reports skipped by other checks`. The `--allow-partial-legacy-results` option does
+not override this check. Results whose provider identities are already recorded
+and results without stacked reach retain their existing repair behavior. Metric
+values and component order are preserved; completing references does not certify
+historical metrics. Review the blockers from an unbounded dry run before applying;
+do not treat a nonzero blocking count as migration completion.
 
 A populated DataProvider ReportingSet ID must resolve under the report's consumer
 and name an unfiltered primitive with exactly the recorded component membership.
