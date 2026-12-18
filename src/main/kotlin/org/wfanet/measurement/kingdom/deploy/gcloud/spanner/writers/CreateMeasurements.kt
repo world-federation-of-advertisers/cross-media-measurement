@@ -29,10 +29,13 @@ import org.wfanet.measurement.internal.kingdom.ComputationParticipantDetails
 import org.wfanet.measurement.internal.kingdom.CreateMeasurementRequest
 import org.wfanet.measurement.internal.kingdom.ErrorCode
 import org.wfanet.measurement.internal.kingdom.Measurement
+import org.wfanet.measurement.internal.kingdom.ModelLineKey
+import org.wfanet.measurement.internal.kingdom.PopulationKey
 import org.wfanet.measurement.internal.kingdom.ProtocolConfig
 import org.wfanet.measurement.internal.kingdom.Requisition
 import org.wfanet.measurement.internal.kingdom.RequisitionDetails
 import org.wfanet.measurement.internal.kingdom.copy
+import org.wfanet.measurement.internal.kingdom.populationKey
 import org.wfanet.measurement.internal.kingdom.requisitionDetails
 import org.wfanet.measurement.kingdom.deploy.common.DuchyIds
 import org.wfanet.measurement.kingdom.deploy.common.HmssProtocolConfig
@@ -46,9 +49,13 @@ import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.ETags
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.KingdomInternalException
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.MeasurementConsumerCertificateNotFoundException
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.MeasurementConsumerNotFoundException
+import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.ModelReleaseNotFoundException
+import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.ModelRolloutNotFoundException
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.readers.CertificateReader
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.readers.DataProviderReader
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.readers.MeasurementReader
+import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.readers.ModelReleaseReader
+import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.readers.ModelRolloutReader
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.writers.SpannerWriter.TransactionScope
 
 /**
@@ -94,6 +101,7 @@ class CreateMeasurements(private val requests: List<CreateMeasurementRequest>) :
       requests.map { request ->
         if (existingMeasurementsMap[request.requestId] == null) {
           addAll(request.measurement.dataProvidersMap.keys.map { ExternalId(it) })
+          addAll(request.measurement.baseVectorsList.map { ExternalId(it.externalDataProviderId) })
         }
       }
     }
@@ -132,7 +140,8 @@ class CreateMeasurements(private val requests: List<CreateMeasurementRequest>) :
           ProtocolConfig.ProtocolCase.LIQUID_LEGIONS_V2,
           ProtocolConfig.ProtocolCase.REACH_ONLY_LIQUID_LEGIONS_V2,
           ProtocolConfig.ProtocolCase.HONEST_MAJORITY_SHARE_SHUFFLE,
-          ProtocolConfig.ProtocolCase.TRUS_TEE -> {
+          ProtocolConfig.ProtocolCase.TRUS_TEE,
+          ProtocolConfig.ProtocolCase.TRUS_TEE_V2 -> {
             createComputedMeasurement(
               createMeasurementRequest = it,
               measurementConsumerId = measurementConsumerId,
@@ -153,7 +162,7 @@ class CreateMeasurements(private val requests: List<CreateMeasurementRequest>) :
     }
   }
 
-  private fun TransactionScope.createComputedMeasurement(
+  private suspend fun TransactionScope.createComputedMeasurement(
     createMeasurementRequest: CreateMeasurementRequest,
     measurementConsumerId: InternalId,
     measurementConsumerCertificateId: InternalId,
@@ -181,7 +190,8 @@ class CreateMeasurements(private val requests: List<CreateMeasurementRequest>) :
             HmssProtocolConfig.secondNonAggregatorDuchyId,
             HmssProtocolConfig.aggregatorDuchyId,
           )
-        ProtocolConfig.ProtocolCase.TRUS_TEE -> setOf(TrusTeeProtocolConfig.duchyId)
+        ProtocolConfig.ProtocolCase.TRUS_TEE,
+        ProtocolConfig.ProtocolCase.TRUS_TEE_V2 -> setOf(TrusTeeProtocolConfig.duchyId)
         ProtocolConfig.ProtocolCase.DIRECT,
         ProtocolConfig.ProtocolCase.PROTOCOL_NOT_SET -> error("Invalid protocol.")
       }
@@ -200,7 +210,8 @@ class CreateMeasurements(private val requests: List<CreateMeasurementRequest>) :
         ProtocolConfig.ProtocolCase.REACH_ONLY_LIQUID_LEGIONS_V2 ->
           RoLlv2ProtocolConfig.minimumNumberOfRequiredDuchies
         ProtocolConfig.ProtocolCase.HONEST_MAJORITY_SHARE_SHUFFLE -> HmssProtocolConfig.DUCHY_COUNT
-        ProtocolConfig.ProtocolCase.TRUS_TEE -> 1
+        ProtocolConfig.ProtocolCase.TRUS_TEE,
+        ProtocolConfig.ProtocolCase.TRUS_TEE_V2 -> 1
         ProtocolConfig.ProtocolCase.DIRECT,
         ProtocolConfig.ProtocolCase.PROTOCOL_NOT_SET -> error("Invalid protocol.")
       }
@@ -222,6 +233,12 @@ class CreateMeasurements(private val requests: List<CreateMeasurementRequest>) :
     val measurementId: InternalId = idGenerator.generateInternalId()
     val externalMeasurementId: ExternalId = idGenerator.generateExternalId()
     val externalComputationId: ExternalId = idGenerator.generateExternalId()
+    val populationModel: PopulationModel? =
+      if (createMeasurementRequest.measurement.hasModelLine()) {
+        readPopulationModel(createMeasurementRequest.measurement.modelLine)
+      } else {
+        null
+      }
     insertMeasurement(
       createMeasurementRequest,
       measurementConsumerId,
@@ -230,6 +247,7 @@ class CreateMeasurements(private val requests: List<CreateMeasurementRequest>) :
       externalComputationId,
       initialMeasurementState,
       measurementConsumerCertificateId,
+      populationModel,
     )
 
     includedDuchyEntries.forEach { entry ->
@@ -278,6 +296,18 @@ class CreateMeasurements(private val requests: List<CreateMeasurementRequest>) :
           fulfillingDuchies = listOf(fulfillingDuchy),
         )
       }
+      ProtocolConfig.ProtocolCase.TRUS_TEE_V2 -> {
+        val fulfillingDuchy =
+          includedDuchyEntries.first { it.externalDuchyId == TrusTeeProtocolConfig.duchyId }
+        // For each base vector, insert a Requisition.
+        insertBaseVectorRequisitions(
+          measurementConsumerId = measurementConsumerId,
+          measurementId = measurementId,
+          baseVectors = createMeasurementRequest.measurement.baseVectorsList,
+          dataProvideReaderResultsMap = dataProvideReaderResultsMap,
+          fulfillingDuchy = fulfillingDuchy,
+        )
+      }
       ProtocolConfig.ProtocolCase.DIRECT,
       ProtocolConfig.ProtocolCase.PROTOCOL_NOT_SET -> error("Invalid protocol,")
     }
@@ -285,6 +315,9 @@ class CreateMeasurements(private val requests: List<CreateMeasurementRequest>) :
     return createMeasurementRequest.measurement.copy {
       this.externalMeasurementId = externalMeasurementId.value
       this.externalComputationId = externalComputationId.value
+      if (populationModel != null) {
+        population = populationModel.populationKey
+      }
       state = initialMeasurementState
     }
   }
@@ -324,6 +357,72 @@ class CreateMeasurements(private val requests: List<CreateMeasurementRequest>) :
     }
   }
 
+  /** Internal keys of the ModelLine of a Measurement and of the Population it is computed over. */
+  private data class PopulationModel(
+    val modelProviderId: InternalId,
+    val modelSuiteId: InternalId,
+    val modelLineId: InternalId,
+    val populationDataProviderId: InternalId,
+    val populationId: InternalId,
+    val populationKey: PopulationKey,
+  )
+
+  /**
+   * Reads the [PopulationModel] of [modelLine] from its latest ModelRollout, so that the Population
+   * of a computation cannot change after the Measurement is created.
+   *
+   * @throws ModelRolloutNotFoundException if the model line has no ModelRollout
+   * @throws ModelReleaseNotFoundException if the ModelRollout's ModelRelease is not found
+   */
+  private suspend fun TransactionScope.readPopulationModel(
+    modelLine: ModelLineKey
+  ): PopulationModel {
+    val externalModelProviderId = ExternalId(modelLine.externalModelProviderId)
+    val externalModelSuiteId = ExternalId(modelLine.externalModelSuiteId)
+    val externalModelLineId = ExternalId(modelLine.externalModelLineId)
+    val rolloutResult: ModelRolloutReader.Result =
+      ModelRolloutReader()
+        .readLatest(
+          transactionContext,
+          externalModelProviderId,
+          externalModelSuiteId,
+          externalModelLineId,
+        )
+        ?: throw ModelRolloutNotFoundException(
+          externalModelProviderId,
+          externalModelSuiteId,
+          externalModelLineId,
+        ) {
+          "ModelLine has no ModelRollout"
+        }
+    val externalModelReleaseId = ExternalId(rolloutResult.modelRollout.externalModelReleaseId)
+    val releaseResult: ModelReleaseReader.Result =
+      ModelReleaseReader()
+        .readByExternalIds(
+          transactionContext,
+          externalModelReleaseId,
+          externalModelSuiteId,
+          externalModelProviderId,
+        )
+        ?: throw ModelReleaseNotFoundException(
+          externalModelProviderId,
+          externalModelSuiteId,
+          externalModelReleaseId,
+        )
+    return PopulationModel(
+      modelProviderId = rolloutResult.modelProviderId,
+      modelSuiteId = rolloutResult.modelSuiteId,
+      modelLineId = rolloutResult.modelLineId,
+      populationDataProviderId = releaseResult.populationDataProviderId,
+      populationId = releaseResult.populationId,
+      populationKey =
+        populationKey {
+          externalDataProviderId = releaseResult.modelRelease.externalDataProviderId
+          externalPopulationId = releaseResult.modelRelease.externalPopulationId
+        },
+    )
+  }
+
   private fun TransactionScope.insertMeasurement(
     createMeasurementRequest: CreateMeasurementRequest,
     measurementConsumerId: InternalId,
@@ -332,6 +431,7 @@ class CreateMeasurements(private val requests: List<CreateMeasurementRequest>) :
     externalComputationId: ExternalId?,
     initialMeasurementState: Measurement.State,
     measurementConsumerCertificateId: InternalId,
+    populationModel: PopulationModel? = null,
   ) {
     transactionContext.bufferInsertMutation("Measurements") {
       set("MeasurementConsumerId" to measurementConsumerId)
@@ -349,6 +449,13 @@ class CreateMeasurements(private val requests: List<CreateMeasurementRequest>) :
       set("CertificateId" to measurementConsumerCertificateId)
       set("State").toInt64(initialMeasurementState)
       set("MeasurementDetails").to(createMeasurementRequest.measurement.details)
+      if (populationModel != null) {
+        set("ModelProviderId" to populationModel.modelProviderId)
+        set("ModelSuiteId" to populationModel.modelSuiteId)
+        set("ModelLineId" to populationModel.modelLineId)
+        set("PopulationDataProviderId" to populationModel.populationDataProviderId)
+        set("PopulationId" to populationModel.populationId)
+      }
       set("CreateTime" to Value.COMMIT_TIMESTAMP)
       set("UpdateTime" to Value.COMMIT_TIMESTAMP)
     }
@@ -384,10 +491,36 @@ class CreateMeasurements(private val requests: List<CreateMeasurementRequest>) :
         measurementConsumerId = measurementConsumerId,
         measurementId = measurementId,
         dataProviderId = InternalId(dataProviderReaderResult.dataProviderId),
-        dataProviderValue = dataProviderValue,
+        details = dataProviderValue.toRequisitionDetails(),
         dataProviderCertificateId = InternalId(dataProviderReaderResult.certificateId),
         initialRequisitionState = initialRequisitionState,
         fulfillingDuchies = fulfillingDuchies,
+      )
+    }
+  }
+
+  private fun TransactionScope.insertBaseVectorRequisitions(
+    measurementConsumerId: InternalId,
+    measurementId: InternalId,
+    baseVectors: List<Measurement.BaseVector>,
+    dataProvideReaderResultsMap: Map<Long, DataProviderReader.Result>,
+    fulfillingDuchy: DuchyIds.Entry,
+  ) {
+    for (baseVector in baseVectors) {
+      val dataProviderReaderResult =
+        dataProvideReaderResultsMap.getValue(baseVector.externalDataProviderId)
+      val details = requisitionDetails { baseVectorSpec = baseVector.spec }
+      insertRequisition(
+        measurementConsumerId = measurementConsumerId,
+        measurementId = measurementId,
+        dataProviderId = InternalId(dataProviderReaderResult.dataProviderId),
+        details = details,
+        // Nothing in the Requisition is signed or encrypted for the DataProvider, so this only
+        // records the DataProvider's current Certificate.
+        dataProviderCertificateId = InternalId(dataProviderReaderResult.certificateId),
+        initialRequisitionState = Requisition.State.PENDING_PARAMS,
+        fulfillingDuchies = listOf(fulfillingDuchy),
+        vectorIndex = baseVector.vectorIndex,
       )
     }
   }
@@ -396,24 +529,14 @@ class CreateMeasurements(private val requests: List<CreateMeasurementRequest>) :
     measurementConsumerId: InternalId,
     measurementId: InternalId,
     dataProviderId: InternalId,
-    dataProviderValue: Measurement.DataProviderValue,
+    details: RequisitionDetails,
     dataProviderCertificateId: InternalId,
     initialRequisitionState: Requisition.State,
     fulfillingDuchies: List<DuchyIds.Entry> = emptyList(),
+    vectorIndex: Int? = null,
   ) {
     val requisitionId = idGenerator.generateInternalId()
     val externalRequisitionId = idGenerator.generateExternalId()
-    val details: RequisitionDetails = requisitionDetails {
-      dataProviderPublicKey = dataProviderValue.dataProviderPublicKey
-      encryptedRequisitionSpec = dataProviderValue.encryptedRequisitionSpec
-      nonceHash = dataProviderValue.nonceHash
-
-      // TODO(world-federation-of-advertisers/cross-media-measurement#1301): Stop setting these
-      // fields.
-      dataProviderPublicKeySignature = dataProviderValue.dataProviderPublicKeySignature
-      dataProviderPublicKeySignatureAlgorithmOid =
-        dataProviderValue.dataProviderPublicKeySignatureAlgorithmOid
-    }
     val fulfillingDuchyId =
       if (fulfillingDuchies.isNotEmpty()) {
         // Requisitions for the same measurement might go to different duchies.
@@ -433,6 +556,9 @@ class CreateMeasurements(private val requests: List<CreateMeasurementRequest>) :
       set("DataProviderCertificateId" to dataProviderCertificateId)
       set("State").toInt64(initialRequisitionState)
       fulfillingDuchyId?.let { set("FulfillingDuchyId" to it) }
+      if (vectorIndex != null) {
+        set("VectorIndex" to vectorIndex.toLong())
+      }
       set("RequisitionDetails").to(details)
     }
   }
@@ -519,4 +645,18 @@ private fun validateCertificate(certificateResult: CertificateReader.Result): In
   }
 
   return certificateResult.certificateId
+}
+
+private fun Measurement.DataProviderValue.toRequisitionDetails(): RequisitionDetails {
+  val source = this
+  return requisitionDetails {
+    dataProviderPublicKey = source.dataProviderPublicKey
+    encryptedRequisitionSpec = source.encryptedRequisitionSpec
+    nonceHash = source.nonceHash
+
+    // TODO(world-federation-of-advertisers/cross-media-measurement#1301): Stop setting these
+    // fields.
+    dataProviderPublicKeySignature = source.dataProviderPublicKeySignature
+    dataProviderPublicKeySignatureAlgorithmOid = source.dataProviderPublicKeySignatureAlgorithmOid
+  }
 }

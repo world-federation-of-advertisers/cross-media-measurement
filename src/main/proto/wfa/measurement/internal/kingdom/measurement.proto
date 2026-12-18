@@ -17,11 +17,15 @@ syntax = "proto3";
 package wfa.measurement.internal.kingdom;
 
 import "google/protobuf/timestamp.proto";
+import "wfa/measurement/internal/kingdom/base_vector_spec.proto";
 import "wfa/measurement/internal/kingdom/certificate.proto";
 import "wfa/measurement/internal/kingdom/computation_participant.proto";
 import "wfa/measurement/internal/kingdom/duchy_measurement_log_entry.proto";
 import "wfa/measurement/internal/kingdom/measurement_details.proto";
+import "wfa/measurement/internal/kingdom/model_line_key.proto";
+import "wfa/measurement/internal/kingdom/multi_measurement_result.proto";
 import "wfa/measurement/internal/kingdom/participant_requisition_params.proto";
+import "wfa/measurement/internal/kingdom/population_key.proto";
 import "wfa/measurement/internal/kingdom/protocol_config.proto";
 import "wfa/measurement/internal/kingdom/requisition_details.proto";
 
@@ -108,6 +112,32 @@ message Measurement {
   // Only set for DEFAULT view.
   map<fixed64, DataProviderValue> data_providers = 9;
 
+  // Definition of a base vector, which holds one count per VID. There is one
+  // `Requisition` for each base vector.
+  message BaseVector {
+    // External ID of the `DataProvider` that provides the base vector.
+    fixed64 external_data_provider_id = 1;
+
+    // Identifier of the base vector within the `Measurement`, referenced by
+    // `VectorSet.base_vectors`.
+    int32 vector_index = 2;
+
+    BaseVectorSpec spec = 3;
+  }
+  // Base vectors of a `Measurement` of type `MULTI`. Mutually exclusive with
+  // [data_providers][].
+  //
+  // Only set for DEFAULT view.
+  repeated BaseVector base_vectors = 16;
+
+  // Key of the `ModelLine`. Set only for a `Measurement` of type `MULTI`.
+  ModelLineKey model_line = 17;
+
+  // Key of the `Population` of the latest `ModelRollout` of `model_line` when
+  // the `Measurement` was created. Set only for a `Measurement` of type
+  // `MULTI`. Output-only.
+  PopulationKey population = 18;
+
   MeasurementDetails details = 10;
 
   message ResultInfo {
@@ -115,8 +145,18 @@ message Measurement {
       string external_aggregator_duchy_id = 1;
       fixed64 external_data_provider_id = 2;
     }
+    // External ID of the `Certificate` used to verify `encrypted_result`.
+    //
+    // Not set when `multi_measurement_result` is set.
     fixed64 external_certificate_id = 3;
-    bytes encrypted_result = 4;
+
+    oneof result {
+      // Encrypted `SignedMessage` from the public API containing a `Result`.
+      bytes encrypted_result = 4;
+
+      // Result of a `Measurement` of type `MULTI`.
+      MultiMeasurementResult multi_measurement_result = 6;
+    }
 
     // Version of the public API for serialized message definitions.
     string api_version = 5;
@@ -202,9 +242,21 @@ message Requisition {
     fixed64 external_measurement_consumer_certificate_id = 2;
 
     // Serialized `MeasurementSpec` from public API.
+    //
+    // Not set for a `Measurement` of type `MULTI`.
     bytes measurement_spec = 3;
     bytes measurement_spec_signature = 4;
     string measurement_spec_signature_algorithm_oid = 8;
+
+    // Key of the `ModelLine`. Set only for a `Measurement` of type `MULTI`.
+    ModelLineKey model_line = 10;
+
+    // VID sampling interval. Set only for a `Measurement` of type `MULTI`.
+    VidSamplingInterval vid_sampling_interval = 11;
+
+    // Metadata about the use of the `Measurement` in the Reporting system. Set
+    // only for a `Measurement` of type `MULTI`.
+    ReportingMetadata reporting_metadata = 12;
 
     // The protocol config used in this measurement.
     ProtocolConfig protocol_config = 5;
@@ -220,4 +272,8 @@ message Requisition {
 
   // Current etag. Output only.
   string etag = 13;
+
+  // `vector_index` of the base vector this `Requisition` is for. Set only when
+  // the parent `Measurement` is of type `MULTI`.
+  optional int32 vector_index = 14;
 }

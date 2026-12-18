@@ -19,6 +19,8 @@ import com.google.cloud.spanner.SpannerException
 import com.google.common.truth.Truth.assertThat
 import com.google.common.truth.extensions.proto.ProtoTruth.assertThat
 import com.google.protobuf.ByteString
+import com.google.protobuf.timestamp
+import com.google.type.interval
 import io.grpc.Status
 import io.grpc.StatusRuntimeException
 import java.time.Clock
@@ -39,22 +41,36 @@ import org.wfanet.measurement.common.identity.IdGenerator
 import org.wfanet.measurement.common.identity.RandomIdGenerator
 import org.wfanet.measurement.common.toInstant
 import org.wfanet.measurement.internal.kingdom.AccountsGrpcKt.AccountsCoroutineImplBase
+import org.wfanet.measurement.internal.kingdom.BaseVectorSpecKt
 import org.wfanet.measurement.internal.kingdom.CancelMeasurementRequest
 import org.wfanet.measurement.internal.kingdom.Certificate
 import org.wfanet.measurement.internal.kingdom.CertificatesGrpcKt
 import org.wfanet.measurement.internal.kingdom.ComputationParticipant
 import org.wfanet.measurement.internal.kingdom.ComputationParticipantDetails
+import org.wfanet.measurement.internal.kingdom.ComputationParticipantsGrpcKt.ComputationParticipantsCoroutineImplBase
 import org.wfanet.measurement.internal.kingdom.DataProvider
 import org.wfanet.measurement.internal.kingdom.DataProvidersGrpcKt.DataProvidersCoroutineImplBase
 import org.wfanet.measurement.internal.kingdom.DeleteMeasurementRequest
 import org.wfanet.measurement.internal.kingdom.DuchyProtocolConfig
+import org.wfanet.measurement.internal.kingdom.FulfillRequisitionRequestKt.computedRequisitionParams
 import org.wfanet.measurement.internal.kingdom.Measurement
 import org.wfanet.measurement.internal.kingdom.MeasurementConsumer
 import org.wfanet.measurement.internal.kingdom.MeasurementConsumersGrpcKt.MeasurementConsumersCoroutineImplBase
+import org.wfanet.measurement.internal.kingdom.MeasurementKt.baseVector
+import org.wfanet.measurement.internal.kingdom.MeasurementKt.dataProviderValue
 import org.wfanet.measurement.internal.kingdom.MeasurementKt.resultInfo
 import org.wfanet.measurement.internal.kingdom.MeasurementLogEntriesGrpcKt.MeasurementLogEntriesCoroutineImplBase
 import org.wfanet.measurement.internal.kingdom.MeasurementLogEntryError
 import org.wfanet.measurement.internal.kingdom.MeasurementsGrpcKt.MeasurementsCoroutineImplBase
+import org.wfanet.measurement.internal.kingdom.ModelLineKey
+import org.wfanet.measurement.internal.kingdom.ModelLinesGrpcKt.ModelLinesCoroutineImplBase
+import org.wfanet.measurement.internal.kingdom.ModelProvidersGrpcKt.ModelProvidersCoroutineImplBase
+import org.wfanet.measurement.internal.kingdom.ModelReleasesGrpcKt.ModelReleasesCoroutineImplBase
+import org.wfanet.measurement.internal.kingdom.ModelRollout
+import org.wfanet.measurement.internal.kingdom.ModelRolloutsGrpcKt.ModelRolloutsCoroutineImplBase
+import org.wfanet.measurement.internal.kingdom.ModelSuitesGrpcKt.ModelSuitesCoroutineImplBase
+import org.wfanet.measurement.internal.kingdom.MultiMeasurementResultKt
+import org.wfanet.measurement.internal.kingdom.PopulationsGrpcKt.PopulationsCoroutineImplBase
 import org.wfanet.measurement.internal.kingdom.ProtocolConfig
 import org.wfanet.measurement.internal.kingdom.Requisition
 import org.wfanet.measurement.internal.kingdom.Requisition.DuchyValue
@@ -62,7 +78,10 @@ import org.wfanet.measurement.internal.kingdom.RequisitionKt.parentMeasurement
 import org.wfanet.measurement.internal.kingdom.RequisitionsGrpcKt.RequisitionsCoroutineImplBase
 import org.wfanet.measurement.internal.kingdom.StreamMeasurementsRequestKt
 import org.wfanet.measurement.internal.kingdom.StreamMeasurementsRequestKt.filter
+import org.wfanet.measurement.internal.kingdom.StreamModelRolloutsRequestKt
 import org.wfanet.measurement.internal.kingdom.StreamRequisitionsRequestKt
+import org.wfanet.measurement.internal.kingdom.TrusTeeParams
+import org.wfanet.measurement.internal.kingdom.baseVectorSpec
 import org.wfanet.measurement.internal.kingdom.batchCancelMeasurementsRequest
 import org.wfanet.measurement.internal.kingdom.batchCreateMeasurementsRequest
 import org.wfanet.measurement.internal.kingdom.batchDeleteMeasurementsRequest
@@ -76,23 +95,36 @@ import org.wfanet.measurement.internal.kingdom.deleteMeasurementRequest
 import org.wfanet.measurement.internal.kingdom.duchyMeasurementLogEntryDetails
 import org.wfanet.measurement.internal.kingdom.duchyMeasurementLogEntryStageAttempt
 import org.wfanet.measurement.internal.kingdom.duchyProtocolConfig
+import org.wfanet.measurement.internal.kingdom.fulfillRequisitionRequest
 import org.wfanet.measurement.internal.kingdom.getMeasurementByComputationIdRequest
 import org.wfanet.measurement.internal.kingdom.getMeasurementRequest
+import org.wfanet.measurement.internal.kingdom.getModelSuiteRequest
 import org.wfanet.measurement.internal.kingdom.measurement
 import org.wfanet.measurement.internal.kingdom.measurementDetails
 import org.wfanet.measurement.internal.kingdom.measurementKey
 import org.wfanet.measurement.internal.kingdom.measurementLogEntry
 import org.wfanet.measurement.internal.kingdom.measurementLogEntryDetails
 import org.wfanet.measurement.internal.kingdom.measurementLogEntryError
+import org.wfanet.measurement.internal.kingdom.modelLineKey
+import org.wfanet.measurement.internal.kingdom.modelRollout
+import org.wfanet.measurement.internal.kingdom.multiMeasurementDetails
+import org.wfanet.measurement.internal.kingdom.multiMeasurementResult
+import org.wfanet.measurement.internal.kingdom.populationKey
 import org.wfanet.measurement.internal.kingdom.protocolConfig
+import org.wfanet.measurement.internal.kingdom.query
+import org.wfanet.measurement.internal.kingdom.reportingMetadata
 import org.wfanet.measurement.internal.kingdom.requisition
 import org.wfanet.measurement.internal.kingdom.requisitionDetails
 import org.wfanet.measurement.internal.kingdom.revokeCertificateRequest
 import org.wfanet.measurement.internal.kingdom.setMeasurementResultRequest
+import org.wfanet.measurement.internal.kingdom.setParticipantRequisitionParamsRequest
 import org.wfanet.measurement.internal.kingdom.stateTransitionMeasurementLogEntry
 import org.wfanet.measurement.internal.kingdom.streamMeasurementsRequest
+import org.wfanet.measurement.internal.kingdom.streamModelRolloutsRequest
 import org.wfanet.measurement.internal.kingdom.streamRequisitionsRequest
 import org.wfanet.measurement.internal.kingdom.streamStateTransitionMeasurementLogEntriesRequest
+import org.wfanet.measurement.internal.kingdom.vectorSet
+import org.wfanet.measurement.internal.kingdom.vidSamplingInterval
 import org.wfanet.measurement.kingdom.deploy.common.DuchyIds
 import org.wfanet.measurement.kingdom.deploy.common.HmssProtocolConfig
 import org.wfanet.measurement.kingdom.deploy.common.Llv2ProtocolConfig
@@ -160,6 +192,56 @@ private val TRUS_TEE_MEASUREMENT = measurement {
   }
 }
 
+private val QUERY = query {
+  id = "query"
+  summands = vectorSet { baseVectors += 0 }
+  maxFrequency = 2
+}
+
+private val TRUS_TEE_V2_MEASUREMENT = measurement {
+  providedMeasurementId = PROVIDED_MEASUREMENT_ID
+  details = measurementDetails {
+    apiVersion = API_VERSION
+    protocolConfig = protocolConfig { trusTeeV2 = ProtocolConfig.TrusTeeV2.getDefaultInstance() }
+    multi = multiMeasurementDetails {
+      queries += QUERY
+      vidSamplingInterval = vidSamplingInterval { width = 1.0f }
+      reportingMetadata = reportingMetadata { report = "measurementConsumers/foo/reports/bar" }
+    }
+  }
+}
+
+private val MULTI_MEASUREMENT_RESULT = multiMeasurementResult {
+  queryResults +=
+    MultiMeasurementResultKt.queryResult {
+      queryId = QUERY.id
+      maxFrequency = QUERY.maxFrequency
+      cells +=
+        MultiMeasurementResultKt.QueryResultKt.cell {
+          reach = 100
+          impressions = 250
+          frequencyBins += listOf(60L, 40L)
+          populationSize = 10_000
+        }
+      reachNoiseMechanism = ProtocolConfig.NoiseMechanism.CONTINUOUS_GAUSSIAN
+      frequencyNoiseMechanism = ProtocolConfig.NoiseMechanism.CONTINUOUS_GAUSSIAN
+    }
+}
+
+private const val EXTERNAL_DATA_PROVIDER_ID = 3L
+
+/** A TrusTEE v2 [Measurement] with placeholder IDs, for requests rejected before any lookup. */
+private val UNCHECKED_TRUS_TEE_V2_MEASUREMENT =
+  TRUS_TEE_V2_MEASUREMENT.copy {
+    externalMeasurementConsumerId = 1L
+    externalMeasurementConsumerCertificateId = 2L
+    modelLine = modelLineKey {
+      externalModelProviderId = 4L
+      externalModelSuiteId = 5L
+      externalModelLineId = 6L
+    }
+  }
+
 private val INVALID_WORKER_DUCHY =
   DuchyIds.Entry(4, "worker3", Instant.now().minusSeconds(100L)..Instant.now().minusSeconds(50L))
 
@@ -176,6 +258,13 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
     val certificatesService: CertificatesGrpcKt.CertificatesCoroutineImplBase,
     val accountsService: AccountsCoroutineImplBase,
     val requisitionsService: RequisitionsCoroutineImplBase,
+    val computationParticipantsService: ComputationParticipantsCoroutineImplBase,
+    val modelProvidersService: ModelProvidersCoroutineImplBase,
+    val modelSuitesService: ModelSuitesCoroutineImplBase,
+    val modelLinesService: ModelLinesCoroutineImplBase,
+    val modelReleasesService: ModelReleasesCoroutineImplBase,
+    val modelRolloutsService: ModelRolloutsCoroutineImplBase,
+    val populationsService: PopulationsCoroutineImplBase,
   )
 
   protected val clock: Clock = Clock.systemUTC()
@@ -203,6 +292,11 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
   protected lateinit var requisitionsService: RequisitionsCoroutineImplBase
     private set
 
+  protected lateinit var computationParticipantsService: ComputationParticipantsCoroutineImplBase
+    private set
+
+  private lateinit var services: Services<T>
+
   protected abstract fun newServices(idGenerator: IdGenerator): Services<T>
 
   @Before
@@ -215,6 +309,40 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
     certificatesService = services.certificatesService
     accountsService = services.accountsService
     requisitionsService = services.requisitionsService
+    computationParticipantsService = services.computationParticipantsService
+    this.services = services
+  }
+
+  /**
+   * Returns [TRUS_TEE_V2_MEASUREMENT] for a new model line that has a ModelRollout, whose
+   * Population the Kingdom pins when the Measurement is created.
+   */
+  private suspend fun trusTeeV2Measurement(): Measurement {
+    val modelSuite =
+      population.createModelSuite(services.modelProvidersService, services.modelSuitesService)
+    val modelLine = population.createModelLine(services.modelLinesService, modelSuite)
+    val populationDataProvider = population.createDataProvider(dataProvidersService)
+    val createdPopulation =
+      population.createPopulation(populationDataProvider, services.populationsService)
+    val modelRelease =
+      population.createModelRelease(modelSuite, createdPopulation, services.modelReleasesService)
+    services.modelRolloutsService.createModelRollout(
+      modelRollout {
+        externalModelProviderId = modelLine.externalModelProviderId
+        externalModelSuiteId = modelLine.externalModelSuiteId
+        externalModelLineId = modelLine.externalModelLineId
+        rolloutPeriodStartTime = modelLine.activeStartTime
+        rolloutPeriodEndTime = modelLine.activeStartTime
+        externalModelReleaseId = modelRelease.externalModelReleaseId
+      }
+    )
+    return TRUS_TEE_V2_MEASUREMENT.copy {
+      this.modelLine = modelLineKey {
+        externalModelProviderId = modelLine.externalModelProviderId
+        externalModelSuiteId = modelLine.externalModelSuiteId
+        externalModelLineId = modelLine.externalModelLineId
+      }
+    }
   }
 
   @Test
@@ -635,6 +763,492 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
     assertThat(requisitions[0].externalFulfillingDuchyId)
       .isEqualTo(Population.AGGREGATOR_DUCHY.externalDuchyId)
   }
+
+  @Test
+  fun `createMeasurement for type MULTI creates a Requisition per base vector`(): Unit =
+    runBlocking {
+      val measurementConsumer =
+        population.createMeasurementConsumer(measurementConsumersService, accountsService)
+      val dataProvider1 = population.createDataProvider(dataProvidersService)
+      val dataProvider2 = population.createDataProvider(dataProvidersService)
+      val measurement =
+        trusTeeV2Measurement().copy {
+          externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
+          externalMeasurementConsumerCertificateId =
+            measurementConsumer.certificate.externalCertificateId
+          baseVectors += testBaseVector(dataProvider1.externalDataProviderId, vectorIndex = 0)
+          baseVectors += testBaseVector(dataProvider1.externalDataProviderId, vectorIndex = 1)
+          baseVectors += testBaseVector(dataProvider2.externalDataProviderId, vectorIndex = 2)
+        }
+
+      val createdMeasurement =
+        measurementsService.createMeasurement(
+          createMeasurementRequest { this.measurement = measurement }
+        )
+
+      assertThat(createdMeasurement)
+        .ignoringFields(
+          Measurement.EXTERNAL_MEASUREMENT_ID_FIELD_NUMBER,
+          Measurement.EXTERNAL_COMPUTATION_ID_FIELD_NUMBER,
+          Measurement.CREATE_TIME_FIELD_NUMBER,
+          Measurement.UPDATE_TIME_FIELD_NUMBER,
+          Measurement.ETAG_FIELD_NUMBER,
+        )
+        .ignoringRepeatedFieldOrder()
+        .isEqualTo(
+          measurement.copy {
+            state = Measurement.State.PENDING_REQUISITION_PARAMS
+            // The pinned Population is covered by its own test.
+            population = createdMeasurement.population
+          }
+        )
+      val requisitions: List<Requisition> =
+        requisitionsService
+          .streamRequisitions(
+            streamRequisitionsRequest {
+              filter =
+                StreamRequisitionsRequestKt.filter {
+                  externalMeasurementConsumerId = createdMeasurement.externalMeasurementConsumerId
+                  externalMeasurementId = createdMeasurement.externalMeasurementId
+                }
+            }
+          )
+          .toList()
+      assertThat(
+          requisitions.map {
+            baseVector {
+              externalDataProviderId = it.externalDataProviderId
+              vectorIndex = it.vectorIndex
+              spec = it.details.baseVectorSpec
+            }
+          }
+        )
+        .containsExactlyElementsIn(measurement.baseVectorsList)
+      for (requisition in requisitions) {
+        assertThat(requisition.state).isEqualTo(Requisition.State.PENDING_PARAMS)
+        assertThat(requisition.externalFulfillingDuchyId)
+          .isEqualTo(Population.AGGREGATOR_DUCHY.externalDuchyId)
+        assertThat(requisition.parentMeasurement.dataProvidersCount).isEqualTo(2)
+        assertThat(requisition.parentMeasurement.modelLine).isEqualTo(measurement.modelLine)
+        assertThat(requisition.parentMeasurement.vidSamplingInterval)
+          .isEqualTo(measurement.details.multi.vidSamplingInterval)
+        assertThat(requisition.parentMeasurement.reportingMetadata)
+          .isEqualTo(measurement.details.multi.reportingMetadata)
+      }
+    }
+
+  @Test
+  fun `createMeasurement pins the Population of the latest ModelRollout for TrusTEE v2`(): Unit =
+    runBlocking {
+      val measurementConsumer =
+        population.createMeasurementConsumer(measurementConsumersService, accountsService)
+      val dataProvider = population.createDataProvider(dataProvidersService)
+
+      val created =
+        measurementsService.createMeasurement(
+          createMeasurementRequest {
+            measurement =
+              trusTeeV2Measurement().copy {
+                externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
+                externalMeasurementConsumerCertificateId =
+                  measurementConsumer.certificate.externalCertificateId
+                baseVectors += testBaseVector(dataProvider.externalDataProviderId, vectorIndex = 0)
+              }
+          }
+        )
+
+      assertThat(created.hasPopulation()).isTrue()
+      assertThat(created.population.externalPopulationId).isNotEqualTo(0L)
+    }
+
+  @Test
+  fun `createMeasurement pins the Population of the most recently created ModelRollout`(): Unit =
+    runBlocking {
+      val measurementConsumer =
+        population.createMeasurementConsumer(measurementConsumersService, accountsService)
+      val dataProvider = population.createDataProvider(dataProvidersService)
+      val measurement: Measurement = trusTeeV2Measurement()
+      val modelLine: ModelLineKey = measurement.modelLine
+      val laterPopulation =
+        population.createPopulation(
+          population.createDataProvider(dataProvidersService),
+          services.populationsService,
+        )
+      val laterModelRelease =
+        population.createModelRelease(
+          services.modelSuitesService.getModelSuite(
+            getModelSuiteRequest {
+              externalModelProviderId = modelLine.externalModelProviderId
+              externalModelSuiteId = modelLine.externalModelSuiteId
+            }
+          ),
+          laterPopulation,
+          services.modelReleasesService,
+        )
+      val earlierRollout: ModelRollout =
+        services.modelRolloutsService
+          .streamModelRollouts(
+            streamModelRolloutsRequest {
+              filter =
+                StreamModelRolloutsRequestKt.filter {
+                  externalModelProviderId = modelLine.externalModelProviderId
+                  externalModelSuiteId = modelLine.externalModelSuiteId
+                  externalModelLineId = modelLine.externalModelLineId
+                }
+            }
+          )
+          .toList()
+          .single()
+      // Same rollout period start, so the later creation wins.
+      services.modelRolloutsService.createModelRollout(
+        earlierRollout.copy {
+          clearExternalModelRolloutId()
+          clearCreateTime()
+          clearUpdateTime()
+          externalModelReleaseId = laterModelRelease.externalModelReleaseId
+        }
+      )
+
+      val created =
+        measurementsService.createMeasurement(
+          createMeasurementRequest {
+            this.measurement =
+              measurement.copy {
+                externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
+                externalMeasurementConsumerCertificateId =
+                  measurementConsumer.certificate.externalCertificateId
+                baseVectors += testBaseVector(dataProvider.externalDataProviderId, vectorIndex = 0)
+              }
+          }
+        )
+
+      assertThat(created.population)
+        .isEqualTo(
+          populationKey {
+            externalDataProviderId = laterPopulation.externalDataProviderId
+            externalPopulationId = laterPopulation.externalPopulationId
+          }
+        )
+    }
+
+  @Test
+  fun `createMeasurement throws FAILED_PRECONDITION when TrusTEE v2 model line has no rollout`():
+    Unit = runBlocking {
+    val measurementConsumer =
+      population.createMeasurementConsumer(measurementConsumersService, accountsService)
+    val dataProvider = population.createDataProvider(dataProvidersService)
+    val modelSuite =
+      population.createModelSuite(services.modelProvidersService, services.modelSuitesService)
+    val modelLine = population.createModelLine(services.modelLinesService, modelSuite)
+
+    val exception =
+      assertFailsWith<StatusRuntimeException> {
+        measurementsService.createMeasurement(
+          createMeasurementRequest {
+            measurement =
+              TRUS_TEE_V2_MEASUREMENT.copy {
+                externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
+                externalMeasurementConsumerCertificateId =
+                  measurementConsumer.certificate.externalCertificateId
+                this.modelLine = modelLineKey {
+                  externalModelProviderId = modelLine.externalModelProviderId
+                  externalModelSuiteId = modelLine.externalModelSuiteId
+                  externalModelLineId = modelLine.externalModelLineId
+                }
+                baseVectors += testBaseVector(dataProvider.externalDataProviderId, vectorIndex = 0)
+              }
+          }
+        )
+      }
+
+    assertThat(exception.status.code).isEqualTo(Status.Code.FAILED_PRECONDITION)
+  }
+
+  @Test
+  fun `fulfilling every vector Requisition moves TrusTEE v2 Measurement to PENDING_COMPUTATION`():
+    Unit = runBlocking {
+    val measurementConsumer =
+      population.createMeasurementConsumer(measurementConsumersService, accountsService)
+    val dataProvider = population.createDataProvider(dataProvidersService)
+    val measurement =
+      measurementsService.createMeasurement(
+        createMeasurementRequest {
+          measurement =
+            trusTeeV2Measurement().copy {
+              externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
+              externalMeasurementConsumerCertificateId =
+                measurementConsumer.certificate.externalCertificateId
+              baseVectors += testBaseVector(dataProvider.externalDataProviderId, vectorIndex = 0)
+              baseVectors += testBaseVector(dataProvider.externalDataProviderId, vectorIndex = 1)
+            }
+        }
+      )
+
+    val fulfilled = fulfillRequisitions(measurement)
+
+    assertThat(fulfilled.state).isEqualTo(Measurement.State.PENDING_COMPUTATION)
+  }
+
+  @Test
+  fun `fulfillRequisition throws INVALID_ARGUMENT for a TrusTEE v2 vector with a nonce`(): Unit =
+    runBlocking {
+      val measurementConsumer =
+        population.createMeasurementConsumer(measurementConsumersService, accountsService)
+      val dataProvider = population.createDataProvider(dataProvidersService)
+      val measurement =
+        measurementsService.createMeasurement(
+          createMeasurementRequest {
+            measurement =
+              trusTeeV2Measurement().copy {
+                externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
+                externalMeasurementConsumerCertificateId =
+                  measurementConsumer.certificate.externalCertificateId
+                baseVectors += testBaseVector(dataProvider.externalDataProviderId, vectorIndex = 0)
+              }
+          }
+        )
+      val aggregatorDuchyId = Population.AGGREGATOR_DUCHY.externalDuchyId
+      computationParticipantsService.setParticipantRequisitionParams(
+        setParticipantRequisitionParamsRequest {
+          externalComputationId = measurement.externalComputationId
+          externalDuchyId = aggregatorDuchyId
+          externalDuchyCertificateId =
+            population
+              .createDuchyCertificate(certificatesService, aggregatorDuchyId)
+              .externalCertificateId
+          trusTee = TrusTeeParams.getDefaultInstance()
+        }
+      )
+      val requisition: Requisition =
+        requisitionsService
+          .streamRequisitions(
+            streamRequisitionsRequest {
+              filter =
+                StreamRequisitionsRequestKt.filter {
+                  externalMeasurementConsumerId = measurement.externalMeasurementConsumerId
+                  externalMeasurementId = measurement.externalMeasurementId
+                }
+            }
+          )
+          .toList()
+          .single()
+
+      val exception =
+        assertFailsWith<StatusRuntimeException> {
+          requisitionsService.fulfillRequisition(
+            fulfillRequisitionRequest {
+              externalRequisitionId = requisition.externalRequisitionId
+              nonce = 1L
+              computedParams = computedRequisitionParams {
+                externalComputationId = measurement.externalComputationId
+                externalFulfillingDuchyId = aggregatorDuchyId
+              }
+            }
+          )
+        }
+
+      assertThat(exception.status.code).isEqualTo(Status.Code.INVALID_ARGUMENT)
+    }
+
+  @Test
+  fun `getMeasurement returns the base vectors of a Measurement of type MULTI`(): Unit =
+    runBlocking {
+      val measurementConsumer =
+        population.createMeasurementConsumer(measurementConsumersService, accountsService)
+      val dataProvider = population.createDataProvider(dataProvidersService)
+      val createdMeasurement =
+        measurementsService.createMeasurement(
+          createMeasurementRequest {
+            measurement =
+              trusTeeV2Measurement().copy {
+                externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
+                externalMeasurementConsumerCertificateId =
+                  measurementConsumer.certificate.externalCertificateId
+                baseVectors += testBaseVector(dataProvider.externalDataProviderId, vectorIndex = 1)
+                baseVectors += testBaseVector(dataProvider.externalDataProviderId, vectorIndex = 0)
+              }
+          }
+        )
+
+      val measurement =
+        measurementsService.getMeasurement(
+          getMeasurementRequest {
+            externalMeasurementConsumerId = createdMeasurement.externalMeasurementConsumerId
+            externalMeasurementId = createdMeasurement.externalMeasurementId
+          }
+        )
+
+      assertThat(measurement).ignoringRepeatedFieldOrder().isEqualTo(createdMeasurement)
+      assertThat(measurement.baseVectorsList.map { it.vectorIndex }).containsExactly(0, 1).inOrder()
+    }
+
+  @Test
+  fun `createMeasurement throws INVALID_ARGUMENT when base vector indexes repeat`() = runBlocking {
+    val measurementConsumer =
+      population.createMeasurementConsumer(measurementConsumersService, accountsService)
+    val dataProvider = population.createDataProvider(dataProvidersService)
+    val measurement =
+      TRUS_TEE_V2_MEASUREMENT.copy {
+        externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
+        externalMeasurementConsumerCertificateId =
+          measurementConsumer.certificate.externalCertificateId
+        baseVectors += testBaseVector(dataProvider.externalDataProviderId, vectorIndex = 0)
+        baseVectors += testBaseVector(dataProvider.externalDataProviderId, vectorIndex = 0)
+      }
+
+    val exception =
+      assertFailsWith<StatusRuntimeException> {
+        measurementsService.createMeasurement(
+          createMeasurementRequest { this.measurement = measurement }
+        )
+      }
+
+    assertThat(exception.status.code).isEqualTo(Status.Code.INVALID_ARGUMENT)
+  }
+
+  @Test
+  fun `createMeasurement throws INVALID_ARGUMENT when base vector indexes skip one`() =
+    runBlocking {
+      val measurement =
+        UNCHECKED_TRUS_TEE_V2_MEASUREMENT.copy {
+          baseVectors += testBaseVector(EXTERNAL_DATA_PROVIDER_ID, vectorIndex = 0)
+          baseVectors += testBaseVector(EXTERNAL_DATA_PROVIDER_ID, vectorIndex = 2)
+        }
+
+      assertCreateMeasurementFailsWithInvalidArgument(measurement)
+    }
+
+  @Test
+  fun `createMeasurement throws INVALID_ARGUMENT when type MULTI has no queries`() = runBlocking {
+    val measurement =
+      UNCHECKED_TRUS_TEE_V2_MEASUREMENT.copy {
+        details = details.copy { multi = multi.copy { queries.clear() } }
+        baseVectors += testBaseVector(EXTERNAL_DATA_PROVIDER_ID, vectorIndex = 0)
+      }
+
+    assertCreateMeasurementFailsWithInvalidArgument(measurement)
+  }
+
+  @Test
+  fun `createMeasurement throws INVALID_ARGUMENT when type MULTI sets data_providers`() =
+    runBlocking {
+      val measurement =
+        UNCHECKED_TRUS_TEE_V2_MEASUREMENT.copy {
+          baseVectors += testBaseVector(EXTERNAL_DATA_PROVIDER_ID, vectorIndex = 0)
+          dataProviders[EXTERNAL_DATA_PROVIDER_ID] = dataProviderValue {
+            externalDataProviderCertificateId = 1L
+            dataProviderPublicKey = ByteString.copyFromUtf8("public key")
+            encryptedRequisitionSpec = ByteString.copyFromUtf8("RequisitionSpec")
+            nonceHash = ByteString.copyFromUtf8("nonce hash")
+          }
+        }
+
+      assertCreateMeasurementFailsWithInvalidArgument(measurement)
+    }
+
+  @Test
+  fun `createMeasurement throws INVALID_ARGUMENT when type MULTI has no model_line`() =
+    runBlocking {
+      val measurement =
+        UNCHECKED_TRUS_TEE_V2_MEASUREMENT.copy {
+          clearModelLine()
+          baseVectors += testBaseVector(EXTERNAL_DATA_PROVIDER_ID, vectorIndex = 0)
+        }
+
+      assertCreateMeasurementFailsWithInvalidArgument(measurement)
+    }
+
+  @Test
+  fun `createMeasurement throws INVALID_ARGUMENT when type MULTI sets measurement_spec`() =
+    runBlocking {
+      val measurement =
+        UNCHECKED_TRUS_TEE_V2_MEASUREMENT.copy {
+          details = details.copy { measurementSpec = ByteString.copyFromUtf8("MeasurementSpec") }
+          baseVectors += testBaseVector(EXTERNAL_DATA_PROVIDER_ID, vectorIndex = 0)
+        }
+
+      assertCreateMeasurementFailsWithInvalidArgument(measurement)
+    }
+
+  @Test
+  fun `createMeasurement throws INVALID_ARGUMENT when type MULTI has no vid_sampling_interval`() =
+    runBlocking {
+      val measurement =
+        UNCHECKED_TRUS_TEE_V2_MEASUREMENT.copy {
+          details = details.copy { multi = multi.copy { clearVidSamplingInterval() } }
+          baseVectors += testBaseVector(EXTERNAL_DATA_PROVIDER_ID, vectorIndex = 0)
+        }
+
+      assertCreateMeasurementFailsWithInvalidArgument(measurement)
+    }
+
+  @Test
+  fun `createMeasurement throws INVALID_ARGUMENT when a base vector has no event groups`() =
+    runBlocking {
+      val measurement =
+        UNCHECKED_TRUS_TEE_V2_MEASUREMENT.copy {
+          baseVectors +=
+            testBaseVector(EXTERNAL_DATA_PROVIDER_ID, vectorIndex = 0).copy { clearSpec() }
+        }
+
+      assertCreateMeasurementFailsWithInvalidArgument(measurement)
+    }
+
+  @Test
+  fun `streamMeasurements returns a type MULTI computation with its Population`(): Unit =
+    runBlocking {
+      val measurementConsumer =
+        population.createMeasurementConsumer(measurementConsumersService, accountsService)
+      val dataProvider1 = population.createDataProvider(dataProvidersService)
+      val dataProvider2 = population.createDataProvider(dataProvidersService)
+      val createdMeasurement =
+        measurementsService.createMeasurement(
+          createMeasurementRequest {
+            measurement =
+              trusTeeV2Measurement().copy {
+                externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
+                externalMeasurementConsumerCertificateId =
+                  measurementConsumer.certificate.externalCertificateId
+                // Two vectors of the same DataProvider.
+                baseVectors += testBaseVector(dataProvider1.externalDataProviderId, vectorIndex = 0)
+                baseVectors += testBaseVector(dataProvider1.externalDataProviderId, vectorIndex = 1)
+                baseVectors += testBaseVector(dataProvider2.externalDataProviderId, vectorIndex = 2)
+              }
+          }
+        )
+
+      val computation: Measurement =
+        measurementsService
+          .streamMeasurements(
+            streamMeasurementsRequest {
+              filter = filter {
+                externalMeasurementConsumerId = createdMeasurement.externalMeasurementConsumerId
+              }
+              measurementView = Measurement.View.COMPUTATION
+            }
+          )
+          .toList()
+          .single()
+
+      assertThat(computation.population).isEqualTo(createdMeasurement.population)
+      assertThat(computation.requisitionsList).hasSize(3)
+      for (requisition in computation.requisitionsList) {
+        assertThat(requisition.parentMeasurement.dataProvidersCount).isEqualTo(2)
+      }
+    }
+
+  @Test
+  fun `createMeasurement throws INVALID_ARGUMENT when base vectors are set without TrusTEE v2`() =
+    runBlocking {
+      val measurement =
+        TRUS_TEE_MEASUREMENT.copy {
+          externalMeasurementConsumerId = 1L
+          externalMeasurementConsumerCertificateId = 1L
+          baseVectors += testBaseVector(EXTERNAL_DATA_PROVIDER_ID, vectorIndex = 0)
+        }
+
+      assertCreateMeasurementFailsWithInvalidArgument(measurement)
+    }
 
   @Test
   fun `createMeasurement for duchy measurement contains required duchies and the aggregator`() =
@@ -1219,6 +1833,331 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
         }
       )
   }
+
+  @Test
+  fun `setMeasurementResult stores plaintext result without certificate for TrusTEE v2`() =
+    runBlocking {
+      val measurementConsumer =
+        population.createMeasurementConsumer(measurementConsumersService, accountsService)
+      val dataProvider = population.createDataProvider(dataProvidersService)
+      val measurement =
+        measurementsService.createMeasurement(
+          createMeasurementRequest {
+            measurement =
+              trusTeeV2Measurement().copy {
+                externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
+                externalMeasurementConsumerCertificateId =
+                  measurementConsumer.certificate.externalCertificateId
+                baseVectors += testBaseVector(dataProvider.externalDataProviderId, vectorIndex = 0)
+              }
+          }
+        )
+      val aggregatorDuchyId = Population.AGGREGATOR_DUCHY.externalDuchyId
+      val pendingMeasurement = fulfillRequisitions(measurement)
+      val request = setMeasurementResultRequest {
+        externalComputationId = measurement.externalComputationId
+        externalAggregatorDuchyId = aggregatorDuchyId
+        multiMeasurementResult = MULTI_MEASUREMENT_RESULT
+        publicApiVersion = Version.V2_ALPHA.string
+      }
+
+      val response = measurementsService.setMeasurementResult(request)
+
+      assertThat(response)
+        .ignoringFields(Measurement.UPDATE_TIME_FIELD_NUMBER, Measurement.ETAG_FIELD_NUMBER)
+        .ignoringRepeatedFieldOrder()
+        .isEqualTo(
+          pendingMeasurement.copy {
+            state = Measurement.State.SUCCEEDED
+            results += resultInfo {
+              externalAggregatorDuchyId = aggregatorDuchyId
+              multiMeasurementResult = request.multiMeasurementResult
+              apiVersion = request.publicApiVersion
+            }
+          }
+        )
+      val succeededMeasurement =
+        measurementsService.getMeasurement(
+          getMeasurementRequest {
+            externalMeasurementConsumerId = measurement.externalMeasurementConsumerId
+            externalMeasurementId = measurement.externalMeasurementId
+          }
+        )
+      assertThat(succeededMeasurement).ignoringRepeatedFieldOrder().isEqualTo(response)
+    }
+
+  @Test
+  fun `setMeasurementResult throws FAILED_PRECONDITION when TrusTEE v2 result is already set`() =
+    runBlocking {
+      val measurementConsumer =
+        population.createMeasurementConsumer(measurementConsumersService, accountsService)
+      val dataProvider = population.createDataProvider(dataProvidersService)
+      val measurement =
+        measurementsService.createMeasurement(
+          createMeasurementRequest {
+            measurement =
+              trusTeeV2Measurement().copy {
+                externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
+                externalMeasurementConsumerCertificateId =
+                  measurementConsumer.certificate.externalCertificateId
+                baseVectors += testBaseVector(dataProvider.externalDataProviderId, vectorIndex = 0)
+              }
+          }
+        )
+      fulfillRequisitions(measurement)
+      val request = setMeasurementResultRequest {
+        externalComputationId = measurement.externalComputationId
+        externalAggregatorDuchyId = Population.AGGREGATOR_DUCHY.externalDuchyId
+        multiMeasurementResult = MULTI_MEASUREMENT_RESULT
+        publicApiVersion = Version.V2_ALPHA.string
+      }
+      measurementsService.setMeasurementResult(request)
+
+      val exception =
+        assertFailsWith<StatusRuntimeException> {
+          measurementsService.setMeasurementResult(
+            request.copy {
+              multiMeasurementResult = MULTI_MEASUREMENT_RESULT.copy { queryResults.clear() }
+            }
+          )
+        }
+
+      assertThat(exception.status.code).isEqualTo(Status.Code.FAILED_PRECONDITION)
+    }
+
+  @Test
+  fun `setMeasurementResult returns the stored TrusTEE v2 result when retried with the same result`() =
+    runBlocking {
+      val measurementConsumer =
+        population.createMeasurementConsumer(measurementConsumersService, accountsService)
+      val dataProvider = population.createDataProvider(dataProvidersService)
+      val measurement =
+        measurementsService.createMeasurement(
+          createMeasurementRequest {
+            measurement =
+              trusTeeV2Measurement().copy {
+                externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
+                externalMeasurementConsumerCertificateId =
+                  measurementConsumer.certificate.externalCertificateId
+                baseVectors += testBaseVector(dataProvider.externalDataProviderId, vectorIndex = 0)
+              }
+          }
+        )
+      fulfillRequisitions(measurement)
+      val request = setMeasurementResultRequest {
+        externalComputationId = measurement.externalComputationId
+        externalAggregatorDuchyId = Population.AGGREGATOR_DUCHY.externalDuchyId
+        multiMeasurementResult = MULTI_MEASUREMENT_RESULT
+        publicApiVersion = Version.V2_ALPHA.string
+      }
+      val firstResponse = measurementsService.setMeasurementResult(request)
+
+      val retryResponse = measurementsService.setMeasurementResult(request)
+
+      assertThat(retryResponse).ignoringRepeatedFieldOrder().isEqualTo(firstResponse)
+      val storedMeasurement =
+        measurementsService.getMeasurement(
+          getMeasurementRequest {
+            externalMeasurementConsumerId = measurement.externalMeasurementConsumerId
+            externalMeasurementId = measurement.externalMeasurementId
+          }
+        )
+      assertThat(storedMeasurement).ignoringRepeatedFieldOrder().isEqualTo(firstResponse)
+    }
+
+  @Test
+  fun `setMeasurementResult throws PERMISSION_DENIED when Duchy is not a TrusTEE v2 participant`() =
+    runBlocking {
+      val measurementConsumer =
+        population.createMeasurementConsumer(measurementConsumersService, accountsService)
+      val dataProvider = population.createDataProvider(dataProvidersService)
+      val measurement =
+        measurementsService.createMeasurement(
+          createMeasurementRequest {
+            measurement =
+              trusTeeV2Measurement().copy {
+                externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
+                externalMeasurementConsumerCertificateId =
+                  measurementConsumer.certificate.externalCertificateId
+                baseVectors += testBaseVector(dataProvider.externalDataProviderId, vectorIndex = 0)
+              }
+          }
+        )
+      val pendingMeasurement = fulfillRequisitions(measurement)
+
+      val exception =
+        assertFailsWith<StatusRuntimeException> {
+          measurementsService.setMeasurementResult(
+            setMeasurementResultRequest {
+              externalComputationId = measurement.externalComputationId
+              externalAggregatorDuchyId = Population.WORKER1_DUCHY.externalDuchyId
+              multiMeasurementResult = MULTI_MEASUREMENT_RESULT
+              publicApiVersion = Version.V2_ALPHA.string
+            }
+          )
+        }
+
+      assertThat(exception.status.code).isEqualTo(Status.Code.PERMISSION_DENIED)
+      val storedMeasurement =
+        measurementsService.getMeasurement(
+          getMeasurementRequest {
+            externalMeasurementConsumerId = measurement.externalMeasurementConsumerId
+            externalMeasurementId = measurement.externalMeasurementId
+          }
+        )
+      assertThat(storedMeasurement).ignoringRepeatedFieldOrder().isEqualTo(pendingMeasurement)
+    }
+
+  @Test
+  fun `setMeasurementResult throws FAILED_PRECONDITION when TrusTEE v2 Measurement is pending fulfillment`() =
+    runBlocking {
+      val measurementConsumer =
+        population.createMeasurementConsumer(measurementConsumersService, accountsService)
+      val dataProvider = population.createDataProvider(dataProvidersService)
+      val measurement =
+        measurementsService.createMeasurement(
+          createMeasurementRequest {
+            measurement =
+              trusTeeV2Measurement().copy {
+                externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
+                externalMeasurementConsumerCertificateId =
+                  measurementConsumer.certificate.externalCertificateId
+                baseVectors += testBaseVector(dataProvider.externalDataProviderId, vectorIndex = 0)
+              }
+          }
+        )
+
+      val exception =
+        assertFailsWith<StatusRuntimeException> {
+          measurementsService.setMeasurementResult(
+            setMeasurementResultRequest {
+              externalComputationId = measurement.externalComputationId
+              externalAggregatorDuchyId = Population.AGGREGATOR_DUCHY.externalDuchyId
+              multiMeasurementResult = MULTI_MEASUREMENT_RESULT
+              publicApiVersion = Version.V2_ALPHA.string
+            }
+          )
+        }
+
+      assertThat(exception.status.code).isEqualTo(Status.Code.FAILED_PRECONDITION)
+    }
+
+  /**
+   * Sets the aggregator's requisition params for [measurement], of type `MULTI`, and fulfills each
+   * of its Requisitions there, returning [measurement] as it then reads.
+   */
+  private suspend fun fulfillRequisitions(measurement: Measurement): Measurement {
+    val aggregatorDuchyId = Population.AGGREGATOR_DUCHY.externalDuchyId
+    computationParticipantsService.setParticipantRequisitionParams(
+      setParticipantRequisitionParamsRequest {
+        externalComputationId = measurement.externalComputationId
+        externalDuchyId = aggregatorDuchyId
+        externalDuchyCertificateId =
+          population
+            .createDuchyCertificate(certificatesService, aggregatorDuchyId)
+            .externalCertificateId
+        trusTee = TrusTeeParams.getDefaultInstance()
+      }
+    )
+    val requisitions: List<Requisition> =
+      requisitionsService
+        .streamRequisitions(
+          streamRequisitionsRequest {
+            filter =
+              StreamRequisitionsRequestKt.filter {
+                externalMeasurementConsumerId = measurement.externalMeasurementConsumerId
+                externalMeasurementId = measurement.externalMeasurementId
+              }
+          }
+        )
+        .toList()
+    for (requisition in requisitions) {
+      requisitionsService.fulfillRequisition(
+        fulfillRequisitionRequest {
+          externalRequisitionId = requisition.externalRequisitionId
+          computedParams = computedRequisitionParams {
+            externalComputationId = measurement.externalComputationId
+            externalFulfillingDuchyId = aggregatorDuchyId
+          }
+        }
+      )
+    }
+    return measurementsService.getMeasurement(
+      getMeasurementRequest {
+        externalMeasurementConsumerId = measurement.externalMeasurementConsumerId
+        externalMeasurementId = measurement.externalMeasurementId
+      }
+    )
+  }
+
+  @Test
+  fun `setMeasurementResult throws INVALID_ARGUMENT when TrusTEE v2 sets encrypted_result`() =
+    runBlocking {
+      val measurementConsumer =
+        population.createMeasurementConsumer(measurementConsumersService, accountsService)
+      val dataProvider = population.createDataProvider(dataProvidersService)
+      val measurement =
+        measurementsService.createMeasurement(
+          createMeasurementRequest {
+            measurement =
+              trusTeeV2Measurement().copy {
+                externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
+                externalMeasurementConsumerCertificateId =
+                  measurementConsumer.certificate.externalCertificateId
+                baseVectors += testBaseVector(dataProvider.externalDataProviderId, vectorIndex = 0)
+              }
+          }
+        )
+      val aggregatorDuchyId = Population.AGGREGATOR_DUCHY.externalDuchyId
+      val duchyCertificate =
+        population.createDuchyCertificate(certificatesService, aggregatorDuchyId)
+      val request = setMeasurementResultRequest {
+        externalComputationId = measurement.externalComputationId
+        externalAggregatorDuchyId = aggregatorDuchyId
+        externalAggregatorCertificateId = duchyCertificate.externalCertificateId
+        resultPublicKey = ByteString.copyFromUtf8("resultPublicKey")
+        encryptedResult = ByteString.copyFromUtf8("encryptedResult")
+        publicApiVersion = Version.V2_ALPHA.string
+      }
+
+      val exception =
+        assertFailsWith<StatusRuntimeException> {
+          measurementsService.setMeasurementResult(request)
+        }
+
+      assertThat(exception.status.code).isEqualTo(Status.Code.INVALID_ARGUMENT)
+    }
+
+  @Test
+  fun `setMeasurementResult throws INVALID_ARGUMENT when non-TrusTEE v2 sets result`() =
+    runBlocking {
+      val measurementConsumer =
+        population.createMeasurementConsumer(measurementConsumersService, accountsService)
+      val measurement =
+        measurementsService.createMeasurement(
+          createMeasurementRequest {
+            measurement =
+              MEASUREMENT.copy {
+                externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
+                externalMeasurementConsumerCertificateId =
+                  measurementConsumer.certificate.externalCertificateId
+              }
+          }
+        )
+      val request = setMeasurementResultRequest {
+        externalComputationId = measurement.externalComputationId
+        externalAggregatorDuchyId = Population.AGGREGATOR_DUCHY.externalDuchyId
+        multiMeasurementResult = MULTI_MEASUREMENT_RESULT
+        publicApiVersion = Version.V2_ALPHA.string
+      }
+
+      val exception =
+        assertFailsWith<StatusRuntimeException> {
+          measurementsService.setMeasurementResult(request)
+        }
+
+      assertThat(exception.status.code).isEqualTo(Status.Code.INVALID_ARGUMENT)
+    }
 
   @Test
   fun `cancelMeasurement transitions Measurement state`() = runBlocking {
@@ -3201,7 +4140,37 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
     assertThat(exception.status.code).isEqualTo(Status.Code.NOT_FOUND)
   }
 
+  private suspend fun assertCreateMeasurementFailsWithInvalidArgument(measurement: Measurement) {
+    val exception =
+      assertFailsWith<StatusRuntimeException> {
+        measurementsService.createMeasurement(
+          createMeasurementRequest { this.measurement = measurement }
+        )
+      }
+
+    assertThat(exception.status.code).isEqualTo(Status.Code.INVALID_ARGUMENT)
+  }
+
   companion object {
+    private fun testBaseVector(
+      externalDataProviderId: Long,
+      vectorIndex: Int,
+    ): Measurement.BaseVector = baseVector {
+      this.externalDataProviderId = externalDataProviderId
+      this.vectorIndex = vectorIndex
+      spec = baseVectorSpec {
+        eventGroups +=
+          BaseVectorSpecKt.eventGroupEntry {
+            externalEventGroupId = 100L + vectorIndex
+            collectionInterval = interval {
+              startTime = timestamp { seconds = 100 }
+              endTime = timestamp { seconds = 200 }
+            }
+            filter = "video_ad.viewed == true"
+          }
+      }
+    }
+
     @BeforeClass
     @JvmStatic
     fun initConfig() {
