@@ -84,13 +84,9 @@ class TrusTeeRequisitionDecryptor(
       DataFormat.FREQUENCY_VECTOR -> FrequencyVectorSource(openData)
       DataFormat.ENCRYPTED_FREQUENCY_VECTOR -> {
         val dek: KeysetHandle = getDekKeysetHandle(getKmsClient(protocol), protocol)
-        val streamingAead: StreamingAead =
-          try {
-            dek.getPrimitive(StreamingAead::class.java)
-          } catch (e: GeneralSecurityException) {
-            throw PermanentErrorException("DEK is not a StreamingAead keyset", e)
-          }
-        FrequencyVectorSource { openDecryptingStream(streamingAead, openData) }
+        val streamingAead: StreamingAead = getStreamingAead(dek)
+        // The frequency vector is encrypted with no associated data.
+        FrequencyVectorSource { openDecryptingStream(streamingAead, openData(), byteArrayOf()) }
       }
       DataFormat.DATA_FORMAT_UNSPECIFIED,
       DataFormat.UNRECOGNIZED ->
@@ -109,6 +105,20 @@ class TrusTeeRequisitionDecryptor(
    */
   fun readFrequencyVector(protocol: TrusTee, data: ByteString): ByteArray =
     openFrequencyVector(protocol) { data.newInput() }.open().use { it.readAllBytes() }
+
+  /**
+   * Returns the plaintext of [ciphertext], which the `DataProvider` encrypted with the Data
+   * Encryption Key of [protocol] and [associatedData].
+   *
+   * @throws PermanentErrorException if [ciphertext] cannot be decrypted
+   */
+  fun decrypt(protocol: TrusTee, ciphertext: ByteString, associatedData: ByteArray): ByteArray {
+    val streamingAead: StreamingAead =
+      getStreamingAead(getDekKeysetHandle(getKmsClient(protocol), protocol))
+    return openDecryptingStream(streamingAead, ciphertext.newInput(), associatedData).use {
+      it.readAllBytes()
+    }
+  }
 
   private fun getKmsClient(protocol: TrusTee): KmsClient {
     try {
@@ -180,14 +190,21 @@ class TrusTeeRequisitionDecryptor(
     }
   }
 
+  private fun getStreamingAead(dek: KeysetHandle): StreamingAead =
+    try {
+      dek.getPrimitive(StreamingAead::class.java)
+    } catch (e: GeneralSecurityException) {
+      throw PermanentErrorException("DEK is not a StreamingAead keyset", e)
+    }
+
   private fun openDecryptingStream(
     streamingAead: StreamingAead,
-    openData: () -> InputStream,
+    ciphertext: InputStream,
+    associatedData: ByteArray,
   ): InputStream {
     val decrypting: InputStream =
       try {
-        // The frequency vector is encrypted with no associated data.
-        streamingAead.newDecryptingStream(openData(), byteArrayOf())
+        streamingAead.newDecryptingStream(ciphertext, associatedData)
       } catch (e: GeneralSecurityException) {
         throw PermanentErrorException(
           "Failed to decrypt requisition data due to a cryptographic error",
