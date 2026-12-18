@@ -16,7 +16,6 @@
 
 package org.wfanet.measurement.integration.testing
 
-import com.google.common.collect.Range
 import com.google.common.truth.Truth.assertThat
 import com.google.type.DayOfWeek
 import java.time.LocalDate
@@ -403,14 +402,12 @@ internal class MultiEdpEntityKeyReportChecks(
             else 0.0f
           assertThat(metric.averageFrequency).isWithin(0.00001f).of(expectedAverage)
           for (value in metric.kPlusReachList) assertThat(value).isAtLeast(0L)
-          if (uncorrected) {
-            assertThat(metric.kPlusReachList.first())
-              .isIn(Range.closed(metric.reach - REACH_NOISE, metric.reach + REACH_NOISE))
-          } else {
-            assertThat(metric.kPlusReachList.first()).isEqualTo(metric.reach)
-          }
-          for ((lower, higher) in metric.kPlusReachList.zipWithNext()) {
-            assertThat(higher).isAtMost(lower)
+          assertThat(metric.kPlusReachList.first()).isEqualTo(metric.reach)
+          for ((index, pair) in metric.kPlusReachList.zipWithNext().withIndex()) {
+            val (lower, higher) = pair
+            // Uncorrected 1+ reach is the noisy reach, while 2+ reach sums noisy frequency bins.
+            val allowance = if (uncorrected && index == 0) TWO_PLUS_REACH_NOISE else 0L
+            assertThat(higher).isAtMost(lower + allowance)
           }
           // Each k-plus count contributes one impression per reached person. Integer
           // conversion of corrected values can lose at most one per histogram entry.
@@ -541,8 +538,11 @@ internal class MultiEdpEntityKeyReportChecks(
     private val COUNT_NOISE: Long =
       DeterministicTruncatedLaplaceParams.truncationBound(sensitivity = 1.0).roundToLong()
 
-    /** The most that noise moves 1+ reach, a sum of every frequency bin, away from reach. */
-    private val REACH_NOISE: Long = COUNT_NOISE * (EntityKeyReportTestScenario.MAX_FREQUENCY + 1)
+    /**
+     * The most that uncorrected 2+ reach, a sum of every frequency bin but the first, can exceed
+     * the noisy reach.
+     */
+    private val TWO_PLUS_REACH_NOISE: Long = COUNT_NOISE * EntityKeyReportTestScenario.MAX_FREQUENCY
 
     /**
      * Noise of the k+ reach sum, which counts bin `k` `k` times, plus five standard deviations of
