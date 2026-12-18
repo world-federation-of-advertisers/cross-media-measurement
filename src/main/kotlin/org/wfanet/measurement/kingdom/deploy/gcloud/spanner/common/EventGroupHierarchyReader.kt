@@ -22,7 +22,6 @@ import org.wfanet.measurement.gcloud.spanner.statement
 import org.wfanet.measurement.internal.kingdom.EventGroup
 import org.wfanet.measurement.internal.kingdom.EventGroupHierarchyDetails
 import org.wfanet.measurement.internal.kingdom.EventGroupHierarchyDetails.Level
-import org.wfanet.measurement.internal.kingdom.EventGroupHierarchyState
 import org.wfanet.measurement.internal.kingdom.EventGroupKt.entityKey
 
 /** Active prefixes and pending entity types for one DataProvider at a single snapshot. */
@@ -64,7 +63,7 @@ suspend fun readHierarchyLevels(
           EventGroupHierarchyDetails.getDefaultInstance(),
         )
         .levelsList
-    val activePrefix = levels.takeWhile { it.state == EventGroupHierarchyState.ACTIVE }
+    val activePrefix = levels.takeWhile { it.state == Level.State.ACTIVE }
     for ((index, level) in levels.withIndex()) {
       val type = level.entityType
       check(EventGroupHierarchyPath.isUrlSafeId(type)) {

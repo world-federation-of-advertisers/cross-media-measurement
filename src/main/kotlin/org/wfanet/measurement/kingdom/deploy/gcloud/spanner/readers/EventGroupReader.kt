@@ -50,9 +50,9 @@ import org.wfanet.measurement.internal.kingdom.eventGroup
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.EventGroupHierarchyPath
 
 class EventGroupReader
-private constructor(private val view: EventGroup.View, private val index: Index) :
+private constructor(private val view: EventGroup.View, private val index: Index, pageSql: String?) :
   BaseSpannerReader<EventGroupReader.Result>() {
-  constructor(view: EventGroup.View = EventGroup.View.BASIC) : this(view, Index.NONE)
+  constructor(view: EventGroup.View = EventGroup.View.BASIC) : this(view, Index.NONE, null)
 
   private enum class Index(val sql: String) {
     NONE(""),
@@ -79,7 +79,18 @@ private constructor(private val view: EventGroup.View, private val index: Index)
     val entityKey: EventGroup.EntityKey,
   )
 
-  override val builder: Statement.Builder = Statement.newBuilder(getSql(view, index))
+  override val builder: Statement.Builder =
+    Statement.newBuilder(
+      if (pageSql == null) getSql(view, index)
+      else
+        pageSql +
+          "\n" +
+          getSql(view, index)
+            .replace(
+              "EventGroups\n",
+              "PageKeys JOIN EventGroups USING (DataProviderId, EventGroupId)\n",
+            )
+    )
 
   /** Fills [builder], returning this [EventGroupReader] for chaining. */
   fun fillStatementBuilder(fill: Statement.Builder.() -> Unit): EventGroupReader {
@@ -162,7 +173,7 @@ private constructor(private val view: EventGroup.View, private val index: Index)
   }
 
   /**
-   * Reads live rows at the child level which match a stored parent prefix or need legacy path
+   * Reads ACTIVE rows at the child level which match a stored parent prefix or need legacy path
    * derivation. The caller checks the exact parent of each candidate.
    */
   suspend fun readHierarchyChildCandidates(
@@ -344,9 +355,6 @@ private constructor(private val view: EventGroup.View, private val index: Index)
       createTime = struct.getTimestamp("CreateTime").toProto()
       updateTime = struct.getTimestamp("UpdateTime").toProto()
       state = struct.getProtoEnum("State", EventGroup.State::forNumber)
-      // EntityType is NOT NULL with a column default of "campaign" (see
-      // add-event-group-entity-key.sql), so every row has an entity_type. EntityId remains
-      // nullable for legacy rows that never specified one.
       entityKey = entityKey {
         entityType = struct.getString("EntityType")
         if (!struct.isNull("EntityId")) {
@@ -438,13 +446,21 @@ private constructor(private val view: EventGroup.View, private val index: Index)
         Type.StructField.of("ExternalEventGroupId", Type.int64()),
       )
 
+    /** Reads the resources selected by a sharded update-time page. */
+    fun usingUpdateTimePage(view: EventGroup.View, pageSql: String): EventGroupReader =
+      EventGroupReader(view, Index.NONE, pageSql)
+
     /** Returns a reader using the index ordered by DataProviderId and ExternalEventGroupId. */
     fun usingExternalIdIndex(view: EventGroup.View): EventGroupReader =
-      EventGroupReader(view, Index.EXTERNAL_ID)
+      EventGroupReader(view, Index.EXTERNAL_ID, null)
 
     /** Reads rows with a stored path using the subtree or direct-child index. */
     fun usingHierarchyIndex(view: EventGroup.View, directChildren: Boolean): EventGroupReader =
-      EventGroupReader(view, if (directChildren) Index.ENTITY_TYPE_PATH else Index.ENTITY_PATH)
+      EventGroupReader(
+        view,
+        if (directChildren) Index.ENTITY_TYPE_PATH else Index.ENTITY_PATH,
+        null,
+      )
 
     private fun baseSql(index: Index) =
       """

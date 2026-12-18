@@ -20,10 +20,11 @@ import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.locks.LockSupport
+import kotlinx.coroutines.runBlocking
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.junit.runners.JUnit4
+import org.wfanet.measurement.common.spanner.serveWithSpanner
 
 @RunWith(JUnit4::class)
 class SpannerKingdomDataServerTest {
@@ -33,23 +34,35 @@ class SpannerKingdomDataServerTest {
     val finishDrain = CountDownLatch(1)
     val spannerClosing = CountDownLatch(1)
     val finishClose = CountDownLatch(1)
+    val waitStartedBeforeClose = CompletableFuture<Boolean>()
+    val spannerClosed =
+      object : CountDownLatch(1) {
+        override fun await(timeout: Long, unit: TimeUnit): Boolean {
+          waitStartedBeforeClose.complete(true)
+          return super.await(timeout, unit)
+        }
+      }
     val shutdownHook = CompletableFuture<Thread>()
     val servingExecutor = Executors.newSingleThreadExecutor()
     val serving =
       servingExecutor.submit {
-        serveWithSpanner(
-          shutdownGracePeriod = Duration.ofMinutes(1),
-          openSpanner = {
-            AutoCloseable {
-              spannerClosing.countDown()
-              check(finishClose.await(TEST_TIMEOUT_SECONDS, TimeUnit.SECONDS))
-            }
-          },
-          addShutdownHook = { shutdownHook.complete(it.apply { isDaemon = true }) },
-          removeShutdownHook = { true },
-        ) {
-          serverRunning.countDown()
-          check(finishDrain.await(TEST_TIMEOUT_SECONDS, TimeUnit.SECONDS))
+        runBlocking {
+          serveWithSpanner(
+            shutdownGracePeriod = Duration.ofMinutes(1),
+            openSpanner = {
+              AutoCloseable {
+                waitStartedBeforeClose.complete(false)
+                spannerClosing.countDown()
+                check(finishClose.await(TEST_TIMEOUT_SECONDS, TimeUnit.SECONDS))
+              }
+            },
+            addShutdownHook = { shutdownHook.complete(it.apply { isDaemon = true }) },
+            removeShutdownHook = { true },
+            spannerClosed = spannerClosed,
+          ) {
+            serverRunning.countDown()
+            check(finishDrain.await(TEST_TIMEOUT_SECONDS, TimeUnit.SECONDS))
+          }
         }
       }
 
@@ -57,12 +70,12 @@ class SpannerKingdomDataServerTest {
       assertThat(serverRunning.await(TEST_TIMEOUT_SECONDS, TimeUnit.SECONDS)).isTrue()
       val hook = shutdownHook.get(TEST_TIMEOUT_SECONDS, TimeUnit.SECONDS)
       hook.start()
-      awaitWaitingHook(hook)
+      assertThat(waitStartedBeforeClose.get(TEST_TIMEOUT_SECONDS, TimeUnit.SECONDS)).isTrue()
       assertThat(spannerClosing.count).isEqualTo(1L)
 
       finishDrain.countDown()
       assertThat(spannerClosing.await(TEST_TIMEOUT_SECONDS, TimeUnit.SECONDS)).isTrue()
-      awaitWaitingHook(hook)
+      assertThat(spannerClosed.count).isEqualTo(1L)
       finishClose.countDown()
       serving.get(TEST_TIMEOUT_SECONDS, TimeUnit.SECONDS)
       hook.join(TimeUnit.SECONDS.toMillis(TEST_TIMEOUT_SECONDS))
@@ -72,16 +85,6 @@ class SpannerKingdomDataServerTest {
       finishClose.countDown()
       servingExecutor.shutdownNow()
     }
-  }
-
-  private fun awaitWaitingHook(hook: Thread) {
-    val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(TEST_TIMEOUT_SECONDS)
-    while (
-      hook.isAlive && hook.state != Thread.State.TIMED_WAITING && System.nanoTime() < deadline
-    ) {
-      LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(1))
-    }
-    assertThat(hook.state).isEqualTo(Thread.State.TIMED_WAITING)
   }
 
   companion object {

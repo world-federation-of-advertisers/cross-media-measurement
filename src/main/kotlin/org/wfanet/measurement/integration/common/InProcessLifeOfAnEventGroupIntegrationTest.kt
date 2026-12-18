@@ -192,19 +192,24 @@ abstract class InProcessLifeOfAnEventGroupIntegrationTest {
   @Test
   fun `delete preserves the assigned entity key and allows its reuse`(): Unit = runBlocking {
     val original = createEventGroupWithEntityKey("first", entityType = "creative", entityId = "1")
-    val tombstone = eventGroup {
-      name = original.name
-      state = EventGroup.State.DELETED
-      entityKey = original.entityKey
-    }
-
-    assertThat(deleteEventGroup(original.name)).isEqualTo(tombstone)
+    val deleted = deleteEventGroup(original.name)
+    assertThat(deleted.hasUpdateTime()).isTrue()
+    assertThat(deleted)
+      .isEqualTo(
+        eventGroup {
+          name = original.name
+          measurementConsumer = original.measurementConsumer
+          state = EventGroup.State.DELETED
+          entityKey = original.entityKey
+          updateTime = deleted.updateTime
+        }
+      )
     val replacement =
       createEventGroupWithEntityKey("replacement", entityType = "creative", entityId = "1")
 
     assertThat(replacement.name).isNotEqualTo(original.name)
     assertThat(replacement.entityKey).isEqualTo(original.entityKey)
-    assertThat(getEventGroup(original.name)).isEqualTo(tombstone)
+    assertThat(getEventGroup(original.name)).isEqualTo(deleted)
   }
 
   @Test
@@ -238,13 +243,12 @@ abstract class InProcessLifeOfAnEventGroupIntegrationTest {
     }
 
     val defaultTypeEventGroups = publicEventGroupsClient.listEventGroups(request).eventGroupsList
-    assertThat(defaultTypeEventGroups)
-      .containsExactly(activeCampaign, deletedCampaign, deletedCreative)
+    assertThat(defaultTypeEventGroups).containsExactly(activeCampaign, deletedCampaign)
 
     val creativeRequest = request.copy { filter = filter { entityTypeIn += "creative" } }
     val creativesWithDeleted = publicEventGroupsClient.listEventGroups(creativeRequest)
     assertThat(creativesWithDeleted.eventGroupsList)
-      .containsExactly(activeCreative, deletedCreative, deletedCampaign)
+      .containsExactly(activeCreative, deletedCreative)
 
     val activeCreatives =
       publicEventGroupsClient.listEventGroups(creativeRequest.copy { showDeleted = false })

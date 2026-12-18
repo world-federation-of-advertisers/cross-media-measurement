@@ -285,6 +285,7 @@ class InProcessEdpAggregatorComponents(
       createImpressionValidationClient = {
         checkNotNull(impressionValidation) { "No impression validation set up" }.client
       },
+      dataProvidersWithTrusTeeV2ClippingMetric = emptySet(),
     )
   }
 

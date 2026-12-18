@@ -229,14 +229,13 @@ class EdpValidationPostProcessor(
             attrs,
           )
           logger.log(Level.WARNING, "Cloud function call failed for $dataProviderName", e)
-          val errorType = if (e.httpStatus != null) "http_${e.httpStatus}" else "request_error"
           metrics.cloudFunctionErrorsCounter.add(
             1,
             Attributes.of(
               EdpValidationMetrics.DATA_PROVIDER_KEY,
               dataProviderName,
               EdpValidationMetrics.ERROR_TYPE_KEY,
-              errorType,
+              e.errorType,
             ),
           )
           metrics.skippedQueriesCounter.add(

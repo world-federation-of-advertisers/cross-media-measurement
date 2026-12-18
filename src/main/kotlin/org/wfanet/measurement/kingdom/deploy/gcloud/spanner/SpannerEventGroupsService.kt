@@ -17,6 +17,7 @@ package org.wfanet.measurement.kingdom.deploy.gcloud.spanner
 import com.google.cloud.spanner.ErrorCode
 import com.google.cloud.spanner.SpannerException
 import com.google.cloud.spanner.TimestampBound
+import com.google.protobuf.util.Timestamps
 import io.grpc.Status
 import java.time.DateTimeException
 import java.time.Duration
@@ -427,6 +428,38 @@ class SpannerEventGroupsService(
   }
 
   override fun streamEventGroups(request: StreamEventGroupsRequest): Flow<EventGroup> {
+    if (request.filter.hasUpdatedAfter() && !Timestamps.isValid(request.filter.updatedAfter)) {
+      throw InvalidFieldValueException("filter.updated_after")
+        .asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
+    }
+    if (request.filter.hasUpdatedBefore() && !Timestamps.isValid(request.filter.updatedBefore)) {
+      throw InvalidFieldValueException("filter.updated_before")
+        .asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
+    }
+    if (
+      request.filter.hasUpdatedAfter() &&
+        request.filter.hasUpdatedBefore() &&
+        Timestamps.compare(request.filter.updatedAfter, request.filter.updatedBefore) > 0
+    ) {
+      throw InvalidFieldValueException("filter.updated_after")
+        .asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
+    }
+    if (
+      request.orderBy.field == StreamEventGroupsRequest.OrderBy.Field.UPDATE_TIME &&
+        (request.filter.hasAfter() || request.filter.hasEventGroupKeyAfter()) &&
+        !request.filter.after.hasUpdateTime()
+    ) {
+      throw RequiredFieldNotSetException("filter.after.update_time")
+        .asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
+    }
+    if (
+      request.orderBy.field == StreamEventGroupsRequest.OrderBy.Field.UPDATE_TIME &&
+        request.filter.after.hasUpdateTime() &&
+        !Timestamps.isValid(request.filter.after.updateTime)
+    ) {
+      throw InvalidFieldValueException("filter.after.update_time")
+        .asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
+    }
     val timestampBound =
       if (request.allowStaleReads) {
         staleReadTimestampBound
@@ -490,9 +523,8 @@ class SpannerEventGroupsService(
       }
       grpcRequire(
         filter.parentEventGroupInList.all {
-          val hasDataProviderId = it.externalDataProviderId != 0L
-          val hasMeasurementConsumerId = it.externalMeasurementConsumerId != 0L
-          it.externalEventGroupId != 0L && (hasDataProviderId != hasMeasurementConsumerId)
+          it.externalEventGroupId != 0L &&
+            (it.externalDataProviderId != 0L || it.externalMeasurementConsumerId != 0L)
         }
       ) {
         "filter.parent_event_group_in must specify an EventGroup ID and exactly one owner ID"

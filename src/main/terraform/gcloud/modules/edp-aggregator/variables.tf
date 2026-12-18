@@ -499,6 +499,12 @@ variable "data_availability_cleanup_max_instances" {
   }
 }
 
+variable "operator_alert_notification_channels" {
+  description = "Approved operator notification channels for EDPA policies. Null preserves existing per-policy channels; an explicit empty list creates incidents without notifications."
+  type        = list(string)
+  default     = null
+}
+
 variable "data_availability_cleanup_alert_notification_channels" {
   description = "Monitoring channels for delayed or failed cleanup WorkItems."
   type        = list(string)
@@ -795,4 +801,309 @@ variable "vid_labeling_dispatch_work_item_queue" {
     maximum_backoff       = string
   })
   default = null
+}
+
+variable "edpa_fetcher_data_providers" {
+  description = "Data provider resource names from the validated deployed Requisition Fetcher configuration."
+  type        = set(string)
+  default     = null
+
+  validation {
+    condition     = alltrue([for name in coalesce(var.edpa_fetcher_data_providers, toset([])) : can(regex("^dataProviders/[A-Za-z0-9_-]+$", name))])
+    error_message = "Fetcher provider names must be DataProvider resource names."
+  }
+}
+
+variable "edpa_fetcher_freshness_wait_minutes" {
+  description = "Minutes without a completed provider pass before the Requisition Fetcher is overdue."
+  type        = number
+  default     = 20
+  nullable    = false
+
+  validation {
+    condition     = var.edpa_fetcher_freshness_wait_minutes >= 1 && var.edpa_fetcher_freshness_wait_minutes <= 1440 && floor(var.edpa_fetcher_freshness_wait_minutes) == var.edpa_fetcher_freshness_wait_minutes
+    error_message = "The Fetcher freshness wait must be a whole number from 1 to 1440 minutes."
+  }
+}
+
+# Job labels are the stable series identity exported to Cloud Monitoring.
+variable "edpa_scheduled_job_inventory" {
+  description = "Deployed EDPA schedules by stable ID. Omit retired and undeployed jobs. Leave paused unset to use the deployment epoch; set it to true before suspending and false after resuming to start a new monitoring window."
+  type = map(object({
+    job                   = string
+    labels                = optional(map(string), {})
+    enabled_since_seconds = number
+    max_age_seconds       = number
+    paused                = optional(bool)
+  }))
+  default  = {}
+  nullable = false
+
+  validation {
+    condition = alltrue([
+      for id, item in var.edpa_scheduled_job_inventory :
+      try(trimspace(id) != "" && !startswith(id, "requisition-fetcher-") &&
+        try(jsonencode(keys(item.labels)) == jsonencode(sort({
+          availability           = ["data_provider_name", "edpa_data_availability_monitor_storage_root", "edpa_data_availability_monitor_model_line", "edpa_data_availability_monitor_edp_impression_path"]
+          vid_dispatch           = ["data_provider_name"]
+          vid_health             = ["data_provider_name"]
+          vid_healing            = []
+          compliance             = ["service_name"]
+          recovery               = ["container_name", "edpa_data_availability_recovery_edp_impression_path"]
+          event_group_activities = ["container_name", "data_provider_name"]
+        }[item.job])), false) &&
+        alltrue([for key, value in item.labels : try(
+          trimspace(value) != "" || (
+            item.job == "availability" && contains(["data_provider_name", "edpa_data_availability_monitor_edp_impression_path"], key) && value == ""
+          ), false)
+        ]) &&
+        item.enabled_since_seconds != null && item.enabled_since_seconds > 0 &&
+        item.enabled_since_seconds == floor(item.enabled_since_seconds) &&
+        item.max_age_seconds != null && item.max_age_seconds >= 60 && item.max_age_seconds <= 691200 &&
+      item.max_age_seconds == floor(item.max_age_seconds), false)
+    ])
+    error_message = "Set a supported job and ID outside the reserved requisition-fetcher- prefix with its exact identity labels (only the availability provider and root path can be empty), a positive integral deployment epoch, and an integral max age from 60 seconds through eight days."
+  }
+
+  validation {
+    condition = alltrue([
+      for item in values(var.edpa_scheduled_job_inventory) :
+      item.job != "event_group_activities" || item.max_age_seconds == 90000
+    ])
+    error_message = "Event Group Activities sync must use a max age of 90000 seconds (25 hours)."
+  }
+
+  validation {
+    condition = length(distinct([
+      for item in values(var.edpa_scheduled_job_inventory) :
+      try(jsonencode([item.job, item.labels]), null)
+    ])) == length(var.edpa_scheduled_job_inventory)
+    error_message = "Each scheduled job and label set can be configured only once."
+  }
+}
+
+# Register the existing Fetcher histogram before Cloud Monitoring evaluates a
+# configured EDP that has never reported. Keep the exporter descriptor's shape.
+resource "google_monitoring_metric_descriptor" "requisition_fetcher_latency" {
+  project      = local.google_project_id
+  type         = "workload.googleapis.com/edpa.requisition_fetcher.fetch_latency"
+  metric_kind  = "CUMULATIVE"
+  value_type   = "DISTRIBUTION"
+  unit         = "s"
+  display_name = "edpa.requisition_fetcher.fetch_latency"
+  description  = "Time to complete a Requisition Fetcher pass for one data provider"
+
+  labels { key = "edpa_data_provider_name" }
+  labels { key = "instrumentation_source" }
+  labels { key = "instrumentation_version" }
+  labels { key = "service_name" }
+
+  lifecycle {
+    ignore_changes  = [labels]
+    prevent_destroy = true
+  }
+}
+
+# Cloud Monitoring returns no alert result when a referenced metric does not
+# exist. Register the existing histogram before the first CronJob run so the
+# missed-run query can report an enabled job that has never completed.
+resource "google_monitoring_metric_descriptor" "event_group_activity_sync_latency" {
+  project      = local.google_project_id
+  type         = "workload.googleapis.com/edpa.event_group_activity.sync_latency"
+  metric_kind  = "CUMULATIVE"
+  value_type   = "DISTRIBUTION"
+  unit         = "s"
+  display_name = "edpa.event_group_activity.sync_latency"
+  description  = "Time to complete the EventGroup activity sync operation"
+
+  labels { key = "data_provider_name" }
+  labels { key = "instrumentation_source" }
+  labels { key = "service_instance_id" }
+  labels { key = "service_name" }
+  labels { key = "service_namespace" }
+
+  # Cloud Monitoring can add labels when exporters add attributes. Keep
+  # that history, including when the last CronJob is suspended or removed.
+  lifecycle {
+    ignore_changes  = [labels]
+    prevent_destroy = true
+  }
+}
+
+# Register the success gauge even if no VID job has written a sample.
+resource "google_monitoring_metric_descriptor" "vid_labeling_scheduled_last_success" {
+  project      = local.google_project_id
+  type         = "workload.googleapis.com/edpa.vid_labeling.scheduled_last_success"
+  metric_kind  = "GAUGE"
+  value_type   = "INT64"
+  unit         = "s"
+  display_name = "edpa.vid_labeling.scheduled_last_success"
+  description  = "Unix time of the latest successful scheduled VID labeling execution"
+
+  labels { key = "task" }
+  labels { key = "data_provider_name" }
+  labels { key = "instrumentation_source" }
+  labels { key = "instrumentation_version" }
+  labels { key = "service_name" }
+
+  lifecycle {
+    ignore_changes  = [labels]
+    prevent_destroy = true
+  }
+}
+
+# Register the existing gauge so PromQL can distinguish an expected recovery
+# job that has never reported from an unknown metric on a fresh project.
+resource "google_monitoring_metric_descriptor" "availability_recovery_errors" {
+  project      = local.google_project_id
+  type         = "workload.googleapis.com/edpa.data_availability_recovery.errors"
+  metric_kind  = "GAUGE"
+  value_type   = "INT64"
+  unit         = "{error}"
+  display_name = "edpa.data_availability_recovery.errors"
+  description  = "Errors that prevented complete data availability recovery"
+
+  labels { key = "edpa_data_availability_recovery_edp_impression_path" }
+  labels { key = "instrumentation_source" }
+  labels { key = "service_instance_id" }
+  labels { key = "service_name" }
+  labels { key = "service_namespace" }
+
+  lifecycle {
+    ignore_changes  = [labels]
+    prevent_destroy = true
+  }
+}
+
+# Keep the provider clocks when Scheduler pauses. The coordinated rollout
+# snooze controls maintenance. A resume explicitly replaces the clocks after
+# Scheduler, giving each provider a fresh window and keeping ordinary applies stable.
+resource "time_static" "edpa_fetcher_provider_enabled" {
+  for_each   = coalesce(var.edpa_fetcher_data_providers, toset([]))
+  depends_on = [module.requisition_fetcher_cloud_scheduler]
+}
+
+# A paused entry has no resume clock. Creating the clock when monitoring is
+# restored starts a fresh window that subsequent applies keep. An unset pause
+# state preserves the original deployment clock for existing inventory entries.
+resource "time_static" "edpa_inventory_job_resumed" {
+  for_each = {
+    for id, job in local.edpa_enabled_inventory_jobs : id => job
+    if job.paused == false
+  }
+}
+
+locals {
+  # Use the same expected identities for the alert catalog and Overview. Epoch
+  # gauges report the completion time directly. For the other jobs use the
+  # presence of a positive completion sample or any recovery error-count sample.
+  edpa_scheduled_job_sources = {
+    availability     = { metric = "workload.googleapis.com/edpa.data_availability.monitor_last_success", resource = "generic_task", labels = {}, sample_condition = "" }
+    vid_dispatch     = { metric = google_monitoring_metric_descriptor.vid_labeling_scheduled_last_success.type, resource = "generic_task", labels = { task = "dispatch" }, sample_condition = "" }
+    vid_health       = { metric = google_monitoring_metric_descriptor.vid_labeling_scheduled_last_success.type, resource = "generic_task", labels = { task = "health" }, sample_condition = "" }
+    vid_healing      = { metric = google_monitoring_metric_descriptor.vid_labeling_scheduled_last_success.type, resource = "generic_task", labels = { task = "healing" }, sample_condition = "" }
+    fetcher_provider = { metric = "${google_monitoring_metric_descriptor.requisition_fetcher_latency.type}_count", resource = "generic_task", labels = {}, sample_condition = "> 0" }
+    compliance       = { metric = "run.googleapis.com/request_count", resource = "cloud_run_revision", labels = { response_code_class = "2xx" }, sample_condition = "> 0" }
+    recovery         = { metric = google_monitoring_metric_descriptor.availability_recovery_errors.type, resource = "k8s_container", labels = {}, sample_condition = "present" }
+    # The duration histogram gets one observation when the sync reaches the end,
+    # even if individual Event Groups failed or elapsed time rounded to zero.
+    event_group_activities = { metric = "${google_monitoring_metric_descriptor.event_group_activity_sync_latency.type}_count", resource = "k8s_container", labels = {}, sample_condition = "> 0" }
+  }
+
+  edpa_enabled_inventory_jobs = {
+    for id, job in var.edpa_scheduled_job_inventory : id => job
+    if job.paused != true && (job.job != "vid_healing" || !var.vid_labeling_healing_controller_scheduler_config.paused)
+  }
+  edpa_enabled_scheduled_jobs = merge(
+    {
+      for id, job in local.edpa_enabled_inventory_jobs : id => merge(job, {
+        enabled_since_seconds = job.paused == false ? max(job.enabled_since_seconds, time_static.edpa_inventory_job_resumed[id].unix) : job.enabled_since_seconds
+      })
+    },
+    {
+      for provider, enabled in time_static.edpa_fetcher_provider_enabled :
+      "requisition-fetcher-${trimprefix(provider, "dataProviders/")}" => {
+        job                   = "fetcher_provider"
+        labels                = { edpa_data_provider_name = provider }
+        enabled_since_seconds = enabled.unix
+        max_age_seconds       = var.edpa_fetcher_freshness_wait_minutes * 60
+      }
+    },
+  )
+  edpa_scheduled_job_selectors = {
+    for id, job in local.edpa_enabled_scheduled_jobs : id => format("{%s,%s}",
+      jsonencode(local.edpa_scheduled_job_sources[job.job].metric),
+      join(",", [for k, v in merge(job.labels, local.edpa_scheduled_job_sources[job.job].labels, {
+        monitored_resource = local.edpa_scheduled_job_sources[job.job].resource
+        project_id         = local.google_project_id
+      }) : format("%s=%s", k, jsonencode(v))]),
+    )
+  }
+  # Cloud Monitoring uses cumulative points' start times, so increase also
+  # recognizes the first positive observation and a new series after a reset.
+  # Evaluate in one-minute steps: flat cumulative exports are not heartbeats.
+  edpa_fetcher_freshness_lookback_seconds = max(3600, var.edpa_fetcher_freshness_wait_minutes * 60 + 120)
+  edpa_fetcher_last_observation = {
+    for id, job in local.edpa_enabled_scheduled_jobs : id => format(
+      "(max_over_time((vector(time()) and on () (max(increase(%s[1m])) > 0))[%ds:1m]) >= %d)",
+      local.edpa_scheduled_job_selectors[id], local.edpa_fetcher_freshness_lookback_seconds, job.enabled_since_seconds,
+    ) if job.job == "fetcher_provider"
+  }
+  edpa_scheduled_job_recent_success = {
+    for id, job in local.edpa_enabled_scheduled_jobs : id => (
+      job.job == "fetcher_provider"
+      ? format("%s >= (time() - %d)", local.edpa_fetcher_last_observation[id], job.max_age_seconds)
+      : local.edpa_scheduled_job_sources[job.job].sample_condition == ""
+      ? format("max(max_over_time(%s[%ds])) >= (time() - %d)",
+      local.edpa_scheduled_job_selectors[id], job.max_age_seconds, job.max_age_seconds)
+      : local.edpa_scheduled_job_sources[job.job].sample_condition == "present"
+      ? format("max(count_over_time(%s[%ds])) > 0", local.edpa_scheduled_job_selectors[id], job.max_age_seconds)
+      : format("max(max_over_time(%s[%ds])) > 0", local.edpa_scheduled_job_selectors[id], job.max_age_seconds)
+    )
+  }
+  edpa_scheduled_job_identity_labels = {
+    for id, job in local.edpa_enabled_scheduled_jobs : id => merge(job.labels, {
+      edpa_scheduled_job_id   = id
+      edpa_scheduled_job_kind = job.job
+    })
+  }
+  # Begin with an explicit expectation so a job can alert even if it has never
+  # emitted a series. After startup grace, the lookback starts after enablement,
+  # so a previous deployment cannot hide a newly enabled job.
+  edpa_scheduled_job_overdue = {
+    for id, job in local.edpa_enabled_scheduled_jobs : id => format("%s%s%s",
+      join("", [for k in keys(local.edpa_scheduled_job_identity_labels[id]) : "label_replace("]),
+      format("((vector(time() - %d) > %d) unless on () (%s))",
+      job.enabled_since_seconds, job.max_age_seconds, local.edpa_scheduled_job_recent_success[id]),
+      join("", [for k, v in local.edpa_scheduled_job_identity_labels[id] :
+        format(",%s,%s,\"__name__\",\".*\")", jsonencode(k), jsonencode(replace(v, "$", "$$")))
+      ]),
+    )
+  }
+}
+
+variable "edpa_function_metric_policies_enabled" {
+  description = "Enable EDPA function and schedule alerts that depend on verified telemetry."
+  type        = bool
+  default     = false
+  nullable    = false
+}
+
+variable "edpa_worker_metric_policies_enabled" {
+  description = "Enable EDPA worker alerts that depend on verified telemetry."
+  type        = bool
+  default     = false
+  nullable    = false
+}
+
+variable "operator_dashboard_templates" {
+  description = "Names of the EDPA operator dashboards to deploy from the templates in this module."
+  type        = set(string)
+  default     = []
+}
+
+variable "operator_dashboard_project" {
+  description = "Project for the operator dashboards and their queries. Null uses the EDPA module's project."
+  type        = string
+  default     = null
 }

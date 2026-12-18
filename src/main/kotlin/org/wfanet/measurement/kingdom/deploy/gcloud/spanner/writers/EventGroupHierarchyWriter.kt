@@ -78,7 +78,7 @@ internal class EventGroupHierarchyWriter(
     val parents = members.mapNotNull { it?.parent }.toSet()
     if (!ancestors.keys.containsAll(parents)) {
       throw EventGroupHierarchyConflictException(
-        "No live EventGroup exists at the supplied parent path for this DataProvider and MeasurementConsumer."
+        "No ACTIVE EventGroup exists at the supplied parent path for this DataProvider and MeasurementConsumer."
       )
     }
 
@@ -135,7 +135,7 @@ internal class EventGroupHierarchyWriter(
     val children = readChildren(setOfNotNull(member, parent), hierarchies)
     if (!children[member].isNullOrEmpty()) {
       throw EventGroupHierarchyConflictException(
-        "EventGroup has live children and cannot be deleted."
+        "EventGroup has ACTIVE children and cannot be deleted."
       )
     }
 

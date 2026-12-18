@@ -69,14 +69,17 @@ message ListEventGroupsPageToken {
   string metadata_search_query = 11;
   DateInterval activity_contains = 15;
   repeated string entity_type_in = 16;
-  repeated string parent_event_group_in = 17;
-  repeated EventGroup.EntityKey entity_path_starts_with = 18;
   ListEventGroupsRequest.OrderBy order_by = 12;
+  google.protobuf.Timestamp updated_after = 17;
+  google.protobuf.Timestamp updated_before = 18;
+  repeated string parent_event_group_in = 19;
+  repeated EventGroup.EntityKey entity_path_starts_with = 20;
 
   message PreviousPageEnd {
     fixed64 external_data_provider_id = 1;
     fixed64 external_event_group_id = 2;
     google.protobuf.Timestamp data_availability_start_time = 3;
+    google.protobuf.Timestamp update_time = 4;
   }
   PreviousPageEnd last_event_group = 4;
 }

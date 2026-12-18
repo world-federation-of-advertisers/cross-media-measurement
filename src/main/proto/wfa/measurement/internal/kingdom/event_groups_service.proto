@@ -115,6 +115,7 @@ message StreamEventGroupsRequest {
     message After {
       EventGroupKey event_group_key = 1;
       google.protobuf.Timestamp data_availability_start_time = 2;
+      google.protobuf.Timestamp update_time = 3;
     }
     After after = 13;
 
@@ -130,17 +131,19 @@ message StreamEventGroupsRequest {
     // [end_date][DateInterval.end_date] are required.
     DateInterval activity_contains = 16;
 
-    // Matches live EventGroups by entity type. Deleted EventGroups returned by
-    // `show_deleted` bypass this filter.
+    // Set of entity types which [EventGroup.EntityKey.entity_type][] of
+    // [EventGroup.entity_key][] must be in.
     repeated string entity_type_in = 17;
 
-    // Direct children of any of these EventGroups. Each parent is identified
-    // by its external EventGroup ID and either its external DataProvider ID or
-    // its external MeasurementConsumer ID.
-    repeated EventGroupKey parent_event_group_in = 18;
+    // Exclusive bounds on the latest update time, including deletion.
+    google.protobuf.Timestamp updated_after = 18;
+    google.protobuf.Timestamp updated_before = 19;
 
-    // Matches the EventGroup at this path and its descendants.
-    repeated EventGroup.EntityKey entity_path_starts_with = 19;
+    // Set of parent EventGroup keys to which direct children must belong.
+    repeated EventGroupKey parent_event_group_in = 20;
+
+    // Prefix which [EventGroup.entity_path][] must start with.
+    repeated EventGroup.EntityKey entity_path_starts_with = 21;
   }
   Filter filter = 1;
 
@@ -154,6 +157,7 @@ message StreamEventGroupsRequest {
     enum Field {
       FIELD_NOT_SPECIFIED = 0;
       DATA_AVAILABILITY_START_TIME = 1;
+      UPDATE_TIME = 2;
     }
     // Field to order by.
     Field field = 1;
@@ -172,10 +176,10 @@ message StreamEventGroupsRequest {
 }
 
 message EventGroupKey {
-  fixed64 external_data_provider_id = 1;
+  // External ID of the parent.
+  oneof external_parent_id {
+    fixed64 external_data_provider_id = 1;
+    fixed64 external_measurement_consumer_id = 3;
+  }
   fixed64 external_event_group_id = 2;
-
-  // Alternate parent filter scope. When set, external_data_provider_id must be
-  // unset. Pagination keys use external_data_provider_id.
-  fixed64 external_measurement_consumer_id = 3;
 }

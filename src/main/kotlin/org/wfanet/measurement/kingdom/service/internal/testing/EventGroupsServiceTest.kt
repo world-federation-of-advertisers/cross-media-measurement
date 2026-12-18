@@ -63,7 +63,6 @@ import org.wfanet.measurement.internal.kingdom.EventGroupDetailsKt.EventGroupMet
 import org.wfanet.measurement.internal.kingdom.EventGroupDetailsKt.eventGroupMetadata
 import org.wfanet.measurement.internal.kingdom.EventGroupHierarchyDetails
 import org.wfanet.measurement.internal.kingdom.EventGroupHierarchyDetailsKt.level
-import org.wfanet.measurement.internal.kingdom.EventGroupHierarchyState
 import org.wfanet.measurement.internal.kingdom.EventGroupKt.entityKey
 import org.wfanet.measurement.internal.kingdom.EventGroupsGrpcKt.EventGroupsCoroutineImplBase
 import org.wfanet.measurement.internal.kingdom.GetEventGroupRequest
@@ -185,6 +184,318 @@ abstract class EventGroupsServiceTest<T : EventGroupsCoroutineImplBase> {
     dataProvidersService = services.dataProvidersService
     accountsService = services.accountsService
     eventGroupActivitiesService = services.eventGroupActivitiesService
+  }
+
+  @Test
+  fun `streamEventGroups filters latest updates with exclusive bounds`(): Unit = runBlocking {
+    val group = createUpdateFilterGroups(1, null).single()
+    val before = Timestamps.fromNanos(Timestamps.toNanos(group.updateTime) + 1)
+    val after = Timestamps.fromNanos(Timestamps.toNanos(group.updateTime) - 1)
+    val request = streamEventGroupsRequest {
+      filter = filter {
+        externalMeasurementConsumerId = group.externalMeasurementConsumerId
+        updatedAfter = after
+        updatedBefore = before
+      }
+    }
+    assertThat(eventGroupsService.streamEventGroups(request).toList()).containsExactly(group)
+    assertThat(
+        eventGroupsService
+          .streamEventGroups(
+            request.copy { filter = filter.copy { updatedAfter = group.updateTime } }
+          )
+          .toList()
+      )
+      .isEmpty()
+    assertThat(
+        eventGroupsService
+          .streamEventGroups(
+            request.copy { filter = filter.copy { updatedBefore = group.updateTime } }
+          )
+          .toList()
+      )
+      .isEmpty()
+    assertThat(
+        eventGroupsService
+          .streamEventGroups(
+            request.copy {
+              filter =
+                filter.copy {
+                  updatedAfter = group.updateTime
+                  updatedBefore = group.updateTime
+                }
+            }
+          )
+          .toList()
+      )
+      .isEmpty()
+  }
+
+  @Test
+  fun `streamEventGroups pages equal update times across shards and DataProviders`(): Unit =
+    runBlocking {
+      val first = createUpdateFilterGroups(32, null)
+      val second = createUpdateFilterGroups(12, first.first().externalMeasurementConsumerId)
+      createUpdateFilterGroups(4, null)
+      val expected =
+        (first + second).sortedWith(
+          compareBy<EventGroup> { it.updateTime.seconds }
+            .thenBy { it.updateTime.nanos }
+            .thenBy { it.externalEventGroupId }
+            .thenBy { it.externalDataProviderId }
+        )
+      assertThat(first.map { it.updateTime }.distinct()).hasSize(1)
+      val request = streamEventGroupsRequest {
+        filter = filter {
+          externalMeasurementConsumerId = first.first().externalMeasurementConsumerId
+        }
+        orderBy = orderBy { field = StreamEventGroupsRequest.OrderBy.Field.UPDATE_TIME }
+        limit = 3
+      }
+      assertThat(readUpdateTimePages(request)).containsExactlyElementsIn(expected).inOrder()
+      assertThat(readUpdateTimePages(request.copy { orderBy = orderBy.copy { descending = true } }))
+        .containsExactlyElementsIn(
+          expected.sortedWith(
+            compareByDescending<EventGroup> { it.updateTime.seconds }
+              .thenByDescending { it.updateTime.nanos }
+              .thenBy { it.externalEventGroupId }
+              .thenBy { it.externalDataProviderId }
+          )
+        )
+        .inOrder()
+    }
+
+  @Test
+  fun `streamEventGroups pages update times within a DataProvider`(): Unit = runBlocking {
+    val groups = createUpdateFilterGroups(6, null)
+    createUpdateFilterGroups(2, groups.first().externalMeasurementConsumerId)
+    val changed =
+      eventGroupsService.updateEventGroup(
+        updateEventGroupRequest {
+          eventGroup = groups.first().copy { providedEventGroupId = "updated-for-ordering" }
+        }
+      )
+    val expected = (groups.drop(1) + changed)
+    val request = streamEventGroupsRequest {
+      filter = filter {
+        externalDataProviderId = groups.first().externalDataProviderId
+        updatedAfter = Timestamps.fromSeconds(0)
+      }
+      orderBy = orderBy { field = StreamEventGroupsRequest.OrderBy.Field.UPDATE_TIME }
+      limit = 2
+    }
+    for (scopedRequest in
+      listOf(
+        request,
+        request.copy {
+          filter =
+            filter.copy {
+              externalMeasurementConsumerId = groups.first().externalMeasurementConsumerId
+              externalDataProviderIdIn += groups.first().externalDataProviderId
+            }
+        },
+      )) {
+      assertThat(readUpdateTimePages(scopedRequest))
+        .containsExactlyElementsIn(
+          expected.sortedWith(
+            compareBy<EventGroup> { it.updateTime.seconds }
+              .thenBy { it.updateTime.nanos }
+              .thenBy { it.externalEventGroupId }
+              .thenBy { it.externalDataProviderId }
+          )
+        )
+        .inOrder()
+      assertThat(
+          readUpdateTimePages(scopedRequest.copy { orderBy = orderBy.copy { descending = true } })
+        )
+        .containsExactlyElementsIn(
+          expected.sortedWith(
+            compareByDescending<EventGroup> { it.updateTime.seconds }
+              .thenByDescending { it.updateTime.nanos }
+              .thenBy { it.externalEventGroupId }
+              .thenBy { it.externalDataProviderId }
+          )
+        )
+        .inOrder()
+    }
+  }
+
+  @Test
+  fun `streamEventGroups includes latest deleted state only when requested`(): Unit = runBlocking {
+    val group = createUpdateFilterGroups(1, null).single()
+    val deleted =
+      eventGroupsService.deleteEventGroup(
+        deleteEventGroupRequest {
+          externalDataProviderId = group.externalDataProviderId
+          externalEventGroupId = group.externalEventGroupId
+        }
+      )
+    val request = streamEventGroupsRequest {
+      filter = filter {
+        externalMeasurementConsumerId = group.externalMeasurementConsumerId
+        updatedAfter = group.updateTime
+      }
+      orderBy = orderBy { field = StreamEventGroupsRequest.OrderBy.Field.UPDATE_TIME }
+      limit = 1
+    }
+    assertThat(eventGroupsService.streamEventGroups(request).toList()).isEmpty()
+    assertThat(
+        eventGroupsService
+          .streamEventGroups(request.copy { filter = filter.copy { showDeleted = true } })
+          .toList()
+      )
+      .containsExactly(deleted)
+    assertThat(deleted.state).isEqualTo(EventGroup.State.DELETED)
+  }
+
+  @Test
+  fun `streamEventGroups defers updates during paging to the next time window`(): Unit =
+    runBlocking {
+      val groups = createUpdateFilterGroups(6, null).sortedBy { it.externalEventGroupId }
+      val cutoff = Timestamps.fromNanos(Timestamps.toNanos(groups.first().updateTime) + 1)
+      val request = streamEventGroupsRequest {
+        filter = filter {
+          externalMeasurementConsumerId = groups.first().externalMeasurementConsumerId
+          updatedBefore = cutoff
+        }
+        orderBy = orderBy { field = StreamEventGroupsRequest.OrderBy.Field.UPDATE_TIME }
+        limit = 2
+      }
+      val firstPage = eventGroupsService.streamEventGroups(request).toList()
+      val changed =
+        eventGroupsService.updateEventGroup(
+          updateEventGroupRequest {
+            eventGroup = groups.last().copy { providedEventGroupId = "updated-during-list" }
+          }
+        )
+      val remaining =
+        readUpdateTimePages(
+          request.copy { filter = filter.copy { after = updateTimeCursor(firstPage.last()) } }
+        )
+      assertThat(firstPage + remaining).containsExactlyElementsIn(groups.dropLast(1)).inOrder()
+      assertThat(
+          eventGroupsService
+            .streamEventGroups(
+              request.copy {
+                filter =
+                  filter.copy {
+                    clearUpdatedBefore()
+                    updatedAfter = cutoff
+                  }
+              }
+            )
+            .toList()
+        )
+        .containsExactly(changed)
+    }
+
+  @Test
+  fun `streamEventGroups rejects invalid update bounds and missing time cursor`(): Unit =
+    runBlocking {
+      val invalid = com.google.protobuf.Timestamp.newBuilder().setNanos(-1).build()
+      val valid = Timestamps.fromSeconds(1)
+      val requests =
+        listOf(
+          streamEventGroupsRequest { filter = filter { updatedAfter = invalid } },
+          streamEventGroupsRequest { filter = filter { updatedBefore = invalid } },
+          streamEventGroupsRequest {
+            filter = filter {
+              updatedAfter = valid
+              updatedBefore = Timestamps.fromSeconds(0)
+            }
+          },
+          streamEventGroupsRequest {
+            filter = filter {
+              after =
+                StreamEventGroupsRequestKt.FilterKt.after {
+                  eventGroupKey = eventGroupKey {
+                    externalDataProviderId = 1
+                    externalEventGroupId = 1
+                  }
+                }
+            }
+            orderBy = orderBy { field = StreamEventGroupsRequest.OrderBy.Field.UPDATE_TIME }
+          },
+          streamEventGroupsRequest {
+            filter = filter {
+              eventGroupKeyAfter = eventGroupKey {
+                externalDataProviderId = 1
+                externalEventGroupId = 1
+              }
+            }
+            orderBy = orderBy { field = StreamEventGroupsRequest.OrderBy.Field.UPDATE_TIME }
+          },
+          streamEventGroupsRequest {
+            filter = filter {
+              after =
+                StreamEventGroupsRequestKt.FilterKt.after {
+                  updateTime = invalid
+                  eventGroupKey = eventGroupKey {
+                    externalDataProviderId = 1
+                    externalEventGroupId = 1
+                  }
+                }
+            }
+            orderBy = orderBy { field = StreamEventGroupsRequest.OrderBy.Field.UPDATE_TIME }
+          },
+        )
+      for (request in requests) {
+        assertThat(
+            assertFailsWith<StatusRuntimeException> {
+                eventGroupsService.streamEventGroups(request).toList()
+              }
+              .status
+              .code
+          )
+          .isEqualTo(Status.Code.INVALID_ARGUMENT)
+      }
+    }
+
+  private suspend fun createUpdateFilterGroups(count: Int, consumerId: Long?): List<EventGroup> {
+    val mc =
+      consumerId
+        ?: population
+          .createMeasurementConsumer(measurementConsumersService, accountsService)
+          .externalMeasurementConsumerId
+    val dp = population.createDataProvider(dataProvidersService).externalDataProviderId
+    return eventGroupsService
+      .batchCreateEventGroups(
+        batchCreateEventGroupsRequest {
+          externalDataProviderId = dp
+          repeat(count) {
+            requests += createEventGroupRequest {
+              eventGroup = eventGroup {
+                externalDataProviderId = dp
+                externalMeasurementConsumerId = mc
+              }
+            }
+          }
+        }
+      )
+      .eventGroupsList
+  }
+
+  private fun updateTimeCursor(group: EventGroup): StreamEventGroupsRequest.Filter.After =
+    StreamEventGroupsRequestKt.FilterKt.after {
+      updateTime = group.updateTime
+      eventGroupKey = eventGroupKey {
+        externalDataProviderId = group.externalDataProviderId
+        externalEventGroupId = group.externalEventGroupId
+      }
+    }
+
+  private suspend fun readUpdateTimePages(request: StreamEventGroupsRequest): List<EventGroup> {
+    var pageRequest = request
+    return buildList {
+      while (true) {
+        val page = eventGroupsService.streamEventGroups(pageRequest).toList()
+        if (page.isEmpty()) break
+        addAll(page)
+        check(size <= 100) { "Paging did not advance" }
+        pageRequest =
+          pageRequest.copy { filter = filter.copy { after = updateTimeCursor(page.last()) } }
+      }
+    }
   }
 
   @Test
@@ -1924,7 +2235,7 @@ abstract class EventGroupsServiceTest<T : EventGroupsCoroutineImplBase> {
           dataAvailabilityInterval = interval { startTime = Instant.EPOCH.toProtoTime() }
         }
       }
-      val live = eventGroupsService.createEventGroup(create)
+      val active = eventGroupsService.createEventGroup(create)
       val old = eventGroupsService.createEventGroup(create)
       val deleted =
         eventGroupsService.deleteEventGroup(
@@ -1948,7 +2259,7 @@ abstract class EventGroupsServiceTest<T : EventGroupsCoroutineImplBase> {
           limit = 1
         }
         var page = request
-        val expected = if (descending) listOf(live, deleted) else listOf(deleted, live)
+        val expected = if (descending) listOf(active, deleted) else listOf(deleted, active)
         for (expectedGroup in expected) {
           val group = eventGroupsService.streamEventGroups(page).single()
           assertThat(group).isEqualTo(expectedGroup)
@@ -1974,7 +2285,7 @@ abstract class EventGroupsServiceTest<T : EventGroupsCoroutineImplBase> {
       val filtered = streamEventGroupsRequest {
         filter = scope.copy { dataAvailabilityStartTimeOnOrAfter = Instant.EPOCH.toProtoTime() }
       }
-      assertThat(eventGroupsService.streamEventGroups(filtered).toList()).containsExactly(live)
+      assertThat(eventGroupsService.streamEventGroups(filtered).toList()).containsExactly(active)
     }
 
   @Test
@@ -2337,70 +2648,31 @@ abstract class EventGroupsServiceTest<T : EventGroupsCoroutineImplBase> {
   }
 
   @Test
-  fun `streamEventGroups includes tombstones regardless of entity type when show_deleted is true`():
-    Unit = runBlocking {
-    val externalDataProviderId =
-      population.createDataProvider(dataProvidersService).externalDataProviderId
-
-    val eventGroup1 =
-      eventGroupsService.createEventGroup(
-        createEventGroupRequest {
-          eventGroup = eventGroup {
-            this.externalDataProviderId = externalDataProviderId
-            this.externalMeasurementConsumerId =
-              population
-                .createMeasurementConsumer(measurementConsumersService, accountsService)
-                .externalMeasurementConsumerId
-            providedEventGroupId = "eventGroup1"
-          }
-        }
-      )
-
-    val eventGroup2 =
-      eventGroupsService.createEventGroup(
-        createEventGroupRequest {
-          eventGroup = eventGroup {
-            this.externalDataProviderId = externalDataProviderId
-            this.externalMeasurementConsumerId =
-              population
-                .createMeasurementConsumer(measurementConsumersService, accountsService)
-                .externalMeasurementConsumerId
-            providedEventGroupId = "eventGroup2"
-          }
-        }
-      )
-
-    val deletedEventGroup1 =
-      eventGroupsService.deleteEventGroup(
-        deleteEventGroupRequest {
-          this.externalDataProviderId = externalDataProviderId
-          this.externalEventGroupId = eventGroup1.externalEventGroupId
-        }
-      )
-
-    val deletedEventGroup2 =
-      eventGroupsService.deleteEventGroup(
-        deleteEventGroupRequest {
-          this.externalDataProviderId = externalDataProviderId
-          this.externalEventGroupId = eventGroup2.externalEventGroupId
-        }
-      )
-
-    val eventGroups: List<EventGroup> =
-      eventGroupsService
-        .streamEventGroups(
-          streamEventGroupsRequest {
-            filter = filter {
-              this.externalDataProviderId = externalDataProviderId
-              this.showDeleted = true
-              entityTypeIn += "creative"
-            }
+  fun `streamEventGroups applies entity_type_in to deleted EventGroups`() =
+    runBlocking<Unit> {
+      val request = newHierarchicalCreateRequest()
+      val (root, parent) = createHierarchyParents(request)
+      val child = eventGroupsService.createEventGroup(request)
+      for (group in listOf(child, parent)) {
+        eventGroupsService.deleteEventGroup(
+          deleteEventGroupRequest {
+            externalDataProviderId = group.externalDataProviderId
+            externalEventGroupId = group.externalEventGroupId
           }
         )
-        .toList()
+      }
 
-    assertThat(eventGroups).containsExactly(deletedEventGroup1, deletedEventGroup2)
-  }
+      val page = streamEventGroupsRequest {
+        filter = filter {
+          externalDataProviderId = root.externalDataProviderId
+          showDeleted = true
+          entityTypeIn += child.entityKey.entityType
+        }
+      }
+      val matched = eventGroupsService.streamEventGroups(page).single()
+      assertThat(matched.externalEventGroupId).isEqualTo(child.externalEventGroupId)
+      assertThat(matched.state).isEqualTo(EventGroup.State.DELETED)
+    }
 
   @Test
   fun `streamEventGroups respects show_deleted is false`(): Unit = runBlocking {
@@ -2914,7 +3186,7 @@ abstract class EventGroupsServiceTest<T : EventGroupsCoroutineImplBase> {
       val request = newHierarchicalCreateRequest(hierarchyActive = false)
       val providerId = request.eventGroup.externalDataProviderId
       val legacy = createLegacyEventGroup(request.withCreativePath("X", "L1", "legacy"))
-      configureHierarchy(providerId, creativeState = EventGroupHierarchyState.PENDING)
+      configureHierarchy(providerId, creativeState = EventGroupHierarchyDetails.Level.State.PENDING)
       val parent = createHierarchyParents(request).last()
 
       assertThat(fetchEventGroup(legacy).entityPathList).isEmpty()
@@ -2942,7 +3214,7 @@ abstract class EventGroupsServiceTest<T : EventGroupsCoroutineImplBase> {
       createLegacyEventGroup(campaign)
       configureHierarchy(
         providerId,
-        campaignState = EventGroupHierarchyState.EVENT_GROUP_HIERARCHY_STATE_UNSPECIFIED,
+        campaignState = EventGroupHierarchyDetails.Level.State.STATE_UNSPECIFIED,
       )
 
       val unkeyed =
@@ -2968,7 +3240,7 @@ abstract class EventGroupsServiceTest<T : EventGroupsCoroutineImplBase> {
       val legacy = createLegacyEventGroup(request)
       configureHierarchy(
         legacy.externalDataProviderId,
-        creativeState = EventGroupHierarchyState.PENDING,
+        creativeState = EventGroupHierarchyDetails.Level.State.PENDING,
       )
       val before = fetchEventGroup(legacy)
 
@@ -2999,7 +3271,7 @@ abstract class EventGroupsServiceTest<T : EventGroupsCoroutineImplBase> {
       val legacy = createLegacyEventGroup(request.withCreativePath("X", "L1", "legacy"))
       configureHierarchy(
         legacy.externalDataProviderId,
-        creativeState = EventGroupHierarchyState.PENDING,
+        creativeState = EventGroupHierarchyDetails.Level.State.PENDING,
       )
       val root = createHierarchyParents(request).first()
       val rootBefore = fetchEventGroup(root)
@@ -3378,7 +3650,7 @@ abstract class EventGroupsServiceTest<T : EventGroupsCoroutineImplBase> {
     }
 
   @Test
-  fun `getEventGroup falls back to local metadata when a live owner omits a key`() =
+  fun `getEventGroup falls back to local metadata when an ACTIVE owner omits a key`() =
     runBlocking<Unit> {
       val request = newHierarchicalCreateRequest()
       val (root, parent) = request.hierarchyParents()
@@ -3482,7 +3754,7 @@ abstract class EventGroupsServiceTest<T : EventGroupsCoroutineImplBase> {
   }
 
   @Test
-  fun `updateEventGroup accepts parent coverage that excludes a live child`() = runBlocking {
+  fun `updateEventGroup accepts parent coverage that excludes an ACTIVE child`() = runBlocking {
     val request = newHierarchicalCreateRequest()
     val (_, parent) = createHierarchyParents(request)
     val child = eventGroupsService.createEventGroup(request)
@@ -3923,6 +4195,21 @@ abstract class EventGroupsServiceTest<T : EventGroupsCoroutineImplBase> {
     }
 
   @Test
+  fun `streamEventGroups pages a DataProvider subtree by update time`() = runBlocking<Unit> {
+    val (root, child) = createHierarchyParents(newHierarchicalCreateRequest())
+    val request = streamEventGroupsRequest {
+      filter = filter {
+        externalDataProviderId = root.externalDataProviderId
+        entityPathStartsWith += root.entityPathList
+      }
+      orderBy = orderBy { field = StreamEventGroupsRequest.OrderBy.Field.UPDATE_TIME }
+      limit = 1
+    }
+    assertThat(readUpdateTimePages(request).map { it.externalEventGroupId })
+      .containsExactly(root.externalEventGroupId, child.externalEventGroupId)
+  }
+
+  @Test
   fun `streamEventGroups restricts a hierarchy parent to direct children in its scope`() =
     runBlocking<Unit> {
       val request = newHierarchicalCreateRequest()
@@ -4011,7 +4298,7 @@ abstract class EventGroupsServiceTest<T : EventGroupsCoroutineImplBase> {
       val child = eventGroupsService.createEventGroup(request)
       configureHierarchy(
         child.externalDataProviderId,
-        creativeState = EventGroupHierarchyState.PENDING,
+        creativeState = EventGroupHierarchyDetails.Level.State.PENDING,
       )
       val parentKey = eventGroupKey {
         externalDataProviderId = parent.externalDataProviderId
@@ -4286,8 +4573,10 @@ abstract class EventGroupsServiceTest<T : EventGroupsCoroutineImplBase> {
 
   private suspend fun configureHierarchy(
     externalDataProviderId: Long,
-    creativeState: EventGroupHierarchyState = EventGroupHierarchyState.ACTIVE,
-    campaignState: EventGroupHierarchyState = EventGroupHierarchyState.ACTIVE,
+    creativeState: EventGroupHierarchyDetails.Level.State =
+      EventGroupHierarchyDetails.Level.State.ACTIVE,
+    campaignState: EventGroupHierarchyDetails.Level.State =
+      EventGroupHierarchyDetails.Level.State.ACTIVE,
   ) {
     setHierarchyDetails(
       externalDataProviderId,
@@ -4299,7 +4588,7 @@ abstract class EventGroupsServiceTest<T : EventGroupsCoroutineImplBase> {
           entityMetadataKeys += "campaign_name"
         }
         levels += level {
-          state = EventGroupHierarchyState.ACTIVE
+          state = EventGroupHierarchyDetails.Level.State.ACTIVE
           entityType = "line-item"
           idEntityMetadataKey = "line_item_id"
         }
@@ -4607,7 +4896,7 @@ abstract class EventGroupsServiceTest<T : EventGroupsCoroutineImplBase> {
   }
 
   @Test
-  fun `updateEventGroup rejects assigning a duplicate live key`(): Unit = runBlocking {
+  fun `updateEventGroup rejects assigning a duplicate ACTIVE key`(): Unit = runBlocking {
     val measurementConsumer =
       population.createMeasurementConsumer(measurementConsumersService, accountsService)
     val dataProvider = population.createDataProvider(dataProvidersService)
@@ -4751,6 +5040,31 @@ abstract class EventGroupsServiceTest<T : EventGroupsCoroutineImplBase> {
     val child = eventGroupsService.createEventGroup(childRequest)
     assertThat(fetchEventGroup(child).externalParentEventGroupId)
       .isEqualTo(replacement.externalEventGroupId)
+    val subtree = streamEventGroupsRequest {
+      filter = filter {
+        externalDataProviderId = original.externalDataProviderId
+        showDeleted = true
+        entityPathStartsWith += original.entityPathList
+      }
+    }
+    assertThat(
+        eventGroupsService.streamEventGroups(subtree).toList().map { it.externalEventGroupId }
+      )
+      .containsExactly(
+        original.externalEventGroupId,
+        replacement.externalEventGroupId,
+        child.externalEventGroupId,
+      )
+    val childSubtree =
+      subtree.copy {
+        filter =
+          filter.copy {
+            entityPathStartsWith.clear()
+            entityPathStartsWith += child.entityPathList
+          }
+      }
+    assertThat(eventGroupsService.streamEventGroups(childSubtree).single().externalEventGroupId)
+      .isEqualTo(child.externalEventGroupId)
     for (result in listOf(deleted, fetchEventGroup(original))) {
       assertThat(result.state).isEqualTo(EventGroup.State.DELETED)
       assertThat(result.externalEventGroupId).isEqualTo(original.externalEventGroupId)
