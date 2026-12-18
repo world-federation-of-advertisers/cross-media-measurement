@@ -66,6 +66,7 @@ import org.wfanet.measurement.edpaggregator.v1alpha.listRankIndexBlobsResponse
 import org.wfanet.measurement.edpaggregator.v1alpha.listRawImpressionUploadFilesResponse
 import org.wfanet.measurement.edpaggregator.v1alpha.listRawImpressionUploadModelLinesResponse
 import org.wfanet.measurement.edpaggregator.v1alpha.markRankerJobSucceededResponse
+import org.wfanet.measurement.edpaggregator.v1alpha.rankIndexPublicationAttempt
 import org.wfanet.measurement.edpaggregator.v1alpha.rankerJob
 import org.wfanet.measurement.edpaggregator.v1alpha.rawImpressionUpload
 import org.wfanet.measurement.edpaggregator.v1alpha.rawImpressionUploadFile
@@ -295,9 +296,18 @@ class VidRankBuilderAppTest {
       val store = SubpoolFingerprintsStore(input, kms)
       val dek = store.generateDek(kekUri)
       store.writeBlob("input", dek, 7L, flowOf(ByteString.copyFrom(ByteArray(12) { 1 })))
+      val baseParams = validParams()
+      val rankStorageRoot = baseParams.vidRankMapStorageParams.blobPrefix
+      val attempt = rankIndexPublicationAttempt {
+        name = "${baseParams.rawImpressionUpload}/rankIndexPublicationAttempts/test-attempt"
+        snapshotUri = "$rankStorageRoot/snapshot/test-attempt"
+        dayOnlyUri = "$rankStorageRoot/dayOnly/test-attempt"
+      }
       val blobs =
         mock<RankIndexBlobServiceCoroutineStub> {
           onBlocking { listRankIndexBlobs(any(), any()) } doReturn listRankIndexBlobsResponse {}
+          onBlocking { createRankIndexPublicationAttempt(any(), any()) } doReturn attempt
+          onBlocking { admitRankIndexPublicationAttempt(any(), any()) } doReturn attempt
         }
       for (completed in listOf(true, false)) {
         var reads = 0
@@ -358,7 +368,7 @@ class VidRankBuilderAppTest {
             rankStorage = output,
           )
         val params =
-          validParams().copy {
+          baseParams.copy {
             encryptedSubpoolMapsDek = dek
             maxEventDate = date {
               year = 2026

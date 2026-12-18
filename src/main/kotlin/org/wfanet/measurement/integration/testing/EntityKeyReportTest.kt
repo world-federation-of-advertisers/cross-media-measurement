@@ -189,6 +189,7 @@ class EntityKeyReportTest(
           .map { it.common.gender.name + "/" + it.common.ageGroup.name }
           .toSet(),
         includeFrequencyBreakdowns,
+        useTrusTeeUniqueReachBounds = expectedProtocol == ProtocolCase.TRUS_TEE,
       )
     } else null
   private val vidRanges = eventByVidRange.keys.toList()
