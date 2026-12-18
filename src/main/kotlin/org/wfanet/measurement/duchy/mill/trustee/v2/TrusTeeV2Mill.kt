@@ -60,7 +60,7 @@ import org.wfanet.measurement.system.v1alpha.ComputationsGrpcKt
  * @param eventMessageDescriptor the event message type that population attributes are written
  *   against
  * @param hashRankOrderCacheMaxVids the most VIDs, summed over PopulationSpecs, whose hash rank
- *   orders are kept between computations, each holding an `Int` per VID
+ *   orders are kept between computations, each holding a byte per VID for up to 256 subpopulations
  */
 class TrusTeeV2Mill(
   millId: String,
@@ -367,7 +367,7 @@ class TrusTeeV2Mill(
   companion object {
     private val logger: Logger = Logger.getLogger(this::class.java.name)
 
-    /** Default VID budget of the hash rank order cache: one US-scale population, about 1.6 GB. */
+    /** Default VID budget of the hash rank order cache: one US-scale population, about 400 MB. */
     const val DEFAULT_HASH_RANK_ORDER_CACHE_MAX_VIDS = 400_000_000L
   }
 }
