@@ -237,28 +237,87 @@ class PostProcessReportResultJob:
                 internal_reporting_channel
             )
         )
-        self._post_processor = (
-            post_process_report_result.PostProcessReportResult(
-                self._report_results_stub,
-                self._reporting_sets_stub,
-                enable_validation=enable_validation,
-                enable_correction=enable_correction,
-                potential_direct_result_minimum_thresholds=(
-                    potential_direct_result_minimum_thresholds
-                ),
-                potential_direct_thresholding_edps=(
-                    potential_direct_thresholding_edps
-                ),
-            )
+        self._post_processor = self._build_post_processor(
+            enable_validation=enable_validation,
+            enable_correction=enable_correction,
+            potential_direct_result_minimum_thresholds=(
+                potential_direct_result_minimum_thresholds
+            ),
+            potential_direct_thresholding_edps=(
+                potential_direct_thresholding_edps
+            ),
+        )
+        # Multimeasurement BasicReports are released by TrusTEE v2 without
+        # noise correction, so their results are neither validated nor
+        # corrected. Their 1+ reach is the released reach.
+        self._multimeasurement_post_processor = self._build_post_processor(
+            enable_validation=False,
+            enable_correction=False,
+            one_plus_reach_from_reach=True,
+            potential_direct_result_minimum_thresholds=(
+                potential_direct_result_minimum_thresholds
+            ),
+            potential_direct_thresholding_edps=(
+                potential_direct_thresholding_edps
+            ),
         )
         self._log_noise_correction_values = log_noise_correction_values
-        self._processing_flags = (
+        self._processing_flags = self._format_processing_flags(
+            enable_validation=enable_validation,
+            enable_correction=enable_correction,
+        )
+        self._multimeasurement_processing_flags = (
+            self._format_processing_flags(
+                enable_validation=False, enable_correction=False
+            )
+        )
+        self._ami_mrc_exempted_edps = ami_mrc_exempted_edps or []
+
+    def _build_post_processor(
+        self,
+        *,
+        enable_validation: bool,
+        enable_correction: bool,
+        potential_direct_result_minimum_thresholds: (
+            PotentialDirectResultMinimumThresholds | None
+        ),
+        potential_direct_thresholding_edps: Iterable[str] | None,
+        one_plus_reach_from_reach: bool = False,
+    ) -> post_process_report_result.PostProcessReportResult:
+        return post_process_report_result.PostProcessReportResult(
+            self._report_results_stub,
+            self._reporting_sets_stub,
+            enable_validation=enable_validation,
+            enable_correction=enable_correction,
+            potential_direct_result_minimum_thresholds=(
+                potential_direct_result_minimum_thresholds
+            ),
+            potential_direct_thresholding_edps=(
+                potential_direct_thresholding_edps
+            ),
+            one_plus_reach_from_reach=one_plus_reach_from_reach,
+        )
+
+    @staticmethod
+    def _format_processing_flags(
+        *, enable_validation: bool, enable_correction: bool
+    ) -> str:
+        return (
             "xmm.noise_correction.validation_enabled="
             f"{str(enable_validation).lower()} "
             "xmm.noise_correction.correction_enabled="
             f"{str(enable_correction).lower()}"
         )
-        self._ami_mrc_exempted_edps = ami_mrc_exempted_edps or []
+
+    @staticmethod
+    def _is_multimeasurement(
+        basic_report: basic_report_pb2.BasicReport,
+    ) -> bool:
+        """Returns whether `basic_report` took the multimeasurement path.
+
+        Only the `Report` path associates a `Report` with a `BasicReport`.
+        """
+        return not basic_report.external_report_id
 
     def _process_basic_report(
         self, basic_report: basic_report_pb2.BasicReport
@@ -287,15 +346,21 @@ class PostProcessReportResultJob:
             True if the report was processed successfully, False otherwise.
         """
         succeeded = True
+        if self._is_multimeasurement(basic_report):
+            post_processor = self._multimeasurement_post_processor
+            processing_flags = self._multimeasurement_processing_flags
+        else:
+            post_processor = self._post_processor
+            processing_flags = self._processing_flags
 
         try:
             logging.info(
                 "xmm.lifecycle.stage=noise_correction xmm.outcome=started "
                 "%s Processing ReportResult %s",
-                self._processing_flags,
+                processing_flags,
                 basic_report.external_report_result_id,
             )
-            add_processed_result_values_request = self._post_processor.process(
+            add_processed_result_values_request = post_processor.process(
                 basic_report.cmms_measurement_consumer_id,
                 basic_report.external_report_result_id,
                 self._ami_mrc_exempted_edps,
@@ -339,13 +404,13 @@ class PostProcessReportResultJob:
                 "xmm.lifecycle.stage=noise_correction "
                 "xmm.outcome=succeeded xmm.operation.result=no_update_required "
                 "%s",
-                self._processing_flags,
+                processing_flags,
             )
             return succeeded
 
         logging.info(
             "xmm.lifecycle.stage=noise_correction xmm.outcome=succeeded %s",
-            self._processing_flags,
+            processing_flags,
         )
 
         logging.info(

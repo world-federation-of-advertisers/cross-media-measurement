@@ -446,13 +446,126 @@ class PostProcessReportResultJobTest(unittest.TestCase):
             enable_correction=True,
         )
 
-        self.mock_post_processor_class.assert_called_with(
+        self.mock_post_processor_class.assert_any_call(
             self.mock_report_results_stub,
             self.mock_reporting_sets_stub,
             enable_validation=True,
             enable_correction=True,
             potential_direct_result_minimum_thresholds=thresholds,
             potential_direct_thresholding_edps=["dataProviders/edp1"],
+            one_plus_reach_from_reach=False,
+        )
+        self.mock_post_processor_class.assert_any_call(
+            self.mock_report_results_stub,
+            self.mock_reporting_sets_stub,
+            enable_validation=False,
+            enable_correction=False,
+            potential_direct_result_minimum_thresholds=thresholds,
+            potential_direct_thresholding_edps=["dataProviders/edp1"],
+            one_plus_reach_from_reach=True,
+        )
+
+    def _create_job_with_separate_post_processors(self):
+        report_post_processor = mock.MagicMock()
+        multimeasurement_post_processor = mock.MagicMock()
+        self.mock_post_processor_class.side_effect = [
+            report_post_processor,
+            multimeasurement_post_processor,
+        ]
+        job = post_process_report_result_job.PostProcessReportResultJob(
+            mock.create_autospec(grpc.Channel),
+            log_noise_correction_values=False,
+            enable_validation=True,
+            enable_correction=True,
+        )
+        return job, report_post_processor, multimeasurement_post_processor
+
+    def test_multimeasurement_basic_report_skips_validation_and_correction(
+        self,
+    ):
+        job, report_post_processor, multimeasurement_post_processor = (
+            self._create_job_with_separate_post_processors()
+        )
+        request = report_results_service_pb2.AddProcessedResultValuesRequest(
+            cmms_measurement_consumer_id="mc_id_1",
+            external_report_result_id=101,
+        )
+        multimeasurement_post_processor.process.return_value = request
+        basic_report = BasicReport(
+            cmms_measurement_consumer_id="mc_id_1",
+            external_basic_report_id="basic_report_1",
+            external_report_result_id=101,
+        )
+
+        self.assertTrue(job._process_basic_report(basic_report))
+
+        multimeasurement_post_processor.process.assert_called_once_with(
+            "mc_id_1", 101, []
+        )
+        report_post_processor.process.assert_not_called()
+        self.assertEqual(
+            self.mock_post_processor_class.call_args_list[1].kwargs[
+                "enable_validation"
+            ],
+            False,
+        )
+        self.assertEqual(
+            self.mock_post_processor_class.call_args_list[1].kwargs[
+                "enable_correction"
+            ],
+            False,
+        )
+        self.assertEqual(
+            self.mock_post_processor_class.call_args_list[1].kwargs[
+                "one_plus_reach_from_reach"
+            ],
+            True,
+        )
+        self.mock_report_results_stub.AddProcessedResultValues.assert_called_once_with(
+            request
+        )
+
+    def test_report_basic_report_uses_configured_validation_and_correction(
+        self,
+    ):
+        job, report_post_processor, multimeasurement_post_processor = (
+            self._create_job_with_separate_post_processors()
+        )
+        request = report_results_service_pb2.AddProcessedResultValuesRequest(
+            cmms_measurement_consumer_id="mc_id_1",
+            external_report_result_id=101,
+        )
+        report_post_processor.process.return_value = request
+        basic_report = BasicReport(
+            cmms_measurement_consumer_id="mc_id_1",
+            external_basic_report_id="basic_report_1",
+            external_report_id="report_1",
+            external_report_result_id=101,
+        )
+
+        self.assertTrue(job._process_basic_report(basic_report))
+
+        report_post_processor.process.assert_called_once_with(
+            "mc_id_1", 101, []
+        )
+        multimeasurement_post_processor.process.assert_not_called()
+        self.assertEqual(
+            self.mock_post_processor_class.call_args_list[0].kwargs[
+                "enable_validation"
+            ],
+            True,
+        )
+        self.assertEqual(
+            self.mock_post_processor_class.call_args_list[0].kwargs[
+                "enable_correction"
+            ],
+            True,
+        )
+        self.assertEqual(
+            self.mock_post_processor_class.call_args_list[0].kwargs[
+                "one_plus_reach_from_reach"
+            ],
+            False,
         )
 
     def test_execute_no_unprocessed_reports(self):
@@ -474,6 +587,7 @@ class PostProcessReportResultJobTest(unittest.TestCase):
     def test_no_update_logs_noise_correction_succeeded(self, mock_logging):
         mock_report = BasicReport(
             external_basic_report_id="basic_report_1",
+            external_report_id="report_1",
             cmms_measurement_consumer_id="mc_id_1",
             external_report_result_id=101,
         )
