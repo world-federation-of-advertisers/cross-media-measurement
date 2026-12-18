@@ -203,6 +203,19 @@ message VidLabelingConfig {
   // Monitor; rank-index and temporary work prefixes must live outside it.
   string raw_impressions_blob_prefix = 19
       [(google.api.field_behavior) = REQUIRED];
+
+  // This DataProvider's reference bucket columns. An empty message declares
+  // that the DataProvider has no reference bucket columns.
+  ReferenceBuckets reference_buckets = 20
+      [(google.api.field_behavior) = REQUIRED];
+
+  message ReferenceBuckets {
+    // Distinct top-level Parquet columns used only for user identity. They
+    // cannot supply other labeler inputs, event template fields, or entity
+    // keys. Each must use a UTF-8 string, an unsigned 32-bit integer, or a
+    // 64-bit integer.
+    repeated string columns = 1;
+  }
 }
 
 // Wrapper containing VID Labeling configurations for all EDPs.

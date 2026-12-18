@@ -78,12 +78,13 @@ kt_jvm_library(
 kt_jvm_library(
     name = "internal_api_server",
     srcs = ["InternalApiServer.kt"],
-    visibility = ["//visibility:private"],
+    visibility = ["//src/test/kotlin/org/wfanet/measurement/access/deploy/gcloud/spanner:__pkg__"],
     deps = [
         ":internal_api_services",
         "//src/main/kotlin/org/wfanet/measurement/access/common:tls_client_principal_mapping",
         "//src/main/kotlin/org/wfanet/measurement/access/service/internal:permission_mapping",
         "//src/main/kotlin/org/wfanet/measurement/common/grpc:service_flags",
+        "//src/main/kotlin/org/wfanet/measurement/common/spanner",
         "@wfa_common_jvm//imports/java/picocli",
         "@wfa_common_jvm//src/main/kotlin/org/wfanet/measurement/common",
         "@wfa_common_jvm//src/main/kotlin/org/wfanet/measurement/common/grpc",

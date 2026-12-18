@@ -997,6 +997,25 @@ class VidLabelingDispatchSequencerTest {
   }
 
   @Test
+  fun `dispatchNext bypasses the oldest upload when held for impression deletion`() = runBlocking {
+    val held =
+      upload("old", RawImpressionUpload.State.CREATED, FIXED_NOW).copy {
+        impressionDeletionHold = true
+      }
+    val clean = upload("clean", RawImpressionUpload.State.CREATED, FIXED_NOW.plusSeconds(1))
+    stubUploads(created = listOf(held, clean))
+    stubModelLines(createdModelLine())
+    stubShardResolution(memoized = false)
+    stubModelLine()
+    stubNonMemoizedFilesAndJobs()
+    whenever(workItemsService.createWorkItem(any())).thenReturn(workItem {})
+    stubMarkTransitions()
+
+    assertThat(createSequencer().dispatchNext().dispatchedUpload).isEqualTo(clean.name)
+    verifyBlocking(workItemsService, times(NUMBER_OF_SHARDS)) { createWorkItem(any()) }
+  }
+
+  @Test
   fun `dispatchNext skips upload while registration is incomplete`() = runBlocking {
     stubUploads(
       created =
@@ -2626,14 +2645,14 @@ class VidLabelingDispatchSequencerTest {
 
   @Test
   fun `dispatchNext rejects conflicting types for the memoized rank key column`() = runBlocking {
+    // A Boolean and a user ID cannot be read from the same Parquet column. A timestamp
+    // mapping can share an integer column with a user ID, so it is not a type conflict.
     val mappings =
-      MODEL_LINE_CONFIGS.getValue(MODEL_LINE).labelerInputFieldMappingList.map {
-        if (it.fieldPath == "timestamp_usec") {
-          it.toBuilder().setScalar(ScalarColumn.newBuilder().setColumn("phone_id")).build()
-        } else {
-          it
-        }
-      }
+      MODEL_LINE_CONFIGS.getValue(MODEL_LINE).labelerInputFieldMappingList +
+        LabelerInputFieldMapping.newBuilder()
+          .setFieldPath("enable_debug_trace")
+          .setScalar(ScalarColumn.newBuilder().setColumn("phone_id"))
+          .build()
     assertDispatchSkipsInvalidMemoizedLine(mappings, RawImpressionUploadModelLine.State.CREATED)
   }
 

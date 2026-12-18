@@ -31,6 +31,7 @@ import io.opentelemetry.api.common.Attributes
 import io.opentelemetry.sdk.metrics.SdkMeterProvider
 import io.opentelemetry.sdk.testing.exporter.InMemoryMetricReader
 import java.nio.file.Files
+import java.security.GeneralSecurityException
 import java.time.LocalDate
 import java.time.ZoneOffset
 import java.util.Base64
@@ -38,9 +39,16 @@ import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.max
 import kotlin.test.assertFailsWith
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.withTimeout
 import org.apache.hadoop.conf.Configuration
 import org.apache.hadoop.fs.Path
 import org.apache.parquet.example.data.simple.SimpleGroupFactory
@@ -60,17 +68,25 @@ import org.wfanet.measurement.api.v2alpha.populationSpec
 import org.wfanet.measurement.common.crypto.tink.testing.FakeKmsClient
 import org.wfanet.measurement.common.crypto.tink.withEnvelopeEncryption
 import org.wfanet.measurement.edpaggregator.StorageConfig
+import org.wfanet.measurement.edpaggregator.impressionscrub.EncryptedRankMapScrubber
+import org.wfanet.measurement.edpaggregator.impressionscrub.ParquetReferenceBucketScrubber
 import org.wfanet.measurement.edpaggregator.rawimpressions.DigestedEvent
 import org.wfanet.measurement.edpaggregator.rawimpressions.ParquetDigestedEvent
 import org.wfanet.measurement.edpaggregator.rawimpressions.ParquetRawEvent
+import org.wfanet.measurement.edpaggregator.rawimpressions.RankIndexStore
+import org.wfanet.measurement.edpaggregator.rawimpressions.RankUserIdColumn
 import org.wfanet.measurement.edpaggregator.rawimpressions.RawImpressionFileMetadata
 import org.wfanet.measurement.edpaggregator.rawimpressions.UserIdDigest
+import org.wfanet.measurement.edpaggregator.rawimpressions.UserIdDigestExtractor
 import org.wfanet.measurement.edpaggregator.v1alpha.BlobDetails
 import org.wfanet.measurement.edpaggregator.v1alpha.LabeledImpression
 import org.wfanet.measurement.edpaggregator.v1alpha.LabeledImpressionKt
+import org.wfanet.measurement.edpaggregator.v1alpha.RankIndexBlob.BlobType.DAY_ONLY
 import org.wfanet.measurement.edpaggregator.v1alpha.VidLabelerParams
 import org.wfanet.measurement.edpaggregator.v1alpha.VidLabelerParamsKt
 import org.wfanet.measurement.edpaggregator.v1alpha.labelerInputFieldMapping
+import org.wfanet.measurement.edpaggregator.v1alpha.rankIndexBlob
+import org.wfanet.measurement.edpaggregator.v1alpha.rankIndexMap
 import org.wfanet.measurement.edpaggregator.v1alpha.scalarColumn
 import org.wfanet.measurement.edpaggregator.vidlabeler.utils.ActiveWindow
 import org.wfanet.measurement.edpaggregator.vidlabeler.utils.Bytes12IntMap
@@ -80,11 +96,15 @@ import org.wfanet.measurement.loadtest.dataprovider.EntityKeysWithLabeledEvents
 import org.wfanet.measurement.loadtest.dataprovider.LabeledEvent
 import org.wfanet.measurement.loadtest.edpaggregator.testing.RawImpressionColumns
 import org.wfanet.measurement.loadtest.edpaggregator.testing.RawImpressionsWriter
+import org.wfanet.measurement.storage.ConditionalOperationStorageClient
 import org.wfanet.measurement.storage.MesosRecordIoStorageClient
 import org.wfanet.measurement.storage.ParquetEncryptionConfig
+import org.wfanet.measurement.storage.ParquetKmsClient
 import org.wfanet.measurement.storage.ParquetStorageClient
 import org.wfanet.measurement.storage.ParquetValue
 import org.wfanet.measurement.storage.SelectedStorageClient
+import org.wfanet.measurement.storage.StorageClient
+import org.wfanet.measurement.storage.testing.InMemoryStorageClient
 import org.wfanet.virtualpeople.common.LabelerInput
 import org.wfanet.virtualpeople.common.LabelerOutput
 import org.wfanet.virtualpeople.common.ProfileInfo
@@ -124,6 +144,9 @@ class VidLabelingSinkTest {
       Semaphore(BaseVidLabelingSink.DEFAULT_ENCRYPTION_KEY_PARALLELISM),
     publicationObserver: (LabeledOutputPublication) -> Unit = {},
     nullableColumns: Set<String> = fileMetadata.nullableColumns,
+    storageClientFactory: (String) -> ConditionalOperationStorageClient = { uri ->
+      SelectedStorageClient(SelectedStorageClient.parseBlobUri(uri), tempFolder.root)
+    },
   ) =
     MemoizedVidLabelingSink(
       inputBlobUri = "file:///raw/file-1.parquet",
@@ -138,6 +161,7 @@ class VidLabelingSinkTest {
       metrics = testMetrics,
       encryptionKeySemaphore = encryptionKeySemaphore,
       publicationObserver = publicationObserver,
+      storageClientFactory = storageClientFactory,
     )
 
   /** Sum of a long counter's points matching [attributes] exactly. */
@@ -174,6 +198,296 @@ class VidLabelingSinkTest {
       config = VidLabelerParams.ModelLineConfig.getDefaultInstance(),
       rankIndex = rankIndex,
     )
+
+  @Test
+  fun `competing sink commits retain one sidecar and its decryptable data`() =
+    runBlocking<Unit> {
+      tempFolder.root.resolve("labeled").mkdirs()
+      val publications = java.util.concurrent.CopyOnWriteArrayList<LabeledOutputPublication>()
+      val contexts = listOf(context(ActiveWindow(startMicros = 1_000L, endMicros = 2_000L)))
+      val first =
+        sink(
+          contexts,
+          fileMetadata = RawImpressionFileMetadata(LocalDate.of(1970, 1, 1)),
+          publicationObserver = { publications += it },
+        )
+      val second =
+        sink(
+          contexts,
+          fileMetadata = RawImpressionFileMetadata(LocalDate.of(1970, 1, 1)),
+          publicationObserver = { publications += it },
+        )
+      val input = listOf(rawEvent(eventTimeMicros = 1_500L, idByte = 1))
+      first.processBatch(input)
+      second.processBatch(input)
+      listOf(first, second)
+        .map { candidate -> async(Dispatchers.IO) { candidate.commit() } }
+        .awaitAll()
+      val details = readSoleBlobDetails()
+      assertThat(readImpressions(details)).hasSize(1)
+      assertThat(readImpressions(details).single().vid).isEqualTo(VID)
+      val files = tempFolder.root.walkTopDown().filter { it.isFile }.toList()
+      assertThat(files.filter { it.name.endsWith(".metadata.binpb") }).hasSize(1)
+      assertThat(files.filter { ".attempt-" in it.name && !it.name.endsWith(".metadata.binpb") })
+        .hasSize(2)
+      assertThat(
+          publications.count {
+            it.type == LabeledOutputPublication.Type.METADATA_SIDECAR &&
+              it.outcome == "already_completed"
+          }
+        )
+        .isEqualTo(1)
+      first.close()
+      second.close()
+    }
+
+  @Test
+  fun `sidecar collision adopts existing winning data without reading its payload`() =
+    runBlocking<Unit> {
+      tempFolder.root.resolve("labeled").mkdirs()
+      val contexts = listOf(context(ActiveWindow(startMicros = 1_000L, endMicros = 2_000L)))
+      val input = listOf(rawEvent(eventTimeMicros = 1_500L, idByte = 1))
+      val metadata = RawImpressionFileMetadata(LocalDate.of(1970, 1, 1))
+      val first = sink(contexts, fileMetadata = metadata)
+      first.processBatch(input)
+      first.commit()
+      first.close()
+      val original = readSoleBlobDetails()
+      var winningGets = 0
+      var winningReads = 0
+      val factory: (String) -> ConditionalOperationStorageClient = { uri ->
+        val delegate =
+          SelectedStorageClient(SelectedStorageClient.parseBlobUri(uri), tempFolder.root)
+        if (uri != original.blobUri) delegate
+        else
+          object : ConditionalOperationStorageClient by delegate {
+            override suspend fun getBlob(blobKey: String): StorageClient.Blob? {
+              winningGets++
+              val blob = delegate.getBlob(blobKey)
+              return if (blob == null) null
+              else
+                object : StorageClient.Blob by blob {
+                  override fun read(): Flow<ByteString> = flow {
+                    winningReads++
+                    error("The winning labeled payload must not be read during collision recovery")
+                  }
+                }
+            }
+          }
+      }
+      val retry = sink(contexts, fileMetadata = metadata, storageClientFactory = factory)
+      try {
+        retry.processBatch(input)
+        retry.commit()
+      } finally {
+        retry.close()
+      }
+      assertThat(winningGets).isEqualTo(1)
+      assertThat(winningReads).isEqualTo(0)
+      assertThat(readSoleBlobDetails()).isEqualTo(original)
+      assertThat(readImpressions(original)).hasSize(1)
+    }
+
+  @Test
+  fun `retry adopts a completed sidecar while missing winning data remains a failure`() =
+    runBlocking<Unit> {
+      tempFolder.root.resolve("labeled").mkdirs()
+      val contexts = listOf(context(ActiveWindow(startMicros = 1_000L, endMicros = 2_000L)))
+      val input = listOf(rawEvent(eventTimeMicros = 1_500L, idByte = 1))
+      val first = sink(contexts, fileMetadata = RawImpressionFileMetadata(LocalDate.of(1970, 1, 1)))
+      first.processBatch(input)
+      first.commit()
+      first.close()
+      val original = readSoleBlobDetails()
+      val retry = sink(contexts, fileMetadata = RawImpressionFileMetadata(LocalDate.of(1970, 1, 1)))
+      retry.processBatch(input)
+      retry.commit()
+      retry.close()
+      assertThat(readSoleBlobDetails()).isEqualTo(original)
+      assertThat(readImpressions(original)).hasSize(1)
+      val dataLocation = SelectedStorageClient.parseBlobUri(original.blobUri)
+      checkNotNull(SelectedStorageClient(dataLocation, tempFolder.root).getBlob(dataLocation.key))
+        .delete()
+      val incomplete =
+        sink(contexts, fileMetadata = RawImpressionFileMetadata(LocalDate.of(1970, 1, 1)))
+      incomplete.processBatch(input)
+      assertFailsWith<IllegalStateException> { incomplete.commit() }
+      incomplete.close()
+      assertThat(readSoleBlobDetails()).isEqualTo(original)
+    }
+
+  @Test
+  fun `retry rejects malformed winning metadata and accepts legacy selectors`() =
+    runBlocking<Unit> {
+      tempFolder.root.resolve("labeled").mkdirs()
+      val contexts = listOf(context(ActiveWindow(startMicros = 1_000L, endMicros = 2_000L)))
+      val publications = mutableListOf<LabeledOutputPublication>()
+      fun candidate() =
+        sink(
+          contexts,
+          fileMetadata = RawImpressionFileMetadata(LocalDate.of(1970, 1, 1)),
+          publicationObserver = { publications += it },
+        )
+      val input = listOf(rawEvent(eventTimeMicros = 1_500L, idByte = 1))
+      val first = candidate()
+      first.processBatch(input)
+      first.commit()
+      first.close()
+      val original = readSoleBlobDetails()
+      val metadataFile =
+        tempFolder.root.walkTopDown().single { it.isFile && it.name.endsWith(".metadata.binpb") }
+      val invalid =
+        listOf(
+          original.toBuilder().clearInterval().build(),
+          original.toBuilder().setInterval(original.interval.toBuilder().clearStartTime()).build(),
+          original.toBuilder().setInterval(original.interval.toBuilder().clearEndTime()).build(),
+          original
+            .toBuilder()
+            .setInterval(
+              original.interval
+                .toBuilder()
+                .setStartTime(Timestamps.fromSeconds(86400L))
+                .setEndTime(Timestamps.fromSeconds(86401L))
+            )
+            .build(),
+          original
+            .toBuilder()
+            .setInterval(original.interval.toBuilder().setEndTime(original.interval.startTime))
+            .build(),
+          original.toBuilder().clearEntityKeys().clearEventGroupReferenceId().build(),
+          original.toBuilder().setModelLine(MODEL_LINE + "-other").build(),
+          original.toBuilder().setBlobUri("file:///labeled/foreign").build(),
+          original.toBuilder().clearEncryptedDek().build(),
+          original
+            .toBuilder()
+            .setEntityKeys(0, original.entityKeysList[0].toBuilder().clearEntityType())
+            .build(),
+          original
+            .toBuilder()
+            .setEntityKeys(0, original.entityKeysList[0].toBuilder().setEntityType(" "))
+            .build(),
+          original
+            .toBuilder()
+            .setEntityKeys(0, original.entityKeysList[0].toBuilder().clearEntityIds())
+            .build(),
+          original
+            .toBuilder()
+            .setEntityKeys(
+              0,
+              original.entityKeysList[0].toBuilder().clearEntityIds().addEntityIds(""),
+            )
+            .build(),
+          original.toBuilder().addEntityKeys(original.entityKeysList[0]).build(),
+          original
+            .toBuilder()
+            .setEntityKeys(
+              0,
+              original.entityKeysList[0]
+                .toBuilder()
+                .addEntityIds(original.entityKeysList[0].entityIdsList[0]),
+            )
+            .build(),
+        )
+      for (metadata in invalid) {
+        metadataFile.writeBytes(metadata.toByteArray())
+        publications.clear()
+        val retry = candidate()
+        retry.processBatch(input)
+        assertFailsWith<IllegalArgumentException> { retry.commit() }
+        retry.close()
+        assertThat(publications.none { it.outcome == "already_completed" }).isTrue()
+        assertThat(BlobDetails.parseFrom(metadataFile.readBytes())).isEqualTo(metadata)
+        assertThat(readImpressions(original)).hasSize(1)
+      }
+      val legacy =
+        original
+          .toBuilder()
+          .clearEntityKeys()
+          .setEventGroupReferenceId("legacy-event-group")
+          .build()
+      metadataFile.writeBytes(legacy.toByteArray())
+      val retry = candidate()
+      retry.processBatch(input)
+      retry.commit()
+      retry.close()
+      assertThat(readSoleBlobDetails()).isEqualTo(legacy)
+    }
+
+  @Test
+  fun `retry completes multiple groups after one sidecar publication fails`() =
+    runBlocking<Unit> {
+      tempFolder.root.resolve("labeled").mkdirs()
+      val secondModel = MODEL_LINE.substringBeforeLast('/') + "/other-model"
+      val contexts =
+        listOf(
+          context(ActiveWindow(1_000L, 2_000L)),
+          context(ActiveWindow(1_000L, 2_000L), modelLine = secondModel),
+        )
+      val date = LocalDate.of(1970, 1, 1)
+      val blockedUri =
+        LabeledImpressionsBlobKeys.forInputUri(
+          "file:///labeled",
+          "file:///raw/file-1.parquet",
+          secondModel,
+          date,
+        ) + ".metadata.binpb"
+      val location = SelectedStorageClient.parseBlobUri(blockedUri)
+      val block = tempFolder.root.resolve(location.bucket).resolve(location.key)
+      block.mkdirs()
+      fun candidate() = sink(contexts, fileMetadata = RawImpressionFileMetadata(date))
+      val input = listOf(rawEvent(eventTimeMicros = 1_500L, idByte = 1))
+      val first = candidate()
+      first.processBatch(input)
+      assertFailsWith<Exception> { first.commit() }
+      first.close()
+      val winner = readSoleBlobDetails()
+      val retainedBytes =
+        tempFolder.root
+          .walkTopDown()
+          .single { it.isFile && it.name.endsWith(".metadata.binpb") }
+          .readBytes()
+      block.delete()
+      val retry = candidate()
+      retry.processBatch(input)
+      retry.commit()
+      retry.close()
+      val metadataFiles =
+        tempFolder.root
+          .walkTopDown()
+          .filter { it.isFile && it.name.endsWith(".metadata.binpb") }
+          .toList()
+      assertThat(metadataFiles).hasSize(2)
+      assertThat(metadataFiles.map { BlobDetails.parseFrom(it.readBytes()).modelLine })
+        .containsExactly(MODEL_LINE, secondModel)
+      assertThat(
+          metadataFiles
+            .single { BlobDetails.parseFrom(it.readBytes()).modelLine == MODEL_LINE }
+            .readBytes()
+        )
+        .isEqualTo(retainedBytes)
+      for (file in metadataFiles) assertThat(
+          readImpressions(BlobDetails.parseFrom(file.readBytes()))
+        )
+        .hasSize(1)
+      assertThat(readImpressions(winner)).hasSize(1)
+    }
+
+  @Test
+  fun `writer failure releases producers before the bounded channel fills`() =
+    runBlocking<Unit> {
+      tempFolder.root.resolve("labeled").writeText("not a directory")
+      val broken = sink(listOf(context(ActiveWindow(startMicros = 1_000L, endMicros = 2_000L))))
+      val failure =
+        assertFailsWith<Exception> {
+          withTimeout(5_000) {
+            broken.processBatch((1..500).map { rawEvent(eventTimeMicros = 1_500L, idByte = it) })
+            broken.commit()
+          }
+        }
+      assertThat(failure)
+        .isNotInstanceOf(kotlinx.coroutines.TimeoutCancellationException::class.java)
+      broken.close()
+    }
 
   @Test
   fun `commit preserves every hierarchy key from encrypted Parquet`() =
@@ -334,7 +648,8 @@ class VidLabelingSinkTest {
         .inOrder()
       assertThat(publications.map { it.outcome }).containsExactly("written", "written")
       assertThat(publications[0].uri).isEqualTo(blobDetails.blobUri)
-      assertThat(publications[1].uri).isEqualTo("${blobDetails.blobUri}.metadata.binpb")
+      assertThat(publications[1].uri)
+        .isEqualTo("${blobDetails.blobUri.substringBeforeLast(".attempt-")}.metadata.binpb")
     }
 
   @Test
@@ -818,7 +1133,7 @@ class VidLabelingSinkTest {
             required int64 $EVENT_TIME_COLUMN;
             required binary campaign (STRING);
             required binary required_email (STRING);
-            optional binary nullable_id (STRING);
+            optional int32 nullable_id;
             optional int64 nullable_phone (UINT_64);
           }
           """
@@ -840,6 +1155,7 @@ class VidLabelingSinkTest {
         .use {
           it.write(impression("all-blank", 1_000L))
           it.write(impression("zero-is-present", 2_000L).append("nullable_phone", 0L))
+          it.write(impression("integer-is-present", 3_000L).append("nullable_id", 123))
         }
       val reader = ParquetStorageClient(conf, Path(tempFolder.root.toURI()))
       val blob = checkNotNull(reader.getBlob(file.name))
@@ -874,7 +1190,11 @@ class VidLabelingSinkTest {
       assertThat(populated.loggedInIdUserInfo.userId).isEmpty()
       assertThat(populated.phoneUserInfo.hasUserIdFingerprint()).isTrue()
       assertThat(populated.phoneUserInfo.userIdFingerprint).isEqualTo(0L)
-      assertThat(readImpressions(readSoleBlobDetails())).hasSize(2)
+      val integerId = inputs.getValue("integer-is-present").profileInfo
+      assertThat(integerId.loggedInIdUserInfo.userId).isEqualTo("123")
+      assertThat(integerId.phoneUserInfo.hasUserIdFingerprint()).isFalse()
+      assertThat(integerId.emailUserInfo.userId).isEmpty()
+      assertThat(readImpressions(readSoleBlobDetails())).hasSize(3)
       assertThat(
           counterValue(
             "edpa.vid_labeler.impressions_labeled_with_random_reference_id",
@@ -888,18 +1208,7 @@ class VidLabelingSinkTest {
   fun `compiled memoized model labels and counts a Parquet row with a cleared reference bucket`() =
     runBlocking<Unit> {
       tempFolder.root.resolve("labeled").mkdirs()
-      val model =
-        java.nio.file.Path.of(
-          Runfiles.preload()
-            .unmapped()
-            .rlocation(
-              "_main/src/main/resources/testing/labeler/memoized_reference_test_model_riegeli_list"
-            )
-        )
-      val assigner =
-        VirtualPeopleVidAssigner.fromCompiledNodeBlob(
-          ByteString.copyFrom(Files.readAllBytes(model))
-        )
+      val assigner = memoizedReferenceAssigner()
       val config =
         VidLabelerParamsKt.modelLineConfig {
           eventTemplateVersion = 1
@@ -930,40 +1239,7 @@ class VidLabelingSinkTest {
             Bytes12IntMap().apply { put(digest.high, digest.low, 1) }
           }
         )
-      val population =
-        PopulationAttributeWriter(
-          TestEvent.getDescriptor(),
-          populationSpec {
-            val genders = listOf(Person.Gender.MALE, Person.Gender.FEMALE)
-            val ageGroups =
-              listOf(
-                Person.AgeGroup.YEARS_18_TO_34,
-                Person.AgeGroup.YEARS_35_TO_54,
-                Person.AgeGroup.YEARS_55_PLUS,
-              )
-            for ((genderIndex, gender) in genders.withIndex()) {
-              for ((ageIndex, ageGroup) in ageGroups.withIndex()) {
-                val poolStart = 10_000L + (3 * genderIndex + ageIndex) * 100L
-                subpopulations +=
-                  PopulationSpecKt.subPopulation {
-                    attributes +=
-                      Any.pack(
-                        person {
-                          this.gender = gender
-                          this.ageGroup = ageGroup
-                          socialGradeGroup = Person.SocialGradeGroup.C2_D_E
-                        }
-                      )
-                    vidRanges +=
-                      PopulationSpecKt.vidRange {
-                        startVid = poolStart
-                        endVidInclusive = poolStart + 99L
-                      }
-                  }
-              }
-            }
-          },
-        )
+      val population = memoizedReferencePopulation()
       val sink =
         sink(
           listOf(
@@ -1016,6 +1292,207 @@ class VidLabelingSinkTest {
         )
         .isEqualTo(1)
     }
+
+  @Test
+  fun `deletion removes the rank and serving counts the impression using the surviving ID`() =
+    runBlocking<Unit> {
+      tempFolder.root.resolve("labeled").mkdirs()
+      val assigner = memoizedReferenceAssigner()
+      val config =
+        VidLabelerParamsKt.modelLineConfig {
+          eventTemplateVersion = 1
+          requiredEntityKeyFieldMapping["campaign"] = "campaign"
+          val identityPath = "profile_info.proprietary_id_space_1_user_info"
+          val demoPath = "$identityPath.demo.demo_bucket"
+          val sources =
+            mapOf(
+              "event_id.id" to "event_id",
+              "timestamp_usec" to EVENT_TIME_COLUMN,
+              "$identityPath.user_id" to "rank_user",
+              "profile_info.phone_user_info.user_id_fingerprint" to "reference",
+              "$demoPath.gender" to "gender",
+              "$demoPath.age.min_age" to "min_age",
+              "$demoPath.age.max_age" to "max_age",
+            )
+          for ((path, name) in sources) {
+            labelerInputFieldMapping += labelerInputFieldMapping {
+              fieldPath = path
+              scalar = scalarColumn { column = name }
+            }
+          }
+        }
+      val source = Path(tempFolder.root.resolve("before.parquet").toURI())
+      val cleared = Path(tempFolder.root.resolve("after.parquet").toURI())
+      val conf =
+        Configuration().apply {
+          set("parquet.encryption.uniform.key", kekUri)
+          setBoolean("parquet.encryption.plaintext.footer", true)
+        }
+      ParquetKmsClient.register(conf, ParquetEncryptionConfig(kmsProvider = { kmsClient }))
+      val schema =
+        MessageTypeParser.parseMessageType(
+          "message impressions { required binary event_id (STRING); required int64 " +
+            EVENT_TIME_COLUMN +
+            "; required binary campaign (STRING); required binary rank_user " +
+            "(STRING); optional int64 reference (UINT_64); required binary gender " +
+            "(STRING); required int32 min_age; required int32 max_age; }"
+        )
+      ExampleParquetWriter.builder(source).withType(schema).withConf(conf).build().use {
+        it.write(
+          SimpleGroupFactory(schema)
+            .newGroup()
+            .append("event_id", "impression-1")
+            .append(EVENT_TIME_COLUMN, 1_000L)
+            .append("campaign", "campaign-1")
+            .append("rank_user", "rank-user-1")
+            .append("reference", 42L)
+            .append("gender", "GENDER_MALE")
+            .append("min_age", 16)
+            .append("max_age", 34)
+        )
+      }
+      val key = RankUserIdColumn.require(config.labelerInputFieldMappingList)
+      val rankDigest = UserIdDigestExtractor().extract(ByteString.copyFromUtf8("rank-user-1"))
+      val unaffectedDigest = UserIdDigestExtractor().extract(ByteString.copyFromUtf8("rank-user-2"))
+      fun bytes(digest: UserIdDigest) =
+        ByteString.copyFrom(
+          java.nio.ByteBuffer.allocate(12).putLong(digest.high).putInt(digest.low).array()
+        )
+      val store = InMemoryStorageClient()
+      val rankStore = RankIndexStore(store, kmsClient)
+      val dek = rankStore.generateDek(kekUri)
+      val rankMap = rankIndexMap {
+        poolOffset = 10_000L
+        rankedSize = 90
+        fingerprints = bytes(rankDigest).concat(bytes(unaffectedDigest))
+        ranks += listOf(1, 2)
+      }
+      val originalChecksum = rankStore.writeBlob("ranks-original", dek, flowOf(rankMap))
+      val scrubber = ParquetReferenceBucketScrubber(conf, conf)
+      val fingerprints = setOf(rankDigest)
+      assertThat(scrubber.stage(source, cleared, "reference", setOf("42"))).isTrue()
+      val cleanedChecksum =
+        checkNotNull(
+          EncryptedRankMapScrubber(kmsClient)
+            .stage(
+              store,
+              "ranks-original",
+              originalChecksum,
+              store,
+              "ranks-cleared",
+              dek,
+              fingerprints,
+              outputKey = "ranks-cleared",
+            )
+        )
+      val rankIndex =
+        MemoizedRankIndex.buildFrom(
+          rankStore,
+          DATA_PROVIDER,
+          "modelProviders/mp/modelSuites/ms/modelLines/ml",
+          listOf(
+            rankIndexBlob {
+              blobType = DAY_ONLY
+              poolOffset = 10_000L
+              encryptedDek = dek
+              blobUri = "ranks-cleared"
+              blobChecksum = cleanedChecksum
+            }
+          ),
+        )
+      assertThat(rankIndex.lookup(rankDigest)).isEmpty()
+      assertThat(rankIndex.lookup(unaffectedDigest).single().localRank).isEqualTo(2L)
+      val population = memoizedReferencePopulation()
+      val sink =
+        sink(
+          listOf(
+            context(
+                ActiveWindow(startMicros = 0L, endMicros = 10_000L),
+                assigner = assigner,
+                rankIndex = rankIndex,
+              )
+              .copy(config = config)
+          ),
+          converter = ParquetImpressionConverter(TestEvent.getDescriptor(), population),
+        )
+
+      val output =
+        ParquetStorageClient(conf, Path(tempFolder.root.toURI())).getBlob("after.parquet")
+      val row = checkNotNull(output).readRows().toList().single()
+      assertThat((row["reference"] ?: ParquetValue.getDefaultInstance()).kindCase)
+        .isEqualTo(ParquetValue.KindCase.KIND_NOT_SET)
+      assertThat(row.getValue(key).stringValue).isEqualTo("rank-user-1")
+      val clearedRow = DigestedEvent(row = row, digest = rankDigest)
+      try {
+        sink.processBatch(listOf(clearedRow))
+        sink.commit()
+      } finally {
+        sink.close()
+      }
+
+      val impression = readImpressions(readSoleBlobDetails()).single()
+      assertThat(impression.vid).isIn(10_000L..10_599L)
+      // Each of the six demographic pools reserves its final ten VIDs for the unranked path.
+      assertThat(impression.vid % 100L).isAtLeast(90L)
+      assertThat(impression.entityKeysList.map { it.entityType to it.entityId })
+        .containsExactly("campaign" to "campaign-1")
+      assertThat(counterValue("edpa.vid_labeler.impressions_labeled", labelAttrs())).isEqualTo(1)
+      assertThat(
+          counterValue(
+            "edpa.vid_labeler.impressions_labeled_with_random_reference_id",
+            labelAttrs(),
+          )
+        )
+        .isEqualTo(0)
+    }
+
+  private fun memoizedReferenceAssigner(): VidAssigner {
+    val model =
+      java.nio.file.Path.of(
+        Runfiles.preload()
+          .unmapped()
+          .rlocation(
+            "_main/src/main/resources/testing/labeler/memoized_reference_test_model_riegeli_list"
+          )
+      )
+    val modelBytes = ByteString.copyFrom(Files.readAllBytes(model))
+    return VirtualPeopleVidAssigner.fromCompiledNodeBlob(modelBytes)
+  }
+
+  private fun memoizedReferencePopulation(): PopulationAttributeWriter =
+    PopulationAttributeWriter(
+      TestEvent.getDescriptor(),
+      populationSpec {
+        val genders = listOf(Person.Gender.MALE, Person.Gender.FEMALE)
+        val ageGroups =
+          listOf(
+            Person.AgeGroup.YEARS_18_TO_34,
+            Person.AgeGroup.YEARS_35_TO_54,
+            Person.AgeGroup.YEARS_55_PLUS,
+          )
+        for ((genderIndex, gender) in genders.withIndex()) {
+          for ((ageIndex, ageGroup) in ageGroups.withIndex()) {
+            val poolStart = 10_000L + (3 * genderIndex + ageIndex) * 100L
+            subpopulations +=
+              PopulationSpecKt.subPopulation {
+                attributes +=
+                  Any.pack(
+                    person {
+                      this.gender = gender
+                      this.ageGroup = ageGroup
+                      socialGradeGroup = Person.SocialGradeGroup.C2_D_E
+                    }
+                  )
+                vidRanges +=
+                  PopulationSpecKt.vidRange {
+                    startVid = poolStart
+                    endVidInclusive = poolStart + 99L
+                  }
+              }
+          }
+        }
+      },
+    )
 
   private fun uint64Value(value: Long): ParquetValue =
     ParquetValue.newBuilder().setUint64Value(value).build()
@@ -1191,15 +1668,22 @@ class VidLabelingSinkTest {
     runBlocking<Unit> {
       tempFolder.root.resolve("labeled").mkdirs()
       val publications = mutableListOf<LabeledOutputPublication>()
+      // Keep the writer from closing its channel before processBatch can enqueue the impression.
+      val encryptionKeySemaphore = Semaphore(permits = 1, acquiredPermits = 1)
       val sink =
         sink(
           contexts = listOf(context(ActiveWindow(startMicros = 1_000L, endMicros = 2_000L))),
           encryptKmsClient = FakeKmsClient(),
+          encryptionKeySemaphore = encryptionKeySemaphore,
           publicationObserver = { publications += it },
         )
-      sink.processBatch(listOf(rawEvent(eventTimeMicros = 1_500L, idByte = 1)))
+      try {
+        sink.processBatch(listOf(rawEvent(eventTimeMicros = 1_500L, idByte = 1)))
+      } finally {
+        encryptionKeySemaphore.release()
+      }
 
-      assertFailsWith<Exception> { sink.commit() }
+      assertFailsWith<GeneralSecurityException> { sink.commit() }
 
       val failure = publications.single()
       assertThat(failure.type).isEqualTo(LabeledOutputPublication.Type.LABELED_OUTPUT)
@@ -1257,6 +1741,7 @@ class VidLabelingSinkTest {
             throw failure
         }
       val failingKms = FakeKmsClient().apply { setAead(kekUri, failingAead) }
+      val encryptionKeySemaphore = Semaphore(permits = 1, acquiredPermits = 1)
       val output = CopyOnWriteArrayList<String>()
       val handler =
         object : java.util.logging.Handler() {
@@ -1276,10 +1761,15 @@ class VidLabelingSinkTest {
         sink(
           contexts = listOf(context(ActiveWindow(startMicros = 1_000L, endMicros = 2_000L))),
           encryptKmsClient = failingKms,
+          encryptionKeySemaphore = encryptionKeySemaphore,
           publicationObserver = { publications += it },
         )
       try {
-        sink.processBatch(listOf(rawEvent(eventTimeMicros = 1_500L, idByte = 1)))
+        try {
+          sink.processBatch(listOf(rawEvent(eventTimeMicros = 1_500L, idByte = 1)))
+        } finally {
+          encryptionKeySemaphore.release()
+        }
         assertFailsWith<Exception> { sink.commit() }
         assertThat(output.joinToString("\n")).doesNotContain(marker)
         assertThat(output.joinToString("\n")).contains("java.lang.IllegalStateException")

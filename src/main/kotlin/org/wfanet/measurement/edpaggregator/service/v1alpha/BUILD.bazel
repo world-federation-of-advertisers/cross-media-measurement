@@ -1,14 +1,18 @@
 load("@wfa_common_jvm//build:defs.bzl", "test_target")
 load("@wfa_rules_kotlin_jvm//kotlin:defs.bzl", "kt_jvm_library")
 
-package(
-    default_visibility = [
-        "//src/main/kotlin/org/wfanet/measurement/edpaggregator/deploy:__subpackages__",
-        "//src/main/kotlin/org/wfanet/measurement/integration/common:__subpackages__",
-        "//src/test/kotlin/org/wfanet/measurement/edpaggregator/vidlabeling:__pkg__",
-        test_target(":__pkg__"),
-    ],
-)
+_DEFAULT_VISIBILITY = [
+    "//src/main/kotlin/org/wfanet/measurement/edpaggregator/deploy:__subpackages__",
+    "//src/main/kotlin/org/wfanet/measurement/integration/common:__subpackages__",
+    "//src/test/kotlin/org/wfanet/measurement/edpaggregator/vidlabeling:__pkg__",
+    test_target(":__pkg__"),
+]
+
+package(default_visibility = _DEFAULT_VISIBILITY)
+
+_SPANNER_TEST_VISIBILITY = _DEFAULT_VISIBILITY + [
+    "//src/test/kotlin/org/wfanet/measurement/edpaggregator/deploy/gcloud/spanner:__pkg__",
+]
 
 kt_jvm_library(
     name = "data_availability_sync_lease_service",
@@ -87,6 +91,7 @@ kt_jvm_library(
 kt_jvm_library(
     name = "raw_impression_upload_correction_candidate_service",
     srcs = ["RawImpressionUploadCorrectionCandidateService.kt"],
+    visibility = _SPANNER_TEST_VISIBILITY,
     deps = [
         ":raw_impression_upload_service",
         "//src/main/kotlin/org/wfanet/measurement/api/v2alpha:resource_key",
@@ -108,6 +113,7 @@ kt_jvm_library(
     srcs = [
         "RawImpressionUploadFileService.kt",
     ],
+    visibility = _SPANNER_TEST_VISIBILITY,
     deps = [
         "//src/main/kotlin/org/wfanet/measurement/edpaggregator/service:errors",
         "//src/main/kotlin/org/wfanet/measurement/edpaggregator/service:resource_key",
@@ -196,6 +202,7 @@ kt_jvm_library(
         "//src/main/kotlin/org/wfanet/measurement/edpaggregator/deploy:__subpackages__",
         "//src/main/kotlin/org/wfanet/measurement/integration/common:__subpackages__",
         test_target(":__pkg__"),
+        "//src/test/kotlin/org/wfanet/measurement/edpaggregator/deploy/common/server:__pkg__",
         "//src/test/kotlin/org/wfanet/measurement/edpaggregator/deploy/gcloud/spanner:__pkg__",
     ],
     deps = [
@@ -306,5 +313,46 @@ kt_jvm_library(
         "//src/main/proto/wfa/measurement/internal/edpaggregator:rank_index_blob_service_kt_jvm_grpc_proto",
         "@wfa_common_jvm//imports/java/io/grpc:api",
         "@wfa_common_jvm//src/main/kotlin/org/wfanet/measurement/common",
+    ],
+)
+
+kt_jvm_library(
+    name = "impression_scrub_publication_service",
+    srcs = ["ImpressionScrubPublicationService.kt"],
+    visibility = [
+        "//src/main/kotlin/org/wfanet/measurement/edpaggregator/deploy/common/server:__pkg__",
+        "//src/test/kotlin/org/wfanet/measurement/edpaggregator:__subpackages__",
+    ],
+    deps = [
+        "//src/main/kotlin/org/wfanet/measurement/api/v2alpha:resource_key",
+        "//src/main/kotlin/org/wfanet/measurement/common/grpc:error_info",
+        "//src/main/kotlin/org/wfanet/measurement/edpaggregator/service:errors",
+        "//src/main/kotlin/org/wfanet/measurement/edpaggregator/service:resource_key",
+        "//src/main/proto/google/rpc:error_details_kt_jvm_proto",
+        "//src/main/proto/wfa/measurement/edpaggregator/v1alpha:impression_scrub_publication_service_kt_jvm_grpc_proto",
+        "//src/main/proto/wfa/measurement/internal/edpaggregator:impression_scrub_publication_service_kt_jvm_grpc_proto",
+        "@wfa_common_jvm//imports/java/io/grpc:api",
+        "@wfa_common_jvm//imports/kotlin/kotlinx/coroutines:core",
+    ],
+)
+
+kt_jvm_library(
+    name = "impression_deletion_service",
+    srcs = ["ImpressionDeletionService.kt"],
+    visibility = [
+        "//src/main/kotlin/org/wfanet/measurement/edpaggregator/deploy/common/server:__pkg__",
+        "//src/test/kotlin/org/wfanet/measurement/edpaggregator:__subpackages__",
+    ],
+    deps = [
+        "//src/main/kotlin/org/wfanet/measurement/api/v2alpha:resource_key",
+        "//src/main/kotlin/org/wfanet/measurement/common/grpc:error_info",
+        "//src/main/kotlin/org/wfanet/measurement/edpaggregator/service:errors",
+        "//src/main/kotlin/org/wfanet/measurement/edpaggregator/service/internal:errors",
+        "//src/main/proto/google/rpc:error_details_kt_jvm_proto",
+        "//src/main/proto/wfa/measurement/edpaggregator/v1alpha:impression_deletion_service_kt_jvm_grpc_proto",
+        "//src/main/proto/wfa/measurement/edpaggregator/v1alpha:impression_scrub_params_kt_jvm_proto",
+        "//src/main/proto/wfa/measurement/internal/edpaggregator:impression_deletion_service_kt_jvm_grpc_proto",
+        "@wfa_common_jvm//imports/java/com/google/protobuf",
+        "@wfa_common_jvm//imports/java/io/grpc:api",
     ],
 )

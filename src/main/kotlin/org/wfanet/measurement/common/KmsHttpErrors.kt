@@ -31,11 +31,14 @@ object KmsHttpErrors {
     statusCode(error) in RETRYABLE_STATUS_CODES
 
   /** Returns the nearest HTTP status in [error]'s cause chain, or null if none is present. */
-  fun statusCode(error: GeneralSecurityException): Int? {
+  fun statusCode(error: GeneralSecurityException): Int? = findHttpResponse(error)?.statusCode
+
+  /** Returns the nearest HTTP response in [error]'s cause chain. */
+  fun findHttpResponse(error: GeneralSecurityException): HttpResponseException? {
     val seen = Collections.newSetFromMap(IdentityHashMap<Throwable, Boolean>())
     var cause: Throwable? = error
     while (cause != null && seen.add(cause)) {
-      if (cause is HttpResponseException) return cause.statusCode
+      if (cause is HttpResponseException) return cause
       cause = cause.cause
     }
     return null

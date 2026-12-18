@@ -221,6 +221,9 @@ class RawImpressionUploadService(
             evictionOperationId = request.evictionOperationId
             state = request.state.toInternal()
             requestId = request.requestId
+            if (request.hasWorkItemAttemptNumber()) {
+              workItemAttemptNumber = request.workItemAttemptNumber
+            }
           }
         )
       } catch (e: StatusException) {
@@ -634,6 +637,7 @@ fun InternalRawImpressionUpload.toPublic(): RawImpressionUpload {
     }
     registrationComplete = source.registrationComplete
     processingDeferred = source.processingDeferred
+    impressionDeletionHold = source.impressionDeletionHold
     if (source.evictionOperationId.isNotEmpty()) {
       uploadHealingOperation =
         UploadHealingOperationKey(source.dataProviderResourceId, source.evictionOperationId)

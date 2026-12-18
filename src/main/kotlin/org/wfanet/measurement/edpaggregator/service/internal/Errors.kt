@@ -21,6 +21,7 @@ import io.grpc.Status
 import io.grpc.StatusException
 import io.grpc.StatusRuntimeException
 import org.wfanet.measurement.common.grpc.Errors as CommonErrors
+import org.wfanet.measurement.common.grpc.asRuntimeException
 import org.wfanet.measurement.common.grpc.errorInfo
 import org.wfanet.measurement.internal.edpaggregator.ImpressionMetadataState
 import org.wfanet.measurement.internal.edpaggregator.PoolAssignmentState
@@ -32,6 +33,41 @@ import org.wfanet.measurement.internal.edpaggregator.VidLabelingState
 
 object Errors {
   const val DOMAIN = "internal.edpaggregator.halo-cmm.org"
+
+  const val IMPRESSION_DELETION_ATTEMPT_SUPERSEDED = "IMPRESSION_DELETION_ATTEMPT_SUPERSEDED"
+
+  fun impressionDeletionAttemptSuperseded(): StatusRuntimeException =
+    Status.ABORTED.withDescription("A different WorkItem attempt owns this deletion transition")
+      .asRuntimeException(
+        errorInfo {
+          domain = DOMAIN
+          reason = IMPRESSION_DELETION_ATTEMPT_SUPERSEDED
+        }
+      )
+
+  const val UPLOAD_HEALING_IN_PROGRESS = "UPLOAD_HEALING_IN_PROGRESS"
+  const val IMPRESSION_DELETION_IN_PROGRESS = "IMPRESSION_DELETION_IN_PROGRESS"
+
+  fun impressionDeletionInProgress(status: Status): StatusRuntimeException =
+    status
+      .withDescription("Wait for the DataProvider's impression deletion to finish")
+      .asRuntimeException(
+        errorInfo {
+          domain = DOMAIN
+          reason = IMPRESSION_DELETION_IN_PROGRESS
+        }
+      )
+
+  fun uploadHealingInProgress(): StatusRuntimeException =
+    Status.FAILED_PRECONDITION.withDescription(
+        "Finish the DataProvider's pending correction or upload healing before deleting"
+      )
+      .asRuntimeException(
+        errorInfo {
+          domain = DOMAIN
+          reason = UPLOAD_HEALING_IN_PROGRESS
+        }
+      )
 
   enum class Reason {
     DATA_PROVIDER_MISMATCH,

@@ -90,13 +90,14 @@ class VidLabelingRolloutChecker(
     return result
   }
 
-  private suspend fun allUploads(provider: String) = pages { token ->
+  private suspend fun listSmokeUploads(provider: String, doneUri: String) = pages { token ->
     val response =
       uploads.listRawImpressionUploads(
         listRawImpressionUploadsRequest {
           parent = provider
           pageSize = 1000
           pageToken = token
+          filter = ListRawImpressionUploadsRequestKt.filter { doneBlobUri = doneUri }
         }
       )
     response.rawImpressionUploadsList to response.nextPageToken
@@ -255,12 +256,25 @@ class VidLabelingRolloutChecker(
   ) {
     require(generation > 0 && expectedShards > 0 && doneUri.startsWith("gs://"))
     val matching =
-      allUploads(provider).filter {
+      listSmokeUploads(provider, doneUri).filter {
         it.doneBlobUri == doneUri && it.doneBlobGeneration == generation
       }
+    if (matching.isEmpty()) throw RolloutWorkInProgressException("Smoke upload not registered yet")
     check(matching.size == 1) { "Expected exactly one exact-generation smoke upload" }
     val upload = matching.single()
-    check(upload.registrationComplete && !upload.processingDeferred)
+    when (upload.state) {
+      RawImpressionUpload.State.CREATED,
+      RawImpressionUpload.State.ACTIVE,
+      RawImpressionUpload.State.COMPLETED -> Unit
+      else -> error("Smoke upload ended in ${upload.state}")
+    }
+    if (!upload.registrationComplete) {
+      throw RolloutWorkInProgressException("Smoke upload registration is incomplete")
+    }
+    check(!upload.processingDeferred) { "Smoke upload processing was deferred" }
+    if (upload.state != RawImpressionUpload.State.COMPLETED) {
+      throw RolloutWorkInProgressException("Smoke upload is ${upload.state}")
+    }
     val rows =
       pages { token ->
           val response =
@@ -276,9 +290,12 @@ class VidLabelingRolloutChecker(
         .filter { it.cmmsModelLine == modelLine }
     check(rows.size == 1) { "Smoke model line missing or ambiguous" }
     val row = rows.single()
+    check(row.state != RawImpressionUploadModelLine.State.FAILED) { "Smoke model line failed" }
+    if (row.state != RawImpressionUploadModelLine.State.COMPLETED) {
+      throw RolloutWorkInProgressException("Smoke model line is ${row.state}")
+    }
     check(
-      row.state == RawImpressionUploadModelLine.State.COMPLETED &&
-        row.poolAssignmentComplete &&
+      row.poolAssignmentComplete &&
         row.poolOffsetsCount == 0 &&
         !row.hasMaxEventDate() &&
         !row.hasEncryptedMergedDek()
@@ -347,6 +364,24 @@ class VidLabelingRolloutChecker(
         inputFiles.map { it.name }.sorted()
     ) {
       "Smoke file coverage is incomplete or duplicated"
+    }
+  }
+
+  /** Waits for asynchronous registration and labeling, without retrying failed smoke checks. */
+  suspend fun awaitZeroMembership(
+    provider: String,
+    doneUri: String,
+    generation: Long,
+    modelLine: String,
+    expectedShards: Int,
+  ) {
+    while (true) {
+      try {
+        requireZeroMembership(provider, doneUri, generation, modelLine, expectedShards)
+        return
+      } catch (e: RolloutWorkInProgressException) {
+        sleep(Duration.ofSeconds(10))
+      }
     }
   }
 
@@ -423,11 +458,19 @@ class VidLabelingRolloutCheck : Runnable {
     defaultValue = "1m",
   )
   private lateinit var syncLeaseMargin: Duration
+
+  @CommandLine.Option(
+    names = ["--wait-for-zero-membership"],
+    description = ["Wait for the exact smoke upload and its configured model line to complete."],
+  )
+  private var waitForZeroMembership: Boolean = false
+
   @CommandLine.Option(names = ["--timeout-seconds"], defaultValue = "1800")
   private var timeoutSeconds: Long = 1800
 
   override fun run() = runBlocking {
     require(timeoutSeconds > 0)
+    require(!waitForZeroMembership || mode == Mode.ZERO_MEMBERSHIP)
     require(!maxSyncLeaseLifetime.isNegative && !maxSyncLeaseLifetime.isZero)
     require(!syncLeaseMargin.isNegative)
     val leaseQuiescence = maxSyncLeaseLifetime.plus(syncLeaseMargin)
@@ -468,13 +511,18 @@ class VidLabelingRolloutCheck : Runnable {
           }
           Mode.ZERO_MEMBERSHIP -> {
             require(providers.size == 1 && modelLine.isNotEmpty())
-            checker.requireZeroMembership(
-              providers.single(),
-              doneUri,
-              generation,
-              modelLine,
-              expectedShards,
-            )
+            val provider = providers.single()
+            if (waitForZeroMembership) {
+              checker.awaitZeroMembership(provider, doneUri, generation, modelLine, expectedShards)
+            } else {
+              checker.requireZeroMembership(
+                provider,
+                doneUri,
+                generation,
+                modelLine,
+                expectedShards,
+              )
+            }
           }
         }
       }

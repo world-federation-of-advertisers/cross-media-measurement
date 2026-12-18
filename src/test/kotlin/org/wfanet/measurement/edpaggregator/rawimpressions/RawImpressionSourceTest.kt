@@ -21,12 +21,16 @@ import com.google.protobuf.ByteString
 import io.opentelemetry.sdk.metrics.SdkMeterProvider
 import io.opentelemetry.sdk.metrics.data.LongPointData
 import io.opentelemetry.sdk.testing.exporter.InMemoryMetricReader
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
 import kotlin.test.assertFailsWith
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.runBlocking
 import org.apache.hadoop.conf.Configuration
 import org.apache.hadoop.fs.Path
+import org.apache.parquet.example.data.simple.SimpleGroupFactory
+import org.apache.parquet.hadoop.example.ExampleParquetWriter
+import org.apache.parquet.schema.MessageTypeParser
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -134,6 +138,8 @@ class RawImpressionSourceTest {
     shardIndex: Int = 0,
     totalShards: Int = 1,
     extractor: UserIdDigestExtractor = UserIdDigestExtractor(),
+    referenceBucketColumns: Set<String> = emptySet(),
+    labelerUserIdColumns: Set<String> = emptySet(),
   ): RawImpressionSource<ParquetRawEvent> =
     RawImpressionSource(
       parquetStorageClient = client,
@@ -145,6 +151,8 @@ class RawImpressionSourceTest {
       totalShards = totalShards,
       userIdDigestExtractor = extractor,
       metrics = testMetrics,
+      referenceBucketColumns = referenceBucketColumns,
+      labelerUserIdColumns = labelerUserIdColumns,
       toEvent = { row, d -> if (d != null) DigestedEvent(row, d) else UndigestedEvent(row) },
     )
 
@@ -294,28 +302,39 @@ class RawImpressionSourceTest {
   }
 
   @Test
-  fun `streamBlobs does not commit but still closes a sink when a file fails`(): Unit =
+  fun `streamBlobs closes the sink without committing when processBatch fails`(): Unit =
     runBlocking {
       val client = newClient()
-      // event_id written as INT64 → readEventIdBytes throws mid-file (unwrapper).
-      writeFile(
-        client,
-        "fail/a.parquet",
-        listOf(parquetRow { columns["event_id"] = parquetValue { int64Value = 7L } }),
-      )
+      val key = "fail/a.parquet"
+      writeFile(client, key, listOf(row("valid-user")))
       val subject = newSource(client)
+      val calls = ConcurrentLinkedQueue<String>()
 
-      val committed = ConcurrentLinkedQueue<String>()
-      val closed = ConcurrentLinkedQueue<String>()
-      assertFailsWith<IllegalStateException> {
-        subject.streamBlobs(
-          collectingSink(ConcurrentLinkedQueue(), committed = committed, closed = closed)
-        )
-      }
-      // Failure ⇒ commit() is skipped (no partial output published) but close() still
-      // runs (resources released — no leak).
-      assertThat(committed).isEmpty()
-      assertThat(closed.toList()).containsExactly("fail/a.parquet")
+      val failure =
+        assertFailsWith<IllegalStateException> {
+          subject.streamBlobs { blobUri, _ ->
+            assertThat(blobUri).isEqualTo(key)
+            calls.add("open")
+            object : RawImpressionSource.BlobSink<ParquetRawEvent> {
+              override suspend fun processBatch(events: List<ParquetRawEvent>) {
+                assertThat(events.map(::eventId)).containsExactly("valid-user")
+                calls.add("processBatch")
+                error("Batch processing failed")
+              }
+
+              override suspend fun commit() {
+                calls.add("commit")
+              }
+
+              override suspend fun close() {
+                calls.add("close")
+              }
+            }
+          }
+        }
+
+      assertThat(failure).hasMessageThat().isEqualTo("Batch processing failed")
+      assertThat(calls.toList()).containsExactly("open", "processBatch", "close").inOrder()
     }
 
   @Test
@@ -386,30 +405,192 @@ class RawImpressionSourceTest {
     }
 
   @Test
-  fun `streamBlobs reads a raw BINARY (ByteString) event-id column`(): Unit = runBlocking {
+  fun `streamBlobs validates multiple reference buckets and permits unrelated signed IDs`(): Unit =
+    runBlocking {
+      val client = newClient()
+      writeFile(
+        client,
+        "buckets.parquet",
+        listOf(
+          parquetRow {
+            columns["event_id"] = parquetValue { stringValue = "e1" }
+            columns["bucket_a"] = parquetValue { uint32Value = 4_000_000_000u.toInt() }
+            columns["bucket_b"] = parquetValue { int64Value = 0L }
+            columns["other_user_id"] = parquetValue { int32Value = 123 }
+          }
+        ),
+      )
+      val ids = ConcurrentLinkedQueue<String>()
+      newSource(
+          client,
+          referenceBucketColumns = setOf("bucket_a", "bucket_b"),
+          labelerUserIdColumns = setOf("other_user_id"),
+        )
+        .streamBlobs(collectingSink(ids))
+      assertThat(ids).containsExactly("e1")
+    }
+
+  @Test
+  fun `streamBlobs rejects a signed reference bucket even when another bucket has a valid type`():
+    Unit = runBlocking {
     val client = newClient()
-    writeFile(client, "b/a.parquet", listOf(rowWithBytesId("e1"), rowWithBytesId("e2")))
+    writeFile(
+      client,
+      "invalid-bucket.parquet",
+      listOf(
+        parquetRow {
+          columns["event_id"] = parquetValue { stringValue = "e1" }
+          columns["bucket_a"] = parquetValue { uint32Value = 0 }
+          columns["bucket_b"] = parquetValue { int32Value = 123 }
+        }
+      ),
+    )
+
+    val failure =
+      assertFailsWith<IllegalArgumentException> {
+        newSource(client, referenceBucketColumns = setOf("bucket_a", "bucket_b")).streamBlobs { _, _
+          ->
+          error("The invalid file must not open a sink")
+        }
+      }
+    assertThat(failure).hasMessageThat().contains("Reference bucket column 'bucket_b'")
+    assertThat(failure).hasMessageThat().contains("unsigned 32-bit integer")
+  }
+
+  @Test
+  fun `streamBlobs rejects raw binary as a user ID`(): Unit = runBlocking {
+    val client = newClient()
+    writeFile(client, "binary.parquet", listOf(rowWithBytesId("e1")))
     val subject = newSource(client)
 
-    val sink = ConcurrentLinkedQueue<String>()
-    subject.streamBlobs(collectingSink(sink))
+    val error =
+      assertFailsWith<IllegalArgumentException> {
+        subject.streamBlobs { _, _ ->
+          throw AssertionError("Must validate the ID before opening its sink")
+        }
+      }
+    assertThat(error).hasMessageThat().contains("scalar Parquet string or integer")
+  }
 
-    assertThat(sink.toList()).containsExactly("e1", "e2")
-    assertThat(counterValue(EMITTED)).isEqualTo(2)
+  @Test
+  fun `streamBlobs rejects logical decimals before hashing even after a valid first file`(): Unit =
+    runBlocking {
+      val client = newClient()
+      writeFile(client, "first.parquet", listOf(row("123")))
+      val key = "decimal.parquet"
+      val schema =
+        MessageTypeParser.parseMessageType(
+          "message Row { required int32 event_id (DECIMAL(9,2)); }"
+        )
+      val path = Path(tempDir.root.resolve(key).toURI())
+      ExampleParquetWriter.builder(path).withConf(Configuration()).withType(schema).build().use {
+        it.write(SimpleGroupFactory(schema).newGroup().append("event_id", 123))
+      }
+      filesService.blobUris = filesService.blobUris + key
+      val subject = newSource(client)
+      subject.validateSchema(mapOf("event_id" to setOf(ParquetValue.KindCase.STRING_VALUE)))
+      val opened = ConcurrentLinkedQueue<String>()
+      val error =
+        assertFailsWith<IllegalArgumentException> {
+          subject.streamBlobs(collectingSink(ConcurrentLinkedQueue(), opened = opened))
+        }
+      assertThat(error).hasMessageThat().contains("DECIMAL")
+      assertThat(opened.map { it.substringAfterLast('/') }).doesNotContain(key)
+    }
+
+  @Test
+  fun `streamBlobs rejects non string logical binary IDs even when no digest is needed`(): Unit =
+    runBlocking {
+      val client = newClient()
+      val key = "json.parquet"
+      val schema =
+        MessageTypeParser.parseMessageType(
+          "message Row { optional binary person_id (JSON); required binary event_id (STRING); }"
+        )
+      val path = Path(tempDir.root.resolve(key).toURI())
+      ExampleParquetWriter.builder(path).withConf(Configuration()).withType(schema).build().use {
+        it.write(
+          SimpleGroupFactory(schema).newGroup().append("event_id", "e1").append("person_id", "123")
+        )
+      }
+      filesService.blobUris = listOf(key)
+      val subject =
+        RawImpressionSource<ParquetRawEvent>(
+          parquetStorageClient = client,
+          rawImpressionUploadFilesStub = filesStub,
+          metadataReadThrottler = metadataReadThrottler,
+          rawImpressionUpload = UPLOAD,
+          userIdDigestExtractor = UserIdDigestExtractor(),
+          needsDigest = false,
+          labelerUserIdColumns = setOf("person_id"),
+          toEvent = { row, _ -> UndigestedEvent(row) },
+        )
+      val error =
+        assertFailsWith<IllegalArgumentException> {
+          subject.streamBlobs { _, _ ->
+            throw AssertionError("Must validate the ID before opening its sink")
+          }
+        }
+      assertThat(error).hasMessageThat().contains("User ID column 'person_id'")
+      assertThat(error).hasMessageThat().contains("JSON")
+    }
+
+  @Test
+  fun `streamBlobs hashes integer user IDs as their decimal strings`(): Unit = runBlocking {
+    val client = newClient()
+    writeFile(
+      client,
+      "numeric/uint32.parquet",
+      listOf(parquetRow { columns["event_id"] = parquetValue { uint32Value = -1 } }),
+    )
+    writeFile(client, "numeric/string.parquet", listOf(row("4294967295")))
+    writeFile(
+      client,
+      "numeric/int64.parquet",
+      listOf(parquetRow { columns["event_id"] = parquetValue { int64Value = 0L } }),
+    )
+    writeFile(client, "numeric/zero.parquet", listOf(row("0")))
+
+    val digests = ConcurrentHashMap<String, UserIdDigest>()
+    val extractor = UserIdDigestExtractor()
+    newSource(client, extractor = extractor).streamBlobs { blobUri, _ ->
+      object : RawImpressionSource.BlobSink<ParquetRawEvent> {
+        override suspend fun processBatch(events: List<ParquetRawEvent>) {
+          val digest = requireNotNull((events.single() as DigestedEvent).digest)
+          digests[blobUri.substringAfterLast('/')] = digest
+        }
+
+        override suspend fun commit() {}
+
+        override suspend fun close() {}
+      }
+    }
+    val unsignedDigest = extractor.extract(ByteString.copyFromUtf8("4294967295"))
+    val zeroDigest = extractor.extract(ByteString.copyFromUtf8("0"))
+    assertThat(digests)
+      .containsExactly(
+        "uint32.parquet",
+        unsignedDigest,
+        "string.parquet",
+        unsignedDigest,
+        "int64.parquet",
+        zeroDigest,
+        "zero.parquet",
+        zeroDigest,
+      )
   }
 
   @Test
   fun `streamBlobs fails on an unexpected event-id column type`(): Unit = runBlocking {
     val client = newClient()
-    // event_id written as INT64 → decoded as Long → neither String nor ByteString.
     writeFile(
       client,
       "bad/a.parquet",
-      listOf(parquetRow { columns["event_id"] = parquetValue { int64Value = 7L } }),
+      listOf(parquetRow { columns["event_id"] = parquetValue { boolValue = true } }),
     )
     val subject = newSource(client)
 
-    assertFailsWith<IllegalStateException> {
+    assertFailsWith<IllegalArgumentException> {
       subject.streamBlobs(collectingSink(ConcurrentLinkedQueue()))
     }
   }

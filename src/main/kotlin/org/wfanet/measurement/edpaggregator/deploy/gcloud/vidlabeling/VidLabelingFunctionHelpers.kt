@@ -157,6 +157,7 @@ object VidLabelingFunctionHelpers {
 
     return vidLabelerParams {
       dataProvider = config.dataProvider
+      referenceBucketColumns.addAll(config.referenceBuckets.columnsList)
       vidLabeledImpressionsStorageParams =
         VidLabelerParamsKt.storageParams {
           gcsProjectId = config.vidLabeledImpressionsStorageParams.gcs.projectId
@@ -219,6 +220,7 @@ object VidLabelingFunctionHelpers {
 
     return subpoolAssignerParams {
       dataProvider = config.dataProvider
+      referenceBucketColumns.addAll(config.referenceBuckets.columnsList)
       rawImpressionStorageParams =
         SubpoolAssignerParamsKt.storageParams {
           gcsProjectId = config.rawImpressionsStorageParams.gcs.projectId

@@ -14,36 +14,79 @@
 
 package org.wfanet.measurement.edpaggregator.impressionscrub
 
-import com.google.protobuf.Any
+import com.google.protobuf.ByteString
+import java.util.logging.Logger
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
-import org.wfanet.measurement.queue.QueueSubscriber
-import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItem
-import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItemAttemptsGrpcKt.WorkItemAttemptsCoroutineStub
-import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItemsGrpcKt.WorkItemsCoroutineStub
-import org.wfanet.measurement.securecomputation.teesdk.BaseTeeApplication
+import kotlinx.coroutines.flow.asFlow
+import kotlinx.coroutines.flow.buffer
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.flatMapMerge
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.toList
+import org.wfanet.measurement.common.Instrumentation
+import org.wfanet.measurement.edpaggregator.rawimpressions.UserIdDigest
+import org.wfanet.measurement.edpaggregator.rawimpressions.UserIdDigestExtractor
+import org.wfanet.measurement.edpaggregator.v1alpha.EncryptedDek
+
+data class ScrubRankMap(
+  val version: ScrubObjectVersion,
+  val checksum: ByteString?,
+  val encryptedDek: EncryptedDek,
+  val modelLine: String,
+)
+
+data class StagedRankMap(
+  val version: ScrubObjectVersion,
+  val checksum: ByteString,
+  val destinationUri: String,
+)
 
 /** The authoritative catalog and fencing boundary for a scrub scope. */
 interface ImpressionScrubCatalog {
-  /** Holds the scope fence until [block] returns or throws. */
-  suspend fun withScope(request: ImpressionScrubRequest, block: suspend (Session) -> Unit)
+  /**
+   * After [block] and staging cleanup succeed, runs [onVerified] with the fence still held. A
+   * successful [onVerified] must release the fence.
+   */
+  suspend fun withScope(
+    request: ImpressionScrubRequest,
+    attempt: ImpressionScrubAttempt,
+    onVerified: (suspend () -> Unit)? = null,
+    block: suspend (Session) -> Unit,
+  )
 
   interface Session {
     /** All raw columns whose original value is needed for event-ID fingerprinting. */
     val eventIdColumns: Set<String>
 
-    /** Active files in this scope, including any successfully published by an earlier attempt. */
-    fun activeFiles(): Flow<ScrubObjectVersion>
+    /** Current rank maps for the provider and selected model lines. */
+    fun rankMaps(modelLines: Set<String>): Flow<ScrubRankMap> =
+      error("Rank-map purge is not configured")
 
-    /** Compare-and-set the original generation to a verified replacement. */
-    suspend fun publish(original: ScrubObjectVersion, replacement: ScrubObjectVersion)
+    suspend fun publishRankMap(original: ScrubRankMap, replacement: StagedRankMap) {
+      error("Rank-map purge is not configured")
+    }
 
-    /** Purge retired versions in this scope; return how many are still recoverable. */
-    suspend fun purgeRetiredVersions(): Long
+    /** Applies a batch receipt only if its exact source is still the live generation. */
+    suspend fun publishIfCurrent(
+      original: ScrubObjectVersion,
+      replacement: ScrubObjectVersion,
+    ): Boolean = error("Batched publication is not configured")
+
+    /** Reports the verified destination before moving its registration. */
+    suspend fun publishRelocatedRaw(
+      original: ScrubObjectVersion,
+      replacement: ScrubObjectVersion,
+    ): Unit = error("Managed raw publication is not configured")
   }
 }
 
 /** Enclave-only access to exact input generations and encrypted staging writes. */
 interface ImpressionScrubFiles {
+  class InvalidParquetSchema(message: String, cause: Throwable? = null) :
+    IllegalArgumentException(message, cause)
+
   /**
    * Reads and optionally decrypts the staged request using only this DataProvider's credentials.
    */
@@ -54,60 +97,81 @@ interface ImpressionScrubFiles {
     original: ScrubObjectVersion,
     scope: ImpressionScrubScope.ReferenceBuckets,
     buckets: Set<String>,
+    attempt: ImpressionScrubAttempt,
   ): ScrubObjectVersion?
+
+  /** Rewrites a rank map with its remaining assignments and verifies the encrypted replacement. */
+  suspend fun stageRankMap(
+    original: ScrubRankMap,
+    scope: ImpressionScrubScope.ReferenceBuckets,
+    fingerprints: Set<UserIdDigest>,
+    attempt: ImpressionScrubAttempt,
+  ): StagedRankMap? = error("Rank-map purge is not configured")
 }
 
-/** Runs a scoped, leased impression scrub from a staged ID file. */
-class ImpressionScrubApp(
-  subscriptionId: String,
-  queueSubscriber: QueueSubscriber,
-  workItems: WorkItemsCoroutineStub,
-  workItemAttempts: WorkItemAttemptsCoroutineStub,
-  private val catalog: ImpressionScrubCatalog,
-  private val files: ImpressionScrubFiles,
-) :
-  BaseTeeApplication(
-    subscriptionId = subscriptionId,
-    queueSubscriber = queueSubscriber,
-    parser = WorkItem.parser(),
-    workItemsStub = workItems,
-    workItemAttemptsStub = workItemAttempts,
-  ) {
+private val parquetFailureLogger = Logger.getLogger(ImpressionScrubFiles::class.java.name)
+private val parquetFileProcessingFailures =
+  Instrumentation.meter
+    .counterBuilder("edpa.impression_deletion.parquet_file_processing_failures")
+    .setDescription("Failed attempts to process a registered Parquet file version")
+    .setUnit("{file}")
+    .build()
 
-  override suspend fun runWork(message: Any) {
-    val request = ImpressionScrubWorkItems.parse(message)
-    val idFile = files.readIdFile(request)
-    val scope = request.scope
-    val buckets = ImpressionScrubIdList.read(idFile, "reference_bucket")
-    execute(request) { session ->
-      require(scope.column !in session.eventIdColumns) {
-        "Cannot scrub a column mapped to event_id.id"
-      }
-      session.scrubFiles { files.stageParquet(it, scope, buckets) }
-    }
+/** Records per-file failures without canceling other reads or writes in the batch. */
+suspend fun ImpressionScrubFiles.tryStageParquet(
+  original: ScrubObjectVersion,
+  scope: ImpressionScrubScope.ReferenceBuckets,
+  buckets: Set<String>,
+  attempt: ImpressionScrubAttempt,
+): Result<ScrubObjectVersion?> =
+  try {
+    Result.success(stageParquet(original, scope, buckets, attempt))
+  } catch (e: Exception) {
+    if (e is CancellationException || e is InterruptedException) throw e
+    // Exception messages may include impression data. Log only the location and error type.
+    parquetFailureLogger.warning(
+      "Unable to process registered impression file ${original.uri}#${original.generation} " +
+        "(${e.javaClass.simpleName})"
+    )
+    parquetFileProcessingFailures.add(1)
+    Result.failure(e)
   }
 
-  private suspend fun execute(
-    request: ImpressionScrubRequest,
-    scrub: suspend (ImpressionScrubCatalog.Session) -> Unit,
-  ) {
-    catalog.withScope(request) { session ->
-      scrub(session)
-      check(session.purgeRetiredVersions() == 0L) {
-        "Purge pending: older versions remain recoverable"
-      }
-    }
-  }
+@OptIn(ExperimentalCoroutinesApi::class)
+suspend fun ImpressionScrubCatalog.Session.clearRankAssignments(
+  scope: ImpressionScrubScope.ReferenceBuckets,
+  buckets: Set<String>,
+  attempt: ImpressionScrubAttempt,
+  files: ImpressionScrubFiles,
+  columnsByModelLine: Map<String, String>,
+  maxFilesInParallel: Int,
+  beforeWriting: suspend () -> Unit = {},
+) {
+  val modelLines = columnsByModelLine.filterValues { it == scope.column }.keys
+  if (modelLines.isEmpty()) return
 
-  private suspend fun ImpressionScrubCatalog.Session.scrubFiles(
-    stage: suspend (ScrubObjectVersion) -> ScrubObjectVersion?
-  ) {
-    activeFiles().collect { original ->
-      val replacement = stage(original)
-      if (replacement != null) {
-        check(original != replacement) { "A scrub replacement must be a new generation" }
-        publish(original, replacement)
+  val extractor = UserIdDigestExtractor()
+  val fingerprints = buckets.mapTo(HashSet()) { extractor.extract(ByteString.copyFromUtf8(it)) }
+  val maps = rankMaps(modelLines).toList()
+  beforeWriting()
+  maps
+    .asFlow()
+    .flatMapMerge(concurrency = maxFilesInParallel) { original ->
+      flow {
+        val prepared =
+          try {
+            Result.success(files.stageRankMap(original, scope, fingerprints, attempt))
+          } catch (e: CancellationException) {
+            throw e
+          } catch (e: Exception) {
+            // Let the collector finish any publication already between prepare and commit.
+            Result.failure(e)
+          }
+        emit(original to prepared)
       }
     }
-  }
+    .buffer(0)
+    .collect { (original, prepared) ->
+      prepared.getOrThrow()?.let { replacement -> publishRankMap(original, replacement) }
+    }
 }
