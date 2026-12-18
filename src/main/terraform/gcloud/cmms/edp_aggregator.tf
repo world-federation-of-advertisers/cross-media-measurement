@@ -12,6 +12,19 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+variable "vid_intermediate_cleanup" {
+  description = "Optional schedule and work limits for VID intermediate cleanup. Null disables the schedule and write permissions."
+  type = object({
+    schedule   = string
+    mode       = optional(string, "report")
+    grace_days = optional(number, 7)
+    page_size  = optional(number, 100)
+    max_pages  = optional(number, 16)
+    seconds    = optional(number, 60)
+  })
+  default = null
+}
+
 locals {
   edpa_operator_dashboard_template_names = var.edpa_operator_dashboards_enabled ? toset([
     "edpa_overview",
@@ -731,6 +744,7 @@ module "edp_aggregator" {
   operator_dashboard_project   = data.google_client_config.default.project
   operator_dashboard_templates = local.edpa_operator_dashboard_template_names
 
+  vid_intermediate_cleanup              = var.vid_intermediate_cleanup
   vid_labeling_dispatch_work_item_queue = local.vid_labeling_dispatch_work_item_queue
   event_group_sync_memory               = var.event_group_sync_memory
   source                                = "../modules/edp-aggregator"

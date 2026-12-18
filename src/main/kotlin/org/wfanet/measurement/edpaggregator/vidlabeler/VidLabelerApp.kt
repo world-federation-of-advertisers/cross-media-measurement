@@ -36,7 +36,9 @@ import java.util.logging.Level
 import java.util.logging.Logger
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.wfanet.measurement.common.api.grpc.ResourceList
 import org.wfanet.measurement.common.api.grpc.listResources
 import org.wfanet.measurement.common.telemetry.XmmTraceAttributes
@@ -108,9 +110,9 @@ import org.wfanet.measurement.storage.SelectedStorageClient
  * / unseen fingerprint), writes the encrypted labeled output, marks the `VidLabelingJob`
  * `SUCCEEDED`, and — when this call was the last job out for a model line — transitions the parent
  * `RawImpressionUploadModelLine` to `AVAILABILITY_SYNCING` after resolving its dated `done`
- * markers. Ordinary handoffs are ensured before this transition. During healing it records a
- * pending checkpoint, and the controller ensures WorkItems after releasing its fence. The parent
- * reaches `COMPLETED` only after every date-level availability handoff succeeds.
+ * markers. The transition records pending dates before ordinary handoffs are published. During
+ * healing the controller ensures WorkItems after releasing its fence. The parent reaches
+ * `COMPLETED` only after every date-level availability handoff succeeds.
  *
  * Failure model: [runWork] does NOT mark the job `FAILED` itself. A transient failure propagates
  * out of [runWork] so the TEE framework retains the delivery while another attempt owns the
@@ -993,7 +995,7 @@ class VidLabelerApp(
     val upload = parentUpload(vidLabelingJob)
     // One unfiltered List of every model line under the upload (a superset of the lines this call
     // completed) instead of one filtered List per completed model line. Keyed by model line so each
-    // completed model line resolves to its parent row (name + etag) for the COMPLETED transition.
+    // completed model line resolves to its parent row for the availability transition.
     val parentsByModelLine = listAllModelLines(upload).associateBy { it.cmmsModelLine }
     // A saved last-out decision must not revive a parent that failed after the original Mark.
     // Filter before resolving dates or publishing handoffs; healthy model lines still finalize.
@@ -1020,8 +1022,8 @@ class VidLabelerApp(
     var doneObjectsWritten = 0
     var parentsTransitioned = 0
     for (completedModelLine in completedModelLines) {
-      val parent = parentsByModelLine[completedModelLine]
-      if (parent == null) {
+      val initialParent = parentsByModelLine[completedModelLine]
+      if (initialParent == null) {
         logger.warning(
           "RawImpressionUploadModelLine not found for $completedModelLine under $upload; " +
             "cannot start availability synchronization"
@@ -1037,6 +1039,9 @@ class VidLabelerApp(
         )
         continue
       }
+      if (eventDates.isEmpty()) continue
+      val parent = awaitRankingHandoff(initialParent)
+      if (parent.isStaleSince(initialParent)) continue
       val doneObjects = mutableMapOf<LocalDate, DoneObject>()
       for (eventDate in eventDates.sorted()) {
         doneObjects[eventDate] =
@@ -1051,23 +1056,7 @@ class VidLabelerApp(
           )
         doneObjectsWritten++
       }
-      if (doneObjects.isEmpty()) continue
       val availabilityDeferred = isAvailabilityDeferredForHealing(upload, parent)
-      // Healing records a pending checkpoint before its fence can be released. Its controller
-      // ensures every dated handoff after release and before completing availability publication.
-      if (!availabilityDeferred) {
-        for ((eventDate, doneObject) in doneObjects) {
-          ensureDataAvailabilitySyncWorkItem(
-            dataProvider,
-            upload,
-            parent.name,
-            completedModelLine,
-            eventDate,
-            doneObject,
-            params,
-          )
-        }
-      }
       val parentTransition =
         try {
           markParentAvailabilitySyncing(parent, eventDates)
@@ -1096,6 +1085,14 @@ class VidLabelerApp(
           )
           throw e
         }
+      val checkpoint = parentTransition.modelLine
+      if (checkpoint.isStaleSince(parent)) continue
+      check(
+        checkpoint.state == RawImpressionUploadModelLine.State.AVAILABILITY_SYNCING ||
+          checkpoint.state == RawImpressionUploadModelLine.State.COMPLETED
+      ) {
+        "Availability checkpoint for ${parent.name} returned ${checkpoint.state}"
+      }
       parentsTransitioned++
       val transitionOutcome =
         if (parentTransition.transitioned) "availability_syncing"
@@ -1124,6 +1121,19 @@ class VidLabelerApp(
           "Deferring Data Availability WorkItems for $upload model line $completedModelLine " +
             "until its upload-healing operation completes"
         )
+      } else {
+        // The pending dates and done markers let the monitor recreate any missing WorkItems.
+        for ((eventDate, doneObject) in doneObjects) {
+          ensureDataAvailabilitySyncWorkItem(
+            dataProvider,
+            upload,
+            parent.name,
+            completedModelLine,
+            eventDate,
+            doneObject,
+            params,
+          )
+        }
       }
     }
     val expectedFinalizations = completedModelLines.size
@@ -1163,6 +1173,38 @@ class VidLabelerApp(
       }
       .collect { page -> eventDates.addAll(page.map { it.eventDate.toLocalDate() }) }
     return eventDates
+  }
+
+  private fun RawImpressionUploadModelLine.isStaleSince(
+    previous: RawImpressionUploadModelLine
+  ): Boolean =
+    state == RawImpressionUploadModelLine.State.FAILED ||
+      failureAttemptId != previous.failureAttemptId
+
+  /** Waits for a ranker that published this job before committing its parent transition. */
+  private suspend fun awaitRankingHandoff(
+    initial: RawImpressionUploadModelLine
+  ): RawImpressionUploadModelLine {
+    if (initial.state != RawImpressionUploadModelLine.State.RANKING) return initial
+
+    return withTimeoutOrNull(RANKING_HANDOFF_TIMEOUT_MILLIS) {
+      var backoffMillis = RANKING_HANDOFF_MIN_BACKOFF_MILLIS
+      var current: RawImpressionUploadModelLine
+      do {
+        delay(backoffMillis)
+        current =
+          rpcThrottlers.metadataRead.onReady {
+            rawImpressionUploadModelLinesStub.getRawImpressionUploadModelLine(
+              getRawImpressionUploadModelLineRequest { name = initial.name }
+            )
+          }
+        backoffMillis = (backoffMillis * 2).coerceAtMost(RANKING_HANDOFF_MAX_BACKOFF_MILLIS)
+      } while (
+        current.state == RawImpressionUploadModelLine.State.RANKING &&
+          current.failureAttemptId == initial.failureAttemptId
+      )
+      current
+    } ?: error("Timed out waiting for model line ${initial.name} to leave RANKING")
   }
 
   /** Returns whether healing ownership still defers publication for [modelLine]. */
@@ -1241,6 +1283,7 @@ class VidLabelerApp(
             getRawImpressionUploadModelLineRequest { name = parent.name }
           )
         }
+      if (current.isStaleSince(parent)) return ParentTransitionResult(current, transitioned = false)
       if (
         current.state == RawImpressionUploadModelLine.State.AVAILABILITY_SYNCING ||
           current.state == RawImpressionUploadModelLine.State.COMPLETED
@@ -1826,6 +1869,9 @@ class VidLabelerApp(
 
   companion object {
     private val logger = Logger.getLogger(VidLabelerApp::class.java.name)
+    private const val RANKING_HANDOFF_MIN_BACKOFF_MILLIS = 500L
+    private const val RANKING_HANDOFF_MAX_BACKOFF_MILLIS = 2_000L
+    private const val RANKING_HANDOFF_TIMEOUT_MILLIS = 30_000L
 
     /** Nanoseconds per second, for converting [System.nanoTime] deltas to seconds. */
     private const val NANOS_PER_SECOND = 1_000_000_000.0
