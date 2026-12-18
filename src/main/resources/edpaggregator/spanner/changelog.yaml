@@ -178,3 +178,6 @@ databaseChangeLog:
   - include:
       file: index-impression-scrub-pending-object-keys.sql
       relativeToChangeLogFile: true
+  - include:
+      file: create-rank-index-publication-attempt.sql
+      relativeToChangeLogFile: true
