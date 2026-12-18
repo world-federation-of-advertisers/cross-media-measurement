@@ -297,10 +297,11 @@ jobs:
   # A succeeded report does not show that impression validation compared counts: Results Fulfiller
   # fulfills a requisition whose query the publisher skipped or whose request failed. The suites'
   # impression requisitions for the Meta DataProvider, the only one with impression validation
-  # configured, reach the deployed Meta impression-query function. Every BasicReport requisition
-  # carries a media type filter, which the function does not support yet, so each query is skipped
-  # with FILTER_NOT_SUPPORTED. That skip still shows that Results Fulfiller called the configured
-  # function with a valid ID token; a failed call records cf_errors.
+  # configured, reach the deployed Meta impression-query function. A requisition whose filter has
+  # more than AMI, such as a demographic grouping or MRC, is skipped with FILTER_NOT_SUPPORTED. An
+  # ungrouped AMI requisition is sent unfiltered, and its synthetic entity is not a Meta entity, so
+  # it is skipped with ENTITY_NOT_FOUND. Either skip still shows that Results Fulfiller called the
+  # configured function with a valid ID token; a failed call records cf_errors.
   #
   # The suites run in parallel and report_results has no DataProvider label, so this checks every
   # validation since the suites started rather than one suite's. The concurrency group keeps other
@@ -345,7 +346,8 @@ jobs:
             --data-provider="$data_provider" \
             --start="$TESTS_STARTED_AT" \
             --expect-result=SKIPPED \
-            --expect-skip-reason=FILTER_NOT_SUPPORTED
+            --expect-skip-reason=FILTER_NOT_SUPPORTED \
+            --allow-skip-reason=ENTITY_NOT_FOUND
 
   # Runs one ungrouped BasicReport per impression validation verdict for a real Meta campaign whose
   # count the deployed function knows, and checks that Results Fulfiller recorded PASS, WARNING and

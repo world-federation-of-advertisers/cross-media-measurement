@@ -80,6 +80,7 @@ def wait(monitoring, clock, **expected):
         expected.get("verdicts", []),
         expected.get("skip_reasons", ["FILTER_NOT_SUPPORTED"]),
         zero_deviation_verdicts=expected.get("zero_deviation_verdicts", []),
+        allowed_skip_reasons=expected.get("allowed_skip_reasons", []),
         timeout=600,
         poll_interval=30,
         settle=120,
@@ -157,6 +158,40 @@ class ProblemsTest(unittest.TestCase):
             ["FILTER_NOT_SUPPORTED"],
         )
         self.assertEqual(unexpected, ["skipped_queries has unexpected validation_error=1"])
+
+    def test_allowed_skip_reason_may_be_observed(self):
+        self.assertEqual(
+            check.problems(
+                reading(skipped_queries={"FILTER_NOT_SUPPORTED": 2, "ENTITY_NOT_FOUND": 1}),
+                ["SKIPPED"],
+                [],
+                ["FILTER_NOT_SUPPORTED"],
+                allowed_skip_reasons=["ENTITY_NOT_FOUND"],
+            ),
+            ([], []),
+        )
+
+    def test_allowed_skip_reason_is_not_required(self):
+        self.assertEqual(
+            check.problems(
+                reading(),
+                ["SKIPPED"],
+                [],
+                ["FILTER_NOT_SUPPORTED"],
+                allowed_skip_reasons=["ENTITY_NOT_FOUND"],
+            ),
+            ([], []),
+        )
+
+    def test_allowed_skip_reason_does_not_allow_other_reasons(self):
+        _, unexpected = check.problems(
+            reading(skipped_queries={"FILTER_NOT_SUPPORTED": 2, "API_ERROR": 1}),
+            ["SKIPPED"],
+            [],
+            ["FILTER_NOT_SUPPORTED"],
+            allowed_skip_reasons=["ENTITY_NOT_FOUND"],
+        )
+        self.assertEqual(unexpected, ["skipped_queries has unexpected API_ERROR=1"])
 
     def test_zero_deviation_verdict_with_zero_deviation_has_no_problems(self):
         observed = reading(
@@ -238,6 +273,14 @@ class WaitForOutcomesTest(unittest.TestCase):
             ["report_results has no SKIPPED", "skipped_queries has no FILTER_NOT_SUPPORTED"],
         )
         self.assertGreaterEqual(clock.now, START + 60 + 600)
+
+    def test_allowed_skip_reason_passes_after_settling(self):
+        clock = Clock()
+        observed = reading(skipped_queries={"FILTER_NOT_SUPPORTED": 2, "ENTITY_NOT_FOUND": 1})
+        _, found = wait(
+            FakeMonitoring([observed]), clock, allowed_skip_reasons=["ENTITY_NOT_FOUND"]
+        )
+        self.assertEqual(found, [])
 
     def test_late_nonzero_pass_deviation_fails_after_settling(self):
         passed = reading(

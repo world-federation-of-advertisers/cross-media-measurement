@@ -187,10 +187,12 @@ def problems(
     expected_verdicts,
     expected_skip_reasons,
     zero_deviation_verdicts=(),
+    allowed_skip_reasons=(),
 ):
     """Returns why `observed` differs from the expected outcomes.
 
-    Each expected value must be observed at least once and nothing else may be observed.
+    Each expected value must be observed at least once and nothing else may be observed,
+    except an `allowed_skip_reasons` reason, which may be observed or not.
     deviation_fraction must have one observation per verdict, every deviation of a
     `zero_deviation_verdicts` verdict must be zero, and cf_errors must have none.
 
@@ -201,15 +203,15 @@ def problems(
     """
     missing = []
     unexpected = []
-    for metric, expected in (
-        ("report_results", expected_results),
-        ("queries_total", expected_verdicts),
-        ("skipped_queries", expected_skip_reasons),
+    for metric, expected, allowed in (
+        ("report_results", expected_results, ()),
+        ("queries_total", expected_verdicts, ()),
+        ("skipped_queries", expected_skip_reasons, allowed_skip_reasons),
     ):
         actual = set(observed[metric])
         if absent := sorted(set(expected) - actual):
             missing.append(f"{metric} has no {', '.join(absent)}")
-        if extra := sorted(actual - set(expected)):
+        if extra := sorted(actual - set(expected) - set(allowed)):
             unexpected.append(
                 f"{metric} has unexpected "
                 + ", ".join(f"{value}={observed[metric][value]}" for value in extra)
@@ -239,6 +241,7 @@ def wait_for_outcomes(
     expected_skip_reasons,
     *,
     zero_deviation_verdicts=(),
+    allowed_skip_reasons=(),
     timeout,
     poll_interval,
     settle,
@@ -266,6 +269,7 @@ def wait_for_outcomes(
             expected_verdicts,
             expected_skip_reasons,
             zero_deviation_verdicts,
+            allowed_skip_reasons,
         )
         if unexpected or (settled and not missing):
             return observed, missing + unexpected
@@ -308,6 +312,12 @@ def main(argv=None):
         help="Expected skipped_queries reason; repeat for each reason",
     )
     parser.add_argument(
+        "--allow-skip-reason",
+        action="append",
+        default=[],
+        help="skipped_queries reason that may be observed but is not required; repeat for each",
+    )
+    parser.add_argument(
         "--expect-zero-deviation",
         action="append",
         default=[],
@@ -332,6 +342,7 @@ def main(argv=None):
         args.expect_verdict,
         args.expect_skip_reason,
         zero_deviation_verdicts=args.expect_zero_deviation,
+        allowed_skip_reasons=args.allow_skip_reason,
         timeout=args.timeout,
         poll_interval=args.poll_interval,
         settle=args.settle,
