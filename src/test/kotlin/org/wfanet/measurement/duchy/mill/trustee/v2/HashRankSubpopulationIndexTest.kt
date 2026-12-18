@@ -143,6 +143,23 @@ class HashRankSubpopulationIndexTest {
   }
 
   @Test
+  fun `build throws when a subpopulation has no VID ranges`() {
+    val noRanges = populationSpec {
+      subpopulations += subPopulation(Person.AgeGroup.YEARS_18_TO_34, 1L..10L)
+      subpopulations += subPopulation(Person.AgeGroup.YEARS_35_TO_54)
+    }
+
+    assertFailsWith<IllegalArgumentException> {
+      HashRankSubpopulationIndex.build(
+        noRanges.toInternal(),
+        attributesOf(noRanges),
+        samplingStart = 0.0f,
+        samplingWidth = 1.0f,
+      )
+    }
+  }
+
+  @Test
   fun `build throws for a zero sampling width`() {
     assertFailsWith<IllegalArgumentException> {
       buildIndex(samplingStart = 0.0f, samplingWidth = 0.0f)

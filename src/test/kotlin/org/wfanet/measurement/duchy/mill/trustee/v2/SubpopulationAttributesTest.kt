@@ -110,6 +110,22 @@ class SubpopulationAttributesTest {
     }
   }
 
+  @Test
+  fun `build throws when a subpopulation has two attributes of the same type`() {
+    val populationSpec = populationSpec {
+      subpopulations +=
+        PopulationSpecKt.subPopulation {
+          attributes += ProtoAny.pack(person { gender = Person.Gender.MALE }).toByteString()
+          attributes +=
+            ProtoAny.pack(person { ageGroup = Person.AgeGroup.YEARS_18_TO_34 }).toByteString()
+        }
+    }
+
+    assertFailsWith<IllegalArgumentException> {
+      SubpopulationAttributes.build(populationSpec, EVENT_DESCRIPTOR)
+    }
+  }
+
   companion object {
     private val EVENT_DESCRIPTOR = TestEvent.getDescriptor()
 

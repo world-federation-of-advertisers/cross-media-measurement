@@ -56,7 +56,7 @@ private constructor(
      * @param eventMessageDescriptor the event message type, whose options carry the event
      *   annotations as extensions rather than unknown fields
      * @throws IllegalArgumentException if an attribute is not one of the event templates of
-     *   [eventMessageDescriptor]
+     *   [eventMessageDescriptor], or a subpopulation has two attributes of the same type
      */
     fun build(
       populationSpec: PopulationSpec,
@@ -82,7 +82,8 @@ private constructor(
       }
 
       val values: List<Map<String, String>> =
-        populationSpec.subpopulationsList.map { subpopulation ->
+        populationSpec.subpopulationsList.mapIndexed { index, subpopulation ->
+          val templateTypeNames = mutableSetOf<String>()
           buildMap {
             for (serializedAttribute in subpopulation.attributesList) {
               val attribute: ProtoAny = ProtoAny.parseFrom(serializedAttribute)
@@ -95,6 +96,9 @@ private constructor(
                   "${templateType.fullName} is not an event template of " +
                     eventMessageDescriptor.fullName
                 }
+              require(templateTypeNames.add(templateType.fullName)) {
+                "Subpopulation $index has more than one ${templateType.fullName} attribute"
+              }
               val templateName: String = EventTemplates.getTemplateDescriptor(templateType).name
               val message = DynamicMessage.parseFrom(templateType, attribute.value)
               for (field in populationFields) {

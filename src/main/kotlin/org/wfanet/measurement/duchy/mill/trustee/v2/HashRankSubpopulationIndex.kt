@@ -73,8 +73,9 @@ private constructor(
      * [samplingWidth].
      *
      * @param attributes the attributes of the subpopulations of [populationSpec]
-     * @throws IllegalArgumentException if [populationSpec] has overlapping, empty or out-of-range
-     *   VID ranges, or does not match [attributes], or the sampling interval is invalid
+     * @throws IllegalArgumentException if [populationSpec] has a subpopulation with no VID ranges,
+     *   has overlapping, empty or out-of-range VID ranges, or does not match [attributes], or the
+     *   sampling interval is invalid
      */
     fun build(
       populationSpec: PopulationSpec,
@@ -193,6 +194,9 @@ private constructor(
      *   overlaps another
      */
     private fun sortedRanges(populationSpec: PopulationSpec): List<SubpopulationRange> {
+      for ((index, subpopulation) in populationSpec.subpopulationsList.withIndex()) {
+        require(subpopulation.vidRangesCount > 0) { "Subpopulation $index has no VID ranges" }
+      }
       val ranges =
         populationSpec.subpopulationsList
           .flatMapIndexed { subpopulation, it ->
