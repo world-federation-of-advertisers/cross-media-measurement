@@ -16,13 +16,16 @@ package org.wfanet.measurement.kingdom.deploy.gcloud.spanner.readers
 
 import com.google.cloud.Timestamp as CloudTimestamp
 import com.google.cloud.spanner.Key
+import com.google.cloud.spanner.KeySet
 import com.google.cloud.spanner.Statement
 import com.google.cloud.spanner.Struct
+import com.google.cloud.spanner.Type
 import com.google.protobuf.Struct as ProtobufStruct
 import com.google.type.interval
 import java.time.LocalDate
 import java.time.temporal.ChronoUnit
 import kotlinx.coroutines.flow.singleOrNull
+import kotlinx.coroutines.flow.toList
 import org.wfanet.measurement.common.identity.ExternalId
 import org.wfanet.measurement.common.identity.InternalId
 import org.wfanet.measurement.common.toProtoDate
@@ -32,13 +35,19 @@ import org.wfanet.measurement.gcloud.spanner.appendClause
 import org.wfanet.measurement.gcloud.spanner.bind
 import org.wfanet.measurement.gcloud.spanner.getInternalId
 import org.wfanet.measurement.gcloud.spanner.getNullableTimestamp
+import org.wfanet.measurement.gcloud.spanner.set
+import org.wfanet.measurement.gcloud.spanner.struct
+import org.wfanet.measurement.gcloud.spanner.to
+import org.wfanet.measurement.gcloud.spanner.toInt64
 import org.wfanet.measurement.internal.kingdom.EventGroup
 import org.wfanet.measurement.internal.kingdom.EventGroupDetails
+import org.wfanet.measurement.internal.kingdom.EventGroupKey
 import org.wfanet.measurement.internal.kingdom.EventGroupKt.aggregatedActivity
 import org.wfanet.measurement.internal.kingdom.EventGroupKt.entityKey
 import org.wfanet.measurement.internal.kingdom.MediaType
 import org.wfanet.measurement.internal.kingdom.dateInterval
 import org.wfanet.measurement.internal.kingdom.eventGroup
+import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.EventGroupHierarchyPath
 
 class EventGroupReader
 private constructor(private val view: EventGroup.View, private val index: Index, pageSql: String?) :
@@ -48,13 +57,26 @@ private constructor(private val view: EventGroup.View, private val index: Index,
   private enum class Index(val sql: String) {
     NONE(""),
     EXTERNAL_ID("@{FORCE_INDEX=EventGroupsByExternalId}"),
+    ENTITY_PATH(
+      "@{FORCE_INDEX=EventGroupsByEntityPath, spanner_emulator.disable_query_null_filtered_index_check=true}"
+    ),
+    ENTITY_TYPE_PATH(
+      "@{FORCE_INDEX=EventGroupsByEntityTypePath, spanner_emulator.disable_query_null_filtered_index_check=true}"
+    ),
   }
 
   data class Result(
     val eventGroup: EventGroup,
     val internalEventGroupId: InternalId,
     val internalDataProviderId: InternalId,
+    val internalMeasurementConsumerId: InternalId,
     val createRequestId: String?,
+    val isLeaf: Boolean,
+  )
+
+  data class HierarchyKey(
+    val measurementConsumerId: InternalId,
+    val entityKey: EventGroup.EntityKey,
   )
 
   override val builder: Statement.Builder =
@@ -96,6 +118,97 @@ private constructor(private val view: EventGroup.View, private val index: Index,
       .execute(readContext)
       .singleOrNull()
   }
+
+  /** Reads the complete EventGroups for the requested hierarchy members in one DataProvider. */
+  suspend fun readHierarchyMembers(
+    readContext: AsyncDatabaseClient.ReadContext,
+    dataProviderId: InternalId,
+    keys: Set<HierarchyKey>,
+  ): Map<HierarchyKey, Result> {
+    if (keys.isEmpty()) return emptyMap()
+
+    val indexKeys =
+      KeySet.newBuilder()
+        .apply {
+          for (key in keys) {
+            addKey(
+              Key.of(
+                dataProviderId.value,
+                key.measurementConsumerId.value,
+                key.entityKey.entityType,
+                key.entityKey.entityId,
+              )
+            )
+          }
+        }
+        .build()
+    val measurementConsumerIdsByEventGroupId =
+      readContext
+        .readUsingIndex(
+          "EventGroups",
+          "EventGroupsByActiveEntityKey",
+          indexKeys,
+          listOf("EventGroupId", "MeasurementConsumerId"),
+        )
+        .toList()
+        .associate { it.getInternalId("EventGroupId") to it.getInternalId("MeasurementConsumerId") }
+    if (measurementConsumerIdsByEventGroupId.isEmpty()) return emptyMap()
+
+    return fillStatementBuilder {
+        appendClause(
+          "WHERE DataProviderId = @dataProviderId AND EventGroupId IN UNNEST(@eventGroupIds)"
+        )
+        bind("dataProviderId" to dataProviderId)
+        bind("eventGroupIds")
+          .toInt64Array(measurementConsumerIdsByEventGroupId.keys.map { it.value })
+      }
+      .execute(readContext)
+      .toList()
+      .associateBy {
+        HierarchyKey(
+          measurementConsumerIdsByEventGroupId.getValue(it.internalEventGroupId),
+          it.eventGroup.entityKey,
+        )
+      }
+  }
+
+  /**
+   * Reads ACTIVE rows at the child level which match a stored parent prefix or need legacy path
+   * derivation. The caller checks the exact parent of each candidate.
+   */
+  suspend fun readHierarchyChildCandidates(
+    readContext: AsyncDatabaseClient.ReadContext,
+    dataProviderId: InternalId,
+    measurementConsumerId: InternalId,
+    childType: String,
+    parentPaths: List<String>,
+  ): List<Result> =
+    fillStatementBuilder {
+        appendClause(
+          """
+          WHERE EventGroups.DataProviderId = @dataProviderId
+            AND EventGroups.MeasurementConsumerId = @measurementConsumerId
+            AND EventGroups.EntityType = @childType
+            AND EventGroups.State = @state
+            AND (
+              EventGroups.EntityPath IS NULL
+              OR EXISTS(
+                SELECT 1
+                FROM UNNEST(@parentPaths) AS parentPath
+                WHERE STARTS_WITH(EventGroups.EntityPath, parentPath)
+              )
+            )
+          """
+            .trimIndent()
+        )
+        bind("dataProviderId" to dataProviderId)
+        bind("measurementConsumerId" to measurementConsumerId)
+        bind("childType").to(childType)
+        bind("state").toInt64(EventGroup.State.ACTIVE)
+        bind("parentPaths").toStringArray(parentPaths)
+      }
+      .execute(readContext)
+      .toList()
 
   suspend fun readByCreateRequestIds(
     readContext: AsyncDatabaseClient.ReadContext,
@@ -168,6 +281,35 @@ private constructor(private val view: EventGroup.View, private val index: Index,
     }
   }
 
+  /** Reads EventGroups matching exact MeasurementConsumer and EventGroup ID pairs. */
+  suspend fun batchReadByMeasurementConsumer(
+    readContext: AsyncDatabaseClient.ReadContext,
+    keys: Collection<EventGroupKey>,
+  ): List<Result> =
+    fillStatementBuilder {
+        appendClause(
+          """
+          JOIN UNNEST(@parentKeys) AS requested
+            ON requested.ExternalMeasurementConsumerId =
+              MeasurementConsumers.ExternalMeasurementConsumerId
+            AND requested.ExternalEventGroupId = EventGroups.ExternalEventGroupId
+          """
+            .trimIndent()
+        )
+        bind("parentKeys")
+          .toStructArray(
+            MEASUREMENT_CONSUMER_EVENT_GROUP_KEY_STRUCT,
+            keys.map { key ->
+              struct {
+                set("ExternalMeasurementConsumerId").to(key.externalMeasurementConsumerId)
+                set("ExternalEventGroupId").to(key.externalEventGroupId)
+              }
+            },
+          )
+      }
+      .execute(readContext)
+      .toList()
+
   suspend fun readByMeasurementConsumer(
     readContext: AsyncDatabaseClient.ReadContext,
     externalMeasurementConsumerId: ExternalId,
@@ -195,7 +337,9 @@ private constructor(private val view: EventGroup.View, private val index: Index,
       buildEventGroup(struct),
       InternalId(struct.getLong("EventGroupId")),
       InternalId(struct.getLong("DataProviderId")),
+      InternalId(struct.getLong("MeasurementConsumerId")),
       if (struct.isNull("CreateRequestId")) null else struct.getString("CreateRequestId"),
+      struct.getBoolean("IsLeaf"),
     )
 
   private fun buildEventGroup(struct: Struct): EventGroup {
@@ -208,11 +352,23 @@ private constructor(private val view: EventGroup.View, private val index: Index,
       externalEventGroupId = struct.getLong("ExternalEventGroupId")
       externalDataProviderId = struct.getLong("ExternalDataProviderId")
       externalMeasurementConsumerId = struct.getLong("ExternalMeasurementConsumerId")
+      createTime = struct.getTimestamp("CreateTime").toProto()
+      updateTime = struct.getTimestamp("UpdateTime").toProto()
+      state = struct.getProtoEnum("State", EventGroup.State::forNumber)
+      entityKey = entityKey {
+        entityType = struct.getString("EntityType")
+        if (!struct.isNull("EntityId")) {
+          entityId = struct.getString("EntityId")
+        }
+      }
+      if (!struct.isNull("EntityPath")) {
+        entityPath += EventGroupHierarchyPath.decode(struct.getString("EntityPath"))
+      }
+      if (state == EventGroup.State.DELETED) return@eventGroup
+
       if (!struct.isNull("ProvidedEventGroupId")) {
         providedEventGroupId = struct.getString("ProvidedEventGroupId")
       }
-      createTime = struct.getTimestamp("CreateTime").toProto()
-      updateTime = struct.getTimestamp("UpdateTime").toProto()
       mediaTypes += struct.getProtoEnumList("MediaTypes", MediaType::forNumber)
       if (dataAvailabilityStartTime != null) {
         dataAvailabilityInterval = interval {
@@ -226,17 +382,10 @@ private constructor(private val view: EventGroup.View, private val index: Index,
         details =
           struct.getProtoMessage("EventGroupDetails", EventGroupDetails.getDefaultInstance())
       }
-      entityKey = entityKey {
-        entityType = struct.getString("EntityType")
-        if (!struct.isNull("EntityId")) {
-          entityId = struct.getString("EntityId")
-        }
-      }
       if (!struct.isNull("EntityMetadata")) {
         entityMetadata =
           struct.getProtoMessage("EntityMetadata", ProtobufStruct.getDefaultInstance())
       }
-      state = struct.getProtoEnum("State", EventGroup.State::forNumber)
       if (view == EventGroup.View.WITH_ACTIVITY_SUMMARY) {
         aggregatedActivities += buildAggregatedActivities(struct)
       }
@@ -291,6 +440,12 @@ private constructor(private val view: EventGroup.View, private val index: Index,
   }
 
   companion object {
+    private val MEASUREMENT_CONSUMER_EVENT_GROUP_KEY_STRUCT =
+      Type.struct(
+        Type.StructField.of("ExternalMeasurementConsumerId", Type.int64()),
+        Type.StructField.of("ExternalEventGroupId", Type.int64()),
+      )
+
     /** Reads the resources selected by a sharded update-time page. */
     fun usingUpdateTimePage(view: EventGroup.View, pageSql: String): EventGroupReader =
       EventGroupReader(view, Index.NONE, pageSql)
@@ -298,6 +453,14 @@ private constructor(private val view: EventGroup.View, private val index: Index,
     /** Returns a reader using the index ordered by DataProviderId and ExternalEventGroupId. */
     fun usingExternalIdIndex(view: EventGroup.View): EventGroupReader =
       EventGroupReader(view, Index.EXTERNAL_ID, null)
+
+    /** Reads rows with a stored path using the subtree or direct-child index. */
+    fun usingHierarchyIndex(view: EventGroup.View, directChildren: Boolean): EventGroupReader =
+      EventGroupReader(
+        view,
+        if (directChildren) Index.ENTITY_TYPE_PATH else Index.ENTITY_PATH,
+        null,
+      )
 
     private fun baseSql(index: Index) =
       """
@@ -316,6 +479,8 @@ private constructor(private val view: EventGroup.View, private val index: Index,
         EventGroups.EntityType,
         EventGroups.EntityId,
         EventGroups.EntityMetadata,
+        EventGroups.EntityPath,
+        EventGroups.IsLeaf,
         MeasurementConsumers.ExternalMeasurementConsumerId,
         DataProviders.ExternalDataProviderId,
         EventGroups.State,
@@ -350,6 +515,8 @@ private constructor(private val view: EventGroup.View, private val index: Index,
         EventGroups.EntityType,
         EventGroups.EntityId,
         EventGroups.EntityMetadata,
+        EventGroups.EntityPath,
+        EventGroups.IsLeaf,
         MeasurementConsumers.ExternalMeasurementConsumerId,
         DataProviders.ExternalDataProviderId,
         EventGroups.State,

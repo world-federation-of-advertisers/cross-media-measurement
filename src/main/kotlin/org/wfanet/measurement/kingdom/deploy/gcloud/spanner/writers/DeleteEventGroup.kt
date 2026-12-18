@@ -17,6 +17,7 @@
 package org.wfanet.measurement.kingdom.deploy.gcloud.spanner.writers
 
 import com.google.cloud.spanner.Value
+import com.google.protobuf.Struct
 import org.wfanet.measurement.common.identity.ExternalId
 import org.wfanet.measurement.gcloud.spanner.bufferUpdateMutation
 import org.wfanet.measurement.gcloud.spanner.set
@@ -25,6 +26,9 @@ import org.wfanet.measurement.internal.kingdom.DeleteEventGroupRequest
 import org.wfanet.measurement.internal.kingdom.EventGroup
 import org.wfanet.measurement.internal.kingdom.EventGroupDetails
 import org.wfanet.measurement.internal.kingdom.copy
+import org.wfanet.measurement.internal.kingdom.eventGroup
+import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.EventGroupHierarchyConflictException
+import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.EventGroupHierarchyPath
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.EventGroupNotFoundException
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.EventGroupStateIllegalException
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.KingdomInternalException
@@ -36,6 +40,7 @@ import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.readers.EventGroupRe
  * Throws one of the following [KingdomInternalException] types on [execute]:
  * * [EventGroupNotFoundException] EventGroup not found
  * * [EventGroupStateIllegalException] EventGroup state is DELETED
+ * * [EventGroupHierarchyConflictException] EventGroup has ACTIVE children
  */
 class DeleteEventGroup(private val request: DeleteEventGroupRequest) :
   SpannerWriter<EventGroup, EventGroup>() {
@@ -54,21 +59,49 @@ class DeleteEventGroup(private val request: DeleteEventGroupRequest) :
         result.eventGroup.state,
       )
     }
+    val path =
+      EventGroupHierarchyWriter(this, result.internalDataProviderId).prepareDeletion(result)
+
     transactionContext.bufferUpdateMutation("EventGroups") {
       set("DataProviderId" to result.internalDataProviderId.value)
       set("EventGroupId" to result.internalEventGroupId.value)
       set("MeasurementConsumerCertificateId" to null as Long?)
-      set("UpdateTime" to Value.COMMIT_TIMESTAMP)
+      set("ProvidedEventGroupId" to null as String?)
+      set("DataAvailabilityStartTime").to(Value.timestamp(null))
+      set("DataAvailabilityEndTime").to(Value.timestamp(null))
       set("EventGroupDetails").to(null, EventGroupDetails.getDescriptor())
+      if (result.eventGroup.entityPathCount == 0 && path.isNotEmpty()) {
+        // Preserve a legacy path before clearing the metadata that supplied its IDs.
+        val encoded = EventGroupHierarchyPath.encode(path)
+        if (
+          !EventGroupHierarchyPath.fitsIndexKey(result.eventGroup.entityKey.entityType, encoded)
+        ) {
+          throw EventGroupHierarchyConflictException(
+            "The EventGroup's hierarchy path is too large to preserve on deletion."
+          )
+        }
+        set("EntityPath" to encoded)
+      }
+      set("EntityMetadata").to(null, Struct.getDescriptor())
+      set("IsLeaf" to true)
+      set("UpdateTime" to Value.COMMIT_TIMESTAMP)
       set("State").toInt64(EventGroup.State.DELETED)
-      // Drop the row from EventGroupsByEntityKey (UNIQUE NULL_FILTERED): nulling EntityId frees
-      // the entity_key slot for reuse since DELETED is terminal.
-      set("EntityId" to null as String?)
     }
+    transactionContext.syncMediaTypes(
+      result.internalDataProviderId,
+      result.internalEventGroupId,
+      existingMediaTypes = result.eventGroup.mediaTypesList.toSet(),
+      replacementMediaTypes = emptySet(),
+    )
 
-    return result.eventGroup.copy {
-      this.state = EventGroup.State.DELETED
-      clearDetails()
+    return eventGroup {
+      this.externalDataProviderId = result.eventGroup.externalDataProviderId
+      externalMeasurementConsumerId = result.eventGroup.externalMeasurementConsumerId
+      this.externalEventGroupId = result.eventGroup.externalEventGroupId
+      createTime = result.eventGroup.createTime
+      entityKey = result.eventGroup.entityKey
+      entityPath += path
+      state = EventGroup.State.DELETED
     }
   }
 

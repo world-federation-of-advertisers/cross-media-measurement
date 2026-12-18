@@ -41,8 +41,11 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.junit.runners.JUnit4
 import org.mockito.kotlin.any
+import org.mockito.kotlin.argumentCaptor
 import org.mockito.kotlin.doThrow
+import org.mockito.kotlin.never
 import org.mockito.kotlin.stub
+import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import org.mockito.kotlin.wheneverBlocking
@@ -121,10 +124,12 @@ import org.wfanet.measurement.internal.kingdom.getEventGroupRequest as internalG
 import org.wfanet.measurement.internal.kingdom.streamEventGroupsRequest
 import org.wfanet.measurement.internal.kingdom.updateEventGroupRequest as internalUpdateEventGroupRequest
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.DataProviderNotFoundException
+import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.EventGroupHierarchyConflictException
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.EventGroupInvalidArgsException
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.EventGroupNotFoundByMeasurementConsumerException
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.EventGroupNotFoundException
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.EventGroupStateIllegalException
+import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.InvalidFieldValueException
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.MeasurementConsumerNotFoundException
 
 private val CREATE_TIME: Timestamp = Instant.ofEpochSecond(123).toProtoTime()
@@ -144,6 +149,8 @@ private const val MEASUREMENT_CONSUMER_NAME = "measurementConsumers/AAAAAAAAAHs"
 private const val MEASUREMENT_CONSUMER_NAME_2 = "measurementConsumers/BBBBBBBBBHs"
 private const val MEASUREMENT_CONSUMER_EVENT_GROUP_NAME =
   "$MEASUREMENT_CONSUMER_NAME/eventGroups/AAAAAAAAAHs"
+private const val MEASUREMENT_CONSUMER_EVENT_GROUP_NAME_2 =
+  "$MEASUREMENT_CONSUMER_NAME/eventGroups/AAAAAAAAAJs"
 private val ENCRYPTED_METADATA = encryptedMessage {
   ciphertext = ByteString.copyFromUtf8("encryptedMetadata")
   typeUrl = ProtoReflection.getTypeUrl(EventGroup.Metadata.getDescriptor())
@@ -177,6 +184,11 @@ private val INTERNAL_EVENT_TEMPLATES =
 
 private val ENTITY_METADATA_STRUCT = struct {
   fields["brand"] = value { stringValue = "Blammo!" }
+  fields["objective"] = value { stringValue = "awareness" }
+}
+
+private val EFFECTIVE_ENTITY_METADATA_STRUCT = struct {
+  fields["brand"] = value { stringValue = "Inherited brand" }
   fields["objective"] = value { stringValue = "awareness" }
 }
 
@@ -219,13 +231,6 @@ private val EVENT_GROUP: EventGroup = eventGroup {
     }
 }
 
-private val DELETED_EVENT_GROUP: EventGroup = eventGroup {
-  name = EVENT_GROUP_NAME
-  measurementConsumer = MEASUREMENT_CONSUMER_NAME
-  eventGroupReferenceId = "aaa"
-  state = EventGroup.State.DELETED
-}
-
 private val INTERNAL_EVENT_GROUP: InternalEventGroup = internalEventGroup {
   externalDataProviderId = DATA_PROVIDER_EXTERNAL_ID
   externalEventGroupId = EVENT_GROUP_EXTERNAL_ID
@@ -262,12 +267,42 @@ private val INTERNAL_EVENT_GROUP: InternalEventGroup = internalEventGroup {
   entityMetadata = ENTITY_METADATA_STRUCT
 }
 
+private val EVENT_GROUP_WITH_PATH =
+  EVENT_GROUP.copy {
+    entityPath +=
+      EventGroupKt.entityKey {
+        entityType = "campaign"
+        entityId = "campaign-abc-123"
+      }
+    entityPath += EVENT_GROUP.entityKey
+  }
+
+private val INTERNAL_EVENT_GROUP_WITH_PATH =
+  INTERNAL_EVENT_GROUP.copy {
+    entityPath +=
+      InternalEventGroupKt.entityKey {
+        entityType = "campaign"
+        entityId = "campaign-abc-123"
+      }
+    entityPath += INTERNAL_EVENT_GROUP.entityKey
+  }
+
+private val DELETED_EVENT_GROUP: EventGroup = eventGroup {
+  name = EVENT_GROUP_NAME
+  measurementConsumer = MEASUREMENT_CONSUMER_NAME
+  state = EventGroup.State.DELETED
+  entityKey = EVENT_GROUP.entityKey
+  entityPath += EVENT_GROUP_WITH_PATH.entityPathList
+}
+
 private val INTERNAL_DELETED_EVENT_GROUP: InternalEventGroup = internalEventGroup {
   externalDataProviderId = DATA_PROVIDER_EXTERNAL_ID
   externalEventGroupId = EVENT_GROUP_EXTERNAL_ID
   externalMeasurementConsumerId = MEASUREMENT_CONSUMER_EXTERNAL_ID
   providedEventGroupId = EVENT_GROUP.eventGroupReferenceId
   createTime = CREATE_TIME
+  entityKey = INTERNAL_EVENT_GROUP.entityKey
+  entityPath += INTERNAL_EVENT_GROUP_WITH_PATH.entityPathList
   state = InternalEventGroup.State.DELETED
 }
 
@@ -480,9 +515,13 @@ class EventGroupsServiceTest {
     assertThat(response.eventGroupsList.map { it.updateTime })
       .containsExactly(updateTime, updateTime)
       .inOrder()
-    assertThat(response.eventGroupsList.map { it.state })
-      .containsExactly(EventGroup.State.ACTIVE, EventGroup.State.DELETED)
-      .inOrder()
+    assertThat(response.eventGroupsList[1])
+      .isEqualTo(
+        DELETED_EVENT_GROUP.copy {
+          name = EVENT_GROUP_NAME_2
+          this.updateTime = updateTime
+        }
+      )
     val token = ListEventGroupsPageToken.parseFrom(response.nextPageToken.base64UrlDecode())
     assertThat(token.updatedAfter).isEqualTo(request.filter.updatedAfter)
     assertThat(token.updatedBefore).isEqualTo(request.filter.updatedBefore)
@@ -522,46 +561,6 @@ class EventGroupsServiceTest {
         }
       assertThat(error.status.code).isEqualTo(Status.Code.INVALID_ARGUMENT)
     }
-  }
-
-  @Test
-  fun `listEventGroups rejects unsupported parent event group filter`() {
-    val error =
-      withMeasurementConsumerPrincipal(MEASUREMENT_CONSUMER_NAME) {
-        assertFailsWith<StatusRuntimeException> {
-          runBlocking {
-            service.listEventGroups(
-              listEventGroupsRequest {
-                parent = MEASUREMENT_CONSUMER_NAME
-                filter = filter { parentEventGroupIn += EVENT_GROUP_NAME }
-              }
-            )
-          }
-        }
-      }
-    assertThat(error.status.code).isEqualTo(Status.Code.INVALID_ARGUMENT)
-    assertThat(error.status.description).contains("parent_event_group_in")
-    verify(internalEventGroupsMock, org.mockito.kotlin.never()).streamEventGroups(any())
-  }
-
-  @Test
-  fun `listEventGroups rejects unsupported entity path filter`() {
-    val error =
-      withMeasurementConsumerPrincipal(MEASUREMENT_CONSUMER_NAME) {
-        assertFailsWith<StatusRuntimeException> {
-          runBlocking {
-            service.listEventGroups(
-              listEventGroupsRequest {
-                parent = MEASUREMENT_CONSUMER_NAME
-                filter = filter { entityPathStartsWith += EVENT_GROUP.entityKey }
-              }
-            )
-          }
-        }
-      }
-    assertThat(error.status.code).isEqualTo(Status.Code.INVALID_ARGUMENT)
-    assertThat(error.status.description).contains("entity_path_starts_with")
-    verify(internalEventGroupsMock, org.mockito.kotlin.never()).streamEventGroups(any())
   }
 
   @Test
@@ -651,6 +650,28 @@ class EventGroupsServiceTest {
       )
 
     assertThat(result).isEqualTo(expected)
+  }
+
+  @Test
+  fun `getEventGroup returns a deleted key without an ID only for campaigns`() {
+    val deleted =
+      INTERNAL_DELETED_EVENT_GROUP.copy {
+        entityKey = InternalEventGroupKt.entityKey { entityType = "creative" }
+        entityPath.clear()
+      }
+    val campaign = InternalEventGroupKt.entityKey { entityType = "campaign" }
+    internalEventGroupsMock.stub {
+      onBlocking { getEventGroup(any()) }.thenReturn(deleted, deleted.copy { entityKey = campaign })
+    }
+
+    val request = getEventGroupRequest { name = EVENT_GROUP_NAME }
+    withDataProviderPrincipal(DATA_PROVIDER_NAME) {
+      runBlocking {
+        assertThat(service.getEventGroup(request).hasEntityKey()).isFalse()
+        assertThat(service.getEventGroup(request).entityKey)
+          .isEqualTo(EventGroupKt.entityKey { entityType = "campaign" })
+      }
+    }
   }
 
   @Test
@@ -794,10 +815,10 @@ class EventGroupsServiceTest {
   fun `createEventGroup returns created event group`() {
     val updateTime = Instant.parse("2026-01-01T00:00:00.123456789Z").toProtoTime()
     wheneverBlocking { internalEventGroupsMock.createEventGroup(any()) }
-      .thenReturn(INTERNAL_EVENT_GROUP.copy { this.updateTime = updateTime })
+      .thenReturn(INTERNAL_EVENT_GROUP_WITH_PATH.copy { this.updateTime = updateTime })
     val request = createEventGroupRequest {
       parent = DATA_PROVIDER_NAME
-      eventGroup = EVENT_GROUP.copy { this.updateTime = timestamp { seconds = 999 } }
+      eventGroup = EVENT_GROUP_WITH_PATH.copy { this.updateTime = timestamp { seconds = 999 } }
       requestId = "foo"
     }
 
@@ -810,7 +831,7 @@ class EventGroupsServiceTest {
       .isEqualTo(
         internalCreateEventGroupRequest {
           eventGroup =
-            INTERNAL_EVENT_GROUP.copy {
+            INTERNAL_EVENT_GROUP_WITH_PATH.copy {
               clearCreateTime()
               clearExternalEventGroupId()
               clearState()
@@ -818,7 +839,7 @@ class EventGroupsServiceTest {
           requestId = request.requestId
         }
       )
-    assertThat(response).isEqualTo(EVENT_GROUP.copy { this.updateTime = updateTime })
+    assertThat(response).isEqualTo(EVENT_GROUP_WITH_PATH.copy { this.updateTime = updateTime })
   }
 
   @Test
@@ -1080,7 +1101,7 @@ class EventGroupsServiceTest {
     wheneverBlocking { internalEventGroupsMock.batchCreateEventGroups(any()) }
       .thenReturn(
         internalBatchCreateEventGroupsResponse {
-          eventGroups += INTERNAL_EVENT_GROUP.copy { this.updateTime = updateTime }
+          eventGroups += INTERNAL_EVENT_GROUP_WITH_PATH.copy { this.updateTime = updateTime }
           eventGroups +=
             INTERNAL_EVENT_GROUP.copy {
               externalEventGroupId = EVENT_GROUP_EXTERNAL_ID_2
@@ -1093,7 +1114,7 @@ class EventGroupsServiceTest {
       parent = DATA_PROVIDER_NAME
       requests += createEventGroupRequest {
         parent = DATA_PROVIDER_NAME
-        eventGroup = EVENT_GROUP
+        eventGroup = EVENT_GROUP_WITH_PATH
         requestId = "foo"
       }
       requests += createEventGroupRequest {
@@ -1117,7 +1138,7 @@ class EventGroupsServiceTest {
           externalDataProviderId = DATA_PROVIDER_EXTERNAL_ID
           requests += internalCreateEventGroupRequest {
             eventGroup =
-              INTERNAL_EVENT_GROUP.copy {
+              INTERNAL_EVENT_GROUP_WITH_PATH.copy {
                 clearCreateTime()
                 clearExternalEventGroupId()
                 clearState()
@@ -1140,7 +1161,7 @@ class EventGroupsServiceTest {
     assertThat(response)
       .isEqualTo(
         batchCreateEventGroupsResponse {
-          eventGroups += EVENT_GROUP.copy { this.updateTime = updateTime }
+          eventGroups += EVENT_GROUP_WITH_PATH.copy { this.updateTime = updateTime }
           eventGroups +=
             EVENT_GROUP.copy {
               name = EVENT_GROUP_NAME_2
@@ -1340,6 +1361,56 @@ class EventGroupsServiceTest {
             INTERNAL_EVENT_GROUP.copy {
               clearCreateTime()
               clearState()
+            }
+        }
+      )
+
+    assertThat(result).isEqualTo(expected)
+  }
+
+  @Test
+  fun `updateEventGroup ignores client-supplied effective metadata`() {
+    internalEventGroupsMock.stub {
+      onBlocking { updateEventGroup(any()) }
+        .thenReturn(
+          INTERNAL_EVENT_GROUP.copy {
+            details = details.copy { clearMetadata() }
+            effectiveEntityMetadata = EFFECTIVE_ENTITY_METADATA_STRUCT
+          }
+        )
+    }
+    val request = updateEventGroupRequest {
+      eventGroup =
+        EVENT_GROUP.copy {
+          eventGroupMetadata =
+            eventGroupMetadata.copy {
+              clearAdMetadata()
+              effectiveEntityMetadata = struct {
+                fields["brand"] = value { stringValue = "Client override" }
+              }
+            }
+        }
+    }
+
+    val result =
+      withDataProviderPrincipal(DATA_PROVIDER_NAME) {
+        runBlocking { service.updateEventGroup(request) }
+      }
+
+    val expected =
+      request.eventGroup.copy {
+        eventGroupMetadata =
+          eventGroupMetadata.copy { effectiveEntityMetadata = EFFECTIVE_ENTITY_METADATA_STRUCT }
+      }
+
+    verifyProtoArgument(internalEventGroupsMock, EventGroupsCoroutineImplBase::updateEventGroup)
+      .isEqualTo(
+        internalUpdateEventGroupRequest {
+          eventGroup =
+            INTERNAL_EVENT_GROUP.copy {
+              clearCreateTime()
+              clearState()
+              details = details.copy { clearMetadata() }
             }
         }
       )
@@ -1659,6 +1730,33 @@ class EventGroupsServiceTest {
           allowStaleReads = true
         }
       )
+  }
+
+  @Test
+  fun `listEventGroups returns effective metadata when client metadata is absent`() {
+    internalEventGroupsMock.stub {
+      onBlocking { streamEventGroups(any()) }
+        .thenReturn(
+          flowOf(
+            INTERNAL_EVENT_GROUP.copy {
+              details = details.copy { clearMetadata() }
+              clearEntityMetadata()
+              effectiveEntityMetadata = EFFECTIVE_ENTITY_METADATA_STRUCT
+            }
+          )
+        )
+    }
+
+    val response =
+      withDataProviderPrincipal(DATA_PROVIDER_NAME) {
+        runBlocking {
+          service.listEventGroups(listEventGroupsRequest { parent = DATA_PROVIDER_NAME })
+        }
+      }
+
+    val metadata = response.eventGroupsList.single().eventGroupMetadata
+    assertThat(metadata.hasEntityMetadata()).isFalse()
+    assertThat(metadata.effectiveEntityMetadata).isEqualTo(EFFECTIVE_ENTITY_METADATA_STRUCT)
   }
 
   @Test
@@ -1999,6 +2097,194 @@ class EventGroupsServiceTest {
   }
 
   @Test
+  fun `listEventGroups preserves hierarchy filters across pages`() {
+    val pathEntry =
+      EventGroupKt.entityKey {
+        entityType = "brand"
+        entityId = "brand-1"
+      }
+    val request = listEventGroupsRequest {
+      parent = DATA_PROVIDER_NAME
+      pageSize = 2
+      showDeleted = true
+      filter = filter {
+        entityTypeIn += "creative"
+        parentEventGroupIn += EVENT_GROUP_NAME
+        entityPathStartsWith += pathEntry
+      }
+    }
+
+    val firstPage =
+      withDataProviderPrincipal(DATA_PROVIDER_NAME) {
+        runBlocking { service.listEventGroups(request) }
+      }
+    val token = ListEventGroupsPageToken.parseFrom(firstPage.nextPageToken.base64UrlDecode())
+    assertThat(token.parentEventGroupInList).containsExactly(EVENT_GROUP_NAME)
+    assertThat(token.entityPathStartsWithList).containsExactly(pathEntry)
+    assertThat(token.showDeleted).isTrue()
+
+    withDataProviderPrincipal(DATA_PROVIDER_NAME) {
+      runBlocking { service.listEventGroups(request.copy { pageToken = firstPage.nextPageToken }) }
+    }
+    val streamRequests = argumentCaptor<StreamEventGroupsRequest>()
+    verify(internalEventGroupsMock, times(2)).streamEventGroups(streamRequests.capture())
+    val firstFilter = streamRequests.firstValue.filter
+    val secondFilter = streamRequests.secondValue.filter
+    val expectedParent = eventGroupKey {
+      externalDataProviderId = DATA_PROVIDER_EXTERNAL_ID
+      externalEventGroupId = EVENT_GROUP_EXTERNAL_ID
+    }
+    val expectedPathEntry =
+      InternalEventGroupKt.entityKey {
+        entityType = "brand"
+        entityId = "brand-1"
+      }
+    assertThat(firstFilter.parentEventGroupInList).containsExactly(expectedParent)
+    assertThat(firstFilter.entityPathStartsWithList).containsExactly(expectedPathEntry)
+    assertThat(firstFilter.entityTypeInList).containsExactly("creative")
+    assertThat(secondFilter.parentEventGroupInList).containsExactly(expectedParent)
+    assertThat(secondFilter.entityPathStartsWithList).containsExactly(expectedPathEntry)
+    assertThat(secondFilter.after.eventGroupKey.externalEventGroupId)
+      .isEqualTo(EVENT_GROUP_EXTERNAL_ID_2)
+  }
+
+  @Test
+  fun `listEventGroups rejects changed hierarchy filters on the next page`() {
+    val request = listEventGroupsRequest {
+      parent = DATA_PROVIDER_NAME
+      pageSize = 2
+      filter = filter {
+        parentEventGroupIn += EVENT_GROUP_NAME
+        entityPathStartsWith +=
+          EventGroupKt.entityKey {
+            entityType = "brand"
+            entityId = "brand-1"
+          }
+      }
+    }
+    val firstPage =
+      withDataProviderPrincipal(DATA_PROVIDER_NAME) {
+        runBlocking { service.listEventGroups(request) }
+      }
+    val changedFilters =
+      listOf(
+        request.filter.copy { parentEventGroupIn.clear() },
+        request.filter.copy { entityPathStartsWith.clear() },
+      )
+    for (changedFilter in changedFilters) {
+      val exception =
+        assertFailsWith<StatusRuntimeException> {
+          withDataProviderPrincipal(DATA_PROVIDER_NAME) {
+            runBlocking {
+              service.listEventGroups(
+                request.copy {
+                  filter = changedFilter
+                  pageToken = firstPage.nextPageToken
+                }
+              )
+            }
+          }
+        }
+      assertThat(exception.status.code).isEqualTo(Status.Code.INVALID_ARGUMENT)
+      assertThat(exception).hasMessageThat().contains("subsequent page")
+    }
+    verify(internalEventGroupsMock).streamEventGroups(any())
+  }
+
+  @Test
+  fun `listEventGroups sends all distinct measurement consumer parent keys in the list request`() {
+    val request = listEventGroupsRequest {
+      parent = MEASUREMENT_CONSUMER_NAME
+      filter = filter {
+        parentEventGroupIn +=
+          listOf(
+            MEASUREMENT_CONSUMER_EVENT_GROUP_NAME,
+            MEASUREMENT_CONSUMER_EVENT_GROUP_NAME_2,
+            MEASUREMENT_CONSUMER_EVENT_GROUP_NAME,
+          )
+      }
+    }
+    withMeasurementConsumerPrincipal(MEASUREMENT_CONSUMER_NAME) {
+      runBlocking { service.listEventGroups(request) }
+    }
+
+    runBlocking { verify(internalEventGroupsMock, never()).getEventGroup(any()) }
+    val streamRequest = captureFirst {
+      verify(internalEventGroupsMock).streamEventGroups(capture())
+    }
+    assertThat(streamRequest.filter.parentEventGroupInList)
+      .containsExactly(
+        eventGroupKey {
+          externalMeasurementConsumerId = MEASUREMENT_CONSUMER_EXTERNAL_ID
+          externalEventGroupId = EVENT_GROUP_EXTERNAL_ID
+        },
+        eventGroupKey {
+          externalMeasurementConsumerId = MEASUREMENT_CONSUMER_EXTERNAL_ID
+          externalEventGroupId = EVENT_GROUP_EXTERNAL_ID_2
+        },
+      )
+    assertThat(streamRequest.filter.entityTypeInList).containsExactly("campaign")
+  }
+
+  @Test
+  fun `listEventGroups returns no matches for hierarchy parent names outside the caller scope`() {
+    val providerRequest = listEventGroupsRequest {
+      parent = DATA_PROVIDER_NAME
+      filter = filter { parentEventGroupIn += EVENT_GROUP_NAME_4 }
+    }
+    val consumerRequest = listEventGroupsRequest {
+      parent = MEASUREMENT_CONSUMER_NAME_2
+      filter = filter { parentEventGroupIn += MEASUREMENT_CONSUMER_EVENT_GROUP_NAME }
+    }
+
+    val providerResponse =
+      withDataProviderPrincipal(DATA_PROVIDER_NAME) {
+        runBlocking { service.listEventGroups(providerRequest) }
+      }
+    val consumerResponse =
+      withMeasurementConsumerPrincipal(MEASUREMENT_CONSUMER_NAME_2) {
+        runBlocking { service.listEventGroups(consumerRequest) }
+      }
+
+    assertThat(providerResponse.eventGroupsList).isEmpty()
+    assertThat(consumerResponse.eventGroupsList).isEmpty()
+    verify(internalEventGroupsMock, never()).streamEventGroups(any())
+  }
+
+  @Test
+  fun `listEventGroups rejects invalid hierarchy filter values`() {
+    val invalidFilters =
+      listOf(
+        filter { parentEventGroupIn += DATA_PROVIDER_NAME },
+        filter { parentEventGroupIn += "$DATA_PROVIDER_NAME/eventGroups/123" },
+        filter {
+          entityPathStartsWith +=
+            EventGroupKt.entityKey {
+              entityType = "brand"
+              entityId = "brand/1"
+            }
+        },
+      )
+    for (invalidFilter in invalidFilters) {
+      val exception =
+        assertFailsWith<StatusRuntimeException> {
+          withDataProviderPrincipal(DATA_PROVIDER_NAME) {
+            runBlocking {
+              service.listEventGroups(
+                listEventGroupsRequest {
+                  parent = DATA_PROVIDER_NAME
+                  filter = invalidFilter
+                }
+              )
+            }
+          }
+        }
+      assertThat(exception.status.code).isEqualTo(Status.Code.INVALID_ARGUMENT)
+    }
+    verify(internalEventGroupsMock, never()).streamEventGroups(any())
+  }
+
+  @Test
   fun `listEventGroups returns 2000 resources when page size exceeds maximum`() {
     val internalEventGroups =
       (1L..2_001L).map { id -> INTERNAL_EVENT_GROUP.copy { externalEventGroupId = id } }
@@ -2279,6 +2565,120 @@ class EventGroupsServiceTest {
       }
     assertThat(exception.status.code).isEqualTo(Status.Code.FAILED_PRECONDITION)
     assertThat(exception.errorInfo?.metadataMap).containsEntry("dataProvider", DATA_PROVIDER_NAME)
+  }
+
+  @Test
+  fun `create and batch create report ALREADY_EXISTS for a reserved entity key`() {
+    val conflict = Status.ALREADY_EXISTS.withDescription("EventGroup already exists.")
+    internalEventGroupsMock.stub {
+      onBlocking { createEventGroup(any()) }.thenThrow(conflict.asRuntimeException())
+      onBlocking { batchCreateEventGroups(any()) }.thenThrow(conflict.asRuntimeException())
+    }
+    val request = createEventGroupRequest {
+      parent = DATA_PROVIDER_NAME
+      eventGroup = EVENT_GROUP
+    }
+    val batchRequest = batchCreateEventGroupsRequest {
+      parent = DATA_PROVIDER_NAME
+      requests += request
+    }
+
+    withDataProviderPrincipal(DATA_PROVIDER_NAME) {
+      val singleError =
+        assertFailsWith<StatusRuntimeException> {
+          runBlocking { service.createEventGroup(request) }
+        }
+      val batchError =
+        assertFailsWith<StatusRuntimeException> {
+          runBlocking { service.batchCreateEventGroups(batchRequest) }
+        }
+      for (error in listOf(singleError, batchError)) {
+        assertThat(error.status.code).isEqualTo(Status.Code.ALREADY_EXISTS)
+        assertThat(error.status.description).isEqualTo(conflict.description)
+      }
+    }
+  }
+
+  @Test
+  fun `createEventGroup reports the public field path for invalid hierarchy metadata`() {
+    internalEventGroupsMock.stub {
+      onBlocking { createEventGroup(any()) }
+        .thenThrow(
+          InvalidFieldValueException("event_group.entity_metadata")
+            .asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
+        )
+    }
+    val request = createEventGroupRequest {
+      parent = DATA_PROVIDER_NAME
+      eventGroup = EVENT_GROUP
+    }
+
+    val exception =
+      assertFailsWith<StatusRuntimeException> {
+        withDataProviderPrincipal(DATA_PROVIDER_NAME) {
+          runBlocking { service.createEventGroup(request) }
+        }
+      }
+
+    assertThat(exception.status.code).isEqualTo(Status.Code.INVALID_ARGUMENT)
+    val publicFieldPath = "event_group.event_group_metadata.entity_metadata"
+    assertThat(exception.errorInfo?.metadataMap).containsEntry("fieldName", publicFieldPath)
+    assertThat(exception.status.description).contains(publicFieldPath)
+  }
+
+  @Test
+  fun `batchCreateEventGroups reports the public field path with the original batch index`() {
+    internalEventGroupsMock.stub {
+      onBlocking { batchCreateEventGroups(any()) }
+        .thenThrow(
+          InvalidFieldValueException("requests.1.event_group.entity_metadata")
+            .asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
+        )
+    }
+    val request = batchCreateEventGroupsRequest {
+      parent = DATA_PROVIDER_NAME
+      repeat(2) { requests += createEventGroupRequest { eventGroup = EVENT_GROUP } }
+    }
+
+    val exception =
+      assertFailsWith<StatusRuntimeException> {
+        withDataProviderPrincipal(DATA_PROVIDER_NAME) {
+          runBlocking { service.batchCreateEventGroups(request) }
+        }
+      }
+
+    assertThat(exception.status.code).isEqualTo(Status.Code.INVALID_ARGUMENT)
+    val publicFieldPath = "requests[1].event_group.event_group_metadata.entity_metadata"
+    assertThat(exception.errorInfo?.metadataMap).containsEntry("fieldName", publicFieldPath)
+    assertThat(exception.status.description).contains(publicFieldPath)
+  }
+
+  @Test
+  fun `batchCreateEventGroups reports a public hierarchy conflict for a missing parent`() {
+    internalEventGroupsMock.stub {
+      onBlocking { batchCreateEventGroups(any()) }
+        .thenThrow(
+          EventGroupHierarchyConflictException(
+              "No ACTIVE EventGroup exists at the supplied parent path."
+            )
+            .asStatusRuntimeException(Status.Code.FAILED_PRECONDITION)
+        )
+    }
+    val request = batchCreateEventGroupsRequest {
+      parent = DATA_PROVIDER_NAME
+      requests += createEventGroupRequest { eventGroup = EVENT_GROUP }
+    }
+
+    val exception =
+      assertFailsWith<StatusRuntimeException> {
+        withDataProviderPrincipal(DATA_PROVIDER_NAME) {
+          runBlocking { service.batchCreateEventGroups(request) }
+        }
+      }
+
+    assertThat(exception.status.code).isEqualTo(Status.Code.FAILED_PRECONDITION)
+    assertThat(exception.errorInfo?.reason).isEqualTo("EVENT_GROUP_HIERARCHY_CONFLICT")
+    assertThat(exception.status.description).isEqualTo("EventGroup hierarchy conflict.")
   }
 
   @Test
@@ -2752,9 +3152,38 @@ class EventGroupsServiceTest {
   }
 
   @Test
-  fun `getEventGroup returns entity_metadata when details metadata is unset`() {
+  fun `getEventGroup returns a parent resource name and child presence`() {
+    internalEventGroupsMock.stub {
+      onBlocking { getEventGroup(any()) }
+        .thenReturn(
+          INTERNAL_EVENT_GROUP_WITH_PATH.copy {
+            externalParentEventGroupId = EVENT_GROUP_EXTERNAL_ID_2
+            hasChildren = true
+          }
+        )
+    }
+
+    val response =
+      withDataProviderPrincipal(DATA_PROVIDER_NAME) {
+        runBlocking { service.getEventGroup(getEventGroupRequest { name = EVENT_GROUP_NAME }) }
+      }
+
+    assertThat(response)
+      .isEqualTo(
+        EVENT_GROUP_WITH_PATH.copy {
+          parentEventGroup = EVENT_GROUP_NAME_2
+          hasChildren = true
+        }
+      )
+  }
+
+  @Test
+  fun `getEventGroup returns raw and effective metadata when details metadata is unset`() {
     val internalEventGroup =
-      INTERNAL_EVENT_GROUP.copy { details = details.copy { clearMetadata() } }
+      INTERNAL_EVENT_GROUP.copy {
+        details = details.copy { clearMetadata() }
+        effectiveEntityMetadata = EFFECTIVE_ENTITY_METADATA_STRUCT
+      }
     internalEventGroupsMock.stub {
       onBlocking { getEventGroup(any()) }.thenReturn(internalEventGroup)
     }
@@ -2766,7 +3195,31 @@ class EventGroupsServiceTest {
 
     assertThat(response.hasEventGroupMetadata()).isTrue()
     assertThat(response.eventGroupMetadata.entityMetadata).isEqualTo(ENTITY_METADATA_STRUCT)
+    assertThat(response.eventGroupMetadata.effectiveEntityMetadata)
+      .isEqualTo(EFFECTIVE_ENTITY_METADATA_STRUCT)
     assertThat(response.eventGroupMetadata.selectorCase)
       .isEqualTo(EventGroupMetadata.SelectorCase.SELECTOR_NOT_SET)
+  }
+
+  @Test
+  fun `getEventGroup preserves explicitly empty effective metadata`() {
+    val internalEventGroup =
+      INTERNAL_EVENT_GROUP.copy {
+        details = details.copy { clearMetadata() }
+        entityMetadata = struct {}
+        effectiveEntityMetadata = struct {}
+      }
+    internalEventGroupsMock.stub {
+      onBlocking { getEventGroup(any()) }.thenReturn(internalEventGroup)
+    }
+
+    val response =
+      withDataProviderPrincipal(DATA_PROVIDER_NAME) {
+        runBlocking { service.getEventGroup(getEventGroupRequest { name = EVENT_GROUP_NAME }) }
+      }
+
+    assertThat(response.eventGroupMetadata.hasEntityMetadata()).isTrue()
+    assertThat(response.eventGroupMetadata.hasEffectiveEntityMetadata()).isTrue()
+    assertThat(response.eventGroupMetadata.effectiveEntityMetadata.fieldsCount).isEqualTo(0)
   }
 }

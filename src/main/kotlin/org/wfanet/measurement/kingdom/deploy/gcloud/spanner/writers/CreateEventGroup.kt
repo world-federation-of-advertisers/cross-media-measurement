@@ -17,7 +17,6 @@ package org.wfanet.measurement.kingdom.deploy.gcloud.spanner.writers
 import com.google.cloud.spanner.Value
 import com.google.protobuf.Timestamp
 import org.wfanet.measurement.common.identity.ExternalId
-import org.wfanet.measurement.common.identity.IdGenerator
 import org.wfanet.measurement.common.identity.InternalId
 import org.wfanet.measurement.gcloud.common.toGcloudTimestamp
 import org.wfanet.measurement.gcloud.spanner.bufferInsertMutation
@@ -27,6 +26,7 @@ import org.wfanet.measurement.gcloud.spanner.toInt64
 import org.wfanet.measurement.internal.kingdom.CreateEventGroupRequest
 import org.wfanet.measurement.internal.kingdom.EventGroup
 import org.wfanet.measurement.internal.kingdom.EventGroupKt
+import org.wfanet.measurement.internal.kingdom.MediaType
 import org.wfanet.measurement.internal.kingdom.copy
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.DataProviderNotFoundException
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.KingdomInternalException
@@ -58,16 +58,16 @@ class CreateEventGroup(private val request: CreateEventGroupRequest) :
       DataProviderReader.readDataProviderId(transactionContext, externalDataProviderId)
         ?: throw DataProviderNotFoundException(externalDataProviderId)
 
-    if (request.requestId.isNotEmpty()) {
-      val existingEventGroup: EventGroup? =
+    val writer = EventGroupHierarchyWriter(this, dataProviderId)
+    val existing =
+      if (request.requestId.isEmpty()) null
+      else
         EventGroupReader()
           .readByCreateRequestId(transactionContext, dataProviderId, request.requestId)
-          ?.eventGroup
-      if (existingEventGroup != null) {
-        return existingEventGroup
-      }
-    }
-    return createEventGroup(idGenerator, dataProviderId, measurementConsumerId, request)
+    val rows =
+      existing?.let { listOf(it) }
+        ?: writer.create(listOf(EventGroupHierarchyWriter.Creation(request, measurementConsumerId)))
+    return writer.withHierarchyDetails(rows).single()
   }
 
   override fun ResultScope<EventGroup>.buildResult(): EventGroup {
@@ -88,11 +88,12 @@ class CreateEventGroup(private val request: CreateEventGroupRequest) :
 
 /** Buffers an insert mutation for the EventGroups table. */
 internal fun SpannerWriter.TransactionScope.createEventGroup(
-  idGenerator: IdGenerator,
   dataProviderId: InternalId,
   measurementConsumerId: InternalId,
   request: CreateEventGroupRequest,
-): EventGroup {
+  entityPath: String? = null,
+  isLeaf: Boolean = true,
+): EventGroupReader.Result {
   val internalEventGroupId: InternalId = idGenerator.generateInternalId()
   val externalEventGroupId: ExternalId = idGenerator.generateExternalId()
   transactionContext.bufferInsertMutation("EventGroups") {
@@ -126,27 +127,55 @@ internal fun SpannerWriter.TransactionScope.createEventGroup(
     if (request.eventGroup.hasEntityMetadata()) {
       set("EntityMetadata").to(request.eventGroup.entityMetadata)
     }
+    if (entityPath != null) {
+      set("EntityPath").to(entityPath)
+      set("IsLeaf").to(isLeaf)
+    }
     set("State").toInt64(EventGroup.State.ACTIVE)
   }
 
-  for (mediaType in request.eventGroup.mediaTypesList) {
-    transactionContext.bufferInsertMutation("EventGroupMediaTypes") {
-      set("DataProviderId").to(dataProviderId)
-      set("EventGroupId").to(internalEventGroupId)
-      set("MediaType").to(mediaType)
-    }
-  }
+  insertEventGroupMediaTypes(
+    dataProviderId,
+    internalEventGroupId,
+    request.eventGroup.mediaTypesList,
+  )
 
-  return request.eventGroup.copy {
-    this.externalEventGroupId = externalEventGroupId.value
-    this.state = EventGroup.State.ACTIVE
-    clearCreateTime()
-    clearUpdateTime()
-    // Mirror the EntityType column DEFAULT: when the caller doesn't supply entity_key, the row
-    // is stored with EntityType="campaign" and EntityId=NULL. Reflect that in the echoed
-    // response so it matches what a subsequent Get returns.
-    if (!request.eventGroup.hasEntityKey()) {
-      entityKey = EventGroupKt.entityKey { entityType = Table.DEFAULT_ENTITY_TYPE }
+  val eventGroup =
+    request.eventGroup.copy {
+      this.externalEventGroupId = externalEventGroupId.value
+      this.state = EventGroup.State.ACTIVE
+      clearEffectiveEntityMetadata()
+      clearExternalParentEventGroupId()
+      clearHasChildren()
+      clearCreateTime()
+      clearUpdateTime()
+      // Mirror the EntityType column DEFAULT: when the caller doesn't supply entity_key, the row
+      // is stored with EntityType="campaign" and EntityId=NULL. Reflect that in the echoed
+      // response so it matches what a subsequent Get returns.
+      if (!request.eventGroup.hasEntityKey()) {
+        entityKey = EventGroupKt.entityKey { entityType = Table.DEFAULT_ENTITY_TYPE }
+      }
+    }
+  return EventGroupReader.Result(
+    eventGroup,
+    internalEventGroupId,
+    dataProviderId,
+    measurementConsumerId,
+    request.requestId.ifEmpty { null },
+    isLeaf,
+  )
+}
+
+internal fun SpannerWriter.TransactionScope.insertEventGroupMediaTypes(
+  dataProviderId: InternalId,
+  eventGroupId: InternalId,
+  mediaTypes: Iterable<MediaType>,
+) {
+  for (mediaType in mediaTypes) {
+    transactionContext.bufferInsertMutation(Table.EVENT_GROUP_MEDIA_TYPES) {
+      set("DataProviderId").to(dataProviderId)
+      set("EventGroupId").to(eventGroupId)
+      set("MediaType").to(mediaType)
     }
   }
 }

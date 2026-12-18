@@ -138,6 +138,12 @@ message StreamEventGroupsRequest {
     // Exclusive bounds on the latest update time, including deletion.
     google.protobuf.Timestamp updated_after = 18;
     google.protobuf.Timestamp updated_before = 19;
+
+    // Set of parent EventGroup keys to which direct children must belong.
+    repeated EventGroupKey parent_event_group_in = 20;
+
+    // Prefix which [EventGroup.entity_path][] must start with.
+    repeated EventGroup.EntityKey entity_path_starts_with = 21;
   }
   Filter filter = 1;
 
@@ -170,6 +176,10 @@ message StreamEventGroupsRequest {
 }
 
 message EventGroupKey {
-  fixed64 external_data_provider_id = 1;
+  // External ID of the parent.
+  oneof external_parent_id {
+    fixed64 external_data_provider_id = 1;
+    fixed64 external_measurement_consumer_id = 3;
+  }
   fixed64 external_event_group_id = 2;
 }

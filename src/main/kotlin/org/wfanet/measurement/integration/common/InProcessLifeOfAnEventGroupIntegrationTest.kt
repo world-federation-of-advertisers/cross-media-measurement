@@ -34,7 +34,9 @@ import org.wfanet.measurement.api.v2alpha.EventGroup
 import org.wfanet.measurement.api.v2alpha.EventGroupActivitiesGrpcKt.EventGroupActivitiesCoroutineStub as PublicEventGroupActivitiesCoroutineStub
 import org.wfanet.measurement.api.v2alpha.EventGroupKt
 import org.wfanet.measurement.api.v2alpha.EventGroupsGrpcKt.EventGroupsCoroutineStub as PublicEventGroupsCoroutineStub
+import org.wfanet.measurement.api.v2alpha.ListEventGroupsRequest
 import org.wfanet.measurement.api.v2alpha.ListEventGroupsRequestKt.filter
+import org.wfanet.measurement.api.v2alpha.ListEventGroupsRequestKt.orderBy
 import org.wfanet.measurement.api.v2alpha.ListEventGroupsResponse
 import org.wfanet.measurement.api.v2alpha.MeasurementConsumersGrpcKt.MeasurementConsumersCoroutineStub as PublicMeasurementConsumersCoroutineStub
 import org.wfanet.measurement.api.v2alpha.batchDeleteEventGroupActivitiesRequest
@@ -188,13 +190,26 @@ abstract class InProcessLifeOfAnEventGroupIntegrationTest {
   }
 
   @Test
-  fun `delete transitions EventGroup state to DELETED`(): Unit = runBlocking {
-    val createdEventGroup = createEventGroup("1")
-    val deletedEventGroup = deleteEventGroup(createdEventGroup.name)
-    val readEventGroup = getEventGroup(createdEventGroup.name)
+  fun `delete preserves the assigned entity key and allows its reuse`(): Unit = runBlocking {
+    val original = createEventGroupWithEntityKey("first", entityType = "creative", entityId = "1")
+    val deleted = deleteEventGroup(original.name)
+    assertThat(deleted.hasUpdateTime()).isTrue()
+    assertThat(deleted)
+      .isEqualTo(
+        eventGroup {
+          name = original.name
+          measurementConsumer = original.measurementConsumer
+          state = EventGroup.State.DELETED
+          entityKey = original.entityKey
+          updateTime = deleted.updateTime
+        }
+      )
+    val replacement =
+      createEventGroupWithEntityKey("replacement", entityType = "creative", entityId = "1")
 
-    assertThat(deletedEventGroup.state).isEqualTo(EventGroup.State.DELETED)
-    assertThat(deletedEventGroup).isEqualTo(readEventGroup)
+    assertThat(replacement.name).isNotEqualTo(original.name)
+    assertThat(replacement.entityKey).isEqualTo(original.entityKey)
+    assertThat(getEventGroup(original.name)).isEqualTo(deleted)
   }
 
   @Test
@@ -214,23 +229,57 @@ abstract class InProcessLifeOfAnEventGroupIntegrationTest {
 
   @Test
   fun `list returns deleted EventGroups when show_deleted is true`(): Unit = runBlocking {
-    val createdEventGroup1 = createEventGroup("1")
-    val deletedEventGroup1 = deleteEventGroup(createdEventGroup1.name)
-    val createdEventGroup2 = createEventGroup("2")
+    val deletedCampaign = deleteEventGroup(createEventGroup("1").name)
+    val activeCampaign = createEventGroup("2")
+    val activeCreative =
+      createEventGroupWithEntityKey("creative", entityType = "creative", entityId = "1")
+    val creative =
+      createEventGroupWithEntityKey("deleted-creative", entityType = "creative", entityId = "2")
+    val deletedCreative = deleteEventGroup(creative.name)
 
-    val allEventGroups =
-      publicEventGroupsClient
-        .listEventGroups(
-          listEventGroupsRequest {
-            parent = edpResourceName
-            showDeleted = true
-          }
-        )
-        .eventGroupsList
-        .toList()
+    val request = listEventGroupsRequest {
+      parent = edpResourceName
+      showDeleted = true
+    }
 
-    assertThat(allEventGroups).containsExactly(createdEventGroup2, deletedEventGroup1)
+    val defaultTypeEventGroups = publicEventGroupsClient.listEventGroups(request).eventGroupsList
+    assertThat(defaultTypeEventGroups).containsExactly(activeCampaign, deletedCampaign)
+
+    val creativeRequest = request.copy { filter = filter { entityTypeIn += "creative" } }
+    val creativesWithDeleted = publicEventGroupsClient.listEventGroups(creativeRequest)
+    assertThat(creativesWithDeleted.eventGroupsList)
+      .containsExactly(activeCreative, deletedCreative)
+
+    val activeCreatives =
+      publicEventGroupsClient.listEventGroups(creativeRequest.copy { showDeleted = false })
+    assertThat(activeCreatives.eventGroupsList.map { it.name }).containsExactly(activeCreative.name)
   }
+
+  @Test
+  fun `list paginates by availability when a deleted EventGroup has no start time`(): Unit =
+    runBlocking {
+      val deleted = deleteEventGroup(createEventGroup("1").name)
+      val active = createEventGroup("2")
+      val request = listEventGroupsRequest {
+        parent = edpResourceName
+        showDeleted = true
+        pageSize = 1
+        orderBy = orderBy {
+          field = ListEventGroupsRequest.OrderBy.Field.DATA_AVAILABILITY_START_TIME
+        }
+      }
+
+      val firstPage = publicEventGroupsClient.listEventGroups(request)
+      val secondPage =
+        publicEventGroupsClient.listEventGroups(
+          request.copy { pageToken = firstPage.nextPageToken }
+        )
+
+      assertThat(firstPage.nextPageToken).isNotEmpty()
+      assertThat(firstPage.eventGroupsList + secondPage.eventGroupsList)
+        .containsExactly(active, deleted)
+      assertThat(secondPage.nextPageToken).isEmpty()
+    }
 
   @Test
   fun `list with activity_contains filter returns matched EventGroups in the default view`() =
