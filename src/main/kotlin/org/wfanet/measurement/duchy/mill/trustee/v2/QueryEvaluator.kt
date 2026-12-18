@@ -61,6 +61,7 @@ private constructor(
   private var finished = false
 
   init {
+    require(queries.all { it.id.isNotEmpty() }) { "Every query must have an id" }
     require(queries.map { it.id }.toSet().size == queries.size) { "Query ids must be distinct" }
     compiledQueries = queries.map { CompiledQuery(it, failedDataProviders) }
     if (failedDataProviders != null) {
