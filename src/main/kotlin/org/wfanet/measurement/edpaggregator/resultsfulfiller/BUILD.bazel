@@ -6,6 +6,7 @@ package(
     default_visibility = [
         "//src/main/kotlin/org/wfanet/measurement/edpaggregator:__subpackages__",
         "//src/main/kotlin/org/wfanet/measurement/integration/common:__subpackages__",
+        "//src/main/kotlin/org/wfanet/measurement/integration/testing:__pkg__",
         "//src/test/kotlin/org/wfanet/measurement/edpaggregator:__subpackages__",
     ],
 )
@@ -144,18 +145,26 @@ kt_jvm_library(
 
 kt_jvm_library(
     name = "requisition_impression_validator",
-    srcs = ["RequisitionImpressionValidator.kt"],
+    srcs = [
+        "ImpressionValidationFilter.kt",
+        "RequisitionImpressionValidator.kt",
+    ],
     deps = [
         ":resolved_event_group",
+        "//imports/java/com/google:cel-generated-pb",
+        "//imports/java/org/projectnessie/cel",
         "//src/main/kotlin/org/wfanet/measurement/api/v2alpha:resource_key",
         "//src/main/kotlin/org/wfanet/measurement/edpaggregator/validation:edp_validation_metrics",
         "//src/main/kotlin/org/wfanet/measurement/edpaggregator/validation:edp_validation_post_processor",
         "//src/main/kotlin/org/wfanet/measurement/edpaggregator/validation:validation_cloud_function_client",
+        "//src/main/proto/wfa/measurement/api/v2alpha:event_annotations_kt_jvm_proto",
         "//src/main/proto/wfa/measurement/api/v2alpha:measurement_spec_kt_jvm_proto",
+        "//src/main/proto/wfa/measurement/api/v2alpha:media_type_kt_jvm_proto",
         "//src/main/proto/wfa/measurement/api/v2alpha:requisition_spec_kt_jvm_proto",
         "//src/main/proto/wfa/measurement/config/edpaggregator:data_provider_validation_config_kt_jvm_proto",
         "//src/main/proto/wfa/measurement/edpaggregator/v1alpha:labeled_impression_kt_jvm_proto",
         "//src/main/proto/wfa/measurement/edpaggregator/v1alpha:results_fulfiller_params_kt_jvm_proto",
+        "@wfa_common_jvm//imports/java/com/google/protobuf",
         "@wfa_common_jvm//imports/java/io/opentelemetry/api",
         "@wfa_common_jvm//imports/kotlin/kotlinx/coroutines:core",
     ],
@@ -167,6 +176,7 @@ kt_jvm_library(
     deps = [
         "//src/main/kotlin/org/wfanet/measurement/api/v2alpha:resource_key",
         "//src/main/kotlin/org/wfanet/measurement/edpaggregator:event_group_reference_id_entity_key_mapping",
+        "//src/main/proto/wfa/measurement/api/v2alpha:media_type_kt_jvm_proto",
         "//src/main/proto/wfa/measurement/edpaggregator/v1alpha:grouped_requisitions_kt_jvm_proto",
         "//src/main/proto/wfa/measurement/edpaggregator/v1alpha:labeled_impression_kt_jvm_proto",
         "@wfa_common_jvm//imports/kotlin/com/google/type:interval_kt_jvm_proto",

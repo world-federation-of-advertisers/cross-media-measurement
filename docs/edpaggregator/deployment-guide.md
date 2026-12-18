@@ -1214,6 +1214,19 @@ The ResultsFulfiller calls it to compare its impression count with the count Met
   The workflow then checks that the test's requests reached Cloud Monitoring with the labels the
   dashboard uses, and runs the dashboard's account table query, failing if it errors or shows no
   recent access.
+* **Media type filters.** Results Fulfiller sends the function an unfiltered query, `true`, when a
+  requisition's filter only checks for media types and covers every media type its EventGroups
+  declare, as an AMI filter does. It still fulfills the requisition with its own filter, so the
+  comparison assumes every impression the `DataProvider` uploads sets one of those media types. Any
+  other filter, such as MRC's viewability, is sent unchanged, and the function skips it with
+  `FILTER_NOT_SUPPORTED`.
+* **Validation cases.** The EDPA reporting integration test's `impression-validation` suite runs
+  one ungrouped BasicReport per verdict for the same campaign, from synthetic impressions it writes
+  with the campaign's count, a count in the warning band, and a count past the failure band. Each
+  run therefore records a `PASS`, a `WARNING`, and a `FAIL` impression validation for Meta's AMI
+  requisitions, and the `FAIL` refuses a requisition. In environments that run it, such as head nightly, leave the
+  impression validation alerts off or route them to a channel only the team watches, so the run
+  does not open incidents every night.
 
 ---
 
