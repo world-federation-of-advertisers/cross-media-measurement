@@ -151,29 +151,6 @@ class RequisitionFetcherConfigValidatorTest {
   }
 
   @Test
-  fun `deployment config rejects deprecated storage path prefix`() {
-    val config =
-      RequisitionFetcherConfig.newBuilder()
-        .addConfigs(
-          validDataProviderConfig()
-            .toBuilder()
-            .setField(DEPRECATED_STORAGE_PATH_PREFIX_FIELD, "old-prefix")
-        )
-        .build()
-
-    val exception =
-      assertFailsWith<IllegalArgumentException> {
-        RequisitionFetcherConfigValidator.validate(
-          config,
-          CONTROL_PLANE_TARGET,
-          DataWatcherConfig.getDefaultInstance(),
-        )
-      }
-
-    assertThat(exception).hasMessageThat().contains("Deprecated top-level 'storage_path_prefix'")
-  }
-
-  @Test
   fun `deployment config requires control plane target`() {
     val exception =
       assertFailsWith<IllegalArgumentException> {
@@ -310,22 +287,35 @@ class RequisitionFetcherConfigValidatorTest {
 
   @Test
   fun `CLI validates textproto files`() {
+    val config = TextFormat.printer().printToString(validFetcherConfig())
+
+    assertThat(validateTextProtoFiles(config)).isEqualTo(0)
+  }
+
+  @Test
+  fun `CLI rejects even an empty top-level storage path prefix`() {
+    val config =
+      TextFormat.printer()
+        .printToString(validFetcherConfig())
+        .replaceFirst("configs {", "configs {\n  storage_path_prefix: \"\"")
+
+    assertThat(validateTextProtoFiles(config)).isNotEqualTo(0)
+  }
+
+  private fun validateTextProtoFiles(fetcherConfig: String): Int {
     val fetcherFile = temporaryFolder.newFile("requisition-fetcher-config.textproto")
-    fetcherFile.writeText(TextFormat.printer().printToString(validFetcherConfig()))
+    fetcherFile.writeText(fetcherConfig)
     val watcherFile = temporaryFolder.newFile("data-watcher-config.textproto")
     watcherFile.writeText(
       TextFormat.printer().printToString(buildDataWatcherConfig("^gs://bucket/unrelated/(.*)$"))
     )
 
-    val exitCode =
-      CommandLine(ValidateRequisitionFetcherConfig())
-        .execute(
-          "--requisition-fetcher-config=${fetcherFile.path}",
-          "--data-watcher-config=${watcherFile.path}",
-          "--control-plane-target=$CONTROL_PLANE_TARGET",
-        )
-
-    assertThat(exitCode).isEqualTo(0)
+    return CommandLine(ValidateRequisitionFetcherConfig())
+      .execute(
+        "--requisition-fetcher-config=${fetcherFile.path}",
+        "--data-watcher-config=${watcherFile.path}",
+        "--control-plane-target=$CONTROL_PLANE_TARGET",
+      )
   }
 
   private fun validFetcherConfig(): RequisitionFetcherConfig =
@@ -443,8 +433,6 @@ class RequisitionFetcherConfigValidatorTest {
   }
 
   companion object {
-    private val DEPRECATED_STORAGE_PATH_PREFIX_FIELD =
-      checkNotNull(DataProviderRequisitionConfig.getDescriptor().findFieldByNumber(3))
     private const val DATA_PROVIDER = "dataProviders/dp"
     private const val CONTROL_PLANE_TARGET = "secure-computation.example:8443"
     private const val RESULTS_FULFILLER_QUEUE = "results-fulfiller-queue"

@@ -33,12 +33,20 @@ resource "google_secret_manager_secret_iam_member" "secret_accessor" {
   member    = "serviceAccount:${google_service_account.http_cloud_function_service_account.email}"
 }
 
+resource "google_storage_bucket_iam_member" "config_storage_viewer" {
+  count  = var.config_bucket == null ? 0 : 1
+  bucket = var.config_bucket.name
+  role   = "roles/storage.objectViewer"
+  member = "serviceAccount:${google_service_account.http_cloud_function_service_account.email}"
+}
+
 resource "terraform_data" "deploy_http_cloud_function" {
 
   depends_on = [
     google_service_account.http_cloud_function_service_account,
     google_service_account_iam_member.allow_terraform_to_use_cloud_function_service_account,
     google_secret_manager_secret_iam_member.secret_accessor,
+    google_storage_bucket_iam_member.config_storage_viewer,
   ]
 
   triggers_replace = [

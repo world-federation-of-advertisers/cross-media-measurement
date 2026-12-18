@@ -39,6 +39,7 @@ import java.time.LocalDate
 import java.util.Base64
 import java.util.logging.Logger
 import kotlin.random.Random
+import kotlin.test.assertFailsWith
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Before
@@ -498,27 +499,17 @@ class RequisitionFetcherFunctionTest {
   }
 
   @Test
-  fun `service rejects deprecated top-level storage path prefix`() {
+  fun `function fails to start when config contains the removed storage path prefix`() {
     functionProcess.close()
     ensureWorkItemRequest = null
-    val mutableConfig = configFolder.root.toPath().resolve("requisition-fetcher-config.textproto")
-    mutableConfig
-      .toFile()
-      .writeText(
-        mutableConfig
-          .toFile()
-          .readText()
-          .replace(
-            "  cmms_connection {",
-            "  storage_path_prefix: \"$DEPRECATED_STORAGE_PATH_PREFIX\"\n  cmms_connection {",
-          )
-      )
-    startFunction()
+    val configFile =
+      configFolder.root.toPath().resolve("requisition-fetcher-config.textproto").toFile()
+    configFile.writeText(
+      configFile.readText().replaceFirst("configs {", "configs {\n  storage_path_prefix: \"\"")
+    )
+    val exception = assertFailsWith<IllegalStateException> { startFunction() }
 
-    val response = invokeFunction()
-
-    assertThat(response.statusCode()).isEqualTo(500)
-    assertThat(response.body()).contains("Invalid config")
+    assertThat(exception).hasMessageThat().isEqualTo("Google Cloud Function stopped unexpectedly")
     assertThat(ensureWorkItemRequest).isNull()
     assertThat(tempFolder.root.listFiles()).isEmpty()
   }
@@ -713,7 +704,6 @@ class RequisitionFetcherFunctionTest {
       groupId = createDeterministicId(REQUISITION)
     }
 
-    private val DEPRECATED_STORAGE_PATH_PREFIX = "edp7"
     private val DIRECT_STORAGE_PATH_PREFIX = "edp7-v2"
     private val SECRETS_DIR: Path =
       getRuntimePath(
