@@ -51,6 +51,7 @@ kt_jvm_library(
         # applies.
         "//src/main/kotlin/org/wfanet/measurement/integration/common:__pkg__",
         "//src/main/kotlin/org/wfanet/measurement/integration/common/reporting/v2:__pkg__",
+        "//src/main/kotlin/org/wfanet/measurement/integration/testing:__pkg__",
         "//src/test/kotlin/org/wfanet/measurement/integration/k8s:__pkg__",
     ],
 )

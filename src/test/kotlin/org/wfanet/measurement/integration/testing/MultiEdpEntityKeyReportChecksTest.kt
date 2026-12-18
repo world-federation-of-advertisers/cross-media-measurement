@@ -53,6 +53,13 @@ class MultiEdpEntityKeyReportChecksTest {
       .toSet()
   private val checks =
     MultiEdpEntityKeyReportChecks(scenario, cells, includeFrequencyBreakdowns = true)
+  private val uncorrectedChecks =
+    MultiEdpEntityKeyReportChecks(
+      scenario,
+      cells,
+      includeFrequencyBreakdowns = true,
+      uncorrected = true,
+    )
 
   @Test
   fun `frequency breakdown requests cover all publishers and supported weekly aggregation`() {
@@ -96,6 +103,55 @@ class MultiEdpEntityKeyReportChecksTest {
     assertThat(report.resultGroupsList.sumOf { it.resultsCount }).isEqualTo(350)
     checks.verify(report)
   }
+
+  @Test
+  fun `1+ reach differing from reach by noise passes only for uncorrected reports`() {
+    val noisy = offsetOnePlusReach(-2L)
+    uncorrectedChecks.verify(noisy)
+    assertFailsWith<AssertionError> { checks.verify(noisy) }
+  }
+
+  @Test
+  fun `1+ reach differing from reach by the most noise allows passes for uncorrected reports`() {
+    uncorrectedChecks.verify(offsetOnePlusReach(42L))
+  }
+
+  @Test
+  fun `1+ reach differing from reach by more than noise fails for uncorrected reports`() {
+    assertFailsWith<AssertionError> { uncorrectedChecks.verify(offsetOnePlusReach(43L)) }
+  }
+
+  @Test
+  fun `every mismatched row is reported`() {
+    val error =
+      assertFailsWith<AssertionError> { uncorrectedChecks.verify(offsetOnePlusReach(43L)) }
+    // The ungrouped total has one reporting unit row per qualification filter.
+    assertThat(error).hasMessageThat().contains("2 mismatches")
+    assertThat(error).hasMessageThat().contains("impressionQualificationFilters/ami")
+    assertThat(error).hasMessageThat().contains("impressionQualificationFilters/mrc")
+  }
+
+  /** Returns a report whose ungrouped totals have [offset] added to their 1+ reach. */
+  private fun offsetOnePlusReach(offset: Long): BasicReport =
+    changeRows(report(checks.resultGroupSpecs), "Total reach, frequency and impressions") { row ->
+      if (row.metadata.dimensionSpecSummary.groupingsCount > 0) row
+      else
+        row.copy {
+          metricSet =
+            row.metricSet.copy {
+              reportingUnit =
+                row.metricSet.reportingUnit.copy {
+                  cumulative =
+                    row.metricSet.reportingUnit.cumulative.copy {
+                      val original = kPlusReach.toList()
+                      kPlusReach.clear()
+                      kPlusReach += original.first() + offset
+                      kPlusReach += original.drop(1).map { minOf(it, original.first() + offset) }
+                    }
+                }
+            }
+        }
+    }
 
   @Test
   fun `missing weekly frequency distribution fails`() {

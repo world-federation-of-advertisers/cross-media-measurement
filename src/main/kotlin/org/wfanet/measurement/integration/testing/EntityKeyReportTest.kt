@@ -192,6 +192,7 @@ class EntityKeyReportTest(
           .map { it.common.gender.name + "/" + it.common.ageGroup.name }
           .toSet(),
         includeFrequencyBreakdowns,
+        uncorrected = expectedProtocol == ProtocolCase.TRUS_TEE_V2,
       )
     } else null
   private val vidRanges = eventByVidRange.keys.toList()
