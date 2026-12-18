@@ -17,6 +17,7 @@
 package org.wfanet.measurement.integration.testing
 
 import com.google.common.truth.Truth.assertThat
+import com.google.common.truth.Truth.assertWithMessage
 import com.google.type.DayOfWeek
 import java.time.LocalDate
 import java.time.ZoneOffset
@@ -40,6 +41,7 @@ internal class MultiEdpEntityKeyReportChecks(
   private val scenario: EntityKeyReportTestScenario,
   private val demographicCells: Set<String>,
   includeFrequencyBreakdowns: Boolean = false,
+  private val useTrusTeeUniqueReachBounds: Boolean = true,
 ) {
   private data class Group(
     val title: String,
@@ -211,14 +213,21 @@ internal class MultiEdpEntityKeyReportChecks(
                 val component = components.single()
                 assertThat(component.hasCumulativeUnique()).isTrue()
                 val expectedUniqueReach = scenario.expectedUniqueReach(days, mrc)
-                // Unique reach subtracts two independently noised, sampled estimates.
-                close(
-                  component.cumulativeUnique.reach,
-                  expectedUniqueReach,
-                  weekly = false,
-                  demographics = false,
-                  minimumTolerance = expectedUniqueReach / 4,
-                )
+                // Across the two TrusTEE suites, 1e-6 / (2 suites × 3 publishers × 2 filters ×
+                // 2 tails) gives 5.36 standard deviations per tail. The configured reach and
+                // frequency union (1.667% sample, epsilon .033) and reach-only complement
+                // (1% sample, epsilon .041), both with delta 1e-12, give a combined noise
+                // standard deviation of about 18,260 viewers. Adding 5.36 times that to the
+                // largest fixed-sample offsets (30,900 AMI and 28,600 MRC) gives about 11.4%
+                // of 1,125,000 for AMI and 22.5% of 562,500 for MRC before correction.
+                // Round up to leave room for Reporting's correction; keep 25% in other modes.
+                val tolerancePercent = if (useTrusTeeUniqueReachBounds && !mrc) 15 else 25
+                val margin = expectedUniqueReach * tolerancePercent / 100
+                val uniqueReach =
+                  assertWithMessage("90-day unique reach for ${provider.name}, ${filter(mrc)}")
+                    .that(component.cumulativeUnique.reach)
+                uniqueReach.isAtLeast(expectedUniqueReach - margin)
+                uniqueReach.isAtMost(expectedUniqueReach + margin)
               } else if (group.weekly && !group.frequency) {
                 for (component in components) {
                   assertThat(component.hasNonCumulativeUnique()).isTrue()

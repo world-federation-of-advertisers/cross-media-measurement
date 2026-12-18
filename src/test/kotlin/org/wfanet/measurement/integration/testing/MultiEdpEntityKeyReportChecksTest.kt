@@ -575,6 +575,47 @@ class MultiEdpEntityKeyReportChecksTest {
   }
 
   @Test
+  fun `90-day unique reach accepts the AMI and MRC limits`() {
+    for ((mrc, reach) in
+      listOf(false to 956_250L, false to 1_293_750L, true to 421_875L, true to 703_125L)) {
+      checks.verify(withTotalUniqueReach(mrc, reach))
+    }
+  }
+
+  @Test
+  fun `90-day unique reach rejects values outside the calibrated limits`() {
+    for ((mrc, reach) in
+      listOf(
+        false to 950_000L,
+        false to 956_249L,
+        false to 1_293_751L,
+        true to 421_874L,
+        true to 703_126L,
+      )) {
+      assertFailsWith<AssertionError>("MRC: $mrc, unique reach: $reach") {
+        checks.verify(withTotalUniqueReach(mrc, reach))
+      }
+    }
+  }
+
+  @Test
+  fun `uncalibrated suites keep the previous AMI allowance`() {
+    val uncalibratedChecks =
+      MultiEdpEntityKeyReportChecks(
+        scenario,
+        cells,
+        includeFrequencyBreakdowns = true,
+        useTrusTeeUniqueReachBounds = false,
+      )
+    uncalibratedChecks.verify(withTotalUniqueReach(mrc = false, reach = 950_000L))
+  }
+
+  private fun withTotalUniqueReach(mrc: Boolean, reach: Long): BasicReport =
+    changeTotalPublisherUnique(scenario.dataProviders.first().name, mrc) { metrics ->
+      metrics.copy { cumulativeUnique = cumulativeUnique.copy { this.reach = reach } }
+    }
+
+  @Test
   fun `tiny positive 90-day unique reach fails with ordinary and weekly reach intact`() {
     for (provider in scenario.dataProviders) {
       for (mrc in listOf(false, true)) {
