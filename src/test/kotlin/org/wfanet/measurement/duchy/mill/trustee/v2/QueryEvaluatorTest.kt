@@ -413,6 +413,15 @@ class QueryEvaluatorTest {
   }
 
   @Test
+  fun `constructor throws for a query with no id`() {
+    val query = testQuery(summands = listOf(0), maxFrequency = 1).copy { id = "" }
+
+    assertFailsWith<IllegalArgumentException> {
+      QueryEvaluator(listOf(query), DATA_PROVIDERS, ParitySubpopulationIndex)
+    }
+  }
+
+  @Test
   fun `constructor throws for an attribute filter on a field that is not a population attribute`() {
     val filter = vidFilter {
       attributes.put(UNKNOWN_PATH, populationAttributeValue { enumValue = FEMALE })
