@@ -61,9 +61,10 @@ internal tasks continue to be created by VID Labeler. The deployment validator r
 HTTP and queued DataWatcher routes that match internal outputs.
 The consumer validates the external bucket, prefix, date, and finalized object generation.
 Both producers use the provider's `data-availability:<DataProvider>` ordering key and the
-existing provider lease. DataAvailabilitySync allows five single-request instances and a
-60-minute invocation timeout. A completed WorkItem skips redelivered work; an interrupted
-attempt remains retryable through the lease-aware control plane and DLQ listener.
+existing provider lease. The data availability sync function allows up to five instances,
+each with 1 GiB of memory and one active request. The invocation timeout is 60 minutes.
+A completed WorkItem skips redelivered work. An interrupted attempt remains retryable
+through the lease-aware control plane and DLQ listener.
 
 The supplied environment configs preserve the external upload paths and place VID Labeler
 outputs under `vid-labeled-impressions/edp/...`. Before adopting this configuration, drain active

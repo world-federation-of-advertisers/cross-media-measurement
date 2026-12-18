@@ -460,6 +460,7 @@ module "event_group_sync_cloud_function" {
 
 module "data_availability_sync_cloud_function" {
   source = "../http-cloud-function"
+  memory = "1GiB"
 
   depends_on = [
     module.secrets,
