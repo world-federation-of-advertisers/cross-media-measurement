@@ -46,7 +46,6 @@ import org.wfanet.measurement.internal.kingdom.EventGroupsGrpcKt.EventGroupsCoro
 import org.wfanet.measurement.internal.kingdom.GetEventGroupRequest
 import org.wfanet.measurement.internal.kingdom.StreamEventGroupsRequest
 import org.wfanet.measurement.internal.kingdom.UpdateEventGroupRequest
-import org.wfanet.measurement.internal.kingdom.copy
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.CertificateIsInvalidException
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.DataProviderNotFoundException
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.EventGroupHierarchyConflictException
@@ -83,13 +82,7 @@ class SpannerEventGroupsService(
 
   override suspend fun createEventGroup(request: CreateEventGroupRequest): EventGroup {
     try {
-      return CreateEventGroup(request).execute(client, idGenerator) { eventGroup, commitTime ->
-        withCommittedHierarchyDetails(
-            listOf(eventGroup),
-            TimestampBound.ofReadTimestamp(commitTime),
-          )
-          .single()
-      }
+      return CreateEventGroup(request).execute(client, idGenerator)
     } catch (e: SpannerException) {
       throw e.asCreateException()
     } catch (e: InvalidFieldValueException) {
@@ -157,17 +150,7 @@ class SpannerEventGroupsService(
     }
 
     try {
-      return BatchCreateEventGroups(request).execute(client, idGenerator) { response, commitTime ->
-        val eventGroupsWithMetadata =
-          withCommittedHierarchyDetails(
-            response.eventGroupsList,
-            TimestampBound.ofReadTimestamp(commitTime),
-          )
-        response.copy {
-          eventGroups.clear()
-          eventGroups += eventGroupsWithMetadata
-        }
-      }
+      return BatchCreateEventGroups(request).execute(client, idGenerator)
     } catch (e: SpannerException) {
       throw e.asCreateException()
     } catch (e: InvalidFieldValueException) {
@@ -200,15 +183,7 @@ class SpannerEventGroupsService(
     }
     grpcRequire(request.eventGroup.externalEventGroupId > 0L) { "ExternalEventGroupId unspecified" }
     try {
-      return UpdateEventGroup(request.eventGroup).execute(client, idGenerator) {
-        eventGroup,
-        commitTime ->
-        withCommittedHierarchyDetails(
-            listOf(eventGroup),
-            TimestampBound.ofReadTimestamp(commitTime),
-          )
-          .single()
-      }
+      return UpdateEventGroup(request.eventGroup).execute(client, idGenerator)
     } catch (e: InvalidFieldValueException) {
       throw e.asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
     } catch (e: EventGroupHierarchyConflictException) {
@@ -277,17 +252,7 @@ class SpannerEventGroupsService(
     }
 
     try {
-      return BatchUpdateEventGroups(request).execute(client, idGenerator) { response, commitTime ->
-        val eventGroupsWithMetadata =
-          withCommittedHierarchyDetails(
-            response.eventGroupsList,
-            TimestampBound.ofReadTimestamp(commitTime),
-          )
-        response.copy {
-          eventGroups.clear()
-          eventGroups += eventGroupsWithMetadata
-        }
-      }
+      return BatchUpdateEventGroups(request).execute(client, idGenerator)
     } catch (e: InvalidFieldValueException) {
       throw e.asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
     } catch (e: EventGroupHierarchyConflictException) {
@@ -313,53 +278,6 @@ class SpannerEventGroupsService(
       }
     } catch (e: KingdomInternalException) {
       throw e.asStatusRuntimeException(Status.Code.INTERNAL, "Unexpected internal error.")
-    }
-  }
-
-  private suspend fun withCommittedHierarchyDetails(
-    eventGroups: List<EventGroup>,
-    commitTimestampBound: TimestampBound,
-  ): List<EventGroup> {
-    val candidates = eventGroups.filter { it.entityKey.entityId.isNotEmpty() }
-    val groupsByProvider =
-      if (candidates.isEmpty()) {
-        emptyMap()
-      } else {
-        client.readOnlyTransaction(commitTimestampBound).use { snapshot ->
-          val hierarchy = EventGroupHierarchyReader(snapshot)
-          candidates
-            .groupBy { it.externalDataProviderId }
-            .mapValues { (providerId, groups) ->
-              val rows =
-                EventGroupReader()
-                  .batchReadByExternalIds(
-                    snapshot,
-                    ExternalId(providerId),
-                    groups.map { ExternalId(it.externalEventGroupId) },
-                  )
-              hierarchy.withHierarchyDetails(rows.values.toList()).associateBy {
-                it.externalEventGroupId
-              }
-            }
-        }
-      }
-    return eventGroups.map { eventGroup ->
-      val committed =
-        groupsByProvider[eventGroup.externalDataProviderId]?.get(eventGroup.externalEventGroupId)
-      eventGroup.copy {
-        clearEffectiveEntityMetadata()
-        externalParentEventGroupId = committed?.externalParentEventGroupId ?: 0L
-        hasChildren = committed?.hasChildren ?: false
-        if (committed != null) {
-          entityPath.clear()
-          entityPath += committed.entityPathList
-          if (committed.hasEffectiveEntityMetadata()) {
-            effectiveEntityMetadata = committed.effectiveEntityMetadata
-          }
-        } else if (eventGroup.hasEntityMetadata()) {
-          effectiveEntityMetadata = entityMetadata
-        }
-      }
     }
   }
 

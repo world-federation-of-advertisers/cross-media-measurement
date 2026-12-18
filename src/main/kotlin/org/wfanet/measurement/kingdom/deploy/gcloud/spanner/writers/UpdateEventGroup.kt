@@ -149,6 +149,9 @@ internal fun SpannerWriter.TransactionScope.bufferEventGroupUpdate(
   }
 
   return request.copy {
+    clearEffectiveEntityMetadata()
+    clearExternalParentEventGroupId()
+    clearHasChildren()
     // An update can omit its immutable path. Return the effective path without backfilling it.
     entityPath.clear()
     entityPath += effectivePath

@@ -3708,6 +3708,29 @@ abstract class EventGroupsServiceTest<T : EventGroupsCoroutineImplBase> {
     }
 
   @Test
+  fun `batchUpdateEventGroup returns each update's metadata for a repeated unkeyed EventGroup`() =
+    runBlocking<Unit> {
+      val group = createUpdateFilterGroups(1, null).single()
+      val metadata =
+        listOf("first", "second").map { name ->
+          struct { fields["name"] = value { stringValue = name } }
+        }
+      val response =
+        eventGroupsService.batchUpdateEventGroup(
+          batchUpdateEventGroupsRequest {
+            externalDataProviderId = group.externalDataProviderId
+            requests +=
+              metadata.map { update ->
+                updateEventGroupRequest { eventGroup = group.copy { entityMetadata = update } }
+              }
+          }
+        )
+      assertThat(response.eventGroupsList.map { it.effectiveEntityMetadata })
+        .containsExactlyElementsIn(metadata)
+        .inOrder()
+    }
+
+  @Test
   fun `updateEventGroup preserves an omitted hierarchy path when editing metadata`() =
     runBlocking<Unit> {
       val request = newHierarchicalCreateRequest()
@@ -4052,6 +4075,25 @@ abstract class EventGroupsServiceTest<T : EventGroupsCoroutineImplBase> {
       }
       assertThat(eventGroupsService.batchCreateEventGroups(request)).isEqualTo(response)
     }
+
+  @Test
+  fun `batchCreateEventGroups includes a new child on a replayed parent`() = runBlocking {
+    val childRequest = newHierarchicalCreateRequest()
+    val (rootRequest, parentRequest) = childRequest.hierarchyParents()
+    eventGroupsService.createEventGroup(rootRequest)
+    val replay = parentRequest.copy { requestId = "existing-parent" }
+    val parent = eventGroupsService.createEventGroup(replay)
+    assertThat(parent.hasChildren).isFalse()
+
+    val (replayedParent, newChild) =
+      eventGroupsService
+        .batchCreateEventGroups(hierarchyBatch(replay, childRequest))
+        .eventGroupsList
+
+    assertThat(replayedParent.externalEventGroupId).isEqualTo(parent.externalEventGroupId)
+    assertThat(replayedParent.hasChildren).isTrue()
+    assertThat(newChild.externalParentEventGroupId).isEqualTo(parent.externalEventGroupId)
+  }
 
   @Test
   fun `batchCreateEventGroups rolls back a valid create when another parent is missing`() =

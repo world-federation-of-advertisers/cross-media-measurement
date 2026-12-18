@@ -23,6 +23,7 @@ import org.wfanet.measurement.gcloud.spanner.to
 import org.wfanet.measurement.internal.kingdom.CreateEventGroupRequest
 import org.wfanet.measurement.internal.kingdom.EventGroup
 import org.wfanet.measurement.internal.kingdom.EventGroupHierarchyDetails.Level
+import org.wfanet.measurement.internal.kingdom.copy
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.EventGroupHierarchyConflictException
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.EventGroupHierarchyPath
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.InvalidFieldValueException
@@ -63,7 +64,7 @@ internal class EventGroupHierarchyWriter(
       (1 until path.size).map { depth -> copy(path = path.take(depth)) }
   }
 
-  suspend fun create(creations: List<Creation>): List<EventGroup> {
+  suspend fun create(creations: List<Creation>): List<EventGroupReader.Result> {
     if (creations.isEmpty()) return emptyList()
     val levels = hierarchy.levels(dataProviderId)
     val activeHierarchies = levels.activeByType
@@ -117,9 +118,64 @@ internal class EventGroupHierarchyWriter(
         update.request.mediaTypesList.toSet(),
       )
     }
-    return validated.map { (update, path) ->
-      transaction.bufferEventGroupUpdate(update.request, update.stored, path)
+    val results =
+      validated.map { (update, path) ->
+        transaction.bufferEventGroupUpdate(update.request, update.stored, path)
+      }
+    val rows =
+      updates.zip(results) { update, result ->
+        update.stored.copy(eventGroup = result.copy { state = update.stored.eventGroup.state })
+      }
+    val resolved = withHierarchyDetails(rows)
+    val keyedResults =
+      resolved.filter { it.entityKey.entityId.isNotEmpty() }.associateBy { it.externalEventGroupId }
+    return results.zip(resolved) { result, projected ->
+      val details = keyedResults[result.externalEventGroupId] ?: projected
+      result.copy {
+        entityPath.clear()
+        entityPath += details.entityPathList
+        externalParentEventGroupId = details.externalParentEventGroupId
+        hasChildren = details.hasChildren
+        clearEffectiveEntityMetadata()
+        if (details.hasEffectiveEntityMetadata()) {
+          effectiveEntityMetadata = details.effectiveEntityMetadata
+        }
+      }
     }
+  }
+
+  /** Resolves the response from this transaction's snapshot and the rows in the batch. */
+  suspend fun withHierarchyDetails(rows: List<EventGroupReader.Result>): List<EventGroup> {
+    val activeRows = rows.filter { it.eventGroup.state == EventGroup.State.ACTIVE }
+    val members =
+      activeRows.associateBy {
+        HierarchyKey(it.internalMeasurementConsumerId, it.eventGroup.entityKey)
+      }
+    val reader =
+      EventGroupHierarchyReader(
+        loadLevels = hierarchy::levels,
+        readMembers = { providerId, keys ->
+          val local = members.filterKeys(keys::contains)
+          EventGroupReader()
+            .readHierarchyMembers(transaction.transactionContext, providerId, keys - local.keys) +
+            local
+        },
+        readChildren = { providerId, consumerId, entityType, paths ->
+          EventGroupReader()
+            .readHierarchyChildCandidates(
+              transaction.transactionContext,
+              providerId,
+              consumerId,
+              entityType,
+              paths,
+            ) +
+            activeRows.filter {
+              it.internalMeasurementConsumerId == consumerId &&
+                it.eventGroup.entityKey.entityType == entityType
+            }
+        },
+      )
+    return reader.withHierarchyDetails(rows)
   }
 
   suspend fun prepareDeletion(row: EventGroupReader.Result): List<EventGroup.EntityKey> {

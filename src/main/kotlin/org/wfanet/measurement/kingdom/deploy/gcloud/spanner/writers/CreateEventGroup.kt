@@ -58,18 +58,16 @@ class CreateEventGroup(private val request: CreateEventGroupRequest) :
       DataProviderReader.readDataProviderId(transactionContext, externalDataProviderId)
         ?: throw DataProviderNotFoundException(externalDataProviderId)
 
-    if (request.requestId.isNotEmpty()) {
-      val existingEventGroup: EventGroup? =
+    val writer = EventGroupHierarchyWriter(this, dataProviderId)
+    val existing =
+      if (request.requestId.isEmpty()) null
+      else
         EventGroupReader()
           .readByCreateRequestId(transactionContext, dataProviderId, request.requestId)
-          ?.eventGroup
-      if (existingEventGroup != null) {
-        return existingEventGroup
-      }
-    }
-    return EventGroupHierarchyWriter(this, dataProviderId)
-      .create(listOf(EventGroupHierarchyWriter.Creation(request, measurementConsumerId)))
-      .single()
+    val rows =
+      existing?.let { listOf(it) }
+        ?: writer.create(listOf(EventGroupHierarchyWriter.Creation(request, measurementConsumerId)))
+    return writer.withHierarchyDetails(rows).single()
   }
 
   override fun ResultScope<EventGroup>.buildResult(): EventGroup {
@@ -95,7 +93,7 @@ internal fun SpannerWriter.TransactionScope.createEventGroup(
   request: CreateEventGroupRequest,
   entityPath: String? = null,
   isLeaf: Boolean = true,
-): EventGroup {
+): EventGroupReader.Result {
   val internalEventGroupId: InternalId = idGenerator.generateInternalId()
   val externalEventGroupId: ExternalId = idGenerator.generateExternalId()
   transactionContext.bufferInsertMutation("EventGroups") {
@@ -142,18 +140,30 @@ internal fun SpannerWriter.TransactionScope.createEventGroup(
     request.eventGroup.mediaTypesList,
   )
 
-  return request.eventGroup.copy {
-    this.externalEventGroupId = externalEventGroupId.value
-    this.state = EventGroup.State.ACTIVE
-    clearCreateTime()
-    clearUpdateTime()
-    // Mirror the EntityType column DEFAULT: when the caller doesn't supply entity_key, the row
-    // is stored with EntityType="campaign" and EntityId=NULL. Reflect that in the echoed
-    // response so it matches what a subsequent Get returns.
-    if (!request.eventGroup.hasEntityKey()) {
-      entityKey = EventGroupKt.entityKey { entityType = Table.DEFAULT_ENTITY_TYPE }
+  val eventGroup =
+    request.eventGroup.copy {
+      this.externalEventGroupId = externalEventGroupId.value
+      this.state = EventGroup.State.ACTIVE
+      clearEffectiveEntityMetadata()
+      clearExternalParentEventGroupId()
+      clearHasChildren()
+      clearCreateTime()
+      clearUpdateTime()
+      // Mirror the EntityType column DEFAULT: when the caller doesn't supply entity_key, the row
+      // is stored with EntityType="campaign" and EntityId=NULL. Reflect that in the echoed
+      // response so it matches what a subsequent Get returns.
+      if (!request.eventGroup.hasEntityKey()) {
+        entityKey = EventGroupKt.entityKey { entityType = Table.DEFAULT_ENTITY_TYPE }
+      }
     }
-  }
+  return EventGroupReader.Result(
+    eventGroup,
+    internalEventGroupId,
+    dataProviderId,
+    measurementConsumerId,
+    request.requestId.ifEmpty { null },
+    isLeaf,
+  )
 }
 
 internal fun SpannerWriter.TransactionScope.insertEventGroupMediaTypes(

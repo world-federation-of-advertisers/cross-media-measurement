@@ -74,14 +74,10 @@ class BatchCreateEventGroups(private val request: BatchCreateEventGroupsRequest)
         EventGroupHierarchyWriter.Creation(subRequest, measurementConsumerId, batchIndex = index)
       }
 
-    val creationIterator =
-      EventGroupHierarchyWriter(this, dataProviderId).create(creations).iterator()
-    return batchCreateEventGroupsResponse {
-      eventGroups +=
-        request.requestsList.map {
-          existingEventGroups[it.requestId]?.eventGroup ?: creationIterator.next()
-        }
-    }
+    val writer = EventGroupHierarchyWriter(this, dataProviderId)
+    val created = writer.create(creations).iterator()
+    val rows = request.requestsList.map { existingEventGroups[it.requestId] ?: created.next() }
+    return batchCreateEventGroupsResponse { eventGroups += writer.withHierarchyDetails(rows) }
   }
 
   override fun ResultScope<BatchCreateEventGroupsResponse>.buildResult():
