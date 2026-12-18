@@ -18,8 +18,11 @@ package org.wfanet.measurement.reporting.job
 
 import com.google.common.truth.Truth.assertThat
 import com.google.common.truth.extensions.proto.ProtoTruth.assertThat
+import com.google.devtools.build.runfiles.Runfiles
 import com.google.protobuf.Empty
+import com.google.protobuf.Struct
 import com.google.protobuf.timestamp
+import com.google.protobuf.util.JsonFormat
 import com.google.type.DayOfWeek
 import com.google.type.date
 import com.google.type.dateTime
@@ -31,6 +34,9 @@ import io.opentelemetry.sdk.OpenTelemetrySdk
 import io.opentelemetry.sdk.testing.exporter.InMemorySpanExporter
 import io.opentelemetry.sdk.trace.SdkTracerProvider
 import io.opentelemetry.sdk.trace.export.SimpleSpanProcessor
+import java.io.ByteArrayOutputStream
+import java.io.PrintStream
+import java.nio.file.Paths
 import java.time.Clock
 import java.time.Duration
 import java.time.Instant
@@ -39,6 +45,7 @@ import java.util.concurrent.CopyOnWriteArrayList
 import java.util.logging.Handler
 import java.util.logging.LogRecord
 import java.util.logging.Logger
+import kotlin.io.path.readText
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Before
@@ -60,11 +67,13 @@ import org.mockito.stubbing.Answer
 import org.wfanet.measurement.api.v2alpha.EventMessageDescriptor
 import org.wfanet.measurement.api.v2alpha.event_templates.testing.TestEvent
 import org.wfanet.measurement.common.Instrumentation
+import org.wfanet.measurement.common.getRuntimePath
 import org.wfanet.measurement.common.grpc.testing.GrpcTestServerRule
 import org.wfanet.measurement.common.grpc.testing.mockService
 import org.wfanet.measurement.common.telemetry.ReportTraceAttributes
 import org.wfanet.measurement.common.testing.verifyAndCapture
 import org.wfanet.measurement.common.testing.verifyProtoArgument
+import org.wfanet.measurement.common.toDuration
 import org.wfanet.measurement.config.reporting.measurementConsumerConfig
 import org.wfanet.measurement.config.reporting.measurementConsumerConfigs
 import org.wfanet.measurement.internal.reporting.v2.BasicReport
@@ -120,6 +129,7 @@ import org.wfanet.measurement.internal.reporting.v2.reportingInterval
 import org.wfanet.measurement.internal.reporting.v2.reportingSet
 import org.wfanet.measurement.internal.reporting.v2.reportingSetResult
 import org.wfanet.measurement.internal.reporting.v2.resultGroupSpec
+import org.wfanet.measurement.reporting.deploy.v2.common.job.main as basicReportsReportsJobMain
 import org.wfanet.measurement.reporting.service.api.v2alpha.BasicReportKey
 import org.wfanet.measurement.reporting.service.api.v2alpha.MetricCalculationSpecKey
 import org.wfanet.measurement.reporting.service.api.v2alpha.ReportKey
@@ -221,18 +231,20 @@ class BasicReportsReportsJobTest {
             .build()
         )
         .buildAndRegisterGlobal()
-    job =
-      BasicReportsReportsJob(
-        MEASUREMENT_CONSUMER_CONFIGS,
-        BasicReportsCoroutineStub(grpcTestServerRule.channel),
-        ReportsCoroutineStub(grpcTestServerRule.channel),
-        MetricCalculationSpecsCoroutineStub(grpcTestServerRule.channel),
-        ReportResultsCoroutineStub(grpcTestServerRule.channel),
-        TEST_EVENT_DESCRIPTOR,
-        Clock.fixed(NOW, ZoneOffset.UTC),
-        MAX_CREATED_BASIC_REPORT_AGE,
-      )
+    job = newJob(MAX_CREATED_BASIC_REPORT_AGE)
   }
+
+  private fun newJob(maxCreatedBasicReportAge: Duration) =
+    BasicReportsReportsJob(
+      MEASUREMENT_CONSUMER_CONFIGS,
+      BasicReportsCoroutineStub(grpcTestServerRule.channel),
+      ReportsCoroutineStub(grpcTestServerRule.channel),
+      MetricCalculationSpecsCoroutineStub(grpcTestServerRule.channel),
+      ReportResultsCoroutineStub(grpcTestServerRule.channel),
+      TEST_EVENT_DESCRIPTOR,
+      Clock.fixed(NOW, ZoneOffset.UTC),
+      maxCreatedBasicReportAge,
+    )
 
   @After
   fun cleanupTelemetry() {
@@ -3471,19 +3483,86 @@ class BasicReportsReportsJobTest {
   }
 
   @Test
-  fun `execute does not fail basic report in CREATED younger than stuck age`(): Unit = runBlocking {
-    val recentBasicReport =
-      INTERNAL_BASIC_REPORT.copy {
-        state = BasicReport.State.CREATED
-        clearExternalReportId()
-        createTime = RECENT_CREATE_TIME
+  fun `execute does not fail a 30 minute basic report within its creation window`(): Unit =
+    runBlocking {
+      val stdout = ByteArrayOutputStream()
+      val originalOut = System.out
+      try {
+        PrintStream(stdout, true, Charsets.UTF_8).use { output ->
+          System.setOut(output)
+          basicReportsReportsJobMain(arrayOf("--help"))
+        }
+      } finally {
+        System.setOut(originalOut)
       }
-    stubListCreatedBasicReports(listOf(recentBasicReport))
+      val ageHelp =
+        stdout
+          .toString(Charsets.UTF_8)
+          .lineSequence()
+          .dropWhile { !it.trimStart().startsWith("--max-created-basic-report-age=") }
+          .drop(1)
+          .takeWhile { !it.trimStart().startsWith("--") }
+          .toList()
+      val cliDefault =
+        ageHelp
+          .single { it.trimStart().startsWith("Default:") }
+          .substringAfter("Default:")
+          .trim()
+          .toDuration()
+      assertThat(cliDefault).isEqualTo(Duration.ofHours(1))
+      val manifestPath =
+        checkNotNull(
+          Runfiles.preload()
+            .withSourceRepository("")
+            .getRuntimePath(
+              Paths.get("wfa_measurement_system/src/main/k8s/dev/reporting_v2_defaults_test.json")
+            )
+        )
+      val manifest =
+        Struct.newBuilder().also { JsonFormat.parser().merge(manifestPath.readText(), it) }.build()
+      val cronJob =
+        manifest.fieldsMap
+          .getValue("items")
+          .listValue
+          .valuesList
+          .map { it.structValue }
+          .single {
+            it.fieldsMap.getValue("kind").stringValue == "CronJob" &&
+              it.fieldsMap
+                .getValue("metadata")
+                .structValue
+                .fieldsMap
+                .getValue("name")
+                .stringValue == "report-result-post-processor-cronjob"
+          }
+      fun child(value: Struct, field: String) = value.fieldsMap.getValue(field).structValue
+      val pod = child(child(child(child(cronJob, "spec"), "jobTemplate"), "spec"), "template")
+      val containers = child(pod, "spec").fieldsMap.getValue("initContainers").listValue.valuesList
+      val jobContainer =
+        containers
+          .map { it.structValue }
+          .single { it.fieldsMap.getValue("name").stringValue == "basic-reports-reports" }
+      val ageArg =
+        jobContainer.fieldsMap
+          .getValue("args")
+          .listValue
+          .valuesList
+          .map { it.stringValue }
+          .single { it.startsWith("--max-created-basic-report-age=") }
+      assertThat(ageArg.substringAfter("=").toDuration()).isEqualTo(cliDefault)
+      job = newJob(cliDefault)
+      val recentBasicReport =
+        INTERNAL_BASIC_REPORT.copy {
+          state = BasicReport.State.CREATED
+          clearExternalReportId()
+          createTime = RECENT_CREATE_TIME
+        }
+      stubListCreatedBasicReports(listOf(recentBasicReport))
 
-    job.execute()
+      job.execute()
 
-    verify(basicReportsMock, times(0)).failBasicReport(any())
-  }
+      verify(basicReportsMock, times(0)).failBasicReport(any())
+    }
 
   @Test
   fun `execute continues when failing a stuck basic report throws`(): Unit = runBlocking {
@@ -3532,8 +3611,10 @@ class BasicReportsReportsJobTest {
       seconds = NOW.minus(MAX_CREATED_BASIC_REPORT_AGE).minusSeconds(1).epochSecond
     }
 
-    /** `create_time` of a BasicReport too recent to be considered stuck. */
-    private val RECENT_CREATE_TIME = timestamp { seconds = NOW.minusSeconds(1).epochSecond }
+    /** Creation can exceed the former 15-minute default and still be within the one-hour window. */
+    private val RECENT_CREATE_TIME = timestamp {
+      seconds = NOW.minus(Duration.ofMinutes(30)).epochSecond
+    }
 
     /**
      * Returns an [Answer] for `listBasicReports` that yields [response] for the REPORT_CREATED

@@ -44,3 +44,20 @@ filegroup(
     ],
     visibility = ["//src/test/python/wfa/measurement/edpaggregator/deploy/gcloud/vidlabeling:__pkg__"],
 )
+
+filegroup(
+    name = "entity_key_report_test_configs",
+    testonly = True,
+    srcs = [
+        "envs/dev/event-data-provider-configs.textproto",
+        "envs/dev/requisition-fetcher-config.textproto",
+        "envs/head/event-data-provider-configs.textproto",
+        "envs/head/requisition-fetcher-config.textproto",
+        "envs/qa/event-data-provider-configs.textproto",
+        "envs/qa/requisition-fetcher-config.textproto",
+    ],
+    visibility = [
+        "//src/test/kotlin/org/wfanet/measurement/integration/k8s:__pkg__",
+        "//src/test/kotlin/org/wfanet/measurement/integration/testing:__pkg__",
+    ],
+)

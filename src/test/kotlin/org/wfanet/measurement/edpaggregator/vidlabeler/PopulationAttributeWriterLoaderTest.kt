@@ -117,6 +117,23 @@ class PopulationAttributeWriterLoaderTest {
   }
 
   @Test
+  fun `getWriter writes population attributes for a job pinned to v3`() = runBlocking {
+    val loader = PopulationAttributeWriterLoader { versionedSpecBytes(VERSION_THREE_SPEC_FILE) }
+    val descriptor = VersionedEvent.getDescriptor()
+    val writer =
+      loader.getWriter(
+        config(eventTemplateType = descriptor.fullName, eventTemplateVersion = 3),
+        descriptor,
+      )
+
+    val event =
+      writer.apply(VersionedEvent.getDefaultInstance(), 500L).unpack(VersionedEvent::class.java)
+
+    assertThat(event.versionedCommon.later).isEqualTo(VersionedCommon.Segment.SEGMENT_A)
+    assertThat(event.versionedCommon.retired).isEqualTo(VersionedCommon.Segment.SEGMENT_UNSPECIFIED)
+  }
+
+  @Test
   fun `getWriter caches writers separately by event template version`() = runBlocking {
     val reads = AtomicInteger()
     val loader = PopulationAttributeWriterLoader {
@@ -188,6 +205,7 @@ class PopulationAttributeWriterLoaderTest {
   private companion object {
     private const val VERSION_ONE_SPEC_FILE = "versioned_population_spec_v1.textproto"
     private const val VERSION_TWO_SPEC_FILE = "versioned_population_spec_v2.textproto"
+    private const val VERSION_THREE_SPEC_FILE = "versioned_population_spec_v3.textproto"
     private val RUNFILES = Runfiles.preload().withSourceRepository("")
   }
 }

@@ -32,6 +32,7 @@ import org.wfanet.measurement.edpaggregator.VidLabelingRpcThrottlers
 import org.wfanet.measurement.edpaggregator.service.RankIndexBlobKey
 import org.wfanet.measurement.edpaggregator.service.RawImpressionUploadKey
 import org.wfanet.measurement.edpaggregator.service.RawImpressionUploadModelLineKey
+import org.wfanet.measurement.edpaggregator.v1alpha.BlobDetails
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionMetadata
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionMetadataServiceGrpcKt.ImpressionMetadataServiceCoroutineStub
 import org.wfanet.measurement.edpaggregator.v1alpha.LabeledOutputManifest
@@ -61,6 +62,7 @@ import org.wfanet.measurement.edpaggregator.v1alpha.listRawImpressionUploadModel
 import org.wfanet.measurement.edpaggregator.v1alpha.listRawImpressionUploadsRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.markRawImpressionUploadModelLineFailedRequest
 import org.wfanet.measurement.edpaggregator.vidlabeler.LabeledImpressionsBlobKeys
+import org.wfanet.measurement.edpaggregator.vidlabeling.RawImpressionUploadRevisions
 import org.wfanet.measurement.edpaggregator.vidlabeling.RequestIds
 
 /**
@@ -86,6 +88,9 @@ import org.wfanet.measurement.edpaggregator.vidlabeling.RequestIds
  *   generated output.
  * @param getBlobGeneration returns the live generation of a labeled output or sidecar.
  * @param deleteBlob deletes one exact labeled-output generation and returns whether it existed.
+ * @param readBlobDetails reads one exact labeled-output sidecar generation.
+ * @param listBlobGenerations returns the live generation of every labeled-output object whose URI
+ *   starts with the given prefix.
  */
 class EvictUploader(
   private val uploadsStub: RawImpressionUploadServiceCoroutineStub,
@@ -96,6 +101,8 @@ class EvictUploader(
   labeledImpressionsBlobPrefix: String,
   private val getBlobGeneration: suspend (String) -> Long?,
   private val deleteBlob: suspend (String, Long) -> Boolean,
+  private val readBlobDetails: suspend (String, Long) -> BlobDetails?,
+  private val listBlobGenerations: suspend (String) -> Map<String, Long>,
   private val rpcThrottlers: VidLabelingRpcThrottlers,
 ) : EvictionExecutor {
   private val labeledImpressionsBlobPrefix = labeledImpressionsBlobPrefix.trimEnd('/')
@@ -198,7 +205,9 @@ class EvictUploader(
     val candidateSupersedingUploads =
       uploadsByName.keys.filter { candidate ->
         candidate !in badUploads &&
-          badUploads.any { owner -> replacesUpload(candidate, owner, uploadsByName) }
+          badUploads.any { owner ->
+            RawImpressionUploadRevisions.replaces(candidate, owner, uploadsByName)
+          }
       }
     val candidateSupersedingRows = candidateSupersedingUploads.associateWith { listModelLines(it) }
     val supersedingUploads =
@@ -251,7 +260,7 @@ class EvictUploader(
           val candidateUploadName = uploadNameOf(candidate.name)
           candidateUploadName !in requestedNames &&
             hasDurableLabeledOutput(candidate.state) &&
-            replacesUpload(candidateUploadName, badUploadName, uploadsByName)
+            RawImpressionUploadRevisions.replaces(candidateUploadName, badUploadName, uploadsByName)
         }
       }
     require(completedReplacements.isEmpty()) {
@@ -462,7 +471,14 @@ class EvictUploader(
     val cascade =
       plan.cascade.map { entry ->
         val expectedUris = resolveLabeledOutputUris(entry.uploadName, entry.cmmsModelLine)
-        require(entry.labeledOutputManifest.blobsList.map { it.blobUri } == expectedUris) {
+        val manifestUris = entry.labeledOutputManifest.blobsList.map { it.blobUri }
+        require(
+          manifestUris.size == expectedUris.size &&
+            expectedUris.chunked(2).all { pair ->
+              pair[0] in manifestUris &&
+                manifestUris.count { LabeledImpressionsBlobKeys.matchesInputUri(it, pair[1]) } == 1
+            }
+        ) {
           "Labeled-output URI scope changed for ${entry.modelLineName}"
         }
         val finalized = resolveLabeledOutputManifest(entry, captureGeneration = true)
@@ -607,20 +623,6 @@ class EvictUploader(
     return uploads
   }
 
-  private fun replacesUpload(
-    candidateUploadName: String,
-    ancestorUploadName: String,
-    uploadsByName: Map<String, RawImpressionUpload>,
-  ): Boolean {
-    val visited = mutableSetOf<String>()
-    var current = uploadsByName[candidateUploadName]?.replacesRawImpressionUpload.orEmpty()
-    while (current.isNotEmpty() && visited.add(current)) {
-      if (current == ancestorUploadName) return true
-      current = uploadsByName[current]?.replacesRawImpressionUpload.orEmpty()
-    }
-    return false
-  }
-
   private fun findLatestUpload(uploads: List<RawImpressionUpload>): RawImpressionUpload {
     val timestamped = uploads.filter { it.hasDoneBlobCreateTime() }
     return if (timestamped.isNotEmpty()) {
@@ -705,16 +707,60 @@ class EvictUploader(
             semaphore.withPermit {
               LabeledOutputManifestKt.blobVersion {
                 this.blobUri = blobUri
-                if (captureGeneration) {
-                  getBlobGeneration(blobUri)?.let { generation = it }
-                }
+                if (captureGeneration) getBlobGeneration(blobUri)?.let { generation = it }
               }
             }
           }
         }
         .awaitAll()
     }
-    return labeledOutputManifest { blobs += versions }
+    if (!captureGeneration) return labeledOutputManifest { blobs += versions }
+    val selected = coroutineScope {
+      versions
+        .chunked(2)
+        .map { pair ->
+          async {
+            semaphore.withPermit {
+              val metadata = pair[0]
+              val legacyData = pair[1]
+              if (!metadata.hasGeneration()) return@withPermit pair
+              val details =
+                checkNotNull(readBlobDetails(metadata.blobUri, metadata.generation)) {
+                  "Captured labeled-output sidecar is missing: ${metadata.blobUri}"
+                }
+              require(
+                LabeledImpressionsBlobKeys.matchesInputUri(details.blobUri, legacyData.blobUri)
+              ) {
+                "Labeled-output sidecar points outside the approved input scope"
+              }
+              val data =
+                if (details.blobUri == legacyData.blobUri) legacyData
+                else {
+                  val selectedGeneration = getBlobGeneration(details.blobUri)
+                  val approvedRemoval =
+                    entry.recoveryAction ==
+                      RawImpressionUploadModelLine.RecoveryAction.RECOVERY_ACTION_NO_REPLACEMENT
+                  // An approved removal can delete the exact captured sidecar even when its
+                  // selected data is already gone. Keep the URI so a reappearance is detected.
+                  check(
+                    if (selectedGeneration == null) approvedRemoval else selectedGeneration > 0L
+                  ) {
+                    "Labeled-output sidecar ${metadata.blobUri} selects ${details.blobUri}, " +
+                      "which has no positive generation (observed: $selectedGeneration)"
+                  }
+                  LabeledOutputManifestKt.blobVersion {
+                    blobUri = details.blobUri
+                    if (selectedGeneration != null) generation = selectedGeneration
+                  }
+                }
+              listOf(metadata, data)
+            }
+          }
+        }
+        .awaitAll()
+        .flatten()
+    }
+    return labeledOutputManifest { blobs += selected }
   }
 
   private suspend fun resolveLabeledOutputUris(
@@ -774,7 +820,7 @@ class EvictUploader(
       versionsByUri.keys.filterNot { it.endsWith(LABELED_OUTPUT_METADATA_SUFFIX) }.sorted()
     if (expectedImpressionsBlobUris.isEmpty()) return OutputCleanupResult(0, 0)
     val expectedMetadataBlobUris =
-      expectedImpressionsBlobUris.map { it + LABELED_OUTPUT_METADATA_SUFFIX }
+      versionsByUri.keys.filter { it.endsWith(LABELED_OUTPUT_METADATA_SUFFIX) }.sorted()
     val expectedMetadataBlobUriSet = expectedMetadataBlobUris.toSet()
     val matchingMetadata =
       listImpressionMetadata(dataProviderOf(entry.uploadName), expectedMetadataBlobUris)
@@ -794,8 +840,12 @@ class EvictUploader(
     }
 
     val blobVersionPairs =
-      expectedMetadataBlobUris.zip(expectedImpressionsBlobUris).mapNotNull {
-        (metadataBlobUri, impressionsBlobUri) ->
+      expectedMetadataBlobUris.mapNotNull { metadataBlobUri ->
+        val canonicalUri = metadataBlobUri.removeSuffix(LABELED_OUTPUT_METADATA_SUFFIX)
+        val impressionsBlobUri =
+          expectedImpressionsBlobUris.single {
+            LabeledImpressionsBlobKeys.matchesInputUri(it, canonicalUri)
+          }
         listOfNotNull(versionsByUri[metadataBlobUri], versionsByUri[impressionsBlobUri])
           .filter { cleanedBlobUris.add(it.blobUri) }
           .takeIf { it.isNotEmpty() }
@@ -819,7 +869,36 @@ class EvictUploader(
         .awaitAll()
         .sum()
     }
-    return OutputCleanupResult(activeMetadata.size, deletedBlobs)
+    // Attempt data that no sidecar references (a lost publication race or a crash before the
+    // sidecar write) is absent from the approved manifest. It is unreachable once its output is
+    // evicted, and the fence keeps writers out, so remove every remaining attempt of the input.
+    val unreferencedAttempts = coroutineScope {
+      val semaphore = Semaphore(OUTPUT_DELETE_PARALLELISM)
+      expectedMetadataBlobUris
+        .map { metadataBlobUri ->
+          async {
+            semaphore.withPermit {
+              val canonicalUri = metadataBlobUri.removeSuffix(LABELED_OUTPUT_METADATA_SUFFIX)
+              listBlobGenerations(LabeledImpressionsBlobKeys.attemptPrefix(canonicalUri))
+                .filterKeys { LabeledImpressionsBlobKeys.matchesInputUri(it, canonicalUri) }
+                .toList()
+            }
+          }
+        }
+        .awaitAll()
+        .flatten()
+        .filter { (blobUri, _) -> cleanedBlobUris.add(blobUri) }
+    }
+    val deletedAttempts = coroutineScope {
+      val semaphore = Semaphore(OUTPUT_DELETE_PARALLELISM)
+      unreferencedAttempts
+        .map { (blobUri, generation) ->
+          async { semaphore.withPermit { if (deleteBlob(blobUri, generation)) 1 else 0 } }
+        }
+        .awaitAll()
+        .sum()
+    }
+    return OutputCleanupResult(activeMetadata.size, deletedBlobs + deletedAttempts)
   }
 
   private suspend fun listRawImpressionUploadFiles(

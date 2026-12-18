@@ -183,7 +183,7 @@ internal class VidLabelingGapRecoveryIntegrationTest : VidLabelingGapRecoveryHar
         .containsExactly(WorkItem.State.FAILED)
 
       val fourth = uploadDay(4)
-      val laterDigest = digest("person-5-0")
+      val laterDigest = digest("person-5")
       assertThat(rankEntries(fourth, RankIndexBlob.BlobType.SNAPSHOT).map { it.digest })
         .contains(laterDigest)
       recoverPending()
@@ -451,7 +451,7 @@ internal class VidLabelingGapHealingIntegrationTest : VidLabelingGapRecoveryHarn
       assertThat(listModelLines(fourth.name).map { it.state }.toSet())
         .containsExactly(RawImpressionUploadModelLine.State.LABELING)
       assertThat(rankEntries(fourth, RankIndexBlob.BlobType.SNAPSHOT).map { it.digest })
-        .contains(digest("person-5-0"))
+        .contains(digest("person-5"))
       writeRawFile("day-5", "input.parquet", listOf("corrected-person"), date(5))
       finalizeRawUpload("day-5")
       workItemTransport.awaitIdle(allowFailures = true)
@@ -486,9 +486,9 @@ internal class VidLabelingGapHealingIntegrationTest : VidLabelingGapRecoveryHarn
         )
         .isEqualTo(RawImpressionUploadModelLine.State.COMPLETED)
       val rebuilt = rankEntries(rebuiltFourth, RankIndexBlob.BlobType.SNAPSHOT).map { it.digest }
-      assertThat(rebuilt).doesNotContain(digest("person-5-0"))
-      assertThat(rebuilt).contains(digest("corrected-person-0"))
-      assertThat(rebuilt).contains(digest("person-4-0"))
+      assertThat(rebuilt).doesNotContain(digest("person-5"))
+      assertThat(rebuilt).contains(digest("corrected-person"))
+      assertThat(rebuilt).contains(digest("person-4"))
       assertAvailabilityPublished(
         setOf(DIRECT_MODEL_LINE, MEMOIZED_MODEL_LINE),
         (1..5).map(::date).toSet(),
@@ -650,7 +650,7 @@ internal class VidLabelingGapFailureIntegrationTest : VidLabelingGapRecoveryHarn
         .isEqualTo(RawImpressionUploadModelLine.State.AVAILABILITY_SYNCING)
       val fourth = uploadDay(4)
       assertThat(rankEntries(fourth, RankIndexBlob.BlobType.SNAPSHOT).map { it.digest })
-        .contains(digest("person-5-0"))
+        .contains(digest("person-5"))
       assertThat(
           buildFailedDispatchRetrier()
             .retryFailed(fifth.name, DIRECT_MODEL_LINE)

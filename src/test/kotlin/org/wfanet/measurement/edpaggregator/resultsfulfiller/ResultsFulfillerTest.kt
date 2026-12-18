@@ -16,6 +16,8 @@
 
 package org.wfanet.measurement.edpaggregator.resultsfulfiller
 
+import com.google.auth.oauth2.IdToken
+import com.google.auth.oauth2.IdTokenProvider
 import com.google.common.truth.Truth.assertThat
 import com.google.common.truth.extensions.proto.ProtoTruth
 import com.google.crypto.tink.*
@@ -33,6 +35,7 @@ import io.grpc.Status
 import io.grpc.StatusException
 import io.opentelemetry.api.GlobalOpenTelemetry
 import io.opentelemetry.api.common.AttributeKey
+import io.opentelemetry.api.common.Attributes
 import io.opentelemetry.api.trace.StatusCode
 import io.opentelemetry.sdk.OpenTelemetrySdk
 import io.opentelemetry.sdk.metrics.SdkMeterProvider
@@ -40,6 +43,7 @@ import io.opentelemetry.sdk.metrics.data.MetricData
 import io.opentelemetry.sdk.metrics.export.MetricReader
 import io.opentelemetry.sdk.metrics.export.PeriodicMetricReader
 import io.opentelemetry.sdk.testing.exporter.InMemoryMetricExporter
+import io.opentelemetry.sdk.testing.exporter.InMemoryMetricReader
 import io.opentelemetry.sdk.testing.exporter.InMemorySpanExporter
 import io.opentelemetry.sdk.trace.SdkTracerProvider
 import io.opentelemetry.sdk.trace.data.SpanData
@@ -51,6 +55,7 @@ import java.nio.file.Path
 import java.nio.file.Paths
 import java.security.SecureRandom
 import java.time.*
+import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.logging.Handler
 import java.util.logging.Level
@@ -74,12 +79,16 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.junit.runners.JUnit4
 import org.mockito.kotlin.any
+import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.argumentCaptor
 import org.mockito.kotlin.mock
+import org.mockito.kotlin.never
+import org.mockito.kotlin.spy
 import org.mockito.kotlin.times
 import org.mockito.kotlin.verifyBlocking
 import org.mockito.kotlin.whenever
 import org.wfanet.measurement.api.v2alpha.DataProviderCertificateKey
+import org.wfanet.measurement.api.v2alpha.DataProviderImpressionQueryRequest
 import org.wfanet.measurement.api.v2alpha.DuchyCertificateKey
 import org.wfanet.measurement.api.v2alpha.DuchyKey
 import org.wfanet.measurement.api.v2alpha.EncryptionPublicKey
@@ -90,15 +99,20 @@ import org.wfanet.measurement.api.v2alpha.FulfillRequisitionRequest
 import org.wfanet.measurement.api.v2alpha.FulfillRequisitionRequestKt
 import org.wfanet.measurement.api.v2alpha.FulfillRequisitionResponse
 import org.wfanet.measurement.api.v2alpha.GetEventGroupRequest
+import org.wfanet.measurement.api.v2alpha.GetModelLineRequest
 import org.wfanet.measurement.api.v2alpha.Measurement
 import org.wfanet.measurement.api.v2alpha.MeasurementSpec
 import org.wfanet.measurement.api.v2alpha.MeasurementSpecKt
 import org.wfanet.measurement.api.v2alpha.MeasurementSpecKt.impression
 import org.wfanet.measurement.api.v2alpha.MeasurementSpecKt.reachAndFrequency
 import org.wfanet.measurement.api.v2alpha.MeasurementSpecKt.vidSamplingInterval
+import org.wfanet.measurement.api.v2alpha.ModelLine
+import org.wfanet.measurement.api.v2alpha.ModelLinesGrpcKt.ModelLinesCoroutineImplBase
+import org.wfanet.measurement.api.v2alpha.ModelLinesGrpcKt.ModelLinesCoroutineStub
 import org.wfanet.measurement.api.v2alpha.PopulationSpecKt
 import org.wfanet.measurement.api.v2alpha.ProtocolConfig
 import org.wfanet.measurement.api.v2alpha.ProtocolConfigKt
+import org.wfanet.measurement.api.v2alpha.RefuseRequisitionRequest
 import org.wfanet.measurement.api.v2alpha.Requisition
 import org.wfanet.measurement.api.v2alpha.Requisition.DuchyEntry
 import org.wfanet.measurement.api.v2alpha.RequisitionFulfillmentGrpcKt.RequisitionFulfillmentCoroutineImplBase
@@ -119,11 +133,17 @@ import org.wfanet.measurement.api.v2alpha.differentialPrivacyParams
 import org.wfanet.measurement.api.v2alpha.eventGroup
 import org.wfanet.measurement.api.v2alpha.event_templates.testing.Person
 import org.wfanet.measurement.api.v2alpha.event_templates.testing.TestEvent
+import org.wfanet.measurement.api.v2alpha.event_templates.testing.VersionedCommon
+import org.wfanet.measurement.api.v2alpha.event_templates.testing.VersionedEvent
 import org.wfanet.measurement.api.v2alpha.event_templates.testing.person
 import org.wfanet.measurement.api.v2alpha.event_templates.testing.testEvent
+import org.wfanet.measurement.api.v2alpha.event_templates.testing.versionedCommon
+import org.wfanet.measurement.api.v2alpha.event_templates.testing.versionedEvent
 import org.wfanet.measurement.api.v2alpha.fulfillDirectRequisitionResponse
 import org.wfanet.measurement.api.v2alpha.fulfillRequisitionRequest
+import org.wfanet.measurement.api.v2alpha.getModelLineRequest
 import org.wfanet.measurement.api.v2alpha.measurementSpec
+import org.wfanet.measurement.api.v2alpha.modelLine
 import org.wfanet.measurement.api.v2alpha.populationSpec
 import org.wfanet.measurement.api.v2alpha.protocolConfig
 import org.wfanet.measurement.api.v2alpha.requisition
@@ -173,6 +193,7 @@ import org.wfanet.measurement.edpaggregator.resultsfulfiller.testing.NoOpFulfill
 import org.wfanet.measurement.edpaggregator.v1alpha.BlobDetails
 import org.wfanet.measurement.edpaggregator.v1alpha.EncryptedDek
 import org.wfanet.measurement.edpaggregator.v1alpha.EntityKeyGroup
+import org.wfanet.measurement.edpaggregator.v1alpha.FulfillRequisitionMetadataRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.GroupedRequisitions
 import org.wfanet.measurement.edpaggregator.v1alpha.GroupedRequisitionsKt
 import org.wfanet.measurement.edpaggregator.v1alpha.GroupedRequisitionsKt.eventGroupDetails
@@ -184,11 +205,15 @@ import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionMetadataServiceGrp
 import org.wfanet.measurement.edpaggregator.v1alpha.LabeledImpression
 import org.wfanet.measurement.edpaggregator.v1alpha.LabeledImpressionKt
 import org.wfanet.measurement.edpaggregator.v1alpha.ListImpressionMetadataRequest
+import org.wfanet.measurement.edpaggregator.v1alpha.RefuseRequisitionMetadataRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.RequisitionMetadata
 import org.wfanet.measurement.edpaggregator.v1alpha.RequisitionMetadataServiceGrpcKt.RequisitionMetadataServiceCoroutineImplBase
 import org.wfanet.measurement.edpaggregator.v1alpha.RequisitionMetadataServiceGrpcKt.RequisitionMetadataServiceCoroutineStub
 import org.wfanet.measurement.edpaggregator.v1alpha.ResultsFulfillerParams.ImpressionCapMode
 import org.wfanet.measurement.edpaggregator.v1alpha.ResultsFulfillerParams.TrusTeeV2Config.ImpressionCountMode
+import org.wfanet.measurement.edpaggregator.v1alpha.ResultsFulfillerParamsKt.ImpressionValidationParamsKt.toleranceBand
+import org.wfanet.measurement.edpaggregator.v1alpha.ResultsFulfillerParamsKt.impressionValidationParams
+import org.wfanet.measurement.edpaggregator.v1alpha.StartProcessingRequisitionMetadataRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.copy
 import org.wfanet.measurement.edpaggregator.v1alpha.encryptedDek
 import org.wfanet.measurement.edpaggregator.v1alpha.entityKeyGroup
@@ -197,7 +222,13 @@ import org.wfanet.measurement.edpaggregator.v1alpha.impressionMetadata
 import org.wfanet.measurement.edpaggregator.v1alpha.listImpressionMetadataResponse
 import org.wfanet.measurement.edpaggregator.v1alpha.listRequisitionMetadataResponse
 import org.wfanet.measurement.edpaggregator.v1alpha.requisitionMetadata
+import org.wfanet.measurement.edpaggregator.v1alpha.resultsFulfillerParams
+import org.wfanet.measurement.edpaggregator.validation.CloudFunctionException
+import org.wfanet.measurement.edpaggregator.validation.EdpValidationMetrics
+import org.wfanet.measurement.edpaggregator.validation.ValidationCloudFunctionClient
+import org.wfanet.measurement.edpaggregator.validation.testing.FakeImpressionQueryFunction
 import org.wfanet.measurement.eventdataprovider.requisition.v2alpha.common.InMemoryVidIndexMap
+import org.wfanet.measurement.gcloud.testing.FunctionsFrameworkInvokerProcess
 import org.wfanet.measurement.integration.common.loadEncryptionPrivateKey
 import org.wfanet.measurement.loadtest.config.VidSampling
 import org.wfanet.measurement.storage.MesosRecordIoStorageClient
@@ -250,7 +281,9 @@ class ResultsFulfillerTest {
 
   private fun collectMetrics(): List<MetricData> {
     // Force flush the meter provider to ensure all metrics are exported
-    openTelemetry.sdkMeterProvider.forceFlush().join(10, java.util.concurrent.TimeUnit.SECONDS)
+    val flush = openTelemetry.sdkMeterProvider.forceFlush()
+    flush.join(10, java.util.concurrent.TimeUnit.SECONDS)
+    assertThat(flush.isSuccess).isTrue()
     return metricExporter.finishedMetricItems
   }
 
@@ -316,8 +349,16 @@ class ResultsFulfillerTest {
   private val impressionMetadataServiceMock =
     mockService<ImpressionMetadataServiceGrpcKt.ImpressionMetadataServiceCoroutineImplBase>()
 
+  private val modelLinesServiceMock: ModelLinesCoroutineImplBase = mockService {
+    onBlocking { getModelLine(any()) }
+      .thenAnswer { invocation ->
+        modelLine { name = invocation.getArgument<GetModelLineRequest>(0).name }
+      }
+  }
+
   @get:Rule
   val grpcTestServerRule = GrpcTestServerRule {
+    addService(modelLinesServiceMock)
     addService(requisitionsServiceMock)
     addService(eventGroupsServiceMock)
     addService(requisitionFulfillmentMock)
@@ -326,6 +367,9 @@ class ResultsFulfillerTest {
   }
   private val requisitionsStub: RequisitionsCoroutineStub by lazy {
     RequisitionsCoroutineStub(grpcTestServerRule.channel)
+  }
+  private val modelLinesStub: ModelLinesCoroutineStub by lazy {
+    ModelLinesCoroutineStub(grpcTestServerRule.channel)
   }
   private val eventGroupsStub: EventGroupsCoroutineStub by lazy {
     EventGroupsCoroutineStub(grpcTestServerRule.channel)
@@ -539,19 +583,23 @@ class ResultsFulfillerTest {
         }
       assertThat(failedSpans.map { it.attributes.get(ReportTraceAttributes.REQUISITION_NAME) })
         .containsExactly(DIRECT_RNF_REQUISITION.name)
+      assertThat(collectMetrics().map { it.name }).containsNoneIn(FULFILMENT_OUTCOME_METRICS)
     }
 
   @Test
   fun `fulfillRequisitions records failure only for causative child when sibling is cancelled`():
     Unit = runBlocking {
-    val secondRequisitionName = "dataProviders/AAAAAAAAAHs/requisitions/second"
-    val secondRequisition = DIRECT_RNF_REQUISITION.copy { name = secondRequisitionName }
+    val otherProvider = "dataProviders/AAAAAAAAAHw"
+    val secondRequisitionName = "$otherProvider/requisitions/second"
+    val firstRequisition =
+      DIRECT_RNF_REQUISITION.copy { name = "$otherProvider/requisitions/first" }
+    val secondRequisition = firstRequisition.copy { name = secondRequisitionName }
     whenever(impressionMetadataServiceMock.listImpressionMetadata(any()))
       .thenReturn(listImpressionMetadataResponse {})
     whenever(requisitionMetadataServiceMock.listRequisitionMetadata(any()))
       .thenReturn(
         listRequisitionMetadataResponse {
-          for (requisition in listOf(DIRECT_RNF_REQUISITION, secondRequisition)) {
+          for (requisition in listOf(firstRequisition, secondRequisition)) {
             requisitionMetadata += requisitionMetadata {
               state = RequisitionMetadata.State.STORED
               cmmsCreateTime = timestamp { seconds = 12345 }
@@ -581,7 +629,7 @@ class ResultsFulfillerTest {
       metadataTmpPath,
       requisitionsTmpPath,
       emptyList(),
-      listOf(DIRECT_RNF_REQUISITION),
+      listOf(firstRequisition),
     )
     val groupedRequisitions =
       loadGroupedRequisitions(requisitionsTmpPath).copy {
@@ -600,7 +648,7 @@ class ResultsFulfillerTest {
         ): MeasurementFulfiller {
           return object : MeasurementFulfiller {
             override suspend fun fulfillRequisition() {
-              if (requisition.name == DIRECT_RNF_REQUISITION.name) {
+              if (requisition.name == firstRequisition.name) {
                 siblingStarted.await()
                 error("causative failure")
               }
@@ -612,7 +660,7 @@ class ResultsFulfillerTest {
       }
     val resultsFulfiller =
       ResultsFulfiller(
-        dataProvider = EDP_NAME,
+        dataProvider = otherProvider,
         privateEncryptionKey = PRIVATE_ENCRYPTION_KEY,
         requisitionMetadataStub = requisitionMetadataStub,
         requisitionsStub = requisitionsStub,
@@ -624,7 +672,7 @@ class ResultsFulfillerTest {
         impressionDataSourceProvider =
           ImpressionDataSourceProvider(
             impressionMetadataStub = impressionMetadataStub,
-            dataProvider = EDP_NAME,
+            dataProvider = otherProvider,
             impressionsMetadataStorageConfig = StorageConfig(rootDirectory = metadataTmpPath),
           ),
         impressionsStorageConfig = StorageConfig(rootDirectory = impressionsTmpPath),
@@ -644,7 +692,7 @@ class ResultsFulfillerTest {
         }
         .mapNotNull { it.attributes.get(ReportTraceAttributes.REQUISITION_NAME) }
         .toSet()
-    assertThat(failedRequisitionNames).containsExactly(DIRECT_RNF_REQUISITION.name)
+    assertThat(failedRequisitionNames).containsExactly(firstRequisition.name)
     assertThat(
         collectSpans()
           .filter {
@@ -653,6 +701,28 @@ class ResultsFulfillerTest {
           .map { it.attributes.get(ReportTraceAttributes.OUTCOME) }
       )
       .doesNotContain("failed")
+    val metricsByName = collectMetrics().associateBy { it.name }
+    val failurePoint =
+      metricsByName
+        .getValue("edpa.results_fulfiller.requisitions_processed")
+        .longSumData
+        .points
+        .single()
+    assertThat(failurePoint.value).isEqualTo(1)
+    val statusKey = AttributeKey.stringKey("edpa.results_fulfiller.status")
+    val providerKey = AttributeKey.stringKey("edpa.data_provider_name")
+    assertThat(failurePoint.attributes).isEqualTo(Attributes.of(statusKey, "failure"))
+
+    val providerFailurePoint =
+      metricsByName
+        .getValue("edpa.results_fulfiller.requisitions_processed_by_provider")
+        .longSumData
+        .points
+        .single()
+    assertThat(providerFailurePoint.value).isEqualTo(1)
+    assertThat(providerFailurePoint.attributes)
+      .isEqualTo(Attributes.of(statusKey, "failure", providerKey, otherProvider))
+    assertThat(metricsByName.keys).containsNoneIn(FULFILMENT_LATENCY_METRICS)
   }
 
   /**
@@ -696,6 +766,27 @@ class ResultsFulfillerTest {
       listMaxAttempts = listMaxAttempts,
       listRetryBackoff = listRetryBackoff,
     )
+  }
+
+  @Test
+  fun `selected model line without configuration is rejected without finalization`() {
+    val exception =
+      assertFailsWith<IllegalArgumentException> {
+        createRetryTestFulfiller(
+          groupedRequisitions =
+            groupedRequisitions {
+              groupId = "missing-selected-config"
+              modelLine = "visible"
+              selectedModelLine = "selected"
+              requireModelLineFinalization = false
+            },
+          modelLineInfoMap = mapOf("visible" to MODEL_LINE_INFO),
+        )
+      }
+
+    assertThat(exception)
+      .hasMessageThat()
+      .contains("Selected model line selected has no fulfillment configuration")
   }
 
   @Test
@@ -1051,6 +1142,8 @@ class ResultsFulfillerTest {
         trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
         trusTeeV2MaxFrequencyPerUser = null,
         logMeasurementValues = false,
+        metrics = metrics,
+        enableTrusTeeV2ClippingMetric = false,
       )
 
     // Load grouped requisitions from storage
@@ -1126,17 +1219,408 @@ class ResultsFulfillerTest {
   }
 
   @Test
-  fun `runWork uses mapped model line when provided`() = runBlocking {
-    assertMappedModelLineFulfillment(embeddedAlias = false)
+  fun `runWork refuses a requisition using a retired population field`() = runBlocking {
+    val failure =
+      fulfillVersionedFilter(
+        kingdomModelLine =
+          modelLine {
+            name = "some-model-line"
+            eventTemplateVersion = 3
+          },
+        includeImpressionBlob = false,
+      )
+
+    assertThat(failure).isNull()
+    verifyFilterRefusals(REQUISITION_NAME)
+    verifyBlocking(modelLinesServiceMock) {
+      getModelLine(getModelLineRequest { name = "some-model-line" })
+    }
+    verifyBlocking(requisitionMetadataServiceMock, never()) { fulfillRequisitionMetadata(any()) }
   }
 
   @Test
-  fun `runWork fulfills a persisted legacy alias with visible model info only`() = runBlocking {
-    assertMappedModelLineFulfillment(embeddedAlias = true)
+  fun `runWork refuses a v2 field when Kingdom returns an unset event template version`() =
+    runBlocking {
+      val failure =
+        fulfillVersionedFilter(
+          kingdomModelLine = modelLine { name = "some-model-line" },
+          filterExpression = "versioned_common.later == 2",
+        )
+
+      assertThat(failure).isNull()
+      verifyFilterRefusals(REQUISITION_NAME)
+      verifyBlocking(requisitionMetadataServiceMock, never()) { fulfillRequisitionMetadata(any()) }
+    }
+
+  @Test
+  fun `runWork fulfills a valid sibling and refuses both requisitions sharing an invalid filter`() =
+    runBlocking {
+      val otherInvalid = "$DATA_PROVIDER_NAME/requisitions/other-invalid"
+      val valid = "$DATA_PROVIDER_NAME/requisitions/valid"
+      val selector = spy(NoOpFulfillerSelector())
+      val failure =
+        fulfillVersionedFilter(
+          kingdomModelLine =
+            modelLine {
+              name = "some-model-line"
+              eventTemplateVersion = 3
+            },
+          additionalFilters =
+            mapOf(
+              otherInvalid to "versioned_common.retired == 2",
+              valid to "versioned_common.later == 2",
+            ),
+          fulfillerSelector = selector,
+        )
+
+      assertThat(failure).isNull()
+      verifyFilterRefusals(REQUISITION_NAME, otherInvalid)
+      val requisition = argumentCaptor<Requisition>()
+      val frequencyVector = argumentCaptor<StripedByteFrequencyVector>()
+      verifyBlocking(selector) {
+        selectFulfiller(
+          requisition.capture(),
+          any(),
+          any(),
+          frequencyVector.capture(),
+          any(),
+          anyOrNull(),
+        )
+      }
+      assertThat(requisition.firstValue.name).isEqualTo(valid)
+      assertThat(frequencyVector.firstValue.getTotalUncappedImpressions()).isEqualTo(1L)
+
+      val fulfillment = argumentCaptor<FulfillRequisitionMetadataRequest>()
+      verifyBlocking(requisitionMetadataServiceMock) {
+        fulfillRequisitionMetadata(fulfillment.capture())
+      }
+      assertThat(fulfillment.firstValue.name).isEqualTo(filterTestMetadataName(valid))
+    }
+
+  @Test
+  fun `runWork retries a filter refusal when Kingdom is unavailable`() = runBlocking {
+    val failure =
+      fulfillVersionedFilter(
+        kingdomModelLine =
+          modelLine {
+            name = "some-model-line"
+            eventTemplateVersion = 3
+          },
+        kingdomRefusalError = Status.UNAVAILABLE,
+      )
+
+    assertThat(failure).isInstanceOf(StatusException::class.java)
+    assertThat((failure as StatusException).status.code).isEqualTo(Status.Code.UNAVAILABLE)
+    val refusal = argumentCaptor<RefuseRequisitionRequest>()
+    verifyBlocking(requisitionsServiceMock) { refuseRequisition(refusal.capture()) }
+    assertThat(refusal.firstValue.name).isEqualTo(REQUISITION_NAME)
+    assertThat(refusal.firstValue.refusal.justification)
+      .isEqualTo(Requisition.Refusal.Justification.SPEC_INVALID)
+    verifyBlocking(requisitionMetadataServiceMock, never()) { refuseRequisitionMetadata(any()) }
+    verifyBlocking(requisitionMetadataServiceMock, never()) { fulfillRequisitionMetadata(any()) }
   }
 
-  private suspend fun assertMappedModelLineFulfillment(embeddedAlias: Boolean) {
+  @Test
+  fun `runWork fails the group when the descriptor cannot support its model line version`() =
+    runBlocking {
+      val failure =
+        fulfillVersionedFilter(
+          kingdomModelLine =
+            modelLine {
+              name = "some-model-line"
+              eventTemplateVersion = 4
+            },
+          filterExpression = "",
+          additionalFilters =
+            mapOf("$DATA_PROVIDER_NAME/requisitions/filtered" to "versioned_common.later == 2"),
+        )
+
+      assertThat(failure).isInstanceOf(IllegalArgumentException::class.java)
+      assertThat(failure).hasMessageThat().contains("exceeds current version")
+      verifyBlocking(requisitionMetadataServiceMock, never()) { refuseRequisitionMetadata(any()) }
+      verifyBlocking(requisitionsServiceMock, never()) { refuseRequisition(any()) }
+      verifyBlocking(requisitionMetadataServiceMock, never()) { fulfillRequisitionMetadata(any()) }
+    }
+
+  @Test
+  fun `runWork accepts a v2 population field with the stored Kingdom version`() = runBlocking {
+    val failure =
+      fulfillVersionedFilter(
+        kingdomModelLine =
+          modelLine {
+            name = "some-model-line"
+            eventTemplateVersion = 2
+          },
+        filterExpression = "versioned_common.later == 2",
+      )
+
+    assertThat(failure).isNull()
+  }
+
+  @Test
+  fun `runWork fails when Kingdom does not have the ModelLine`() = runBlocking {
+    val failure = fulfillVersionedFilter(kingdomModelLine = null)
+    val status =
+      generateSequence(failure) { it.cause }.filterIsInstance<StatusException>().firstOrNull()
+    assertThat(status?.status?.code).isEqualTo(Status.Code.NOT_FOUND)
+    verifyBlocking(requisitionMetadataServiceMock, never()) { fulfillRequisitionMetadata(any()) }
+  }
+
+  @Test
+  fun `runWork checks filters against the selected model line version`() = runBlocking {
+    val failure =
+      fulfillVersionedFilter(
+        kingdomModelLine =
+          modelLine {
+            name = "selected-model-line"
+            eventTemplateVersion = 3
+          },
+        selectedModelLine = "selected-model-line",
+      )
+
+    assertThat(failure).isNull()
+    verifyFilterRefusals(REQUISITION_NAME)
+    verifyBlocking(modelLinesServiceMock) {
+      getModelLine(getModelLineRequest { name = "selected-model-line" })
+    }
+  }
+
+  @Test
+  fun `runWork fails when GetModelLine fails`() = runBlocking {
+    val failure = fulfillVersionedFilter(kingdomModelLine = null, kingdomError = Status.UNAVAILABLE)
+    val status =
+      generateSequence(failure) { it.cause }.filterIsInstance<StatusException>().firstOrNull()
+    assertThat(status?.status?.code).isEqualTo(Status.Code.UNAVAILABLE)
+    verifyBlocking(requisitionMetadataServiceMock, never()) { fulfillRequisitionMetadata(any()) }
+  }
+
+  @Test
+  fun `runWork rejects a persisted cutover with a different version and identical artifacts`() =
+    runBlocking {
+      val failure =
+        fulfillVersionedFilter(
+          kingdomModelLine =
+            modelLine {
+              name = "selected-model-line"
+              eventTemplateVersion = 2
+            },
+          selectedModelLine = "selected-model-line",
+          visibleVersion = 1,
+        )
+
+      assertThat(failure).isInstanceOf(IllegalArgumentException::class.java)
+      assertThat(failure)
+        .hasMessageThat()
+        .contains("Selected model line selected-model-line resolves to event template version 2")
+      verifyBlocking(impressionMetadataServiceMock, never()) { listImpressionMetadata(any()) }
+      verifyBlocking(requisitionMetadataServiceMock, never()) { fulfillRequisitionMetadata(any()) }
+    }
+
+  private fun verifyFilterRefusals(vararg requisitionNames: String) {
+    val metadataRefusals = argumentCaptor<RefuseRequisitionMetadataRequest>()
+    verifyBlocking(requisitionMetadataServiceMock, times(requisitionNames.size)) {
+      refuseRequisitionMetadata(metadataRefusals.capture())
+    }
+    assertThat(metadataRefusals.allValues.map { it.name })
+      .containsExactlyElementsIn(requisitionNames.map(::filterTestMetadataName))
+
+    val kingdomRefusals = argumentCaptor<RefuseRequisitionRequest>()
+    verifyBlocking(requisitionsServiceMock, times(requisitionNames.size)) {
+      refuseRequisition(kingdomRefusals.capture())
+    }
+    assertThat(kingdomRefusals.allValues.map { it.name })
+      .containsExactlyElementsIn(requisitionNames)
+    kingdomRefusals.allValues.forEach {
+      assertThat(it.refusal.justification).isEqualTo(Requisition.Refusal.Justification.SPEC_INVALID)
+    }
+  }
+
+  private fun filterTestMetadataName(requisitionName: String): String =
+    "$EDP_NAME/requisitionMetadata/${requisitionName.substringAfterLast('/')}"
+
+  /**
+   * Runs a direct requisition against the descriptor from [VersionedEvent]. A null
+   * [kingdomModelLine] represents NOT_FOUND unless [kingdomError] is supplied.
+   */
+  private suspend fun fulfillVersionedFilter(
+    kingdomModelLine: ModelLine?,
+    selectedModelLine: String? = null,
+    kingdomError: Status? = null,
+    filterExpression: String = "versioned_common.retired == 2",
+    visibleVersion: Int? = null,
+    additionalFilters: Map<String, String> = emptyMap(),
+    kingdomRefusalError: Status? = null,
+    includeImpressionBlob: Boolean = true,
+    fulfillerSelector: FulfillerSelector = NoOpFulfillerSelector(),
+  ): Throwable? {
+    whenever(modelLinesServiceMock.getModelLine(any())).thenAnswer { invocation ->
+      val request = invocation.getArgument<GetModelLineRequest>(0)
+      when {
+        kingdomError != null -> throw StatusException(kingdomError)
+        kingdomModelLine == null -> throw StatusException(Status.NOT_FOUND)
+        request.name == kingdomModelLine.name -> kingdomModelLine
+        else ->
+          modelLine {
+            name = request.name
+            visibleVersion?.let { eventTemplateVersion = it }
+          }
+      }
+    }
+    val impressionsTmpPath = Files.createTempDirectory(null).toFile()
+    val metadataTmpPath = Files.createTempDirectory(null).toFile()
+    val requisitionsTmpPath = Files.createTempDirectory(null).toFile()
+    val dates = FIRST_EVENT_DATE.datesUntil(LAST_EVENT_DATE.plusDays(1)).toList()
+    whenever(impressionMetadataServiceMock.listImpressionMetadata(any()))
+      .thenReturn(
+        listImpressionMetadataResponse {
+          impressionMetadata += createImpressionMetadataList(dates, EVENT_GROUP_NAME)
+        }
+      )
+    val filtersByRequisitionName = mapOf(REQUISITION_NAME to filterExpression) + additionalFilters
+    val metadataByName =
+      filtersByRequisitionName.keys.associate { requisitionName ->
+        val metadata = requisitionMetadata {
+          name = filterTestMetadataName(requisitionName)
+          state = RequisitionMetadata.State.STORED
+          cmmsCreateTime = timestamp { seconds = 12345 }
+          cmmsRequisition = requisitionName
+          blobUri = "some-prefix"
+          blobTypeUrl = "some-blob-type-url"
+          groupId = "an-existing-group-id"
+          report = "report-name"
+        }
+        metadata.name to metadata
+      }
+    whenever(requisitionMetadataServiceMock.listRequisitionMetadata(any()))
+      .thenReturn(listRequisitionMetadataResponse { requisitionMetadata += metadataByName.values })
+    whenever(requisitionMetadataServiceMock.startProcessingRequisitionMetadata(any())).thenAnswer {
+      val request = it.getArgument<StartProcessingRequisitionMetadataRequest>(0)
+      metadataByName.getValue(request.name)
+    }
+    whenever(requisitionMetadataServiceMock.refuseRequisitionMetadata(any()))
+      .thenReturn(requisitionMetadata { state = RequisitionMetadata.State.REFUSED })
+    whenever(requisitionsServiceMock.refuseRequisition(any())).thenAnswer {
+      if (kingdomRefusalError != null) {
+        throw StatusException(kingdomRefusalError)
+      }
+      requisition { state = Requisition.State.REFUSED }
+    }
+    whenever(requisitionsServiceMock.getRequisition(any()))
+      .thenReturn(requisition { state = Requisition.State.UNFULFILLED })
+    val kmsClient = FakeKmsClient()
+    val kekUri = FakeKmsClient.KEY_URI_PREFIX + "kek"
+    val kmsKeyHandle = KeysetHandle.generateNew(KeyTemplates.get("AES128_GCM"))
+    kmsClient.setAead(kekUri, kmsKeyHandle.getPrimitive(Aead::class.java))
+    val fixtureRequisitions =
+      filtersByRequisitionName.map { (requisitionName, expression) ->
+        val requisitionSpec =
+          REQUISITION_SPEC.toBuilder()
+            .apply {
+              eventsBuilder.getEventGroupsBuilder(0).valueBuilder.filterBuilder.expression =
+                expression
+            }
+            .build()
+        DIRECT_RNF_REQUISITION.copy {
+          name = requisitionName
+          encryptedRequisitionSpec =
+            encryptRequisitionSpec(
+              signRequisitionSpec(requisitionSpec, MC_SIGNING_KEY),
+              DATA_PROVIDER_PUBLIC_KEY,
+            )
+        }
+      }
+    createData(
+      kmsClient,
+      kekUri,
+      impressionsTmpPath,
+      metadataTmpPath,
+      requisitionsTmpPath,
+      if (includeImpressionBlob) {
+        listOf(
+          LABELED_IMPRESSION.copy {
+            eventTime = TIME_RANGE.start.toProtoTime()
+            event =
+              versionedEvent {
+                  versionedCommon = versionedCommon { later = VersionedCommon.Segment.SEGMENT_B }
+                }
+                .pack()
+          }
+        )
+      } else {
+        emptyList()
+      },
+      listOf(fixtureRequisitions.first()),
+    )
+    val resultsFulfiller =
+      ResultsFulfiller(
+        dataProvider = EDP_NAME,
+        privateEncryptionKey = PRIVATE_ENCRYPTION_KEY,
+        requisitionMetadataStub = requisitionMetadataStub,
+        requisitionsStub = requisitionsStub,
+        requisitionsThrottler = FakeThrottler(),
+        kingdomThrottler = FakeThrottler(),
+        groupedRequisitions =
+          loadGroupedRequisitions(requisitionsTmpPath).copy {
+            requisitions +=
+              fixtureRequisitions.drop(1).map { extra ->
+                GroupedRequisitionsKt.requisitionEntry { requisition = Any.pack(extra) }
+              }
+            if (selectedModelLine != null) {
+              this.selectedModelLine = selectedModelLine
+            }
+            requireModelLineFinalization = visibleVersion != null
+          },
+        modelLineInfoMap =
+          listOfNotNull("some-model-line", selectedModelLine).associateWith {
+            MODEL_LINE_INFO.copy(eventDescriptor = VersionedEvent.getDescriptor())
+          },
+        pipelineConfiguration = DEFAULT_PIPELINE_CONFIGURATION,
+        impressionDataSourceProvider =
+          ImpressionDataSourceProvider(
+            impressionMetadataStub = impressionMetadataStub,
+            dataProvider = "dataProviders/123",
+            impressionsMetadataStorageConfig = StorageConfig(rootDirectory = metadataTmpPath),
+          ),
+        impressionsStorageConfig = StorageConfig(rootDirectory = impressionsTmpPath),
+        kmsClient = kmsClient,
+        fulfillerSelector = fulfillerSelector,
+        wholeBlobEntityTypes = emptySet(),
+        modelLinesStub = modelLinesStub,
+        metrics = metrics,
+      )
+
+    return runCatching { resultsFulfiller.fulfillRequisitions() }.exceptionOrNull()
+  }
+
+  @Test
+  fun `runWork uses a storage alias when no model line was selected`() = runBlocking {
+    assertStorageAliasFulfillment(embeddedAlias = false)
+  }
+
+  @Test
+  fun `runWork resolves a persisted configured storage alias through the visible Kingdom line`() =
+    runBlocking {
+      assertStorageAliasFulfillment(embeddedAlias = true)
+    }
+
+  @Test
+  fun `runWork still uses the visible Kingdom line when the storage alias is separately configured`() =
+    runBlocking {
+      assertStorageAliasFulfillment(embeddedAlias = true, aliasConfigured = true)
+    }
+
+  private suspend fun assertStorageAliasFulfillment(
+    embeddedAlias: Boolean,
+    aliasConfigured: Boolean = false,
+  ) {
     val mappedModelLine = "mapped-model-line"
+    whenever(modelLinesServiceMock.getModelLine(any())).thenAnswer { invocation ->
+      val requestedLine = invocation.getArgument<GetModelLineRequest>(0).name
+      modelLine {
+        name = requestedLine
+        eventTemplateVersion = if (requestedLine == mappedModelLine) 2 else 1
+      }
+    }
     val impressionsTmpPath = Files.createTempDirectory(null).toFile()
     val metadataTmpPath = Files.createTempDirectory(null).toFile()
     val requisitionsTmpPath = Files.createTempDirectory(null).toFile()
@@ -1211,12 +1695,16 @@ class ResultsFulfillerTest {
         trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
         trusTeeV2MaxFrequencyPerUser = null,
         logMeasurementValues = false,
+        metrics = metrics,
+        enableTrusTeeV2ClippingMetric = false,
       )
 
     // Load grouped requisitions from storage
     val groupedRequisitions =
       loadGroupedRequisitions(requisitionsTmpPath).copy {
-        if (embeddedAlias) selectedModelLine = mappedModelLine
+        if (embeddedAlias) {
+          selectedModelLine = mappedModelLine
+        }
       }
 
     val resultsFulfiller =
@@ -1225,11 +1713,17 @@ class ResultsFulfillerTest {
         privateEncryptionKey = PRIVATE_ENCRYPTION_KEY,
         requisitionMetadataStub = requisitionMetadataStub,
         requisitionsStub = requisitionsStub,
+        modelLinesStub = modelLinesStub,
         requisitionsThrottler = FakeThrottler(),
         kingdomThrottler = FakeThrottler(),
         groupedRequisitions = groupedRequisitions,
         modelLineInfoMap =
-          mapOf("some-model-line" to MODEL_LINE_INFO.copy(localAlias = mappedModelLine)),
+          buildMap {
+            put("some-model-line", MODEL_LINE_INFO.copy(localAlias = mappedModelLine))
+            if (aliasConfigured) {
+              put(mappedModelLine, MODEL_LINE_INFO)
+            }
+          },
         pipelineConfiguration = DEFAULT_PIPELINE_CONFIGURATION,
         impressionDataSourceProvider = impressionsMetadataService,
         impressionsStorageConfig = StorageConfig(rootDirectory = impressionsTmpPath),
@@ -1240,6 +1734,12 @@ class ResultsFulfillerTest {
       )
 
     resultsFulfiller.fulfillRequisitions()
+    verifyBlocking(modelLinesServiceMock) {
+      getModelLine(getModelLineRequest { name = "some-model-line" })
+    }
+    verifyBlocking(modelLinesServiceMock, never()) {
+      getModelLine(getModelLineRequest { name = mappedModelLine })
+    }
 
     val request: ListImpressionMetadataRequest =
       verifyAndCapture(
@@ -1343,6 +1843,8 @@ class ResultsFulfillerTest {
         trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
         trusTeeV2MaxFrequencyPerUser = null,
         logMeasurementValues = false,
+        metrics = metrics,
+        enableTrusTeeV2ClippingMetric = false,
       )
 
     // Load grouped requisitions from storage
@@ -1484,6 +1986,8 @@ class ResultsFulfillerTest {
           trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
           trusTeeV2MaxFrequencyPerUser = null,
           logMeasurementValues = false,
+          metrics = metrics,
+          enableTrusTeeV2ClippingMetric = false,
         )
 
       // Load grouped requisitions from storage
@@ -1636,6 +2140,8 @@ class ResultsFulfillerTest {
           trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
           trusTeeV2MaxFrequencyPerUser = null,
           logMeasurementValues = false,
+          metrics = metrics,
+          enableTrusTeeV2ClippingMetric = false,
         )
 
       // Load grouped requisitions from storage
@@ -1776,6 +2282,8 @@ class ResultsFulfillerTest {
           trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
           trusTeeV2MaxFrequencyPerUser = null,
           logMeasurementValues = false,
+          metrics = metrics,
+          enableTrusTeeV2ClippingMetric = false,
         )
 
       // Load grouped requisitions from storage
@@ -1914,6 +2422,8 @@ class ResultsFulfillerTest {
         trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
         trusTeeV2MaxFrequencyPerUser = null,
         logMeasurementValues = false,
+        metrics = metrics,
+        enableTrusTeeV2ClippingMetric = false,
       )
 
     val resultsFulfiller =
@@ -2038,6 +2548,8 @@ class ResultsFulfillerTest {
         trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
         trusTeeV2MaxFrequencyPerUser = null,
         logMeasurementValues = false,
+        metrics = metrics,
+        enableTrusTeeV2ClippingMetric = false,
       )
 
     // Load grouped requisitions from storage
@@ -2083,6 +2595,7 @@ class ResultsFulfillerTest {
       .doesNotContain("edp_aggregator.results_fulfiller.requisition_no_op")
     val groupSpan = spans.single { it.name == "results_fulfiller.process_group" }
     assertThat(groupSpan.attributes.get(ReportTraceAttributes.LIFECYCLE_STAGE)).isNull()
+    assertThat(collectMetrics().map { it.name }).containsNoneIn(FULFILMENT_OUTCOME_METRICS)
   }
 
   @Test
@@ -2154,6 +2667,8 @@ class ResultsFulfillerTest {
         trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
         trusTeeV2MaxFrequencyPerUser = null,
         logMeasurementValues = false,
+        metrics = metrics,
+        enableTrusTeeV2ClippingMetric = false,
       )
 
     val groupedRequisitions = loadGroupedRequisitions(requisitionsTmpPath)
@@ -2292,6 +2807,8 @@ class ResultsFulfillerTest {
         trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
         trusTeeV2MaxFrequencyPerUser = null,
         logMeasurementValues = false,
+        metrics = metrics,
+        enableTrusTeeV2ClippingMetric = false,
       )
 
     // Load grouped requisitions from storage
@@ -2410,6 +2927,8 @@ class ResultsFulfillerTest {
         trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
         trusTeeV2MaxFrequencyPerUser = null,
         logMeasurementValues = false,
+        metrics = metrics,
+        enableTrusTeeV2ClippingMetric = false,
       )
 
     // Load grouped requisitions from storage
@@ -2526,6 +3045,8 @@ class ResultsFulfillerTest {
         trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
         trusTeeV2MaxFrequencyPerUser = null,
         logMeasurementValues = false,
+        metrics = metrics,
+        enableTrusTeeV2ClippingMetric = false,
       )
 
     // Load grouped requisitions from storage
@@ -2650,6 +3171,8 @@ class ResultsFulfillerTest {
           trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
           trusTeeV2MaxFrequencyPerUser = null,
           logMeasurementValues = false,
+          metrics = metrics,
+          enableTrusTeeV2ClippingMetric = false,
         )
 
       val groupedRequisitions = loadGroupedRequisitions(requisitionsTmpPath)
@@ -2790,6 +3313,8 @@ class ResultsFulfillerTest {
         trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
         trusTeeV2MaxFrequencyPerUser = null,
         logMeasurementValues = false,
+        metrics = metrics,
+        enableTrusTeeV2ClippingMetric = false,
       )
 
     val groupedRequisitions = loadGroupedRequisitions(requisitionsTmpPath)
@@ -2974,6 +3499,8 @@ class ResultsFulfillerTest {
         trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
         trusTeeV2MaxFrequencyPerUser = null,
         logMeasurementValues = logMeasurementValues,
+        metrics = metrics,
+        enableTrusTeeV2ClippingMetric = false,
       )
 
     val groupedRequisitions = loadGroupedRequisitions(requisitionsTmpPath)
@@ -3197,6 +3724,8 @@ class ResultsFulfillerTest {
           trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
           trusTeeV2MaxFrequencyPerUser = null,
           logMeasurementValues = false,
+          metrics = metrics,
+          enableTrusTeeV2ClippingMetric = false,
         )
 
       val groupedRequisitions = loadGroupedRequisitions(requisitionsTmpPath)
@@ -3312,6 +3841,8 @@ class ResultsFulfillerTest {
           trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
           trusTeeV2MaxFrequencyPerUser = null,
           logMeasurementValues = false,
+          metrics = metrics,
+          enableTrusTeeV2ClippingMetric = false,
         )
 
       val groupedRequisitions = loadGroupedRequisitions(requisitionsTmpPath)
@@ -3425,6 +3956,8 @@ class ResultsFulfillerTest {
           trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
           trusTeeV2MaxFrequencyPerUser = null,
           logMeasurementValues = false,
+          metrics = metrics,
+          enableTrusTeeV2ClippingMetric = false,
         )
 
       // Load grouped requisitions from storage
@@ -3560,6 +4093,8 @@ class ResultsFulfillerTest {
           trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
           trusTeeV2MaxFrequencyPerUser = null,
           logMeasurementValues = false,
+          metrics = metrics,
+          enableTrusTeeV2ClippingMetric = false,
         )
 
       // Load grouped requisitions from storage
@@ -3693,6 +4228,8 @@ class ResultsFulfillerTest {
         trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
         trusTeeV2MaxFrequencyPerUser = null,
         logMeasurementValues = false,
+        metrics = metrics,
+        enableTrusTeeV2ClippingMetric = false,
       )
 
     val groupedRequisitions = loadGroupedRequisitions(requisitionsTmpPath)
@@ -3728,29 +4265,50 @@ class ResultsFulfillerTest {
 
     val metricsByName = collectMetrics().associateBy { it.name }
 
-    val statusKey = AttributeKey.stringKey("edpa.results_fulfiller.status")
-    val processedMetrics =
-      metricsByName.getValue("edpa.results_fulfiller.requisitions_processed").longSumData.points
-    assertThat(processedMetrics).hasSize(1)
-    val processedPoint = processedMetrics.single()
+    val providerKey = AttributeKey.stringKey("edpa.data_provider_name")
+    val processedPoint =
+      metricsByName
+        .getValue("edpa.results_fulfiller.requisitions_processed")
+        .longSumData
+        .points
+        .single()
     assertThat(processedPoint.value).isEqualTo(1)
-    assertThat(processedPoint.attributes.get(statusKey)).isEqualTo("success")
+    val statusKey = AttributeKey.stringKey("edpa.results_fulfiller.status")
+    assertThat(processedPoint.attributes).isEqualTo(Attributes.of(statusKey, "success"))
 
-    val requisitionLatency =
+    val providerProcessedPoint =
       metricsByName
-        .getValue("edpa.results_fulfiller.requisition_fulfillment_latency")
-        .histogramData
+        .getValue("edpa.results_fulfiller.requisitions_processed_by_provider")
+        .longSumData
         .points
-    assertThat(requisitionLatency).isNotEmpty()
-    assertThat(requisitionLatency.single().count).isAtLeast(1)
+        .single()
+    assertThat(providerProcessedPoint.value).isEqualTo(processedPoint.value)
+    assertThat(providerProcessedPoint.attributes)
+      .isEqualTo(Attributes.of(statusKey, "success", providerKey, EDP_NAME))
 
-    val reportLatency =
-      metricsByName
-        .getValue("edpa.results_fulfiller.report_fulfillment_latency")
-        .histogramData
-        .points
-    assertThat(reportLatency).isNotEmpty()
-    assertThat(reportLatency.single().count).isAtLeast(1)
+    val legacyBounds =
+      listOf(0, 5, 10, 25, 50, 75, 100, 250, 500, 750, 1_000, 2_500, 5_000, 7_500, 10_000)
+        .map(Int::toDouble)
+    for (metric in listOf("requisition_fulfillment_latency", "report_fulfillment_latency")) {
+      val legacyPoint =
+        metricsByName.getValue("edpa.results_fulfiller.$metric").histogramData.points.single()
+      val providerPoint =
+        metricsByName
+          .getValue("edpa.results_fulfiller.${metric}_by_provider")
+          .histogramData
+          .points
+          .single()
+
+      assertThat(legacyPoint.count).isEqualTo(1)
+      assertThat(legacyPoint.attributes).isEqualTo(Attributes.empty())
+      assertThat(legacyPoint.boundaries).containsExactlyElementsIn(legacyBounds).inOrder()
+      assertThat(providerPoint.count).isEqualTo(legacyPoint.count)
+      assertThat(providerPoint.sum).isEqualTo(legacyPoint.sum)
+      assertThat(providerPoint.attributes).isEqualTo(Attributes.of(providerKey, EDP_NAME))
+      // The 3-hour threshold needs a finite bucket above it for histogram_quantile.
+      assertThat(providerPoint.boundaries).contains(10_800.0)
+      assertThat(providerPoint.boundaries.last()).isGreaterThan(10_800.0)
+    }
 
     val frequencyVector =
       metricsByName
@@ -3778,6 +4336,11 @@ class ResultsFulfillerTest {
       .isEqualTo(groupedRequisitions.groupId)
     assertThat(reportSpan.attributes.get(ReportTraceAttributes.BASIC_REPORT_NAME))
       .isEqualTo("measurementConsumers/mc/basicReports/telemetry-basic-report")
+    val completion = reportSpan.events.first { it.name == "requisitions_fulfillment_finished" }
+    assertThat(
+        completion.attributes.get(AttributeKey.stringKey("edpa.results_fulfiller.model_line"))
+      )
+      .isEqualTo("some-model-line")
     val reportFinishedEvent = reportSpan.events.first { it.name == "report_processing_finished" }
     val reportIdAttr = AttributeKey.stringKey("edpa.results_fulfiller.report_id")
     val groupIdAttr = AttributeKey.stringKey("edpa.results_fulfiller.group_id")
@@ -3897,6 +4460,8 @@ class ResultsFulfillerTest {
         trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
         trusTeeV2MaxFrequencyPerUser = null,
         logMeasurementValues = false,
+        metrics = metrics,
+        enableTrusTeeV2ClippingMetric = false,
       )
 
     // Load grouped requisitions from storage
@@ -4028,6 +4593,8 @@ class ResultsFulfillerTest {
         trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
         trusTeeV2MaxFrequencyPerUser = null,
         logMeasurementValues = false,
+        metrics = metrics,
+        enableTrusTeeV2ClippingMetric = false,
       )
 
     // Load grouped requisitions from storage
@@ -4092,10 +4659,13 @@ class ResultsFulfillerTest {
    * number of impressions it contributes. Defaults to 130 VIDs reached once each.
    */
   private suspend fun fulfillTrusTeeV2Requisition(
+    requisition: Requisition,
     resultMinimumThresholds: ResultMinimumThresholds?,
     vidCounts: Map<Long, Int> = (1L..130L).associateWith { 1 },
     trusTeeV2ImpressionCountMode: ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
     trusTeeV2MaxFrequencyPerUser: Int? = null,
+    logMeasurementValues: Boolean = false,
+    enableTrusTeeV2ClippingMetric: Boolean,
   ): TrusTeeFulfillment {
     val impressionsTmpPath = Files.createTempDirectory(null).toFile()
     val metadataTmpPath = Files.createTempDirectory(null).toFile()
@@ -4143,7 +4713,7 @@ class ResultsFulfillerTest {
       metadataTmpPath,
       requisitionsTmpPath,
       impressions,
-      listOf(TRUSTEE_V2_REQUISITION),
+      listOf(requisition),
     )
 
     val impressionsMetadataService =
@@ -4176,7 +4746,9 @@ class ResultsFulfillerTest {
         kekUriToKeyNameMap = emptyMap(),
         trusTeeV2ImpressionCountMode = trusTeeV2ImpressionCountMode,
         trusTeeV2MaxFrequencyPerUser = trusTeeV2MaxFrequencyPerUser,
-        logMeasurementValues = false,
+        logMeasurementValues = logMeasurementValues,
+        metrics = metrics,
+        enableTrusTeeV2ClippingMetric = enableTrusTeeV2ClippingMetric,
       )
 
     val groupedRequisitions = loadGroupedRequisitions(requisitionsTmpPath)
@@ -4211,34 +4783,44 @@ class ResultsFulfillerTest {
   //  duchy accepts them. These cases construct the requisition, so capability negotiation, v2
   //  issuance, fulfillment ingestion and result composition are untested together.
   @Test
-  fun `runWork processes TrusTeeV2 requisitions successfully`() = runBlocking {
-    val fulfillment = fulfillTrusTeeV2Requisition(resultMinimumThresholds = null)
+  fun `runWork fulfills TrusTeeV2 with no impression count or clipping metric by default`() =
+    runBlocking {
+      val fulfillment =
+        fulfillTrusTeeV2Requisition(
+          TRUSTEE_V2_REQUISITION,
+          resultMinimumThresholds = null,
+          vidCounts = skewedVidCounts,
+          logMeasurementValues = true,
+          enableTrusTeeV2ClippingMetric = true,
+        )
+      assertThat(collectMetrics().map { it.name })
+        .doesNotContain("edpa.results_fulfiller.frequency_vector_impressions_clipped")
 
-    assertThat(fulfillment.requests).hasSize(2)
-    ProtoTruth.assertThat(fulfillment.requests[0])
-      .comparingExpectedFieldsOnly()
-      .isEqualTo(
-        fulfillRequisitionRequest {
-          header = FulfillRequisitionRequestKt.header { name = TRUSTEE_V2_REQUISITION.name }
-        }
-      )
-    val header = fulfillment.requests[0].header
-    // A multimeasurement RequisitionSpec carries no nonce.
-    assertThat(header.nonce).isEqualTo(0L)
-    assertThat(header.hasTrusTeeV2()).isTrue()
-    assertThat(header.hasTrusTee()).isFalse()
-    assertThat(header.trusTeeV2.trusTee.dataFormat)
-      .isEqualTo(FulfillRequisitionRequest.Header.TrusTee.DataFormat.ENCRYPTED_FREQUENCY_VECTOR)
-    assertThat(header.trusTeeV2.trusTee.envelopeEncryption.hasEncryptedDek()).isTrue()
-    // No impression_counts_params is configured here, so the TEE derives the count itself.
-    assertThat(header.trusTeeV2.hasFulfillmentDetails()).isFalse()
-    assertThat(header.trusTeeV2.hasEncryptedFulfillmentDetails()).isFalse()
-    assertThat(fulfillment.requests[1].bodyChunk.data).isNotEmpty()
-    verifyBlocking(requisitionMetadataServiceMock, times(1)) {
-      startProcessingRequisitionMetadata(any())
+      assertThat(fulfillment.requests).hasSize(2)
+      ProtoTruth.assertThat(fulfillment.requests[0])
+        .comparingExpectedFieldsOnly()
+        .isEqualTo(
+          fulfillRequisitionRequest {
+            header = FulfillRequisitionRequestKt.header { name = TRUSTEE_V2_REQUISITION.name }
+          }
+        )
+      val header = fulfillment.requests[0].header
+      // A multimeasurement RequisitionSpec carries no nonce.
+      assertThat(header.nonce).isEqualTo(0L)
+      assertThat(header.hasTrusTeeV2()).isTrue()
+      assertThat(header.hasTrusTee()).isFalse()
+      assertThat(header.trusTeeV2.trusTee.dataFormat)
+        .isEqualTo(FulfillRequisitionRequest.Header.TrusTee.DataFormat.ENCRYPTED_FREQUENCY_VECTOR)
+      assertThat(header.trusTeeV2.trusTee.envelopeEncryption.hasEncryptedDek()).isTrue()
+      // No impression_counts_params is configured here, so the TEE derives the count itself.
+      assertThat(header.trusTeeV2.hasFulfillmentDetails()).isFalse()
+      assertThat(header.trusTeeV2.hasEncryptedFulfillmentDetails()).isFalse()
+      assertThat(fulfillment.requests[1].bodyChunk.data).isNotEmpty()
+      verifyBlocking(requisitionMetadataServiceMock, times(1)) {
+        startProcessingRequisitionMetadata(any())
+      }
+      verifyBlocking(requisitionMetadataServiceMock, times(1)) { fulfillRequisitionMetadata(any()) }
     }
-    verifyBlocking(requisitionMetadataServiceMock, times(1)) { fulfillRequisitionMetadata(any()) }
-  }
 
   /** Unwraps the DEK from the header and decrypts the frequency vector the fulfillment carried. */
   private fun decryptFrequencies(fulfillment: TrusTeeFulfillment): ByteArray {
@@ -4293,30 +4875,107 @@ class ResultsFulfillerTest {
     }
   }
 
+  // VIDs 2 and 3 contribute 73 and 1 clipped impressions respectively.
+  private val twoClippedVidCounts = skewedVidCounts + (3L to 128)
+
   @Test
-  fun `runWork sends an unnoised TrusTeeV2 impression count`() = runBlocking {
+  fun `runWork records clipping at both EDP minimum thresholds for TrusTeeV2`() = runBlocking {
     val fulfillment =
       fulfillTrusTeeV2Requisition(
-        resultMinimumThresholds = null,
-        vidCounts = skewedVidCounts,
+        TRUSTEE_V2_REQUISITION,
+        resultMinimumThresholds = ResultMinimumThresholds(minUsers = 2, minImpressions = 74),
+        vidCounts = twoClippedVidCounts,
         trusTeeV2ImpressionCountMode = ImpressionCountMode.UNNOISED,
+        enableTrusTeeV2ClippingMetric = true,
       )
 
     val details = decryptFulfillmentDetails(fulfillment)
-    // 5 + 200 + 128, counted before a cell saturates at 127.
-    assertThat(details.impression.value).isEqualTo(333L)
+    assertThat(details.impression.value).isEqualTo(460L)
     assertThat(details.impression.noiseMechanism).isEqualTo(ProtocolConfig.NoiseMechanism.NONE)
     assertThat(details.impression.deterministicCount.customMaximumFrequencyPerUser).isEqualTo(0)
+    val clippedImpressions =
+      collectMetrics()
+        .last { it.name == "edpa.results_fulfiller.frequency_vector_impressions_clipped" }
+        .longSumData
+        .points
+        .single()
+        .value
+    assertThat(clippedImpressions).isEqualTo(74L)
+  }
+
+  @Test
+  fun `runWork keeps clipping telemetry off in UNNOISED mode without opt-in`() = runBlocking {
+    val fulfillment =
+      fulfillTrusTeeV2Requisition(
+        TRUSTEE_V2_REQUISITION,
+        resultMinimumThresholds = ResultMinimumThresholds(minUsers = 2, minImpressions = 74),
+        vidCounts = twoClippedVidCounts,
+        trusTeeV2ImpressionCountMode = ImpressionCountMode.UNNOISED,
+        enableTrusTeeV2ClippingMetric = false,
+      )
+
+    assertThat(decryptFulfillmentDetails(fulfillment).impression.value).isEqualTo(460L)
+    assertThat(collectMetrics().map { it.name })
+      .doesNotContain("edpa.results_fulfiller.frequency_vector_impressions_clipped")
+  }
+
+  @Test
+  fun `runWork fulfills TrusTeeV2 without reporting raw clipping when minimum thresholds are absent`() =
+    runBlocking {
+      val fulfillment =
+        fulfillTrusTeeV2Requisition(
+          TRUSTEE_V2_REQUISITION,
+          resultMinimumThresholds = null,
+          vidCounts = twoClippedVidCounts,
+          trusTeeV2ImpressionCountMode = ImpressionCountMode.UNNOISED,
+          enableTrusTeeV2ClippingMetric = true,
+        )
+
+      assertThat(decryptFulfillmentDetails(fulfillment).impression.value).isEqualTo(460L)
+      assertThat(collectMetrics().map { it.name })
+        .doesNotContain("edpa.results_fulfiller.frequency_vector_impressions_clipped")
+    }
+
+  @Test
+  fun `runWork omits raw clipping below the EDP minimum users threshold`() = runBlocking {
+    fulfillTrusTeeV2Requisition(
+      TRUSTEE_V2_REQUISITION,
+      resultMinimumThresholds = ResultMinimumThresholds(minUsers = 3, minImpressions = 74),
+      vidCounts = twoClippedVidCounts,
+      trusTeeV2ImpressionCountMode = ImpressionCountMode.UNNOISED,
+      enableTrusTeeV2ClippingMetric = true,
+    )
+
+    // The full vector has 130 VIDs, but only two contributed to the clipped value.
+    assertThat(collectMetrics().map { it.name })
+      .doesNotContain("edpa.results_fulfiller.frequency_vector_impressions_clipped")
+  }
+
+  @Test
+  fun `runWork omits raw clipping below the EDP minimum impressions threshold`() = runBlocking {
+    fulfillTrusTeeV2Requisition(
+      TRUSTEE_V2_REQUISITION,
+      resultMinimumThresholds = ResultMinimumThresholds(minUsers = 2, minImpressions = 75),
+      vidCounts = twoClippedVidCounts,
+      trusTeeV2ImpressionCountMode = ImpressionCountMode.UNNOISED,
+      enableTrusTeeV2ClippingMetric = true,
+    )
+
+    assertThat(collectMetrics().map { it.name })
+      .doesNotContain("edpa.results_fulfiller.frequency_vector_impressions_clipped")
   }
 
   @Test
   fun `runWork sends a clipped and noised TrusTeeV2 impression count`() = runBlocking {
     val fulfillment =
       fulfillTrusTeeV2Requisition(
-        resultMinimumThresholds = null,
+        TRUSTEE_V2_REQUISITION,
+        resultMinimumThresholds = ResultMinimumThresholds(minUsers = 1, minImpressions = 73),
         vidCounts = skewedVidCounts,
         trusTeeV2ImpressionCountMode = ImpressionCountMode.NOISED,
+        enableTrusTeeV2ClippingMetric = true,
         trusTeeV2MaxFrequencyPerUser = 3,
+        logMeasurementValues = true,
       )
 
     val details = decryptFulfillmentDetails(fulfillment)
@@ -4324,6 +4983,23 @@ class ResultsFulfillerTest {
     assertThat(details.impression.noiseMechanism)
       .isEqualTo(ProtocolConfig.NoiseMechanism.DETERMINISTIC_TRUNCATED_LAPLACE)
     assertThat(details.impression.deterministicCount.customMaximumFrequencyPerUser).isEqualTo(3)
+    assertThat(collectMetrics().map { it.name })
+      .doesNotContain("edpa.results_fulfiller.frequency_vector_impressions_clipped")
+  }
+
+  @Test
+  fun `runWork does not report raw clipping when the TrusTeeV2 cap is dynamic`() = runBlocking {
+    fulfillTrusTeeV2Requisition(
+      TRUSTEE_V2_REQUISITION,
+      resultMinimumThresholds = ResultMinimumThresholds(minUsers = 1, minImpressions = 73),
+      vidCounts = skewedVidCounts,
+      trusTeeV2ImpressionCountMode = ImpressionCountMode.NOISED,
+      enableTrusTeeV2ClippingMetric = true,
+      logMeasurementValues = true,
+    )
+
+    assertThat(collectMetrics().map { it.name })
+      .doesNotContain("edpa.results_fulfiller.frequency_vector_impressions_clipped")
   }
 
   @Test
@@ -4332,7 +5008,9 @@ class ResultsFulfillerTest {
     // aggregate, so the EDPA must not zero its own contribution first.
     val fulfillment =
       fulfillTrusTeeV2Requisition(
-        ResultMinimumThresholds(minUsers = 100_000, minImpressions = 100_000)
+        TRUSTEE_V2_REQUISITION,
+        ResultMinimumThresholds(minUsers = 100_000, minImpressions = 100_000),
+        enableTrusTeeV2ClippingMetric = false,
       )
 
     assertThat(fulfillment.requests[0].header.hasTrusTeeV2()).isTrue()
@@ -4341,25 +5019,44 @@ class ResultsFulfillerTest {
   }
 
   @Test
-  fun `runWork does not cap a TrusTeeV2 frequency vector`() =
+  fun `runWork counts clipping across the base vector independent of VID sampling`() =
     runBlocking<Unit> {
-      // A MultiMeasurementSpec carries no frequency cap, so a count survives up to the largest
-      // signed byte. The v1 path clamps to the cap on the MeasurementSpec instead.
-      val vidCounts = buildMap {
-        put(1L, 5)
-        put(2L, 200)
-        for (vid in 3L..130L) {
-          put(vid, 1)
+      val sampleSize = POPULATION_SPEC_SIZE / 2
+      val indexMap = MODEL_LINE_INFO.vidIndexMap
+      val inSample = (1L..POPULATION_SPEC_SIZE.toLong()).first { indexMap[it] < sampleSize }
+      val outsideSample = (1L..POPULATION_SPEC_SIZE.toLong()).first { indexMap[it] >= sampleSize }
+      val requisition =
+        TRUSTEE_V2_REQUISITION.copy {
+          unsignedMeasurementSpec =
+            MULTI_MEASUREMENT_SPEC.copy {
+              vidSamplingInterval = vidSamplingInterval {
+                start = 0f
+                width = 0.5f
+              }
+            }
         }
-      }
-
       val fulfillment =
-        fulfillTrusTeeV2Requisition(resultMinimumThresholds = null, vidCounts = vidCounts)
+        fulfillTrusTeeV2Requisition(
+          requisition,
+          resultMinimumThresholds = ResultMinimumThresholds(minUsers = 2, minImpressions = 246),
+          vidCounts = mapOf(inSample to 200, outsideSample to 300),
+          trusTeeV2ImpressionCountMode = ImpressionCountMode.UNNOISED,
+          enableTrusTeeV2ClippingMetric = true,
+          logMeasurementValues = false,
+        )
 
       val frequencies = decryptFrequencies(fulfillment)
-      assertThat(frequencies.count { it > 0 }).isEqualTo(130)
-      assertThat(frequencies.filter { it > 0 }.map { it.toInt() }.toSet())
-        .containsExactly(1, 5, Byte.MAX_VALUE.toInt())
+      assertThat(frequencies).hasLength(sampleSize)
+      assertThat(frequencies.filter { it > 0 }).containsExactly(Byte.MAX_VALUE)
+      val clippedImpressions =
+        collectMetrics()
+          .filter { it.name == "edpa.results_fulfiller.frequency_vector_impressions_clipped" }
+          .last()
+          .longSumData
+          .points
+          .single()
+          .value
+      assertThat(clippedImpressions).isEqualTo(246L)
     }
 
   @Test
@@ -4440,6 +5137,8 @@ class ResultsFulfillerTest {
           trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
           trusTeeV2MaxFrequencyPerUser = null,
           logMeasurementValues = false,
+          metrics = metrics,
+          enableTrusTeeV2ClippingMetric = false,
         )
 
       // Load grouped requisitions from storage
@@ -4554,6 +5253,8 @@ class ResultsFulfillerTest {
           trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
           trusTeeV2MaxFrequencyPerUser = null,
           logMeasurementValues = false,
+          metrics = metrics,
+          enableTrusTeeV2ClippingMetric = false,
         )
 
       val groupedReqs = groupedRequisitions {
@@ -4668,6 +5369,8 @@ class ResultsFulfillerTest {
         trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
         trusTeeV2MaxFrequencyPerUser = null,
         logMeasurementValues = false,
+        metrics = metrics,
+        enableTrusTeeV2ClippingMetric = false,
       )
 
     val groupedReqs = groupedRequisitions {
@@ -4788,6 +5491,486 @@ class ResultsFulfillerTest {
         ),
       expectedImpressions = 4L,
     )
+  }
+
+  @Test
+  fun `impression validation passes and sends the requisition's entity, interval, and filter`() =
+    runBlocking {
+      val run =
+        fulfillWithImpressionValidation(
+          mapOf(
+            FakeImpressionQueryFunction.IMPRESSION_COUNT_ENV to
+              VALIDATION_IMPRESSION_COUNT.toString()
+          )
+        )
+
+      assertThat(run.reportResult()).isEqualTo("PASSED")
+      val sentRequest = checkNotNull(run.sentRequest)
+      assertThat(sentRequest.dataProvider).isEqualTo(EDP_NAME)
+      val sentEntity = sentRequest.query.entitiesList.single()
+      assertThat(sentEntity.entityKey.entityType).isEqualTo(VALIDATION_ENTITY_TYPE)
+      assertThat(sentEntity.entityKey.entityId).isEqualTo(VALIDATION_ENTITY_ID)
+      assertThat(sentEntity.eventGroup).isEqualTo(EVENT_GROUP_NAME)
+      val interval = REQUISITION_SPEC.events.eventGroupsList.single().value.collectionInterval
+      assertThat(sentRequest.query.timeInterval.startTime.seconds)
+        .isEqualTo(interval.startTime.seconds)
+      assertThat(sentRequest.query.timeInterval.endTime.seconds).isEqualTo(interval.endTime.seconds)
+      assertThat(sentRequest.query.filter.expression).isEqualTo("person.gender==1")
+      assertThat(UUID.fromString(sentRequest.requestId).version()).isEqualTo(4)
+      verifyBlocking(requisitionsServiceMock, times(1)) { fulfillDirectRequisition(any()) }
+    }
+
+  @Test
+  fun `impression validation refuses the requisition before fulfillment on a deviation`() =
+    runBlocking {
+      val run =
+        fulfillWithImpressionValidation(
+          mapOf(
+            FakeImpressionQueryFunction.IMPRESSION_COUNT_ENV to
+              (VALIDATION_IMPRESSION_COUNT * 2).toString()
+          )
+        )
+
+      assertThat(run.reportResult()).isEqualTo("FAILED")
+      verifyBlocking(requisitionsServiceMock, never()) { fulfillDirectRequisition(any()) }
+      verifyBlocking(requisitionMetadataServiceMock, never()) { fulfillRequisitionMetadata(any()) }
+      val refusal =
+        argumentCaptor<RefuseRequisitionRequest> {
+            verifyBlocking(requisitionsServiceMock, times(1)) { refuseRequisition(capture()) }
+          }
+          .firstValue
+      assertThat(refusal.refusal.justification)
+        .isEqualTo(Requisition.Refusal.Justification.UNFULFILLABLE)
+      verifyBlocking(requisitionMetadataServiceMock, times(1)) { refuseRequisitionMetadata(any()) }
+    }
+
+  @Test
+  fun `impression validation fulfills a requisition whose deviation is within the warning band`() =
+    runBlocking {
+      val run =
+        fulfillWithImpressionValidation(
+          mapOf(
+            FakeImpressionQueryFunction.IMPRESSION_COUNT_ENV to
+              (VALIDATION_IMPRESSION_COUNT * 105 / 100).toString()
+          )
+        )
+
+      assertThat(run.reportResult()).isEqualTo("PASSED")
+      assertThat(
+          run.counterAttributeValues("edp_validation.queries_total", "edp_validation.verdict")
+        )
+        .containsExactly("WARNING")
+      verifyBlocking(requisitionsServiceMock, times(1)) { fulfillDirectRequisition(any()) }
+      verifyBlocking(requisitionsServiceMock, never()) { refuseRequisition(any()) }
+    }
+
+  @Test
+  fun `impression validation records a publisher skip`() = runBlocking {
+    val run =
+      fulfillWithImpressionValidation(
+        mapOf(FakeImpressionQueryFunction.SKIP_REASON_ENV to "ENTITY_NOT_FOUND")
+      )
+
+    assertThat(run.reportResult()).isEqualTo("SKIPPED")
+    assertThat(run.skipReasons()).containsExactly("ENTITY_NOT_FOUND")
+    verifyBlocking(requisitionsServiceMock, times(1)) { fulfillDirectRequisition(any()) }
+  }
+
+  @Test
+  fun `impression validation records a non-success HTTP response as a function error`() =
+    runBlocking {
+      val run =
+        fulfillWithImpressionValidation(mapOf(FakeImpressionQueryFunction.HTTP_STATUS_ENV to "500"))
+
+      assertThat(run.reportResult()).isEqualTo("SKIPPED")
+      assertThat(
+          run.counterAttributeValues("edp_validation.cf_errors", "edp_validation.error_type")
+        )
+        .containsExactly("http_500")
+      verifyBlocking(requisitionsServiceMock, times(1)) { fulfillDirectRequisition(any()) }
+      verifyBlocking(requisitionsServiceMock, never()) { refuseRequisition(any()) }
+    }
+
+  @Test
+  fun `impression validation skips an EventGroup without an entity key`() = runBlocking {
+    val run =
+      fulfillWithImpressionValidation(
+        functionEnv =
+          mapOf(
+            FakeImpressionQueryFunction.IMPRESSION_COUNT_ENV to
+              VALIDATION_IMPRESSION_COUNT.toString()
+          ),
+        selector = eventGroupDetails { eventGroupReferenceId = "reference-only" },
+      )
+
+    assertThat(run.sentRequest).isNull()
+    assertThat(run.reportResult()).isEqualTo("SKIPPED")
+    assertThat(run.skipReasons())
+      .containsExactly(RequisitionImpressionValidator.SKIP_REASON_MISSING_ENTITY_KEY)
+    verifyBlocking(requisitionsServiceMock, times(1)) { fulfillDirectRequisition(any()) }
+  }
+
+  @Test
+  fun `impression validation does not scale the uncapped count by the VID sampling width`() =
+    runBlocking {
+      val sampledRequisition =
+        DIRECT_IMPRESSION_REQUISITION.copy {
+          measurementSpec =
+            signMeasurementSpec(
+              IMPRESSION_MEASUREMENT_SPEC.copy {
+                vidSamplingInterval = vidSamplingInterval {
+                  start = 0.0f
+                  width = 0.5f
+                }
+              },
+              MC_SIGNING_KEY,
+            )
+        }
+
+      val run =
+        fulfillWithImpressionValidation(
+          mapOf(
+            FakeImpressionQueryFunction.IMPRESSION_COUNT_ENV to
+              VALIDATION_IMPRESSION_COUNT.toString()
+          ),
+          requisition = sampledRequisition,
+        )
+
+      assertThat(run.reportResult()).isEqualTo("PASSED")
+    }
+
+  @Test
+  fun `impression validation omits the EventGroup for an entity key from a reference-ID mapping`() =
+    runBlocking {
+      val run =
+        fulfillWithImpressionValidation(
+          mapOf(
+            FakeImpressionQueryFunction.IMPRESSION_COUNT_ENV to
+              VALIDATION_IMPRESSION_COUNT.toString()
+          ),
+          selector = eventGroupDetails { eventGroupReferenceId = VALIDATION_ENTITY_ID },
+          entityKeyMapping =
+            EventGroupReferenceIdEntityKeyMapping(
+              entityType = VALIDATION_ENTITY_TYPE,
+              eventGroupReferenceIdPrefix = "",
+              entityIdPrefix = "",
+            ),
+        )
+
+      val sentEntity = checkNotNull(run.sentRequest).query.entitiesList.single()
+      assertThat(sentEntity.entityKey.entityType).isEqualTo(VALIDATION_ENTITY_TYPE)
+      assertThat(sentEntity.entityKey.entityId).isEqualTo(VALIDATION_ENTITY_ID)
+      assertThat(sentEntity.eventGroup).isEmpty()
+    }
+
+  @Test
+  fun `impression validation does not query for a non-impression requisition`() = runBlocking {
+    val run =
+      fulfillWithImpressionValidation(
+        mapOf(
+          FakeImpressionQueryFunction.IMPRESSION_COUNT_ENV to VALIDATION_IMPRESSION_COUNT.toString()
+        ),
+        requisition = DIRECT_RNF_REQUISITION,
+      )
+
+    assertThat(run.sentRequest).isNull()
+    assertThat(run.reportResults()).isEmpty()
+  }
+
+  @Test
+  fun `impression validation does not query for a DataProvider without a config`() = runBlocking {
+    val run =
+      fulfillWithImpressionValidation(
+        mapOf(
+          FakeImpressionQueryFunction.IMPRESSION_COUNT_ENV to VALIDATION_IMPRESSION_COUNT.toString()
+        ),
+        configuredDataProvider = "dataProviders/unconfigured",
+      )
+
+    assertThat(run.sentRequest).isNull()
+    assertThat(run.reportResults()).isEmpty()
+    verifyBlocking(requisitionsServiceMock, times(1)) { fulfillDirectRequisition(any()) }
+  }
+
+  @Test
+  fun `impression validation counts an ID token failure as a request error and still fulfills`() =
+    runBlocking {
+      val run =
+        fulfillWithImpressionValidation(
+          mapOf(
+            FakeImpressionQueryFunction.IMPRESSION_COUNT_ENV to
+              VALIDATION_IMPRESSION_COUNT.toString()
+          ),
+          idTokenProvider = FailingIdTokenProvider(),
+        )
+
+      assertThat(run.sentRequest).isNull()
+      assertThat(
+          run.counterAttributeValues("edp_validation.cf_errors", "edp_validation.error_type")
+        )
+        .containsExactly(CloudFunctionException.ERROR_TYPE_ID_TOKEN)
+      assertThat(
+          run.counterAttributeValues("edp_validation.cf_errors", "edp_validation.data_provider")
+        )
+        .containsExactly(EDP_NAME)
+      assertThat(run.skipReasons()).containsExactly("cf_error")
+      assertThat(run.reportResult()).isEqualTo("SKIPPED")
+      verifyBlocking(requisitionsServiceMock, times(1)) { fulfillDirectRequisition(any()) }
+      verifyBlocking(requisitionMetadataServiceMock, times(1)) { fulfillRequisitionMetadata(any()) }
+    }
+
+  /** Outcome of fulfilling a direct impression requisition with impression validation enabled. */
+  private class ImpressionValidationRun(
+    val metricReader: InMemoryMetricReader,
+    val sentRequest: DataProviderImpressionQueryRequest?,
+  ) {
+    private val metrics = metricReader.collectAllMetrics()
+
+    fun counterAttributeValues(metricName: String, attributeKey: String): List<String> =
+      metrics
+        .filter { it.name == metricName }
+        .flatMap { it.longSumData.points }
+        .mapNotNull { it.attributes.get(AttributeKey.stringKey(attributeKey)) }
+
+    fun reportResults(): List<String> =
+      counterAttributeValues("edp_validation.report_results", "edp_validation.result")
+
+    fun reportResult(): String = reportResults().single()
+
+    fun skipReasons(): List<String> =
+      counterAttributeValues("edp_validation.skipped_queries", "edp_validation.skip_reason")
+  }
+
+  /**
+   * Fulfills [requisition] over [VALIDATION_IMPRESSION_COUNT] impressions of one campaign,
+   * validating its count against a [FakeImpressionQueryFunction] process configured by
+   * [functionEnv].
+   *
+   * @param selector how the requisition's EventGroup selects impressions
+   * @param entityKeyMapping reference-ID mapping for [selector], if any
+   * @param configuredDataProvider the DataProvider the validation config is for
+   * @param idTokenProvider ID tokens for calls to the function
+   */
+  private suspend fun fulfillWithImpressionValidation(
+    functionEnv: Map<String, String>,
+    selector: GroupedRequisitions.EventGroupDetails = eventGroupDetails {
+      entityKey =
+        GroupedRequisitionsKt.EventGroupDetailsKt.entityKey {
+          entityType = VALIDATION_ENTITY_TYPE
+          entityId = VALIDATION_ENTITY_ID
+        }
+    },
+    requisition: Requisition = DIRECT_IMPRESSION_REQUISITION,
+    entityKeyMapping: EventGroupReferenceIdEntityKeyMapping? = null,
+    configuredDataProvider: String = EDP_NAME,
+    idTokenProvider: IdTokenProvider = FakeIdTokenProvider(),
+  ): ImpressionValidationRun {
+    val impressionsTmpPath = Files.createTempDirectory(null).toFile()
+    val metadataTmpPath = Files.createTempDirectory(null).toFile()
+    val requestFile = Files.createTempFile(null, null).also { Files.delete(it) }
+    val sourceId = "validation-campaign"
+
+    whenever(impressionMetadataServiceMock.listImpressionMetadata(any()))
+      .thenReturn(
+        listImpressionMetadataResponse {
+          impressionMetadata += impressionMetadata {
+            state = ImpressionMetadata.State.ACTIVE
+            blobUri =
+              "file:///$IMPRESSIONS_METADATA_BUCKET/ds/$FIRST_EVENT_DATE/model-line/" +
+                "some-model-line/event-group-reference-id/$sourceId/metadata"
+          }
+        }
+      )
+    whenever(requisitionMetadataServiceMock.listRequisitionMetadata(any()))
+      .thenReturn(
+        listRequisitionMetadataResponse {
+          requisitionMetadata += requisitionMetadata {
+            state = RequisitionMetadata.State.STORED
+            cmmsCreateTime = timestamp { seconds = 12345 }
+            cmmsRequisition = REQUISITION_NAME
+            blobUri = "some-prefix"
+            blobTypeUrl = "some-blob-type-url"
+            groupId = "validation-group"
+            report = "report-name"
+          }
+        }
+      )
+    whenever(requisitionsServiceMock.getRequisition(any()))
+      .thenReturn(requisition { state = Requisition.State.UNFULFILLED })
+    whenever(requisitionsServiceMock.refuseRequisition(any()))
+      .thenReturn(requisition { state = Requisition.State.REFUSED })
+    whenever(requisitionMetadataServiceMock.refuseRequisitionMetadata(any()))
+      .thenReturn(requisitionMetadata { state = RequisitionMetadata.State.REFUSED })
+
+    val kmsClient = FakeKmsClient()
+    val kekUri = FakeKmsClient.KEY_URI_PREFIX + "validation-kek"
+    val kmsKeyHandle = KeysetHandle.generateNew(KeyTemplates.get("AES128_GCM"))
+    kmsClient.setAead(kekUri, kmsKeyHandle.getPrimitive(Aead::class.java))
+    val campaign = labeledImpressionEntityKey(VALIDATION_ENTITY_TYPE, VALIDATION_ENTITY_ID)
+    writeMappedImpressionBlob(
+      kmsClient = kmsClient,
+      kekUri = kekUri,
+      impressionsTmpPath = impressionsTmpPath,
+      metadataTmpPath = metadataTmpPath,
+      sourceId = sourceId,
+      impressions =
+        List(VALIDATION_IMPRESSION_COUNT.toInt()) {
+          labeledImpression(vid = it % 10 + 1L, entityKeys = listOf(campaign))
+        },
+      entityKeys =
+        listOf(
+          entityKeyGroup {
+            entityType = VALIDATION_ENTITY_TYPE
+            entityIds += VALIDATION_ENTITY_ID
+          }
+        ),
+      eventGroupReferenceId = "",
+    )
+
+    val groupedReqs = groupedRequisitions {
+      modelLine = "some-model-line"
+      groupId = "validation-group"
+      eventGroupMap += eventGroupMapEntry {
+        eventGroup = EVENT_GROUP_NAME
+        details =
+          selector.copy {
+            collectionIntervals += interval {
+              startTime = TIME_RANGE.start.toProtoTime()
+              endTime = TIME_RANGE.endExclusive.toProtoTime()
+            }
+          }
+      }
+      requisitions += requisitionEntry { this.requisition = Any.pack(requisition) }
+    }
+
+    val fulfillerSelector =
+      DefaultFulfillerSelector(
+        requisitionsStub = requisitionsStub,
+        requisitionsThrottler = FakeThrottler(),
+        kingdomThrottler = FakeThrottler(),
+        requisitionFulfillmentStubMap = emptyMap<String, RequisitionFulfillmentCoroutineStub>(),
+        dataProviderCertificateKey = DATA_PROVIDER_CERTIFICATE_KEY,
+        dataProviderSigningKeyHandle = EDP_RESULT_SIGNING_KEY,
+        noiserSelector = NoNoiserSelector(),
+        resultMinimumThresholds = null,
+        disableMultiPartyFrequencyVectorSuppression = false,
+        overrideImpressionMaxFrequencyPerUser = null,
+        supportedMultiPartyNoiseMechanisms = emptySet(),
+        trusTeeConfig =
+          TrusTeeConfig(
+            kmsClient = kmsClient,
+            workloadIdentityProvider = "test-wip",
+            impersonatedServiceAccount = "test-sa@example.com",
+            awsKmsParams = null,
+          ),
+        kekUriToKeyNameMap = emptyMap(),
+        trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
+        trusTeeV2MaxFrequencyPerUser = null,
+        logMeasurementValues = false,
+        metrics = metrics,
+        enableTrusTeeV2ClippingMetric = false,
+      )
+
+    val validationMetricReader = InMemoryMetricReader.create()
+    val validationMetrics =
+      EdpValidationMetrics(
+        SdkMeterProvider.builder().registerMetricReader(validationMetricReader).build().get("test")
+      )
+
+    FunctionsFrameworkInvokerProcess(
+        javaBinaryPath = FAKE_IMPRESSION_QUERY_FUNCTION_PATH,
+        classTarget = FakeImpressionQueryFunction::class.java.name,
+      )
+      .use { functionProcess ->
+        val port =
+          functionProcess.start(
+            functionEnv + (FakeImpressionQueryFunction.REQUEST_FILE_ENV to requestFile.toString())
+          )
+        val params = resultsFulfillerParams {
+          dataProvider = configuredDataProvider
+          impressionValidation = impressionValidationParams {
+            endpointUri = "http://localhost:$port"
+            warning = toleranceBand {
+              thresholdFraction = 0.02
+              minimumAbsoluteDeviation = 1
+            }
+            failure = toleranceBand {
+              thresholdFraction = 0.10
+              minimumAbsoluteDeviation = 1
+            }
+            minimumImpressionCount = 0
+          }
+        }
+        val validator =
+          RequisitionImpressionValidator.fromParams(
+            dataProvider = params.dataProvider,
+            impressionValidation =
+              checkNotNull(
+                ResultsFulfillerParamsValidator.impressionValidationWithDefaults(params)
+              ),
+            client = ValidationCloudFunctionClient(idTokenProvider = idTokenProvider),
+            metrics = validationMetrics,
+            logMeasurementValues = false,
+          )
+
+        ResultsFulfiller(
+            dataProvider = EDP_NAME,
+            privateEncryptionKey = PRIVATE_ENCRYPTION_KEY,
+            requisitionMetadataStub = requisitionMetadataStub,
+            requisitionsStub = requisitionsStub,
+            requisitionsThrottler = FakeThrottler(),
+            kingdomThrottler = FakeThrottler(),
+            groupedRequisitions = groupedReqs,
+            modelLineInfoMap = mapOf("some-model-line" to MODEL_LINE_INFO),
+            pipelineConfiguration = DEFAULT_PIPELINE_CONFIGURATION,
+            impressionDataSourceProvider =
+              ImpressionDataSourceProvider(
+                impressionMetadataStub = impressionMetadataStub,
+                dataProvider = "dataProviders/123",
+                impressionsMetadataStorageConfig = StorageConfig(rootDirectory = metadataTmpPath),
+              ),
+            impressionsStorageConfig = StorageConfig(rootDirectory = impressionsTmpPath),
+            kmsClient = kmsClient,
+            fulfillerSelector = fulfillerSelector,
+            wholeBlobEntityTypes = setOf(VALIDATION_ENTITY_TYPE),
+            eventGroupReferenceIdEntityKeyMapping = entityKeyMapping,
+            metrics = metrics,
+            impressionValidator = validator,
+          )
+          .fulfillRequisitions()
+      }
+
+    val sentRequest =
+      if (Files.exists(requestFile)) {
+        DataProviderImpressionQueryRequest.parseFrom(Files.readAllBytes(requestFile))
+      } else {
+        null
+      }
+    return ImpressionValidationRun(validationMetricReader, sentRequest)
+  }
+
+  /** [IdTokenProvider] that fails, standing in for an unavailable metadata server. */
+  private class FailingIdTokenProvider : IdTokenProvider {
+    override fun idTokenWithAudience(
+      targetAudience: String,
+      options: MutableList<IdTokenProvider.Option>?,
+    ): IdToken = throw IOException("Metadata server unavailable")
+  }
+
+  /** [IdTokenProvider] that returns a fixed sample token without contacting Google. */
+  private class FakeIdTokenProvider : IdTokenProvider {
+    override fun idTokenWithAudience(
+      targetAudience: String,
+      options: MutableList<IdTokenProvider.Option>?,
+    ): IdToken = IdToken.create(SAMPLE_JWT)
+
+    companion object {
+      // Sample expired JWT, used only to satisfy IdToken parsing.
+      private const val SAMPLE_JWT =
+        "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIiwi" +
+          "YWRtaW4iOnRydWUsImlhdCI6MTUxNjIzOTAyMiwiZXhwIjoxNTE2MjQyNjIyfQ.KMUFsIDTnFmyG3nMiGM6H9FN" +
+          "FUROf3wh7SmqJp-QV30"
+    }
   }
 
   private suspend fun assertMappedBlobResults(
@@ -4967,6 +6150,8 @@ class ResultsFulfillerTest {
         trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
         trusTeeV2MaxFrequencyPerUser = null,
         logMeasurementValues = false,
+        metrics = metrics,
+        enableTrusTeeV2ClippingMetric = false,
       )
     val resultsFulfiller =
       ResultsFulfiller(
@@ -5339,6 +6524,8 @@ class ResultsFulfillerTest {
         trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
         trusTeeV2MaxFrequencyPerUser = null,
         logMeasurementValues = false,
+        metrics = metrics,
+        enableTrusTeeV2ClippingMetric = false,
       )
     }
   }
@@ -5365,6 +6552,8 @@ class ResultsFulfillerTest {
         trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
         trusTeeV2MaxFrequencyPerUser = null,
         logMeasurementValues = false,
+        metrics = metrics,
+        enableTrusTeeV2ClippingMetric = false,
       )
     }
   }
@@ -5393,6 +6582,8 @@ class ResultsFulfillerTest {
           trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
           trusTeeV2MaxFrequencyPerUser = null,
           logMeasurementValues = false,
+          metrics = metrics,
+          enableTrusTeeV2ClippingMetric = false,
         )
 
       val frequencyVector = StripedByteFrequencyVector(POPULATION_SPEC_SIZE)
@@ -5430,6 +6621,8 @@ class ResultsFulfillerTest {
           trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
           trusTeeV2MaxFrequencyPerUser = null,
           logMeasurementValues = false,
+          metrics = metrics,
+          enableTrusTeeV2ClippingMetric = false,
         )
 
       val frequencyVector = StripedByteFrequencyVector(POPULATION_SPEC_SIZE)
@@ -5467,6 +6660,8 @@ class ResultsFulfillerTest {
           trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
           trusTeeV2MaxFrequencyPerUser = null,
           logMeasurementValues = false,
+          metrics = metrics,
+          enableTrusTeeV2ClippingMetric = false,
         )
 
       val frequencyVector = StripedByteFrequencyVector(POPULATION_SPEC_SIZE)
@@ -5509,6 +6704,8 @@ class ResultsFulfillerTest {
           trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
           trusTeeV2MaxFrequencyPerUser = null,
           logMeasurementValues = false,
+          metrics = metrics,
+          enableTrusTeeV2ClippingMetric = false,
         )
 
       val frequencyVector = StripedByteFrequencyVector(POPULATION_SPEC_SIZE)
@@ -5548,6 +6745,8 @@ class ResultsFulfillerTest {
           trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
           trusTeeV2MaxFrequencyPerUser = null,
           logMeasurementValues = false,
+          metrics = metrics,
+          enableTrusTeeV2ClippingMetric = false,
         )
 
       val frequencyVector = StripedByteFrequencyVector(POPULATION_SPEC_SIZE)
@@ -5586,6 +6785,8 @@ class ResultsFulfillerTest {
           trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
           trusTeeV2MaxFrequencyPerUser = null,
           logMeasurementValues = false,
+          metrics = metrics,
+          enableTrusTeeV2ClippingMetric = false,
         )
 
       val frequencyVector = StripedByteFrequencyVector(POPULATION_SPEC_SIZE)
@@ -5620,6 +6821,8 @@ class ResultsFulfillerTest {
           trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
           trusTeeV2MaxFrequencyPerUser = null,
           logMeasurementValues = false,
+          metrics = metrics,
+          enableTrusTeeV2ClippingMetric = false,
         )
 
       val frequencyVector = StripedByteFrequencyVector(POPULATION_SPEC_SIZE)
@@ -5641,6 +6844,21 @@ class ResultsFulfillerTest {
   }
 
   companion object {
+    private val FULFILMENT_LATENCY_METRICS =
+      listOf(
+        "edpa.results_fulfiller.requisition_fulfillment_latency",
+        "edpa.results_fulfiller.report_fulfillment_latency",
+        "edpa.results_fulfiller.requisition_fulfillment_latency_by_provider",
+        "edpa.results_fulfiller.report_fulfillment_latency_by_provider",
+      )
+
+    private val FULFILMENT_OUTCOME_METRICS =
+      FULFILMENT_LATENCY_METRICS +
+        listOf(
+          "edpa.results_fulfiller.requisitions_processed",
+          "edpa.results_fulfiller.requisitions_processed_by_provider",
+        )
+
     private val logger: Logger = Logger.getLogger(this::class.java.name)
     private val LAST_EVENT_DATE = LocalDate.now(ZoneId.of("America/New_York")).minusDays(1)
     private val FIRST_EVENT_DATE = LAST_EVENT_DATE.minusDays(1)
@@ -5675,6 +6893,23 @@ class ResultsFulfillerTest {
 
     private const val EDP_ID = "someDataProvider"
     private const val EDP_NAME = "dataProviders/$EDP_ID"
+    private const val VALIDATION_ENTITY_TYPE = "campaign"
+    private const val VALIDATION_ENTITY_ID = "campaign-validation"
+    private const val VALIDATION_IMPRESSION_COUNT = 1200L
+    private val FAKE_IMPRESSION_QUERY_FUNCTION_PATH =
+      Paths.get(
+        "wfa_measurement_system",
+        "src",
+        "main",
+        "kotlin",
+        "org",
+        "wfanet",
+        "measurement",
+        "edpaggregator",
+        "validation",
+        "testing",
+        "InvokeFakeImpressionQueryFunction",
+      )
     private const val EVENT_GROUP_NAME = "$EDP_NAME/eventGroups/name"
     private const val EDP_DISPLAY_NAME = "edp1"
     private val PRIVATE_ENCRYPTION_KEY =

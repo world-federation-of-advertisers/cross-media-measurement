@@ -47,9 +47,12 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.wfanet.measurement.api.v2alpha.ListRequisitionsRequestKt
 import org.wfanet.measurement.api.v2alpha.MeasurementSpec
+import org.wfanet.measurement.api.v2alpha.ModelLineEventTemplateVersions
+import org.wfanet.measurement.api.v2alpha.ModelLinesGrpcKt.ModelLinesCoroutineStub
 import org.wfanet.measurement.api.v2alpha.Requisition
 import org.wfanet.measurement.api.v2alpha.RequisitionKt.refusal
 import org.wfanet.measurement.api.v2alpha.RequisitionsGrpcKt.RequisitionsCoroutineStub
+import org.wfanet.measurement.api.v2alpha.getModelLineRequest
 import org.wfanet.measurement.api.v2alpha.listRequisitionsRequest
 import org.wfanet.measurement.common.ProtoReflection
 import org.wfanet.measurement.common.api.grpc.ResourceList
@@ -153,6 +156,7 @@ class RequisitionFetcher(
   private val maxRequisitionsPerGroup: Int = DEFAULT_MAX_REQUISITIONS_PER_GROUP,
   private val channelCapacity: Int = DEFAULT_CHANNEL_CAPACITY,
   private val metrics: RequisitionFetcherMetrics = RequisitionFetcherMetrics.Default,
+  private val checkpointPass: (suspend (Instant, Boolean) -> FetcherPassCheckpointState)? = null,
 ) {
 
   init {
@@ -176,6 +180,9 @@ class RequisitionFetcher(
     }
     ModelLineCutoverValidator.validate(modelLineCutovers, legacyModelLineMap.keys)
   }
+
+  private val modelLinesStub =
+    ModelLinesCoroutineStub(requisitionsStub.channel, requisitionsStub.callOptions)
 
   private data class ReportIdentifiers(
     val reportName: String,
@@ -244,15 +251,32 @@ class RequisitionFetcher(
     logger.info("Executing requisitionFetchingWorkflow for $dataProviderName...")
     val startMark = TimeSource.Monotonic.markNow()
 
-    val totalFetched = streamAndProcess()
+    var hadReportFailures = false
+    val totalFetched = streamAndProcess { hadReportFailures = true }
 
     val latencySeconds = startMark.elapsedNow().inWholeMilliseconds / 1000.0
     metrics.fetchLatency.record(latencySeconds, dataProviderAttrs)
 
     logger.info("Fetched $totalFetched requisitions for $dataProviderName")
+    if (checkpointPass != null) {
+      val completedAt = clock.instant()
+      try {
+        val state = checkpointPass.invoke(completedAt, hadReportFailures)
+        metrics.recordPassCheckpoint(dataProviderAttrs, state)
+      } catch (e: CancellationException) {
+        throw e
+      } catch (e: Exception) {
+        metrics.recordPassCheckpointGap(dataProviderAttrs, completedAt)
+        logger.log(
+          Level.WARNING,
+          "Could not record Fetcher pass checkpoint for $dataProviderName",
+          e,
+        )
+      }
+    }
   }
 
-  private suspend fun streamAndProcess(): Long =
+  private suspend fun streamAndProcess(onReportFailure: () -> Unit): Long =
     traceSuspending(spanName = SPAN_FETCH_REQUISITIONS, attributes = dataProviderAttrs) {
       var totalFetched = 0L
       coroutineScope {
@@ -273,6 +297,7 @@ class RequisitionFetcher(
                 metadataCache,
                 blockedRecoveryGroupIds,
                 terminalRequisitionNames,
+                onReportFailure,
               )
             }
           } finally {
@@ -517,11 +542,12 @@ class RequisitionFetcher(
    * invocation re-streams them and re-runs the report from scratch, self-healing transient failures
    * (metadata-service `UNAVAILABLE`, Spanner `ABORTED`, GCS hiccup) on the next run.
    *
-   * Operationally: the `report_failures` counter (with `error_type` label) is the alerting signal.
-   * A non-transient exception type (e.g. `IllegalStateException`, `NullPointerException`) recurring
-   * on the same `(data_provider, report_id)` across multiple runs is the smoking gun for a code bug
-   * that won't self-heal. Transient exception types (`StatusException` with `UNAVAILABLE` /
-   * `ABORTED` / `DEADLINE_EXCEEDED`) recovering on the next run are normal and should not page.
+   * The `report_failures` counter breaks down individual errors. The completed-pass checkpoint
+   * alerts when the provider has report failures on consecutive completed passes. A non-transient
+   * exception type (e.g. `IllegalStateException`, `NullPointerException`) recurring on the same
+   * `(data_provider, report_id)` across multiple runs is the smoking gun for a code bug that won't
+   * self-heal. Transient exception types (`StatusException` with `UNAVAILABLE` / `ABORTED` /
+   * `DEADLINE_EXCEEDED`) recovering on the next run are normal and should not page.
    */
   private suspend fun processReport(
     unit: ReportWorkUnit,
@@ -529,6 +555,7 @@ class RequisitionFetcher(
     metadataCache: MutableMap<String, List<RequisitionMetadata>>,
     blockedRecoveryGroupIds: MutableSet<String>,
     terminalRequisitionNames: MutableSet<String>,
+    onReportFailure: () -> Unit,
   ) {
     try {
       traceSuspending(
@@ -554,6 +581,7 @@ class RequisitionFetcher(
           metadataCache,
           blockedRecoveryGroupIds,
           terminalRequisitionNames,
+          onReportFailure,
         )
         Span.current().setAttribute(ReportTraceAttributes.OUTCOME, "succeeded")
       }
@@ -577,6 +605,7 @@ class RequisitionFetcher(
           error = failure,
         )
       }
+      onReportFailure()
       metrics.reportFailures.add(
         1,
         Attributes.builder()
@@ -622,6 +651,7 @@ class RequisitionFetcher(
     metadataCache: MutableMap<String, List<RequisitionMetadata>>,
     blockedRecoveryGroupIds: MutableSet<String>,
     terminalRequisitionNames: MutableSet<String>,
+    onReportFailure: () -> Unit,
   ) {
     val cachedMetadata =
       metadataCache.getOrPut(unit.reportId) { listRequisitionMetadataByReportId(unit.reportId) }
@@ -721,7 +751,7 @@ class RequisitionFetcher(
         }
       if (storageClient.getBlob(location.blobKey) != null) {
         metadataCache.remove(unit.reportId)
-        dispatchGroupOrLog(existingGroupId, unit.reportId) {
+        dispatchGroupOrLog(existingGroupId, unit.reportId, onReportFailure) {
           traceDispatchTransaction(
             requisitionNames = metadataList.map { it.cmmsRequisition },
             reportName = unit.reportId,
@@ -766,7 +796,7 @@ class RequisitionFetcher(
             null
           }
         if (rebuilt != null) {
-          dispatchGroupOrLog(existingGroupId, unit.reportId) {
+          dispatchGroupOrLog(existingGroupId, unit.reportId, onReportFailure) {
             traceDispatchTransaction(
               requisitionNames = pending.metadata.map { it.cmmsRequisition },
               reportName = unit.reportId,
@@ -840,7 +870,7 @@ class RequisitionFetcher(
         priorBlobForReport = true
         val newBlobKey = blobKey(directStoragePathPrefix, groupId)
         val newBlobUri = blobUri(directStoragePathPrefix, groupId)
-        dispatchGroupOrLog(groupId, unit.reportId) {
+        dispatchGroupOrLog(groupId, unit.reportId, onReportFailure) {
           traceDispatchTransaction(
             requisitionNames = chunk.map { it.name },
             reportName = unit.reportId,
@@ -974,10 +1004,27 @@ class RequisitionFetcher(
   private fun blobKey(storagePathPrefix: String, groupId: String): String =
     "$storagePathPrefix/$groupId"
 
-  /**
-   * Returns the report ID embedded in [requisition]'s [MeasurementSpec], or `null` if the spec
-   * cannot be parsed or has no report set.
-   */
+  private suspend fun validateCutoverEventTemplateVersions(cutover: ModelLineCutover) {
+    val visibleVersion = resolveEventTemplateVersion(cutover.externalModelLine)
+    for (leg in listOf(cutover.historicalModelLine, cutover.replacementModelLine)) {
+      val version =
+        if (leg == cutover.externalModelLine) visibleVersion else resolveEventTemplateVersion(leg)
+      require(version == visibleVersion) {
+        "Cutover model line $leg resolves to version $version, but " +
+          "${cutover.externalModelLine} resolves to version $visibleVersion"
+      }
+    }
+  }
+
+  private suspend fun resolveEventTemplateVersion(modelLine: String): Int {
+    val returnedLine =
+      kingdomListThrottler.onReady {
+        modelLinesStub.getModelLine(getModelLineRequest { name = modelLine })
+      }
+    return ModelLineEventTemplateVersions.resolve(returnedLine)
+  }
+
+  /** Selects and persists the impression source for a report. */
   private suspend fun resolveReportRouting(identifiers: ReportIdentifiers): ResolvedReportRouting {
     val cutover =
       modelLineCutovers.singleOrNull { it.externalModelLine == identifiers.externalModelLine }
@@ -989,6 +1036,7 @@ class RequisitionFetcher(
           requireNotNull(identifiers.reportInterval) {
             "Report ${identifiers.reportName} is missing reporting_metadata.report_interval"
           }
+        validateCutoverEventTemplateVersions(cutover)
         cutover.selectModelLine(reportInterval.startTime.toInstant())
       }
     val reportInterval =
@@ -1200,6 +1248,7 @@ class RequisitionFetcher(
   private suspend fun dispatchGroupOrLog(
     groupId: String,
     reportId: String,
+    onReportFailure: () -> Unit,
     block: suspend () -> Unit,
   ) {
     try {
@@ -1207,6 +1256,7 @@ class RequisitionFetcher(
     } catch (e: CancellationException) {
       throw e
     } catch (e: Exception) {
+      onReportFailure()
       metrics.reportFailures.add(
         1,
         Attributes.builder()

@@ -27,6 +27,7 @@ import io.grpc.StatusRuntimeException
 import io.grpc.inprocess.InProcessChannelBuilder
 import io.grpc.inprocess.InProcessServerBuilder
 import io.opentelemetry.api.GlobalOpenTelemetry
+import io.opentelemetry.api.common.AttributeKey
 import io.opentelemetry.api.trace.StatusCode
 import io.opentelemetry.sdk.OpenTelemetrySdk
 import io.opentelemetry.sdk.metrics.SdkMeterProvider
@@ -52,7 +53,9 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import org.junit.After
@@ -323,6 +326,35 @@ class VidLabelingMonitorTest {
   private fun List<MetricData>.gaugeValue(name: String): Long =
     associateBy { it.name }.getValue(name).longGaugeData.points.single().value
 
+  private fun assertUploadHygieneIssue(metrics: List<MetricData>, reason: String) {
+    for (signal in
+      listOf(
+        "missing_done_blobs",
+        "late_arriving_files",
+        "unregistered_done_blobs",
+        "ambiguous_done_marker_layouts",
+        "zero_impression_dates",
+      )) {
+      assertThat(metrics.gaugeValue("edpa.vid_labeling_monitor.$signal"))
+        .isEqualTo(if (signal == reason) 1L else 0L)
+    }
+    assertThat(metrics.gaugeValue("edpa.vid_labeling_monitor.upload_hygiene_issues")).isEqualTo(1L)
+    assertUploadHygieneObservation(metrics, "findings")
+  }
+
+  private fun assertUploadHygieneObservation(metrics: List<MetricData>, result: String) {
+    val observation =
+      metrics
+        .last { it.name == "edpa.vid_labeling_monitor.upload_hygiene_check_time" }
+        .longGaugeData
+        .points
+        .single()
+    assertThat(observation.value).isEqualTo(FIXED_NOW.toEpochMilli())
+    assertThat(observation.attributes.get(AttributeKey.stringKey("check_result"))).isEqualTo(result)
+    assertThat(observation.attributes.get(VidLabelingMonitorMetrics.DATA_PROVIDER_ATTR))
+      .isEqualTo(DATA_PROVIDER)
+  }
+
   /** Single long-counter point value for [name], failing if the metric was never emitted. */
   private fun List<MetricData>.counterValue(name: String): Long =
     associateBy { it.name }.getValue(name).longSumData.points.single().value
@@ -490,7 +522,9 @@ class VidLabelingMonitorTest {
       whenever(rawImpressionUploadModelLineService.getRawImpressionUploadModelLine(any()))
         .thenReturn(row)
 
-      assertThat(createMonitor().runDispatch().dispatchError).isFalse()
+      val result = createMonitor().runDispatch()
+      assertThat(result.availabilityCheckFailed).isTrue()
+      assertThat(result.dispatchError).isFalse()
 
       assertThat(tasks.values.map { it.generation }).containsExactly(1L, 2L).inOrder()
       assertThat(tasks.values.map { it.state })
@@ -928,7 +962,9 @@ class VidLabelingMonitorTest {
       whenever(rawImpressionUploadModelLineService.getRawImpressionUploadModelLine(any()))
         .thenThrow(Status.UNAVAILABLE.asRuntimeException())
 
-      assertThat(createMonitor().runDispatch().dispatchError).isFalse()
+      val result = createMonitor().runDispatch()
+      assertThat(result.availabilityCheckFailed).isTrue()
+      assertThat(result.dispatchError).isFalse()
 
       assertThat(items.values.single().state).isEqualTo(WorkItem.State.SUCCEEDED)
       assertThat(items.values.single().generation).isEqualTo(1L)
@@ -1367,7 +1403,8 @@ class VidLabelingMonitorTest {
           }
         )
 
-      createMonitor().runDispatch()
+      val result = createMonitor().runDispatch()
+      assertThat(result.availabilityCheckFailed).isFalse()
 
       verifyBlocking(workItemsService, never()) { retryWorkItem(any()) }
       assertThat(
@@ -1517,6 +1554,7 @@ class VidLabelingMonitorTest {
     labeledStorageClient: StorageClient = vidLabeledImpressionsStorageClient,
     availabilityWorkItemsStub: WorkItemsGrpcKt.WorkItemsCoroutineStub = workItemsStub,
     clock: Clock = fixedClock,
+    rawStorageClient: StorageClient = rawImpressionsStorageClient,
   ): VidLabelingMonitor =
     VidLabelingMonitor(
       rawImpressionUploadStub = rawImpressionUploadStub,
@@ -1529,7 +1567,7 @@ class VidLabelingMonitorTest {
       rawImpressionsBlobPrefix = RAW_IMPRESSIONS_PREFIX,
       rawInputQuietPeriod = Duration.ZERO,
       rawImpressionUploadFileStub = rawImpressionUploadFileStub,
-      rawImpressionsStorageClientProvider = { rawImpressionsStorageClient },
+      rawImpressionsStorageClientProvider = { rawStorageClient },
       vidLabeledImpressionsStorageClientProvider = { labeledStorageClient },
       poolAssignmentJobStub = poolAssignmentJobStub,
       rankerJobStub = rankerJobStub,
@@ -2774,8 +2812,19 @@ class VidLabelingMonitorTest {
 
     createMonitor().runHealth()
 
-    assertThat(collectMetrics().gaugeValue("edpa.vid_labeling_monitor.missing_done_blobs"))
-      .isEqualTo(1)
+    val metrics = collectMetrics()
+    assertUploadHygieneIssue(metrics, "missing_done_blobs")
+    val hygiene =
+      metrics
+        .single { it.name == "edpa.vid_labeling_monitor.upload_hygiene_issues" }
+        .longGaugeData
+        .points
+        .single()
+    assertThat(hygiene.value).isEqualTo(1)
+    assertThat(
+        hygiene.attributes.get(AttributeKey.stringKey("edpa.vid_labeling_monitor.data_provider"))
+      )
+      .isEqualTo(DATA_PROVIDER)
   }
 
   @Test
@@ -2806,6 +2855,7 @@ class VidLabelingMonitorTest {
     val metrics = collectMetrics()
     assertThat(metrics.gaugeValue("edpa.vid_labeling_monitor.zero_impression_dates")).isEqualTo(1)
     assertThat(metrics.gaugeValue("edpa.vid_labeling_monitor.missing_done_blobs")).isEqualTo(0)
+    assertUploadHygieneIssue(collectMetrics(), "zero_impression_dates")
   }
 
   @Test
@@ -2975,40 +3025,75 @@ class VidLabelingMonitorTest {
     val result = createMonitor().runHealth()
 
     assertThat(result.unregisteredDoneBlobs).isEqualTo(1)
+    assertUploadHygieneIssue(collectMetrics(), "unregistered_done_blobs")
   }
 
   @Test
   fun `reports late-arriving files uploaded after the done blob`() = runBlocking {
-    stubUploads(active = listOf(upload("active-1", RawImpressionUpload.State.ACTIVE, FIXED_NOW)))
-    stubModelLines()
-    stubFiles(
-      rawImpressionUploadFile {
-        blobUri = "gs://raw-bucket/edp7/2026-06-01/data-late"
-        eventDate = date {
-          year = 2026
-          month = 6
-          day = 1
-        }
-      }
+    seedRaw("edp7/2026-06-01/data-on-time")
+    val doneGeneration = seedRawVersion("edp7/2026-06-01/done")
+    stubUploads(
+      completed =
+        listOf(
+          upload(
+            "complete",
+            RawImpressionUpload.State.COMPLETED,
+            FIXED_NOW,
+            doneBlobGeneration = doneGeneration,
+          )
+        )
     )
-    seedRaw("edp7/2026-06-01/done")
-    kotlinx.coroutines.delay(5)
+    stubModelLines()
+    stubFiles()
     seedRaw("edp7/2026-06-01/data-late")
 
-    createMonitor().runHealth()
+    val createTimes =
+      mapOf(
+        "data-on-time" to FIXED_NOW.minusSeconds(120),
+        "done" to FIXED_NOW.minusSeconds(60),
+        "data-late" to FIXED_NOW.minusSeconds(30),
+      )
+    val storage =
+      object : StorageClient by rawImpressionsStorageClient {
+        override suspend fun listBlobs(prefix: String?): Flow<StorageClient.Blob> =
+          rawImpressionsStorageClient.listBlobs(prefix).map { blob ->
+            object :
+              ConditionalOperationStorageClient.Blob by (blob
+                as ConditionalOperationStorageClient.Blob) {
+              override val createTime = createTimes.getValue(blob.blobKey.substringAfterLast('/'))
+            }
+          }
+      }
+    createMonitor(rawStorageClient = storage).runHealth()
 
-    assertThat(collectMetrics().gaugeValue("edpa.vid_labeling_monitor.late_arriving_files"))
-      .isEqualTo(1)
+    assertUploadHygieneIssue(collectMetrics(), "late_arriving_files")
   }
 
   @Test
   fun `reports overlapping parent and child done markers`() = runBlocking {
-    stubUploads()
+    seedRaw("edp7/2026-06-01/backfill/data")
+    val child = seedRawVersion("edp7/2026-06-01/backfill/done")
+    val parent = seedRawVersion("edp7/2026-06-01/done")
+    stubUploads(
+      completed =
+        listOf(
+          upload(
+            "parent",
+            RawImpressionUpload.State.COMPLETED,
+            FIXED_NOW,
+            doneBlobGeneration = parent,
+          ),
+          upload(
+            "child",
+            RawImpressionUpload.State.COMPLETED,
+            FIXED_NOW,
+            doneBlobGeneration = child,
+            doneBlobUri = "gs://raw-bucket/edp7/2026-06-01/backfill/done",
+          ),
+        )
+    )
     stubModelLines()
     stubFiles()
-    seedRaw("edp7/2026-06-01/backfill/data")
-    seedRaw("edp7/2026-06-01/backfill/done")
-    seedRaw("edp7/2026-06-01/done")
 
     val result = createMonitor().runHealth()
 
@@ -3017,6 +3102,7 @@ class VidLabelingMonitorTest {
         collectMetrics().gaugeValue("edpa.vid_labeling_monitor.ambiguous_done_marker_layouts")
       )
       .isEqualTo(1)
+    assertUploadHygieneIssue(collectMetrics(), "ambiguous_done_marker_layouts")
   }
 
   @Test
@@ -3028,8 +3114,11 @@ class VidLabelingMonitorTest {
     val result = createMonitor().runHealth()
 
     assertThat(result.dataQualityCheckFailed).isFalse()
-    assertThat(collectMetrics().gaugeValue("edpa.vid_labeling_monitor.data_quality_check_failed"))
+    val metrics = collectMetrics()
+    assertThat(metrics.gaugeValue("edpa.vid_labeling_monitor.data_quality_check_failed"))
       .isEqualTo(0)
+    assertThat(metrics.gaugeValue("edpa.vid_labeling_monitor.upload_hygiene_issues")).isEqualTo(0)
+    assertUploadHygieneObservation(metrics, "clean")
   }
 
   @Test
@@ -3037,11 +3126,33 @@ class VidLabelingMonitorTest {
     runBlocking {
       stubUploads(active = listOf(upload("active-1", RawImpressionUpload.State.ACTIVE, FIXED_NOW)))
       stubModelLines()
+      stubFiles()
+      seedRaw("edp7/2026-06-02/data-1")
+      val monitor = createMonitor()
+      monitor.runHealth()
+      val precedingRun = collectMetrics()
+      assertThat(precedingRun.gaugeValue("edpa.vid_labeling_monitor.upload_hygiene_issues"))
+        .isEqualTo(1)
+      assertThat(precedingRun.gaugeValue("edpa.vid_labeling_monitor.upload_hygiene_check_time"))
+        .isEqualTo(FIXED_NOW.toEpochMilli())
+      metricExporter.reset()
+      spanExporter.reset()
       whenever(rawImpressionUploadFileService.listRawImpressionUploadFiles(any()))
         .thenThrow(StatusRuntimeException(Status.INTERNAL))
 
       // Non-blocking: the health run completes despite the crawl failure.
-      val result = createMonitor().runHealth()
+      val later = FIXED_NOW.plusSeconds(60)
+      val result = createMonitor(clock = Clock.fixed(later, fixedClock.zone)).runHealth()
+      val failedRun = collectMetrics()
+      assertThat(failedRun.gaugeValue("edpa.vid_labeling_monitor.upload_hygiene_issues"))
+        .isEqualTo(0)
+      val checkRuns =
+        failedRun
+          .single { it.name == "edpa.vid_labeling_monitor.upload_hygiene_check_time" }
+          .longGaugeData
+          .points
+          .associate { it.attributes.get(AttributeKey.stringKey("check_result")) to it.value }
+      assertThat(checkRuns).containsEntry("failed", later.toEpochMilli())
 
       assertThat(result.dataQualityCheckFailed).isTrue()
       assertThat(result.hasIssues).isTrue()
@@ -3468,6 +3579,7 @@ class VidLabelingMonitorTest {
 
     val result = createMonitor().runHealth()
 
+    assertThat(result.phaseRecoveryCheckFailed).isFalse()
     assertThat(result.unrecoverableRecoveries).isEqualTo(1)
     assertThat(result.recoveredTransitions).isEqualTo(0)
     assertThat(result.hasIssues).isTrue()
@@ -3497,6 +3609,7 @@ class VidLabelingMonitorTest {
 
     val result = createMonitor().runHealth()
 
+    assertThat(result.phaseRecoveryCheckFailed).isTrue()
     assertThat(result.unrecoverableRecoveries).isEqualTo(0)
     assertThat(result.recoveredTransitions).isEqualTo(0)
     assertThat(collectMetrics().gaugeValue("edpa.vid_labeling_monitor.recovery_unrecoverable"))
@@ -3844,6 +3957,7 @@ class VidLabelingMonitorTest {
 
     val result = createMonitor().runHealth()
 
+    assertThat(result.phaseRecoveryCheckFailed).isTrue()
     assertThat(result.recoveredTransitions).isEqualTo(0)
     assertThat(result.recoveryExhausted).isEqualTo(0)
     assertThat(collectMetrics().counterValue("edpa.vid_labeling_monitor.recovery_step_failures"))
@@ -3935,13 +4049,23 @@ class VidLabelingMonitorTest {
             eventTemplateVersion = 1
             labelerInputFieldMapping +=
               LabelerInputFieldMapping.newBuilder()
-                .setFieldPath("age")
-                .setScalar(ScalarColumn.newBuilder().setColumn("user_age"))
+                .setFieldPath("event_id.id")
+                .setScalar(ScalarColumn.newBuilder().setColumn("event_id"))
                 .build()
             labelerInputFieldMapping +=
               LabelerInputFieldMapping.newBuilder()
-                .setFieldPath("gender")
-                .setScalar(ScalarColumn.newBuilder().setColumn("user_gender"))
+                .setFieldPath("profile_info.phone_user_info.user_id")
+                .setScalar(ScalarColumn.newBuilder().setColumn("phone_id"))
+                .build()
+            labelerInputFieldMapping +=
+              LabelerInputFieldMapping.newBuilder()
+                .setFieldPath("timestamp_usec")
+                .setScalar(ScalarColumn.newBuilder().setColumn("event_timestamp"))
+                .build()
+            labelerInputFieldMapping +=
+              LabelerInputFieldMapping.newBuilder()
+                .setFieldPath("device_type")
+                .setScalar(ScalarColumn.newBuilder().setColumn("device_type"))
                 .build()
           }
       )

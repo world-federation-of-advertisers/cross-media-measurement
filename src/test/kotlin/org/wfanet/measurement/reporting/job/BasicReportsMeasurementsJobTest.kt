@@ -50,7 +50,6 @@ import org.wfanet.measurement.api.v2alpha.MeasurementSpecKt
 import org.wfanet.measurement.api.v2alpha.MeasurementsGrpcKt.MeasurementsCoroutineImplBase
 import org.wfanet.measurement.api.v2alpha.MeasurementsGrpcKt.MeasurementsCoroutineStub
 import org.wfanet.measurement.api.v2alpha.ModelLineKey
-import org.wfanet.measurement.api.v2alpha.copy
 import org.wfanet.measurement.api.v2alpha.createMeasurementRequest
 import org.wfanet.measurement.api.v2alpha.measurement
 import org.wfanet.measurement.api.v2alpha.measurementConsumer
@@ -460,13 +459,13 @@ class BasicReportsMeasurementsJobTest {
         }
     }
 
-    private val MULTIMEASUREMENT: Measurement.Multimeasurement =
-      MeasurementKt.multimeasurement {
+    private val MULTIMEASUREMENT: Measurement.MultiMeasurement =
+      MeasurementKt.multiMeasurement {
         dataProviderVectors +=
-          MeasurementKt.MultimeasurementKt.dataProviderVectors {
+          MeasurementKt.MultiMeasurementKt.dataProviderVectors {
             dataProvider = "dataProviders/dp1"
             vectors +=
-              MeasurementKt.MultimeasurementKt.vector {
+              MeasurementKt.MultiMeasurementKt.vector {
                 index = 0
                 requisitionSpec = requisitionSpec {}
               }
@@ -497,7 +496,6 @@ class BasicReportsMeasurementsJobTest {
       measurement = measurement {
         measurementConsumerCertificate = SIGNING_CERTIFICATE_NAME
         unsignedMeasurementSpec = measurementSpec {
-          measurementPublicKey = MEASUREMENT_PUBLIC_KEY
           multi = MeasurementSpec.MultiMeasurementSpec.getDefaultInstance()
           vidSamplingInterval =
             MeasurementSpecKt.vidSamplingInterval {
@@ -511,17 +509,7 @@ class BasicReportsMeasurementsJobTest {
               basicReport = BASIC_REPORT_NAME
             }
         }
-        multimeasurement =
-          MULTIMEASUREMENT.copy {
-            dataProviderVectors[0] =
-              dataProviderVectors[0].copy {
-                vectors[0] =
-                  vectors[0].copy {
-                    requisitionSpec =
-                      requisitionSpec.copy { measurementPublicKey = MEASUREMENT_PUBLIC_KEY }
-                  }
-              }
-          }
+        multiMeasurement = MULTIMEASUREMENT
         measurementReferenceId = reportComputation.cmmsCreateMeasurementRequestId
       }
     }

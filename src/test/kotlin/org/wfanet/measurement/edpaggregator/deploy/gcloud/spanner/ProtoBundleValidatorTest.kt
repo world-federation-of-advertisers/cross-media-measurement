@@ -28,6 +28,7 @@ import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.junit.runners.JUnit4
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.testing.ProtoBundleValidator
+import org.wfanet.measurement.internal.edpaggregator.RequisitionMetadataState
 
 @RunWith(JUnit4::class)
 class ProtoBundleValidatorTest {
@@ -160,8 +161,40 @@ class ProtoBundleValidatorTest {
   @Test
   fun `validate accepts the EDP Aggregator changelog`() {
     ClassLoaderResourceAccessor(javaClass.classLoader).use { accessor ->
-      ProtoBundleValidator.validate("edpaggregator/spanner/changelog.yaml", accessor)
+      ProtoBundleValidator.validate(
+        "edpaggregator/spanner/changelog.yaml",
+        accessor,
+        requiredEnums = listOf(RequisitionMetadataState.getDescriptor()),
+      )
     }
+  }
+
+  @Test
+  fun `validate rejects enum values missing from the stored bundle`() {
+    val descriptor = RequisitionMetadataState.getDescriptor()
+    val file = descriptor.file.toProto().toBuilder()
+    val enum = file.getEnumTypeBuilder(0)
+    enum.removeValue(enum.valueList.indexOfFirst { it.number == 6 })
+    val descriptors =
+      DescriptorProtos.FileDescriptorSet.newBuilder().addFile(file).build().toByteArray()
+    val root = temporaryFolder.newFolder().toPath()
+    Files.writeString(
+      root.resolve("migration.sql"),
+      "--liquibase formatted sql\n--changeset test:1 dbms:cloudspanner\n" +
+        "SET PROTO_DESCRIPTORS = '${Base64.getEncoder().encodeToString(descriptors)}';\n" +
+        "CREATE PROTO BUNDLE (`${descriptor.fullName}`);",
+    )
+    val error =
+      assertFailsWith<IllegalArgumentException> {
+        DirectoryResourceAccessor(root).use { accessor ->
+          ProtoBundleValidator.validate(
+            "migration.sql",
+            accessor,
+            requiredEnums = listOf(descriptor),
+          )
+        }
+      }
+    assertThat(error.message).contains("REQUISITION_METADATA_STATE_WITHDRAWN = 6")
   }
 
   @Test
