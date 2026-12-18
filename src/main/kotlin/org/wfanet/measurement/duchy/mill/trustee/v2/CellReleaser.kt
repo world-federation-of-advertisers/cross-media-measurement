@@ -27,22 +27,15 @@ import org.wfanet.measurement.computation.ResultNoiser
 /**
  * Noises a cell and thresholds it as a result: the second level of small-cell suppression.
  *
- * Figures counted from the base vectors cover only the VID sampling interval. As in TrusTEE v1,
- * they are noised in-sample and released scaled by 1 / [vidSamplingIntervalWidth], with their
- * variances scaled by its square. Impressions the `DataProvider`s reported already cover the whole
- * population, so they are released as reported.
+ * The released figures are in-sample: neither reach nor impressions are scaled by the VID sampling
+ * interval. The thresholds are compared against the figures scaled by [vidSamplingIntervalWidth],
+ * as TrusTEE v1 compares them.
  */
 class CellReleaser(
   private val resultMinimumThresholds: ResultMinimumThresholds?,
   private val noise: CellNoise,
   private val vidSamplingIntervalWidth: Double,
 ) {
-  init {
-    require(vidSamplingIntervalWidth > 0.0 && vidSamplingIntervalWidth <= 1.0) {
-      "VID sampling interval width must be in (0, 1], got $vidSamplingIntervalWidth"
-    }
-  }
-
   /**
    * Returns the released [cell].
    *
@@ -52,22 +45,21 @@ class CellReleaser(
    * is suppressed. Otherwise its histogram is folded down by
    * [ReachAndFrequencyComputations.foldDownBelowThresholds].
    *
-   * @param reportedImpressions the whole-population impressions the `DataProvider`s reported for
-   *   [cell], or `null` to count them from [cell]
+   * @param reportedImpressions the in-sample impressions the `DataProvider`s reported for [cell],
+   *   or `null` to count them from [cell]
    */
   fun release(
     cell: QueryEvaluator.Cell,
     reportedImpressions: MultimeasurementEvaluator.ReportedImpressions?,
   ): QueryResult.Cell {
     val noiser: ResultNoiser = noise.cellNoiser(cell)
-    val reach: Long = scale(noiser.noiseReach(cell.reach).coerceAtLeast(0L))
-    val reachVariance: Double = scaleVariance(noise.unitVariance)
+    val reach: Long = noiser.noiseReach(cell.reach).coerceAtLeast(0L)
     val impressions: Long
     val impressionVariance: Double
     if (reportedImpressions == null) {
       val counted: CellNoise.Impressions = noise.impressions(cell)
-      impressions = scale(counted.value)
-      impressionVariance = scaleVariance(counted.variance)
+      impressions = counted.value
+      impressionVariance = counted.variance
     } else {
       impressions = reportedImpressions.value
       impressionVariance = reportedImpressions.variance
@@ -88,8 +80,8 @@ class CellReleaser(
     if (thresholds != null) {
       if (
         !thresholds.meets(
-          scaledReach = reach.toDouble(),
-          scaledImpressions = impressions.toDouble(),
+          scaledReach = reach / vidSamplingIntervalWidth,
+          scaledImpressions = impressions / vidSamplingIntervalWidth,
         )
       ) {
         return suppressed(cell)
@@ -110,21 +102,14 @@ class CellReleaser(
     return QueryResultKt.cell {
       attributeValues += cell.toAttributeValues()
       this.reach = reach
-      this.reachVariance = reachVariance
+      reachVariance = noise.unitVariance
       this.impressions = impressions
       this.impressionVariance = impressionVariance
-      frequencyBins += bins.map { scale(it) }
-      frequencyBinVariance += binVariances.map { scaleVariance(it) }
+      frequencyBins += bins.toList()
+      frequencyBinVariance += binVariances.toList()
       populationSize = cell.populationSize
     }
   }
-
-  /** Returns in-sample [count] scaled up to the whole population. */
-  private fun scale(count: Long): Long = (count / vidSamplingIntervalWidth).toLong()
-
-  /** Returns the variance of an in-sample count scaled up by [scale]. */
-  private fun scaleVariance(variance: Double): Double =
-    variance / (vidSamplingIntervalWidth * vidSamplingIntervalWidth)
 
   /** Returns [cell] suppressed: zero metrics, no variances, and `suppressed` set. */
   fun suppressed(cell: QueryEvaluator.Cell): QueryResult.Cell {
