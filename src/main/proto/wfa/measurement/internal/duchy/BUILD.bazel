@@ -102,6 +102,17 @@ kt_jvm_grpc_proto_library(
 )
 
 proto_library(
+    name = "trus_tee_stage_work_item_proto",
+    srcs = ["trus_tee_stage_work_item.proto"],
+    strip_import_prefix = IMPORT_PREFIX,
+)
+
+kt_jvm_proto_library(
+    name = "trus_tee_stage_work_item_kt_jvm_proto",
+    deps = [":trus_tee_stage_work_item_proto"],
+)
+
+proto_library(
     name = "computation_token_proto",
     srcs = ["computation_token.proto"],
     strip_import_prefix = IMPORT_PREFIX,
