@@ -67,9 +67,12 @@ import org.wfanet.measurement.edpaggregator.v1alpha.UploadHealingOperation
 import org.wfanet.measurement.edpaggregator.v1alpha.UploadHealingStep
 import org.wfanet.measurement.edpaggregator.v1alpha.VidLabelerParams
 import org.wfanet.measurement.edpaggregator.v1alpha.acquireDataAvailabilitySyncLeaseRequest
+import org.wfanet.measurement.edpaggregator.v1alpha.admitRankIndexPublicationAttemptRequest
+import org.wfanet.measurement.edpaggregator.v1alpha.batchCreateRankIndexBlobsRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.copy
 import org.wfanet.measurement.edpaggregator.v1alpha.createImpressionMetadataRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.createRankIndexBlobRequest
+import org.wfanet.measurement.edpaggregator.v1alpha.createRankIndexPublicationAttemptRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.createRawImpressionUploadFileRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.createRawImpressionUploadModelLineRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.createRawImpressionUploadRequest
@@ -86,6 +89,7 @@ import org.wfanet.measurement.edpaggregator.v1alpha.markRawImpressionUploadModel
 import org.wfanet.measurement.edpaggregator.v1alpha.markRawImpressionUploadModelLineRankingRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.markRawImpressionUploadRegistrationCompleteRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.rankIndexBlob
+import org.wfanet.measurement.edpaggregator.v1alpha.rankIndexPublicationAttempt
 import org.wfanet.measurement.edpaggregator.v1alpha.rawImpressionUpload
 import org.wfanet.measurement.edpaggregator.v1alpha.rawImpressionUploadFile
 import org.wfanet.measurement.edpaggregator.v1alpha.rawImpressionUploadModelLine
@@ -512,25 +516,59 @@ class VidLabelingHealingControllerIntegrationTest {
     )
   }
 
-  private suspend fun createSnapshot(uploadName: String): RankIndexBlob =
-    rankIndexBlobsStub.createRankIndexBlob(
-      createRankIndexBlobRequest {
-        parent = uploadName
-        rankIndexBlob = rankIndexBlob {
-          blobType = RankIndexBlob.BlobType.SNAPSHOT
-          cmmsModelLine = MODEL_LINE
-          poolOffset = 0L
-          blobUri = "gs://rank-index/${uploadName.substringAfterLast('/')}"
-          blobChecksum = ByteString.copyFromUtf8("checksum")
-          encryptedDek = encryptedDek {
-            kekUri = "kms://kek"
-            ciphertext = ByteString.copyFromUtf8("ciphertext")
+  private suspend fun createSnapshot(uploadName: String): RankIndexBlob {
+    val attempt =
+      rankIndexBlobsStub.createRankIndexPublicationAttempt(
+        createRankIndexPublicationAttemptRequest {
+          parent = uploadName
+          requestId = UUID.randomUUID().toString()
+          rankIndexPublicationAttempt = rankIndexPublicationAttempt {
+            cmmsModelLine = MODEL_LINE
+            poolOffset = 0L
+            storageRoot = "gs://rank-index"
           }
-          maxEventDate = BASE_EVENT_DATE.toProtoDate()
         }
+      )
+    rankIndexBlobsStub.admitRankIndexPublicationAttempt(
+      admitRankIndexPublicationAttemptRequest {
+        name = attempt.name
         requestId = UUID.randomUUID().toString()
       }
     )
+    val snapshot = rankIndexBlob {
+      blobType = RankIndexBlob.BlobType.SNAPSHOT
+      cmmsModelLine = MODEL_LINE
+      poolOffset = 0L
+      blobUri = attempt.snapshotUri.removePrefix("gs://rank-index/")
+      blobChecksum = ByteString.copyFromUtf8("checksum")
+      encryptedDek = encryptedDek {
+        kekUri = "kms://kek"
+        ciphertext = ByteString.copyFromUtf8("ciphertext")
+      }
+      maxEventDate = BASE_EVENT_DATE.toProtoDate()
+    }
+    return rankIndexBlobsStub
+      .batchCreateRankIndexBlobs(
+        batchCreateRankIndexBlobsRequest {
+          parent = uploadName
+          publicationAttempt = attempt.name
+          requests += createRankIndexBlobRequest {
+            requestId = UUID.randomUUID().toString()
+            rankIndexBlob = snapshot
+          }
+          requests += createRankIndexBlobRequest {
+            requestId = UUID.randomUUID().toString()
+            rankIndexBlob =
+              snapshot.copy {
+                blobType = RankIndexBlob.BlobType.DAY_ONLY
+                blobUri = attempt.dayOnlyUri.removePrefix("gs://rank-index/")
+              }
+          }
+        }
+      )
+      .rankIndexBlobsList
+      .single { it.blobType == RankIndexBlob.BlobType.SNAPSHOT }
+  }
 
   private suspend fun rewriteDoneBlob(
     doneBlobUri: String,
