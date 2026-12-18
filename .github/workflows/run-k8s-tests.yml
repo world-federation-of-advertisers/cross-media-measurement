@@ -38,6 +38,35 @@ permissions:
   id-token: write
 
 jobs:
+  check-kingdom-requisition-metrics:
+    name: Check Kingdom requisition metrics reads
+    if: inputs.environment == 'dev'
+    runs-on: ubuntu-24.04
+    environment: ${{ inputs.environment }}
+    steps:
+    - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+
+    - name: Load CMMS environment configuration
+      id: cmms-config
+      uses: ./.github/actions/load-cmms-environment
+      with:
+        environment: ${{ inputs.environment }}
+
+    - name: Authenticate to Google Cloud
+      uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+      with:
+        workload_identity_provider: ${{ fromJSON(steps.cmms-config.outputs.config).WORKLOAD_IDENTITY_PROVIDER }}
+        service_account: ${{ fromJSON(steps.cmms-config.outputs.config).GKE_CONFIG_SERVICE_ACCOUNT }}
+
+    - name: Get Kingdom GKE cluster credentials
+      uses: google-github-actions/get-gke-credentials@3da1e46a907576cefaa90c484278bb5b259dd395 # v3.0.0
+      with:
+        cluster_name: kingdom
+        location: ${{ fromJSON(steps.cmms-config.outputs.config).GCLOUD_ZONE }}
+
+    - name: Read requisition metrics pages
+      run: bash .github/workflows/scripts/check-kingdom-requisition-metrics.sh
+
   run-tests:
     runs-on: ubuntu-24.04
     environment: ${{ inputs.environment }}
