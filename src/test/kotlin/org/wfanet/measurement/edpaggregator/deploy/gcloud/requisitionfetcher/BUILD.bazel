@@ -74,3 +74,19 @@ kt_jvm_test(
         "@wfa_consent_signaling_client//src/main/kotlin/org/wfanet/measurement/consent/client/measurementconsumer",
     ],
 )
+
+kt_jvm_test(
+    name = "GcsFetcherPassCheckpointTest",
+    size = "small",
+    srcs = ["GcsFetcherPassCheckpointTest.kt"],
+    associates = ["//src/main/kotlin/org/wfanet/measurement/edpaggregator/deploy/gcloud/requisitionfetcher:requisition_fetcher_function"],
+    test_class = "org.wfanet.measurement.edpaggregator.deploy.gcloud.requisitionfetcher.GcsFetcherPassCheckpointTest",
+    deps = [
+        "//src/main/kotlin/org/wfanet/measurement/edpaggregator/requisitionfetcher:requisition_fetcher_metrics",
+        "@wfa_common_jvm//imports/java/com/google/cloud/storage",
+        "@wfa_common_jvm//imports/java/com/google/common/truth",
+        "@wfa_common_jvm//imports/java/org/junit",
+        "@wfa_common_jvm//imports/kotlin/kotlinx/coroutines:core",
+        "@wfa_common_jvm//imports/kotlin/org/mockito/kotlin",
+    ],
+)

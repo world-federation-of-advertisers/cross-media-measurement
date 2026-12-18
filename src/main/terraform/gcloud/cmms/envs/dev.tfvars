@@ -65,3 +65,38 @@ vid_labeling_healing_labeled_output_object_prefixes = [
 data_watcher_delete_work_item_config_file_path = "envs/dev/data-watcher-delete-work-items-config.textproto"
 
 meta_impression_query_ad_account_id_metadata_key = "ad_account_id"
+
+# The shared GKE deployment runs this EDP7 sync daily at 06:00 UTC in preview.
+edpa_fetcher_freshness_wait_minutes = 70
+
+edpa_scheduled_job_inventory = {
+  # Weekly at 06:00 UTC Sunday. Track both configured paths with one day of grace.
+  recover-missing-impression-metadata-edp7-raw = {
+    job = "recovery"
+    labels = {
+      container_name                                      = "recover-missing-impression-metadata-edp7-container"
+      edpa_data_availability_recovery_edp_impression_path = "edp/edp7"
+    }
+    enabled_since_seconds = 1789389501
+    max_age_seconds       = 691200
+  }
+  recover-missing-impression-metadata-edp7-vid-labeled = {
+    job = "recovery"
+    labels = {
+      container_name                                      = "recover-missing-impression-metadata-edp7-container"
+      edpa_data_availability_recovery_edp_impression_path = "vid-labeled-impressions/edp/edp7"
+    }
+    enabled_since_seconds = 1789389501
+    max_age_seconds       = 691200
+  }
+  sync-event-group-activities-edp7-cronjob = {
+    job = "event_group_activities"
+    labels = {
+      container_name     = "sync-event-group-activities-edp7-container"
+      data_provider_name = "dataProviders/T5RryPMNong"
+    }
+    # Creation time of the enabled CronJob in the kingdom cluster.
+    enabled_since_seconds = 1783555370
+    max_age_seconds       = 90000
+  }
+}

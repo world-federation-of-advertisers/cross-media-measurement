@@ -23,7 +23,12 @@ import java.security.MessageDigest
 import java.time.Clock
 import java.time.Instant
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.asFlow
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.flatMapMerge
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.withContext
 import org.wfanet.measurement.storage.SelectedStorageClient
 
@@ -217,12 +222,12 @@ class GcsImpressionScrubVersions(
     }
 
   /** Deletes the exact replacement namespace of a sealed, fully staged deletion. */
-  suspend fun purgeBatchedStaging(prefix: String) {
+  suspend fun purgeBatchedStaging(prefix: String, maxFilesInParallel: Int) {
     val parent = prefix.substringBeforeLast('/').substringAfterLast('/')
     require(
       parent == "batched" && Regex("del-[a-f0-9]{32}-plan").matches(prefix.substringAfterLast('/'))
     )
-    purgeStaging(prefix) { relativeName ->
+    purgeStaging(prefix, maxFilesInParallel) { relativeName ->
       val parts = relativeName.split('/')
       check(
         parts.size == 3 &&
@@ -236,7 +241,12 @@ class GcsImpressionScrubVersions(
     }
   }
 
-  private suspend fun purgeStaging(prefix: String, includes: (String) -> Boolean): Unit =
+  @OptIn(ExperimentalCoroutinesApi::class)
+  private suspend fun purgeStaging(
+    prefix: String,
+    maxFilesInParallel: Int = 1,
+    includes: (String) -> Boolean,
+  ): Unit =
     withContext(Dispatchers.IO) {
       val location = objectId(prefix)
       val objectPrefix = location.name.trimEnd('/') + "/"
@@ -252,13 +262,19 @@ class GcsImpressionScrubVersions(
             includes(blob.name.removePrefix(objectPrefix))
           }
 
-      for (candidate in list(Storage.BlobListOption.versions(true))) {
-        ensureActive()
-        val generation = requireNotNull(candidate.generation)
-        if (!candidate.isHeld()) {
-          storage.delete(candidate.blobId, Storage.BlobSourceOption.generationMatch(generation))
+      list(Storage.BlobListOption.versions(true))
+        .asFlow()
+        .flatMapMerge(concurrency = maxFilesInParallel) { candidate ->
+          flow {
+            ensureActive()
+            val generation = requireNotNull(candidate.generation)
+            if (!candidate.isHeld()) {
+              storage.delete(candidate.blobId, Storage.BlobSourceOption.generationMatch(generation))
+            }
+            emit(Unit)
+          }
         }
-      }
+        .collect()
       val hasRecoverableCopies = list(Storage.BlobListOption.versions(true)).iterator().hasNext()
       check(!hasRecoverableCopies) {
         "Deletion pending: staged impression replacements remain recoverable"

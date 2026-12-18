@@ -67,23 +67,16 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
     val inventoryFor =
       mutableMapOf<String, (ImpressionScrubScope.ReferenceBuckets) -> GcsImpressionScrubInventory>()
     val namespaces = mutableListOf(input)
-    val syntheticKek = properties.getProperty("synthetic-fixture-kms-key")
-    if (syntheticKek != null) {
-      require(googleProjectId == "halo-cmm-dev" && providers == setOf("edpa-scrub-cloud-fixture"))
-      require(
-        syntheticKek ==
-          "gcp-kms://projects/halo-cmm-dev/locations/global/keyRings/edpa-impression-deletion-fixture/cryptoKeys/impressions"
-      )
-    }
     val byProvider =
       providers.associate { providerId ->
         val name = "dataProviders/" + providerId
+        val syntheticKek = properties.getProperty("$providerId.synthetic-fixture-kms-key")
         val (kms, kekUri) =
           if (syntheticKek == null) {
             val edp = edpsConfig.eventDataProviderConfigList.single { it.dataProvider == name }
             buildKmsClient(edp) to edp.kmsConfig.kekUri
           } else {
-            // The dev fixture VM service account can use only the synthetic key.
+            // The synthetic fixture VM service account can use only the synthetic key.
             GcpKmsClient().withDefaultCredentials() to syntheticKek
           }
         require(kekUri.startsWith("gcp-kms://") && kms.doesSupport(kekUri)) {
@@ -179,7 +172,11 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
       ImpressionDeletionFinalizer(
         catalog,
         impressionFiles,
-        ImpressionDeletionLivePublisher(impressionFiles, config.maxFilesInParallel),
+        ImpressionDeletionLivePublisher(
+          impressionFiles,
+          config.maxFilesInParallel,
+          config.maxFinalizationFilesInParallel,
+        ),
         config.rankUserIdColumns,
         config.maxFilesInParallel,
       )
@@ -212,7 +209,10 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
             canPurgeRankMaps = providerStorage.ranks != null,
             rankKeyColumns = config.rankUserIdColumns[provider].orEmpty().values.toSet(),
             cleanupStaging = {
-              versions.purgeBatchedStaging(staging.child("batched").child(planId).toUri())
+              versions.purgeBatchedStaging(
+                staging.child("batched").child(planId).toUri(),
+                config.maxFinalizationFilesInParallel,
+              )
             },
           )
         },

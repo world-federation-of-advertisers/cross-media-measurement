@@ -16,7 +16,9 @@ package org.wfanet.measurement.edpaggregator.impressionscrub
 
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.asFlow
 import kotlinx.coroutines.flow.buffer
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.flatMapMerge
 import kotlinx.coroutines.flow.flow
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionDeletionManifests.SealedPlan
@@ -26,9 +28,11 @@ import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionDeletionMa
 class ImpressionDeletionLivePublisher(
   private val files: ImpressionScrubFiles,
   private val maxFilesInParallel: Int,
+  private val maxPublicationsInParallel: Int,
 ) {
   init {
     require(maxFilesInParallel > 0)
+    require(maxPublicationsInParallel > 0)
   }
 
   /**
@@ -49,12 +53,25 @@ class ImpressionDeletionLivePublisher(
     suspend fun publishRegistered(replacements: List<StagedReplacement>) {
       if (replacements.isEmpty()) return
       val registered = stillRegistered(replacements.map { it.original })
-      for ((original, staged) in replacements.distinctBy { it.original }) {
-        if (original !in registered) continue
-        if (!session.publishIfCurrent(original, staged)) {
-          session.publishRelocatedRaw(original, staged)
+      // Keep exact generations of the same object in order. Different names have independent
+      // journal entries under this fence, so they can be published concurrently.
+      replacements
+        .distinctBy { it.original }
+        .filter { it.original in registered }
+        .groupBy { it.original.uri }
+        .values
+        .asFlow()
+        .flatMapMerge(concurrency = maxPublicationsInParallel) { versions ->
+          flow {
+            for ((original, staged) in versions) {
+              if (!session.publishIfCurrent(original, staged)) {
+                session.publishRelocatedRaw(original, staged)
+              }
+            }
+            emit(Unit)
+          }
         }
-      }
+        .collect()
     }
 
     for (index in 0 until plan.dispatch.batchCount) {

@@ -440,6 +440,80 @@ internal class VidLabelingAvailabilityIntegrationTest : VidLabelingPipelineTestH
       assertThat(dataProvidersService.requests).hasSize(1)
     }
 
+  @Test
+  fun `external append without metadata fails and refinalized repair registers once`(): Unit =
+    runBlocking {
+      val prefix = "$externalOutputPrefix/model-line/direct/$EVENT_DATE"
+      for (name in listOf("a", "b", "c")) {
+        val dataUri = "$prefix/$name"
+        outputEventStorage.writeBlob(blobKey(dataUri), flowOf(ByteString.copyFromUtf8(name)))
+        outputEventStorage.writeBlob(
+          blobKey("$dataUri.metadata.binpb"),
+          flowOf(externalBlobDetails(dataUri, name).toByteString()),
+        )
+      }
+      val doneKey = blobKey("$prefix/done")
+      outputEventStorage.writeBlob(doneKey, flowOf(ByteString.EMPTY))
+      workItemTransport.awaitIdle()
+      endpointFailure.getAndSet(null)?.let {
+        throw AssertionError("Initial external upload failed", it)
+      }
+      val originalMetadata = listMetadata().associateBy { it.blobUri }
+      assertThat(originalMetadata).hasSize(3)
+      val originalPublications = dataProvidersService.requests.toList()
+
+      val addedUri = "$prefix/d"
+      outputEventStorage.writeBlob(blobKey(addedUri), flowOf(ByteString.copyFromUtf8("d")))
+      val incompleteDone =
+        outputEventStorage.writeBlob(doneKey, flowOf(ByteString.EMPTY))
+          as ConditionalOperationStorageClient.Blob
+      workItemTransport.awaitIdle(allowFailures = true)
+      val failed =
+        listExternalAvailabilityTasks().single {
+          it.doneBlobGeneration == incompleteDone.freshnessToken.toLong()
+        }
+      assertThat(failed.state).isEqualTo(WorkItem.State.FAILED)
+      assertThat(failed.attemptCount).isEqualTo(pipelineConfig.maxDeliveryAttempts)
+      assertThat(listMetadata().associateBy { it.blobUri }).isEqualTo(originalMetadata)
+      assertThat(dataProvidersService.requests)
+        .containsExactlyElementsIn(originalPublications)
+        .inOrder()
+      val incompleteMarker = checkNotNull(outputEventStorage.getBlob(doneKey))
+      assertThat(DataAvailabilityBlobs.isSynced(incompleteMarker)).isFalse()
+      assertThat(DataAvailabilityBlobs.isDataAvailabilityPublished(incompleteMarker)).isFalse()
+      endpointFailure.getAndSet(null)
+
+      outputEventStorage.writeBlob(
+        blobKey("$addedUri.metadata.binpb"),
+        flowOf(externalBlobDetails(addedUri, "d").toByteString()),
+      )
+      val repairedDone =
+        outputEventStorage.writeBlob(doneKey, flowOf(ByteString.EMPTY))
+          as ConditionalOperationStorageClient.Blob
+      workItemTransport.awaitIdle(allowFailures = true)
+      endpointFailure.getAndSet(null)?.let {
+        throw AssertionError("Repaired external upload failed", it)
+      }
+      val repaired =
+        listExternalAvailabilityTasks().single {
+          it.doneBlobGeneration == repairedDone.freshnessToken.toLong()
+        }
+      assertThat(repaired.state).isEqualTo(WorkItem.State.SUCCEEDED)
+      val finalMetadata = listMetadata().associateBy { it.blobUri }
+      assertThat(finalMetadata).hasSize(4)
+      for ((uri, metadata) in originalMetadata) {
+        assertThat(finalMetadata.getValue(uri).name).isEqualTo(metadata.name)
+      }
+      assertThat(finalMetadata.keys).contains("$addedUri.metadata.binpb")
+      val publicationsAfterRepair = dataProvidersService.requests.toList()
+      processExternalAvailabilityTask(repaired)
+      processExternalAvailabilityTask(failed)
+      assertThat(listMetadata().associateBy { it.blobUri }).isEqualTo(finalMetadata)
+      assertThat(dataProvidersService.requests)
+        .containsExactlyElementsIn(publicationsAfterRepair)
+        .inOrder()
+    }
+
   private fun externalBlobDetails(dataUri: String, eventGroupReferenceId: String): BlobDetails =
     blobDetails {
       blobUri = dataUri

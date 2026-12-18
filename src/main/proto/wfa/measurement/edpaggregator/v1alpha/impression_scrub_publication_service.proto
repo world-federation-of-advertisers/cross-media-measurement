@@ -36,8 +36,10 @@ service ImpressionScrubPublicationService {
   // Replaying the same prepared replacement returns the same token while the
   // operation owns the fence. An unfinalized raw preparation can switch to a
   // relocated target for the same original and staged generations.
-  // FENCE_NOT_READY, HEALING_PINS_PRESENT, and
-  // PUBLICATION_PENDING are FAILED_PRECONDITION errors. REGISTRATION_CHANGED
+  // Raw preparations for different source object names can be pending under
+  // the same fence. Rank preparations require no other pending publication.
+  // FENCE_NOT_READY, HEALING_PINS_PRESENT, and PUBLICATION_PENDING are
+  // FAILED_PRECONDITION errors. REGISTRATION_CHANGED
   // is ABORTED; a conflicting replay is ALREADY_EXISTS
   // (PUBLICATION_REPLAY_MISMATCH).
   rpc PrepareImpressionScrubPublication(
@@ -47,7 +49,7 @@ service ImpressionScrubPublicationService {
         "parent,eviction_operation_id,etag,publication";
   }
 
-  // Finds the single pending publication to reconcile. Call again after
+  // Finds one pending publication to reconcile. Call again after
   // reconciling it; only an empty response permits processing more files.
   // FENCE_NOT_READY and HEALING_PINS_PRESENT are FAILED_PRECONDITION errors.
   rpc LookupPendingImpressionScrubPublication(
@@ -176,7 +178,7 @@ message LookupPendingImpressionScrubPublicationRequest {
 
 // Response message for `LookupPendingImpressionScrubPublication`.
 message LookupPendingImpressionScrubPublicationResponse {
-  // The pending publication. Absent when there is nothing to reconcile.
+  // A pending publication. Absent when there is nothing to reconcile.
   PreparedImpressionScrubPublication publication = 1;
 }
 

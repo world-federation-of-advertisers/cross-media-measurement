@@ -101,6 +101,7 @@ private constructor(
   val protectedIdentityColumns: Map<String, Set<String>>,
   val rankUserIdColumns: Map<String, Map<String, String>>,
   val maxFilesInParallel: Int,
+  val maxFinalizationFilesInParallel: Int,
   val metadataInventoryRequestsPerSecond: Int,
 ) {
   val inputPrefix: BlobUri
@@ -155,6 +156,7 @@ private constructor(
         policy.mapValues { it.value.protectedIdentities },
         rankUserIdColumnsByProvider(config),
         properties.positiveInt("max-files-in-parallel", 10),
+        properties.positiveInt("max-finalization-files-in-parallel", 8),
         properties.positiveInt(
           "metadata-inventory-requests-per-second",
           DEFAULT_METADATA_INVENTORY_REQUESTS_PER_SECOND,

@@ -35,6 +35,7 @@ import io.grpc.Status
 import io.grpc.StatusException
 import io.opentelemetry.api.GlobalOpenTelemetry
 import io.opentelemetry.api.common.AttributeKey
+import io.opentelemetry.api.common.Attributes
 import io.opentelemetry.api.trace.StatusCode
 import io.opentelemetry.sdk.OpenTelemetrySdk
 import io.opentelemetry.sdk.metrics.SdkMeterProvider
@@ -222,6 +223,7 @@ import org.wfanet.measurement.edpaggregator.v1alpha.listImpressionMetadataRespon
 import org.wfanet.measurement.edpaggregator.v1alpha.listRequisitionMetadataResponse
 import org.wfanet.measurement.edpaggregator.v1alpha.requisitionMetadata
 import org.wfanet.measurement.edpaggregator.v1alpha.resultsFulfillerParams
+import org.wfanet.measurement.edpaggregator.validation.CloudFunctionException
 import org.wfanet.measurement.edpaggregator.validation.EdpValidationMetrics
 import org.wfanet.measurement.edpaggregator.validation.ValidationCloudFunctionClient
 import org.wfanet.measurement.edpaggregator.validation.testing.FakeImpressionQueryFunction
@@ -279,7 +281,9 @@ class ResultsFulfillerTest {
 
   private fun collectMetrics(): List<MetricData> {
     // Force flush the meter provider to ensure all metrics are exported
-    openTelemetry.sdkMeterProvider.forceFlush().join(10, java.util.concurrent.TimeUnit.SECONDS)
+    val flush = openTelemetry.sdkMeterProvider.forceFlush()
+    flush.join(10, java.util.concurrent.TimeUnit.SECONDS)
+    assertThat(flush.isSuccess).isTrue()
     return metricExporter.finishedMetricItems
   }
 
@@ -579,19 +583,23 @@ class ResultsFulfillerTest {
         }
       assertThat(failedSpans.map { it.attributes.get(ReportTraceAttributes.REQUISITION_NAME) })
         .containsExactly(DIRECT_RNF_REQUISITION.name)
+      assertThat(collectMetrics().map { it.name }).containsNoneIn(FULFILMENT_OUTCOME_METRICS)
     }
 
   @Test
   fun `fulfillRequisitions records failure only for causative child when sibling is cancelled`():
     Unit = runBlocking {
-    val secondRequisitionName = "dataProviders/AAAAAAAAAHs/requisitions/second"
-    val secondRequisition = DIRECT_RNF_REQUISITION.copy { name = secondRequisitionName }
+    val otherProvider = "dataProviders/AAAAAAAAAHw"
+    val secondRequisitionName = "$otherProvider/requisitions/second"
+    val firstRequisition =
+      DIRECT_RNF_REQUISITION.copy { name = "$otherProvider/requisitions/first" }
+    val secondRequisition = firstRequisition.copy { name = secondRequisitionName }
     whenever(impressionMetadataServiceMock.listImpressionMetadata(any()))
       .thenReturn(listImpressionMetadataResponse {})
     whenever(requisitionMetadataServiceMock.listRequisitionMetadata(any()))
       .thenReturn(
         listRequisitionMetadataResponse {
-          for (requisition in listOf(DIRECT_RNF_REQUISITION, secondRequisition)) {
+          for (requisition in listOf(firstRequisition, secondRequisition)) {
             requisitionMetadata += requisitionMetadata {
               state = RequisitionMetadata.State.STORED
               cmmsCreateTime = timestamp { seconds = 12345 }
@@ -621,7 +629,7 @@ class ResultsFulfillerTest {
       metadataTmpPath,
       requisitionsTmpPath,
       emptyList(),
-      listOf(DIRECT_RNF_REQUISITION),
+      listOf(firstRequisition),
     )
     val groupedRequisitions =
       loadGroupedRequisitions(requisitionsTmpPath).copy {
@@ -640,7 +648,7 @@ class ResultsFulfillerTest {
         ): MeasurementFulfiller {
           return object : MeasurementFulfiller {
             override suspend fun fulfillRequisition() {
-              if (requisition.name == DIRECT_RNF_REQUISITION.name) {
+              if (requisition.name == firstRequisition.name) {
                 siblingStarted.await()
                 error("causative failure")
               }
@@ -652,7 +660,7 @@ class ResultsFulfillerTest {
       }
     val resultsFulfiller =
       ResultsFulfiller(
-        dataProvider = EDP_NAME,
+        dataProvider = otherProvider,
         privateEncryptionKey = PRIVATE_ENCRYPTION_KEY,
         requisitionMetadataStub = requisitionMetadataStub,
         requisitionsStub = requisitionsStub,
@@ -664,7 +672,7 @@ class ResultsFulfillerTest {
         impressionDataSourceProvider =
           ImpressionDataSourceProvider(
             impressionMetadataStub = impressionMetadataStub,
-            dataProvider = EDP_NAME,
+            dataProvider = otherProvider,
             impressionsMetadataStorageConfig = StorageConfig(rootDirectory = metadataTmpPath),
           ),
         impressionsStorageConfig = StorageConfig(rootDirectory = impressionsTmpPath),
@@ -684,7 +692,7 @@ class ResultsFulfillerTest {
         }
         .mapNotNull { it.attributes.get(ReportTraceAttributes.REQUISITION_NAME) }
         .toSet()
-    assertThat(failedRequisitionNames).containsExactly(DIRECT_RNF_REQUISITION.name)
+    assertThat(failedRequisitionNames).containsExactly(firstRequisition.name)
     assertThat(
         collectSpans()
           .filter {
@@ -693,6 +701,28 @@ class ResultsFulfillerTest {
           .map { it.attributes.get(ReportTraceAttributes.OUTCOME) }
       )
       .doesNotContain("failed")
+    val metricsByName = collectMetrics().associateBy { it.name }
+    val failurePoint =
+      metricsByName
+        .getValue("edpa.results_fulfiller.requisitions_processed")
+        .longSumData
+        .points
+        .single()
+    assertThat(failurePoint.value).isEqualTo(1)
+    val statusKey = AttributeKey.stringKey("edpa.results_fulfiller.status")
+    val providerKey = AttributeKey.stringKey("edpa.data_provider_name")
+    assertThat(failurePoint.attributes).isEqualTo(Attributes.of(statusKey, "failure"))
+
+    val providerFailurePoint =
+      metricsByName
+        .getValue("edpa.results_fulfiller.requisitions_processed_by_provider")
+        .longSumData
+        .points
+        .single()
+    assertThat(providerFailurePoint.value).isEqualTo(1)
+    assertThat(providerFailurePoint.attributes)
+      .isEqualTo(Attributes.of(statusKey, "failure", providerKey, otherProvider))
+    assertThat(metricsByName.keys).containsNoneIn(FULFILMENT_LATENCY_METRICS)
   }
 
   /**
@@ -1112,6 +1142,8 @@ class ResultsFulfillerTest {
         trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
         trusTeeV2MaxFrequencyPerUser = null,
         logMeasurementValues = false,
+        metrics = metrics,
+        enableTrusTeeV2ClippingMetric = false,
       )
 
     // Load grouped requisitions from storage
@@ -1663,6 +1695,8 @@ class ResultsFulfillerTest {
         trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
         trusTeeV2MaxFrequencyPerUser = null,
         logMeasurementValues = false,
+        metrics = metrics,
+        enableTrusTeeV2ClippingMetric = false,
       )
 
     // Load grouped requisitions from storage
@@ -1809,6 +1843,8 @@ class ResultsFulfillerTest {
         trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
         trusTeeV2MaxFrequencyPerUser = null,
         logMeasurementValues = false,
+        metrics = metrics,
+        enableTrusTeeV2ClippingMetric = false,
       )
 
     // Load grouped requisitions from storage
@@ -1950,6 +1986,8 @@ class ResultsFulfillerTest {
           trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
           trusTeeV2MaxFrequencyPerUser = null,
           logMeasurementValues = false,
+          metrics = metrics,
+          enableTrusTeeV2ClippingMetric = false,
         )
 
       // Load grouped requisitions from storage
@@ -2102,6 +2140,8 @@ class ResultsFulfillerTest {
           trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
           trusTeeV2MaxFrequencyPerUser = null,
           logMeasurementValues = false,
+          metrics = metrics,
+          enableTrusTeeV2ClippingMetric = false,
         )
 
       // Load grouped requisitions from storage
@@ -2242,6 +2282,8 @@ class ResultsFulfillerTest {
           trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
           trusTeeV2MaxFrequencyPerUser = null,
           logMeasurementValues = false,
+          metrics = metrics,
+          enableTrusTeeV2ClippingMetric = false,
         )
 
       // Load grouped requisitions from storage
@@ -2380,6 +2422,8 @@ class ResultsFulfillerTest {
         trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
         trusTeeV2MaxFrequencyPerUser = null,
         logMeasurementValues = false,
+        metrics = metrics,
+        enableTrusTeeV2ClippingMetric = false,
       )
 
     val resultsFulfiller =
@@ -2504,6 +2548,8 @@ class ResultsFulfillerTest {
         trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
         trusTeeV2MaxFrequencyPerUser = null,
         logMeasurementValues = false,
+        metrics = metrics,
+        enableTrusTeeV2ClippingMetric = false,
       )
 
     // Load grouped requisitions from storage
@@ -2549,6 +2595,7 @@ class ResultsFulfillerTest {
       .doesNotContain("edp_aggregator.results_fulfiller.requisition_no_op")
     val groupSpan = spans.single { it.name == "results_fulfiller.process_group" }
     assertThat(groupSpan.attributes.get(ReportTraceAttributes.LIFECYCLE_STAGE)).isNull()
+    assertThat(collectMetrics().map { it.name }).containsNoneIn(FULFILMENT_OUTCOME_METRICS)
   }
 
   @Test
@@ -2620,6 +2667,8 @@ class ResultsFulfillerTest {
         trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
         trusTeeV2MaxFrequencyPerUser = null,
         logMeasurementValues = false,
+        metrics = metrics,
+        enableTrusTeeV2ClippingMetric = false,
       )
 
     val groupedRequisitions = loadGroupedRequisitions(requisitionsTmpPath)
@@ -2758,6 +2807,8 @@ class ResultsFulfillerTest {
         trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
         trusTeeV2MaxFrequencyPerUser = null,
         logMeasurementValues = false,
+        metrics = metrics,
+        enableTrusTeeV2ClippingMetric = false,
       )
 
     // Load grouped requisitions from storage
@@ -2876,6 +2927,8 @@ class ResultsFulfillerTest {
         trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
         trusTeeV2MaxFrequencyPerUser = null,
         logMeasurementValues = false,
+        metrics = metrics,
+        enableTrusTeeV2ClippingMetric = false,
       )
 
     // Load grouped requisitions from storage
@@ -2992,6 +3045,8 @@ class ResultsFulfillerTest {
         trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
         trusTeeV2MaxFrequencyPerUser = null,
         logMeasurementValues = false,
+        metrics = metrics,
+        enableTrusTeeV2ClippingMetric = false,
       )
 
     // Load grouped requisitions from storage
@@ -3116,6 +3171,8 @@ class ResultsFulfillerTest {
           trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
           trusTeeV2MaxFrequencyPerUser = null,
           logMeasurementValues = false,
+          metrics = metrics,
+          enableTrusTeeV2ClippingMetric = false,
         )
 
       val groupedRequisitions = loadGroupedRequisitions(requisitionsTmpPath)
@@ -3256,6 +3313,8 @@ class ResultsFulfillerTest {
         trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
         trusTeeV2MaxFrequencyPerUser = null,
         logMeasurementValues = false,
+        metrics = metrics,
+        enableTrusTeeV2ClippingMetric = false,
       )
 
     val groupedRequisitions = loadGroupedRequisitions(requisitionsTmpPath)
@@ -3440,6 +3499,8 @@ class ResultsFulfillerTest {
         trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
         trusTeeV2MaxFrequencyPerUser = null,
         logMeasurementValues = logMeasurementValues,
+        metrics = metrics,
+        enableTrusTeeV2ClippingMetric = false,
       )
 
     val groupedRequisitions = loadGroupedRequisitions(requisitionsTmpPath)
@@ -3663,6 +3724,8 @@ class ResultsFulfillerTest {
           trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
           trusTeeV2MaxFrequencyPerUser = null,
           logMeasurementValues = false,
+          metrics = metrics,
+          enableTrusTeeV2ClippingMetric = false,
         )
 
       val groupedRequisitions = loadGroupedRequisitions(requisitionsTmpPath)
@@ -3778,6 +3841,8 @@ class ResultsFulfillerTest {
           trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
           trusTeeV2MaxFrequencyPerUser = null,
           logMeasurementValues = false,
+          metrics = metrics,
+          enableTrusTeeV2ClippingMetric = false,
         )
 
       val groupedRequisitions = loadGroupedRequisitions(requisitionsTmpPath)
@@ -3891,6 +3956,8 @@ class ResultsFulfillerTest {
           trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
           trusTeeV2MaxFrequencyPerUser = null,
           logMeasurementValues = false,
+          metrics = metrics,
+          enableTrusTeeV2ClippingMetric = false,
         )
 
       // Load grouped requisitions from storage
@@ -4026,6 +4093,8 @@ class ResultsFulfillerTest {
           trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
           trusTeeV2MaxFrequencyPerUser = null,
           logMeasurementValues = false,
+          metrics = metrics,
+          enableTrusTeeV2ClippingMetric = false,
         )
 
       // Load grouped requisitions from storage
@@ -4159,6 +4228,8 @@ class ResultsFulfillerTest {
         trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
         trusTeeV2MaxFrequencyPerUser = null,
         logMeasurementValues = false,
+        metrics = metrics,
+        enableTrusTeeV2ClippingMetric = false,
       )
 
     val groupedRequisitions = loadGroupedRequisitions(requisitionsTmpPath)
@@ -4194,29 +4265,50 @@ class ResultsFulfillerTest {
 
     val metricsByName = collectMetrics().associateBy { it.name }
 
-    val statusKey = AttributeKey.stringKey("edpa.results_fulfiller.status")
-    val processedMetrics =
-      metricsByName.getValue("edpa.results_fulfiller.requisitions_processed").longSumData.points
-    assertThat(processedMetrics).hasSize(1)
-    val processedPoint = processedMetrics.single()
+    val providerKey = AttributeKey.stringKey("edpa.data_provider_name")
+    val processedPoint =
+      metricsByName
+        .getValue("edpa.results_fulfiller.requisitions_processed")
+        .longSumData
+        .points
+        .single()
     assertThat(processedPoint.value).isEqualTo(1)
-    assertThat(processedPoint.attributes.get(statusKey)).isEqualTo("success")
+    val statusKey = AttributeKey.stringKey("edpa.results_fulfiller.status")
+    assertThat(processedPoint.attributes).isEqualTo(Attributes.of(statusKey, "success"))
 
-    val requisitionLatency =
+    val providerProcessedPoint =
       metricsByName
-        .getValue("edpa.results_fulfiller.requisition_fulfillment_latency")
-        .histogramData
+        .getValue("edpa.results_fulfiller.requisitions_processed_by_provider")
+        .longSumData
         .points
-    assertThat(requisitionLatency).isNotEmpty()
-    assertThat(requisitionLatency.single().count).isAtLeast(1)
+        .single()
+    assertThat(providerProcessedPoint.value).isEqualTo(processedPoint.value)
+    assertThat(providerProcessedPoint.attributes)
+      .isEqualTo(Attributes.of(statusKey, "success", providerKey, EDP_NAME))
 
-    val reportLatency =
-      metricsByName
-        .getValue("edpa.results_fulfiller.report_fulfillment_latency")
-        .histogramData
-        .points
-    assertThat(reportLatency).isNotEmpty()
-    assertThat(reportLatency.single().count).isAtLeast(1)
+    val legacyBounds =
+      listOf(0, 5, 10, 25, 50, 75, 100, 250, 500, 750, 1_000, 2_500, 5_000, 7_500, 10_000)
+        .map(Int::toDouble)
+    for (metric in listOf("requisition_fulfillment_latency", "report_fulfillment_latency")) {
+      val legacyPoint =
+        metricsByName.getValue("edpa.results_fulfiller.$metric").histogramData.points.single()
+      val providerPoint =
+        metricsByName
+          .getValue("edpa.results_fulfiller.${metric}_by_provider")
+          .histogramData
+          .points
+          .single()
+
+      assertThat(legacyPoint.count).isEqualTo(1)
+      assertThat(legacyPoint.attributes).isEqualTo(Attributes.empty())
+      assertThat(legacyPoint.boundaries).containsExactlyElementsIn(legacyBounds).inOrder()
+      assertThat(providerPoint.count).isEqualTo(legacyPoint.count)
+      assertThat(providerPoint.sum).isEqualTo(legacyPoint.sum)
+      assertThat(providerPoint.attributes).isEqualTo(Attributes.of(providerKey, EDP_NAME))
+      // The 3-hour threshold needs a finite bucket above it for histogram_quantile.
+      assertThat(providerPoint.boundaries).contains(10_800.0)
+      assertThat(providerPoint.boundaries.last()).isGreaterThan(10_800.0)
+    }
 
     val frequencyVector =
       metricsByName
@@ -4244,6 +4336,11 @@ class ResultsFulfillerTest {
       .isEqualTo(groupedRequisitions.groupId)
     assertThat(reportSpan.attributes.get(ReportTraceAttributes.BASIC_REPORT_NAME))
       .isEqualTo("measurementConsumers/mc/basicReports/telemetry-basic-report")
+    val completion = reportSpan.events.first { it.name == "requisitions_fulfillment_finished" }
+    assertThat(
+        completion.attributes.get(AttributeKey.stringKey("edpa.results_fulfiller.model_line"))
+      )
+      .isEqualTo("some-model-line")
     val reportFinishedEvent = reportSpan.events.first { it.name == "report_processing_finished" }
     val reportIdAttr = AttributeKey.stringKey("edpa.results_fulfiller.report_id")
     val groupIdAttr = AttributeKey.stringKey("edpa.results_fulfiller.group_id")
@@ -4363,6 +4460,8 @@ class ResultsFulfillerTest {
         trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
         trusTeeV2MaxFrequencyPerUser = null,
         logMeasurementValues = false,
+        metrics = metrics,
+        enableTrusTeeV2ClippingMetric = false,
       )
 
     // Load grouped requisitions from storage
@@ -4494,6 +4593,8 @@ class ResultsFulfillerTest {
         trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
         trusTeeV2MaxFrequencyPerUser = null,
         logMeasurementValues = false,
+        metrics = metrics,
+        enableTrusTeeV2ClippingMetric = false,
       )
 
     // Load grouped requisitions from storage
@@ -4558,10 +4659,13 @@ class ResultsFulfillerTest {
    * number of impressions it contributes. Defaults to 130 VIDs reached once each.
    */
   private suspend fun fulfillTrusTeeV2Requisition(
+    requisition: Requisition,
     resultMinimumThresholds: ResultMinimumThresholds?,
     vidCounts: Map<Long, Int> = (1L..130L).associateWith { 1 },
     trusTeeV2ImpressionCountMode: ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
     trusTeeV2MaxFrequencyPerUser: Int? = null,
+    logMeasurementValues: Boolean = false,
+    enableTrusTeeV2ClippingMetric: Boolean,
   ): TrusTeeFulfillment {
     val impressionsTmpPath = Files.createTempDirectory(null).toFile()
     val metadataTmpPath = Files.createTempDirectory(null).toFile()
@@ -4609,7 +4713,7 @@ class ResultsFulfillerTest {
       metadataTmpPath,
       requisitionsTmpPath,
       impressions,
-      listOf(TRUSTEE_V2_REQUISITION),
+      listOf(requisition),
     )
 
     val impressionsMetadataService =
@@ -4642,7 +4746,9 @@ class ResultsFulfillerTest {
         kekUriToKeyNameMap = emptyMap(),
         trusTeeV2ImpressionCountMode = trusTeeV2ImpressionCountMode,
         trusTeeV2MaxFrequencyPerUser = trusTeeV2MaxFrequencyPerUser,
-        logMeasurementValues = false,
+        logMeasurementValues = logMeasurementValues,
+        metrics = metrics,
+        enableTrusTeeV2ClippingMetric = enableTrusTeeV2ClippingMetric,
       )
 
     val groupedRequisitions = loadGroupedRequisitions(requisitionsTmpPath)
@@ -4677,34 +4783,44 @@ class ResultsFulfillerTest {
   //  duchy accepts them. These cases construct the requisition, so capability negotiation, v2
   //  issuance, fulfillment ingestion and result composition are untested together.
   @Test
-  fun `runWork processes TrusTeeV2 requisitions successfully`() = runBlocking {
-    val fulfillment = fulfillTrusTeeV2Requisition(resultMinimumThresholds = null)
+  fun `runWork fulfills TrusTeeV2 with no impression count or clipping metric by default`() =
+    runBlocking {
+      val fulfillment =
+        fulfillTrusTeeV2Requisition(
+          TRUSTEE_V2_REQUISITION,
+          resultMinimumThresholds = null,
+          vidCounts = skewedVidCounts,
+          logMeasurementValues = true,
+          enableTrusTeeV2ClippingMetric = true,
+        )
+      assertThat(collectMetrics().map { it.name })
+        .doesNotContain("edpa.results_fulfiller.frequency_vector_impressions_clipped")
 
-    assertThat(fulfillment.requests).hasSize(2)
-    ProtoTruth.assertThat(fulfillment.requests[0])
-      .comparingExpectedFieldsOnly()
-      .isEqualTo(
-        fulfillRequisitionRequest {
-          header = FulfillRequisitionRequestKt.header { name = TRUSTEE_V2_REQUISITION.name }
-        }
-      )
-    val header = fulfillment.requests[0].header
-    // A multimeasurement RequisitionSpec carries no nonce.
-    assertThat(header.nonce).isEqualTo(0L)
-    assertThat(header.hasTrusTeeV2()).isTrue()
-    assertThat(header.hasTrusTee()).isFalse()
-    assertThat(header.trusTeeV2.trusTee.dataFormat)
-      .isEqualTo(FulfillRequisitionRequest.Header.TrusTee.DataFormat.ENCRYPTED_FREQUENCY_VECTOR)
-    assertThat(header.trusTeeV2.trusTee.envelopeEncryption.hasEncryptedDek()).isTrue()
-    // No impression_counts_params is configured here, so the TEE derives the count itself.
-    assertThat(header.trusTeeV2.hasFulfillmentDetails()).isFalse()
-    assertThat(header.trusTeeV2.hasEncryptedFulfillmentDetails()).isFalse()
-    assertThat(fulfillment.requests[1].bodyChunk.data).isNotEmpty()
-    verifyBlocking(requisitionMetadataServiceMock, times(1)) {
-      startProcessingRequisitionMetadata(any())
+      assertThat(fulfillment.requests).hasSize(2)
+      ProtoTruth.assertThat(fulfillment.requests[0])
+        .comparingExpectedFieldsOnly()
+        .isEqualTo(
+          fulfillRequisitionRequest {
+            header = FulfillRequisitionRequestKt.header { name = TRUSTEE_V2_REQUISITION.name }
+          }
+        )
+      val header = fulfillment.requests[0].header
+      // A multimeasurement RequisitionSpec carries no nonce.
+      assertThat(header.nonce).isEqualTo(0L)
+      assertThat(header.hasTrusTeeV2()).isTrue()
+      assertThat(header.hasTrusTee()).isFalse()
+      assertThat(header.trusTeeV2.trusTee.dataFormat)
+        .isEqualTo(FulfillRequisitionRequest.Header.TrusTee.DataFormat.ENCRYPTED_FREQUENCY_VECTOR)
+      assertThat(header.trusTeeV2.trusTee.envelopeEncryption.hasEncryptedDek()).isTrue()
+      // No impression_counts_params is configured here, so the TEE derives the count itself.
+      assertThat(header.trusTeeV2.hasFulfillmentDetails()).isFalse()
+      assertThat(header.trusTeeV2.hasEncryptedFulfillmentDetails()).isFalse()
+      assertThat(fulfillment.requests[1].bodyChunk.data).isNotEmpty()
+      verifyBlocking(requisitionMetadataServiceMock, times(1)) {
+        startProcessingRequisitionMetadata(any())
+      }
+      verifyBlocking(requisitionMetadataServiceMock, times(1)) { fulfillRequisitionMetadata(any()) }
     }
-    verifyBlocking(requisitionMetadataServiceMock, times(1)) { fulfillRequisitionMetadata(any()) }
-  }
 
   /** Unwraps the DEK from the header and decrypts the frequency vector the fulfillment carried. */
   private fun decryptFrequencies(fulfillment: TrusTeeFulfillment): ByteArray {
@@ -4759,30 +4875,107 @@ class ResultsFulfillerTest {
     }
   }
 
+  // VIDs 2 and 3 contribute 73 and 1 clipped impressions respectively.
+  private val twoClippedVidCounts = skewedVidCounts + (3L to 128)
+
   @Test
-  fun `runWork sends an unnoised TrusTeeV2 impression count`() = runBlocking {
+  fun `runWork records clipping at both EDP minimum thresholds for TrusTeeV2`() = runBlocking {
     val fulfillment =
       fulfillTrusTeeV2Requisition(
-        resultMinimumThresholds = null,
-        vidCounts = skewedVidCounts,
+        TRUSTEE_V2_REQUISITION,
+        resultMinimumThresholds = ResultMinimumThresholds(minUsers = 2, minImpressions = 74),
+        vidCounts = twoClippedVidCounts,
         trusTeeV2ImpressionCountMode = ImpressionCountMode.UNNOISED,
+        enableTrusTeeV2ClippingMetric = true,
       )
 
     val details = decryptFulfillmentDetails(fulfillment)
-    // 5 + 200 + 128, counted before a cell saturates at 127.
-    assertThat(details.impression.value).isEqualTo(333L)
+    assertThat(details.impression.value).isEqualTo(460L)
     assertThat(details.impression.noiseMechanism).isEqualTo(ProtocolConfig.NoiseMechanism.NONE)
     assertThat(details.impression.deterministicCount.customMaximumFrequencyPerUser).isEqualTo(0)
+    val clippedImpressions =
+      collectMetrics()
+        .last { it.name == "edpa.results_fulfiller.frequency_vector_impressions_clipped" }
+        .longSumData
+        .points
+        .single()
+        .value
+    assertThat(clippedImpressions).isEqualTo(74L)
+  }
+
+  @Test
+  fun `runWork keeps clipping telemetry off in UNNOISED mode without opt-in`() = runBlocking {
+    val fulfillment =
+      fulfillTrusTeeV2Requisition(
+        TRUSTEE_V2_REQUISITION,
+        resultMinimumThresholds = ResultMinimumThresholds(minUsers = 2, minImpressions = 74),
+        vidCounts = twoClippedVidCounts,
+        trusTeeV2ImpressionCountMode = ImpressionCountMode.UNNOISED,
+        enableTrusTeeV2ClippingMetric = false,
+      )
+
+    assertThat(decryptFulfillmentDetails(fulfillment).impression.value).isEqualTo(460L)
+    assertThat(collectMetrics().map { it.name })
+      .doesNotContain("edpa.results_fulfiller.frequency_vector_impressions_clipped")
+  }
+
+  @Test
+  fun `runWork fulfills TrusTeeV2 without reporting raw clipping when minimum thresholds are absent`() =
+    runBlocking {
+      val fulfillment =
+        fulfillTrusTeeV2Requisition(
+          TRUSTEE_V2_REQUISITION,
+          resultMinimumThresholds = null,
+          vidCounts = twoClippedVidCounts,
+          trusTeeV2ImpressionCountMode = ImpressionCountMode.UNNOISED,
+          enableTrusTeeV2ClippingMetric = true,
+        )
+
+      assertThat(decryptFulfillmentDetails(fulfillment).impression.value).isEqualTo(460L)
+      assertThat(collectMetrics().map { it.name })
+        .doesNotContain("edpa.results_fulfiller.frequency_vector_impressions_clipped")
+    }
+
+  @Test
+  fun `runWork omits raw clipping below the EDP minimum users threshold`() = runBlocking {
+    fulfillTrusTeeV2Requisition(
+      TRUSTEE_V2_REQUISITION,
+      resultMinimumThresholds = ResultMinimumThresholds(minUsers = 3, minImpressions = 74),
+      vidCounts = twoClippedVidCounts,
+      trusTeeV2ImpressionCountMode = ImpressionCountMode.UNNOISED,
+      enableTrusTeeV2ClippingMetric = true,
+    )
+
+    // The full vector has 130 VIDs, but only two contributed to the clipped value.
+    assertThat(collectMetrics().map { it.name })
+      .doesNotContain("edpa.results_fulfiller.frequency_vector_impressions_clipped")
+  }
+
+  @Test
+  fun `runWork omits raw clipping below the EDP minimum impressions threshold`() = runBlocking {
+    fulfillTrusTeeV2Requisition(
+      TRUSTEE_V2_REQUISITION,
+      resultMinimumThresholds = ResultMinimumThresholds(minUsers = 2, minImpressions = 75),
+      vidCounts = twoClippedVidCounts,
+      trusTeeV2ImpressionCountMode = ImpressionCountMode.UNNOISED,
+      enableTrusTeeV2ClippingMetric = true,
+    )
+
+    assertThat(collectMetrics().map { it.name })
+      .doesNotContain("edpa.results_fulfiller.frequency_vector_impressions_clipped")
   }
 
   @Test
   fun `runWork sends a clipped and noised TrusTeeV2 impression count`() = runBlocking {
     val fulfillment =
       fulfillTrusTeeV2Requisition(
-        resultMinimumThresholds = null,
+        TRUSTEE_V2_REQUISITION,
+        resultMinimumThresholds = ResultMinimumThresholds(minUsers = 1, minImpressions = 73),
         vidCounts = skewedVidCounts,
         trusTeeV2ImpressionCountMode = ImpressionCountMode.NOISED,
+        enableTrusTeeV2ClippingMetric = true,
         trusTeeV2MaxFrequencyPerUser = 3,
+        logMeasurementValues = true,
       )
 
     val details = decryptFulfillmentDetails(fulfillment)
@@ -4790,6 +4983,23 @@ class ResultsFulfillerTest {
     assertThat(details.impression.noiseMechanism)
       .isEqualTo(ProtocolConfig.NoiseMechanism.DETERMINISTIC_TRUNCATED_LAPLACE)
     assertThat(details.impression.deterministicCount.customMaximumFrequencyPerUser).isEqualTo(3)
+    assertThat(collectMetrics().map { it.name })
+      .doesNotContain("edpa.results_fulfiller.frequency_vector_impressions_clipped")
+  }
+
+  @Test
+  fun `runWork does not report raw clipping when the TrusTeeV2 cap is dynamic`() = runBlocking {
+    fulfillTrusTeeV2Requisition(
+      TRUSTEE_V2_REQUISITION,
+      resultMinimumThresholds = ResultMinimumThresholds(minUsers = 1, minImpressions = 73),
+      vidCounts = skewedVidCounts,
+      trusTeeV2ImpressionCountMode = ImpressionCountMode.NOISED,
+      enableTrusTeeV2ClippingMetric = true,
+      logMeasurementValues = true,
+    )
+
+    assertThat(collectMetrics().map { it.name })
+      .doesNotContain("edpa.results_fulfiller.frequency_vector_impressions_clipped")
   }
 
   @Test
@@ -4798,7 +5008,9 @@ class ResultsFulfillerTest {
     // aggregate, so the EDPA must not zero its own contribution first.
     val fulfillment =
       fulfillTrusTeeV2Requisition(
-        ResultMinimumThresholds(minUsers = 100_000, minImpressions = 100_000)
+        TRUSTEE_V2_REQUISITION,
+        ResultMinimumThresholds(minUsers = 100_000, minImpressions = 100_000),
+        enableTrusTeeV2ClippingMetric = false,
       )
 
     assertThat(fulfillment.requests[0].header.hasTrusTeeV2()).isTrue()
@@ -4807,25 +5019,44 @@ class ResultsFulfillerTest {
   }
 
   @Test
-  fun `runWork does not cap a TrusTeeV2 frequency vector`() =
+  fun `runWork counts clipping across the base vector independent of VID sampling`() =
     runBlocking<Unit> {
-      // A MultiMeasurementSpec carries no frequency cap, so a count survives up to the largest
-      // signed byte. The v1 path clamps to the cap on the MeasurementSpec instead.
-      val vidCounts = buildMap {
-        put(1L, 5)
-        put(2L, 200)
-        for (vid in 3L..130L) {
-          put(vid, 1)
+      val sampleSize = POPULATION_SPEC_SIZE / 2
+      val indexMap = MODEL_LINE_INFO.vidIndexMap
+      val inSample = (1L..POPULATION_SPEC_SIZE.toLong()).first { indexMap[it] < sampleSize }
+      val outsideSample = (1L..POPULATION_SPEC_SIZE.toLong()).first { indexMap[it] >= sampleSize }
+      val requisition =
+        TRUSTEE_V2_REQUISITION.copy {
+          unsignedMeasurementSpec =
+            MULTI_MEASUREMENT_SPEC.copy {
+              vidSamplingInterval = vidSamplingInterval {
+                start = 0f
+                width = 0.5f
+              }
+            }
         }
-      }
-
       val fulfillment =
-        fulfillTrusTeeV2Requisition(resultMinimumThresholds = null, vidCounts = vidCounts)
+        fulfillTrusTeeV2Requisition(
+          requisition,
+          resultMinimumThresholds = ResultMinimumThresholds(minUsers = 2, minImpressions = 246),
+          vidCounts = mapOf(inSample to 200, outsideSample to 300),
+          trusTeeV2ImpressionCountMode = ImpressionCountMode.UNNOISED,
+          enableTrusTeeV2ClippingMetric = true,
+          logMeasurementValues = false,
+        )
 
       val frequencies = decryptFrequencies(fulfillment)
-      assertThat(frequencies.count { it > 0 }).isEqualTo(130)
-      assertThat(frequencies.filter { it > 0 }.map { it.toInt() }.toSet())
-        .containsExactly(1, 5, Byte.MAX_VALUE.toInt())
+      assertThat(frequencies).hasLength(sampleSize)
+      assertThat(frequencies.filter { it > 0 }).containsExactly(Byte.MAX_VALUE)
+      val clippedImpressions =
+        collectMetrics()
+          .filter { it.name == "edpa.results_fulfiller.frequency_vector_impressions_clipped" }
+          .last()
+          .longSumData
+          .points
+          .single()
+          .value
+      assertThat(clippedImpressions).isEqualTo(246L)
     }
 
   @Test
@@ -4906,6 +5137,8 @@ class ResultsFulfillerTest {
           trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
           trusTeeV2MaxFrequencyPerUser = null,
           logMeasurementValues = false,
+          metrics = metrics,
+          enableTrusTeeV2ClippingMetric = false,
         )
 
       // Load grouped requisitions from storage
@@ -5020,6 +5253,8 @@ class ResultsFulfillerTest {
           trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
           trusTeeV2MaxFrequencyPerUser = null,
           logMeasurementValues = false,
+          metrics = metrics,
+          enableTrusTeeV2ClippingMetric = false,
         )
 
       val groupedReqs = groupedRequisitions {
@@ -5134,6 +5369,8 @@ class ResultsFulfillerTest {
         trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
         trusTeeV2MaxFrequencyPerUser = null,
         logMeasurementValues = false,
+        metrics = metrics,
+        enableTrusTeeV2ClippingMetric = false,
       )
 
     val groupedReqs = groupedRequisitions {
@@ -5456,21 +5693,31 @@ class ResultsFulfillerTest {
   }
 
   @Test
-  fun `impression validation errors are recorded and do not affect fulfillment`() = runBlocking {
-    val run =
-      fulfillWithImpressionValidation(
-        mapOf(
-          FakeImpressionQueryFunction.IMPRESSION_COUNT_ENV to VALIDATION_IMPRESSION_COUNT.toString()
-        ),
-        idTokenProvider = FailingIdTokenProvider(),
-      )
+  fun `impression validation counts an ID token failure as a request error and still fulfills`() =
+    runBlocking {
+      val run =
+        fulfillWithImpressionValidation(
+          mapOf(
+            FakeImpressionQueryFunction.IMPRESSION_COUNT_ENV to
+              VALIDATION_IMPRESSION_COUNT.toString()
+          ),
+          idTokenProvider = FailingIdTokenProvider(),
+        )
 
-    assertThat(run.sentRequest).isNull()
-    assertThat(run.skipReasons())
-      .containsExactly(RequisitionImpressionValidator.SKIP_REASON_VALIDATION_ERROR)
-    verifyBlocking(requisitionsServiceMock, times(1)) { fulfillDirectRequisition(any()) }
-    verifyBlocking(requisitionMetadataServiceMock, times(1)) { fulfillRequisitionMetadata(any()) }
-  }
+      assertThat(run.sentRequest).isNull()
+      assertThat(
+          run.counterAttributeValues("edp_validation.cf_errors", "edp_validation.error_type")
+        )
+        .containsExactly(CloudFunctionException.ERROR_TYPE_ID_TOKEN)
+      assertThat(
+          run.counterAttributeValues("edp_validation.cf_errors", "edp_validation.data_provider")
+        )
+        .containsExactly(EDP_NAME)
+      assertThat(run.skipReasons()).containsExactly("cf_error")
+      assertThat(run.reportResult()).isEqualTo("SKIPPED")
+      verifyBlocking(requisitionsServiceMock, times(1)) { fulfillDirectRequisition(any()) }
+      verifyBlocking(requisitionMetadataServiceMock, times(1)) { fulfillRequisitionMetadata(any()) }
+    }
 
   /** Outcome of fulfilling a direct impression requisition with impression validation enabled. */
   private class ImpressionValidationRun(
@@ -5620,6 +5867,8 @@ class ResultsFulfillerTest {
         trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
         trusTeeV2MaxFrequencyPerUser = null,
         logMeasurementValues = false,
+        metrics = metrics,
+        enableTrusTeeV2ClippingMetric = false,
       )
 
     val validationMetricReader = InMemoryMetricReader.create()
@@ -5901,6 +6150,8 @@ class ResultsFulfillerTest {
         trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
         trusTeeV2MaxFrequencyPerUser = null,
         logMeasurementValues = false,
+        metrics = metrics,
+        enableTrusTeeV2ClippingMetric = false,
       )
     val resultsFulfiller =
       ResultsFulfiller(
@@ -6273,6 +6524,8 @@ class ResultsFulfillerTest {
         trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
         trusTeeV2MaxFrequencyPerUser = null,
         logMeasurementValues = false,
+        metrics = metrics,
+        enableTrusTeeV2ClippingMetric = false,
       )
     }
   }
@@ -6299,6 +6552,8 @@ class ResultsFulfillerTest {
         trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
         trusTeeV2MaxFrequencyPerUser = null,
         logMeasurementValues = false,
+        metrics = metrics,
+        enableTrusTeeV2ClippingMetric = false,
       )
     }
   }
@@ -6327,6 +6582,8 @@ class ResultsFulfillerTest {
           trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
           trusTeeV2MaxFrequencyPerUser = null,
           logMeasurementValues = false,
+          metrics = metrics,
+          enableTrusTeeV2ClippingMetric = false,
         )
 
       val frequencyVector = StripedByteFrequencyVector(POPULATION_SPEC_SIZE)
@@ -6364,6 +6621,8 @@ class ResultsFulfillerTest {
           trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
           trusTeeV2MaxFrequencyPerUser = null,
           logMeasurementValues = false,
+          metrics = metrics,
+          enableTrusTeeV2ClippingMetric = false,
         )
 
       val frequencyVector = StripedByteFrequencyVector(POPULATION_SPEC_SIZE)
@@ -6401,6 +6660,8 @@ class ResultsFulfillerTest {
           trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
           trusTeeV2MaxFrequencyPerUser = null,
           logMeasurementValues = false,
+          metrics = metrics,
+          enableTrusTeeV2ClippingMetric = false,
         )
 
       val frequencyVector = StripedByteFrequencyVector(POPULATION_SPEC_SIZE)
@@ -6443,6 +6704,8 @@ class ResultsFulfillerTest {
           trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
           trusTeeV2MaxFrequencyPerUser = null,
           logMeasurementValues = false,
+          metrics = metrics,
+          enableTrusTeeV2ClippingMetric = false,
         )
 
       val frequencyVector = StripedByteFrequencyVector(POPULATION_SPEC_SIZE)
@@ -6482,6 +6745,8 @@ class ResultsFulfillerTest {
           trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
           trusTeeV2MaxFrequencyPerUser = null,
           logMeasurementValues = false,
+          metrics = metrics,
+          enableTrusTeeV2ClippingMetric = false,
         )
 
       val frequencyVector = StripedByteFrequencyVector(POPULATION_SPEC_SIZE)
@@ -6520,6 +6785,8 @@ class ResultsFulfillerTest {
           trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
           trusTeeV2MaxFrequencyPerUser = null,
           logMeasurementValues = false,
+          metrics = metrics,
+          enableTrusTeeV2ClippingMetric = false,
         )
 
       val frequencyVector = StripedByteFrequencyVector(POPULATION_SPEC_SIZE)
@@ -6554,6 +6821,8 @@ class ResultsFulfillerTest {
           trusTeeV2ImpressionCountMode = ImpressionCountMode.UNSPECIFIED,
           trusTeeV2MaxFrequencyPerUser = null,
           logMeasurementValues = false,
+          metrics = metrics,
+          enableTrusTeeV2ClippingMetric = false,
         )
 
       val frequencyVector = StripedByteFrequencyVector(POPULATION_SPEC_SIZE)
@@ -6575,6 +6844,21 @@ class ResultsFulfillerTest {
   }
 
   companion object {
+    private val FULFILMENT_LATENCY_METRICS =
+      listOf(
+        "edpa.results_fulfiller.requisition_fulfillment_latency",
+        "edpa.results_fulfiller.report_fulfillment_latency",
+        "edpa.results_fulfiller.requisition_fulfillment_latency_by_provider",
+        "edpa.results_fulfiller.report_fulfillment_latency_by_provider",
+      )
+
+    private val FULFILMENT_OUTCOME_METRICS =
+      FULFILMENT_LATENCY_METRICS +
+        listOf(
+          "edpa.results_fulfiller.requisitions_processed",
+          "edpa.results_fulfiller.requisitions_processed_by_provider",
+        )
+
     private val logger: Logger = Logger.getLogger(this::class.java.name)
     private val LAST_EVENT_DATE = LocalDate.now(ZoneId.of("America/New_York")).minusDays(1)
     private val FIRST_EVENT_DATE = LAST_EVENT_DATE.minusDays(1)
