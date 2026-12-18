@@ -217,6 +217,12 @@ class EventGroupsService(
             throw Status.INVALID_ARGUMENT.withDescription("Invalid ListEventGroups request")
               .withCause(e)
               .asRuntimeException()
+          Status.Code.RESOURCE_EXHAUSTED ->
+            throw Status.RESOURCE_EXHAUSTED.withDescription(
+                "Resource limit reached listing EventGroups from backend"
+              )
+              .withCause(e)
+              .asRuntimeException()
           Status.Code.DEADLINE_EXCEEDED,
           Status.Code.CANCELLED -> {
             if (!hasResponse) {

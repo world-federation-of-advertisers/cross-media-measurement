@@ -25,9 +25,13 @@ import com.google.type.interval
 import io.grpc.Deadline
 import io.grpc.Status
 import io.grpc.StatusRuntimeException
+import io.grpc.netty.NettyChannelBuilder
+import io.grpc.netty.NettyServerBuilder
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneOffset
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.TimeUnit
 import kotlin.test.assertFailsWith
 import kotlinx.coroutines.runBlocking
 import org.junit.Before
@@ -792,6 +796,112 @@ class EventGroupsServiceTest {
           pageSize = DEFAULT_PAGE_SIZE
         }
       )
+  }
+
+  @Test
+  fun `listEventGroups reports oversized pages and retries from the same token`() {
+    val lower = Instant.parse("2026-01-01T00:00:00Z")
+    val largeMetadata =
+      Struct.newBuilder()
+        .putFields("payload", Value.newBuilder().setStringValue("x".repeat(3 * 1024)).build())
+        .build()
+    val groups =
+      (0 until MAX_PAGE_SIZE).map { index ->
+        val id =
+          java.nio.ByteBuffer.allocate(Long.SIZE_BYTES)
+            .putLong(index.toLong() + 1)
+            .array()
+            .base64UrlEncode()
+        CMMS_EVENT_GROUP.copy {
+          name = CmmsEventGroupKey(DATA_PROVIDER_ID, id).toName()
+          updateTime = lower.plusSeconds(1).plusNanos(index.toLong()).toProtoTime()
+          state = CmmsEventGroup.State.ACTIVE
+          eventGroupMetadata =
+            CMMS_EVENT_GROUP.eventGroupMetadata.copy { entityMetadata = largeMetadata }
+        }
+      }
+    val requests = ConcurrentLinkedQueue<CmmsListEventGroupsRequest>()
+    wheneverBlocking { cmmsEventGroupsMock.listEventGroups(any()) } doAnswer
+      { invocation ->
+        val request = invocation.getArgument<CmmsListEventGroupsRequest>(0)
+        requests += request
+        val offset = request.pageToken.removePrefix("offset-").toInt()
+        val end = minOf(offset + request.pageSize, groups.size)
+        cmmsListEventGroupsResponse {
+          eventGroups += groups.subList(offset, end)
+          if (end < groups.size) nextPageToken = "offset-" + end
+        }
+      }
+    val server = NettyServerBuilder.forPort(0).addService(cmmsEventGroupsMock).build().start()
+    val channel =
+      NettyChannelBuilder.forAddress("localhost", server.port)
+        .usePlaintext()
+        .maxInboundMessageSize(4 * 1024 * 1024)
+        .build()
+    try {
+      val networkService =
+        EventGroupsService(
+          EventGroupsCoroutineStub(channel),
+          authorization,
+          MEASUREMENT_CONSUMER_CONFIGS,
+          ticker = fakeTicker,
+        )
+      val request = listEventGroupsRequest {
+        parent = MEASUREMENT_CONSUMER_NAME
+        pageSize = MAX_PAGE_SIZE
+        pageToken = "offset-0"
+        structuredFilter =
+          ListEventGroupsRequestKt.filter {
+            updatedAfter = lower.toProtoTime()
+            updatedBefore = lower.plusSeconds(86_400).toProtoTime()
+          }
+        orderBy =
+          ListEventGroupsRequestKt.orderBy {
+            field = ListEventGroupsRequest.OrderBy.Field.UPDATE_TIME
+          }
+      }
+      withPrincipalAndScopes(PRINCIPAL, SCOPES) {
+        runBlocking {
+          val exception =
+            assertFailsWith<StatusRuntimeException> { networkService.listEventGroups(request) }
+          assertThat(exception.status.code).isEqualTo(Status.Code.RESOURCE_EXHAUSTED)
+          assertThat(Status.fromThrowable(exception.cause).code)
+            .isEqualTo(Status.Code.RESOURCE_EXHAUSTED)
+
+          val returnedGroups = mutableListOf<EventGroup>()
+          var pageToken = request.pageToken
+          do {
+            val response =
+              networkService.listEventGroups(
+                request.copy {
+                  pageSize = 500
+                  this.pageToken = pageToken
+                }
+              )
+            assertThat(response.eventGroupsCount).isEqualTo(500)
+            returnedGroups += response.eventGroupsList
+            pageToken = response.nextPageToken
+          } while (pageToken.isNotEmpty())
+          assertThat(returnedGroups.map { it.cmmsEventGroup })
+            .containsExactlyElementsIn(groups.map { it.name })
+            .inOrder()
+          assertThat(returnedGroups.map { it.updateTime })
+            .containsExactlyElementsIn(groups.map { it.updateTime })
+            .inOrder()
+        }
+      }
+      assertThat(requests.map { it.pageSize }).containsExactly(2_000, 500, 500, 500, 500).inOrder()
+      assertThat(requests.map { it.pageToken })
+        .containsExactly("offset-0", "offset-0", "offset-500", "offset-1000", "offset-1500")
+        .inOrder()
+      assertThat(requests.map { it.filter.updatedAfter }.toSet())
+        .containsExactly(request.structuredFilter.updatedAfter)
+    } finally {
+      channel.shutdownNow()
+      server.shutdownNow()
+      channel.awaitTermination(5, TimeUnit.SECONDS)
+      server.awaitTermination(5, TimeUnit.SECONDS)
+    }
   }
 
   @Test
