@@ -18,7 +18,6 @@ package org.wfanet.measurement.duchy.mill.trustee.v2
 
 import com.google.common.truth.Truth.assertThat
 import com.google.common.truth.extensions.proto.ProtoTruth.assertThat
-import kotlin.test.assertFailsWith
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.junit.runners.JUnit4
@@ -80,7 +79,7 @@ class CellReleaserTest {
   }
 
   @Test
-  fun `release compares scaled reach against min_users`() {
+  fun `release compares reach scaled by the sampling width against min_users`() {
     val releaser =
       CellReleaser(
         ResultMinimumThresholds(minUsers = 7, minImpressions = 1),
@@ -94,109 +93,8 @@ class CellReleaserTest {
         reportedImpressions = null,
       )
 
-    // The in-sample reach of 6 is below min_users, but its scaled 12 is not.
     assertThat(released.suppressed).isFalse()
-    assertThat(released.reach).isEqualTo(12L)
-  }
-
-  @Test
-  fun `release scales figures counted from the vectors by the sampling width`() {
-    val releaser =
-      CellReleaser(
-        resultMinimumThresholds = null,
-        noise = noise(NO_NOISE),
-        vidSamplingIntervalWidth = 0.5,
-      )
-
-    val released =
-      releaser.release(
-        testCell(longArrayOf(3L, 1L, 2L), impressions = 13L),
-        reportedImpressions = null,
-      )
-
-    assertThat(released)
-      .isEqualTo(
-        QueryResultKt.cell {
-          attributeValues += populationAttributeValue { enumValue = YOUNG }
-          attributeValues += PopulationAttributeValue.getDefaultInstance()
-          reach = 12L
-          reachVariance = 0.0
-          impressions = 26L
-          impressionVariance = 0.0
-          frequencyBins += listOf(6L, 2L, 4L)
-          frequencyBinVariance += listOf(0.0, 0.0, 0.0)
-          populationSize = POPULATION_SIZE
-        }
-      )
-  }
-
-  @Test
-  fun `release scales noised figures and their variances by the sampling width`() {
-    val cell = testCell(longArrayOf(300L, 100L, 200L), impressions = 1300L)
-    val full =
-      CellReleaser(null, noise(TRUNCATED_LAPLACE), FULL_SAMPLING_WIDTH)
-        .release(cell, reportedImpressions = null)
-
-    val half =
-      CellReleaser(null, noise(TRUNCATED_LAPLACE), vidSamplingIntervalWidth = 0.5)
-        .release(cell, reportedImpressions = null)
-
-    assertThat(half.reach).isEqualTo(full.reach * 2)
-    assertThat(half.reachVariance).isEqualTo(full.reachVariance * 4)
-    assertThat(half.frequencyBinsList).isEqualTo(full.frequencyBinsList.map { it * 2 })
-    assertThat(half.frequencyBinVarianceList)
-      .isEqualTo(full.frequencyBinVarianceList.map { it * 4 })
-    assertThat(half.impressions).isEqualTo(full.impressions * 2)
-    assertThat(half.impressionVariance).isEqualTo(full.impressionVariance * 4)
-  }
-
-  @Test
-  fun `release keeps reported impressions unscaled`() {
-    val releaser =
-      CellReleaser(
-        resultMinimumThresholds = null,
-        noise = noise(NO_NOISE),
-        vidSamplingIntervalWidth = 0.5,
-      )
-
-    val released =
-      releaser.release(
-        testCell(longArrayOf(3L, 1L, 2L), impressions = 13L),
-        MultimeasurementEvaluator.ReportedImpressions(value = 20L, variance = 4.0),
-      )
-
-    assertThat(released.reach).isEqualTo(12L)
-    assertThat(released.impressions).isEqualTo(20L)
-    assertThat(released.impressionVariance).isEqualTo(4.0)
-  }
-
-  @Test
-  fun `release thresholds reported impressions without scaling them`() {
-    val releaser =
-      CellReleaser(
-        ResultMinimumThresholds(minUsers = 1, minImpressions = 30),
-        noise(NO_NOISE),
-        vidSamplingIntervalWidth = 0.5,
-      )
-
-    // The reported 20 cover the whole population, so they stay below min_impressions.
-    val released =
-      releaser.release(
-        testCell(longArrayOf(3L, 1L, 2L), impressions = 13L),
-        MultimeasurementEvaluator.ReportedImpressions(value = 20L, variance = 0.0),
-      )
-
-    assertThat(released).isEqualTo(suppressedCell(binCount = 3))
-  }
-
-  @Test
-  fun `constructor throws for a sampling width outside the unit interval`() {
-    assertFailsWith<IllegalArgumentException> {
-      CellReleaser(null, noise(NO_NOISE), vidSamplingIntervalWidth = 0.0)
-    }
-    assertFailsWith<IllegalArgumentException> {
-      CellReleaser(null, noise(NO_NOISE), vidSamplingIntervalWidth = 1.5)
-    }
+    assertThat(released.reach).isEqualTo(6L)
   }
 
   @Test

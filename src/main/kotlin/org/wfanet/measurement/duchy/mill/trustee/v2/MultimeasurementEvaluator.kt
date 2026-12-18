@@ -222,8 +222,7 @@ class MultimeasurementEvaluator(
     }
 
   /**
-   * An impression count a `DataProvider` reported with a base vector, over the whole population
-   * rather than the VID sampling interval.
+   * An impression count a `DataProvider` reported with a base vector.
    *
    * @property value the count, at least zero
    * @property variance the variance of [value], zero for an exact count
