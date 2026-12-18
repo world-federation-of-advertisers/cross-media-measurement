@@ -246,8 +246,8 @@ internal constructor(
       runBlocking { runCleanup(delete) }
       response.setStatusCode(200)
       response.writer.write("VID intermediate cleanup scan finished. See metrics for outcomes.")
-    } catch (_: Exception) {
-      logger.warning("VID intermediate cleanup failed")
+    } catch (e: Exception) {
+      logger.log(Level.WARNING, "VID intermediate cleanup failed", e)
       response.setStatusCode(500)
       response.writer.write("VID intermediate cleanup failed.")
     }
