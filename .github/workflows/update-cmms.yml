@@ -631,7 +631,7 @@ jobs:
       contents: read
       id-token: write
     steps:
-    - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+    - uses: world-federation-of-advertisers/actions/checkout-with-retry@443899b11a582ed0da713e2290234be29936a9e2
 
     - name: Load CMMS environment configuration
       id: cmms-config
@@ -655,12 +655,11 @@ jobs:
         printf 'build --remote_header=x-buildbuddy-api-key=%s\n' "$BUILDBUDDY_API_KEY" > auth.bazelrc
         printf 'common --config=ci\n' > ~/.bazelrc
 
-    # GitHub Actions evaluates step env expressions even when the step will be skipped.
     - name: Verify the deployed benchmark VM profile
       if: ${{ inputs.impression-deletion-scale-files > 0 }}
       env:
-        PROJECT: ${{ fromJSON(steps.cmms-config.outputs.config || '{}').GCLOUD_PROJECT }}
-        REGION: ${{ fromJSON(steps.cmms-config.outputs.config || '{}').GCLOUD_REGION }}
+        PROJECT: ${{ fromJSON(steps.cmms-config.outputs.config).GCLOUD_PROJECT }}
+        REGION: ${{ fromJSON(steps.cmms-config.outputs.config).GCLOUD_REGION }}
       run: |
         set -euo pipefail
         group=$(gcloud compute instance-groups managed describe impression-scrub-mig \
