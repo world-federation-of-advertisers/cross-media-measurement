@@ -655,11 +655,12 @@ jobs:
         printf 'build --remote_header=x-buildbuddy-api-key=%s\n' "$BUILDBUDDY_API_KEY" > auth.bazelrc
         printf 'common --config=ci\n' > ~/.bazelrc
 
+    # GitHub Actions evaluates step env expressions even when the step will be skipped.
     - name: Verify the deployed benchmark VM profile
       if: ${{ inputs.impression-deletion-scale-files > 0 }}
       env:
-        PROJECT: ${{ fromJSON(steps.cmms-config.outputs.config).GCLOUD_PROJECT }}
-        REGION: ${{ fromJSON(steps.cmms-config.outputs.config).GCLOUD_REGION }}
+        PROJECT: ${{ fromJSON(steps.cmms-config.outputs.config || '{}').GCLOUD_PROJECT }}
+        REGION: ${{ fromJSON(steps.cmms-config.outputs.config || '{}').GCLOUD_REGION }}
       run: |
         set -euo pipefail
         group=$(gcloud compute instance-groups managed describe impression-scrub-mig \

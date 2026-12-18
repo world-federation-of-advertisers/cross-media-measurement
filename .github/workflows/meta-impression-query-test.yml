@@ -58,10 +58,11 @@ jobs:
         with:
           environment: ${{ inputs.environment }}
 
+      # GitHub Actions evaluates step env expressions even when the step will be skipped.
       - name: Resolve test target
         id: target
         env:
-          META_IMPRESSION_QUERY_ARTIFACT_VERSION: ${{ fromJSON(steps.cmms-config.outputs.config).META_IMPRESSION_QUERY_ARTIFACT_VERSION }}
+          META_IMPRESSION_QUERY_ARTIFACT_VERSION: ${{ fromJSON(steps.cmms-config.outputs.config || '{}').META_IMPRESSION_QUERY_ARTIFACT_VERSION }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
@@ -134,8 +135,8 @@ jobs:
         if: steps.target.outputs.skip == 'false'
         working-directory: edp-components
         env:
-          GCLOUD_PROJECT: ${{ fromJSON(steps.cmms-config.outputs.config).GCLOUD_PROJECT }}
-          GCLOUD_REGION: ${{ fromJSON(steps.cmms-config.outputs.config).GCLOUD_REGION }}
+          GCLOUD_PROJECT: ${{ fromJSON(steps.cmms-config.outputs.config || '{}').GCLOUD_PROJECT }}
+          GCLOUD_REGION: ${{ fromJSON(steps.cmms-config.outputs.config || '{}').GCLOUD_REGION }}
           # One JSON source for the Meta function's per-environment settings; the test target is
           # its "test" object. A secret rather than a variable: it names a real campaign and its
           # impression count. Its fields are read and masked only in this step and never written to
@@ -215,7 +216,7 @@ jobs:
       - name: Check that the EventGroup lookup resolved the ad account
         if: steps.target.outputs.skip == 'false' && steps.deployed-test.outputs.lookup == 'true'
         env:
-          GCLOUD_PROJECT: ${{ fromJSON(steps.cmms-config.outputs.config).GCLOUD_PROJECT }}
+          GCLOUD_PROJECT: ${{ fromJSON(steps.cmms-config.outputs.config || '{}').GCLOUD_PROJECT }}
           # The ad_account_id, without its act_ prefix, of the lookup-test EventGroup in every
           # environment.
           LOOKUP_TEST_AD_ACCOUNT_ID: "9000000000000001"
@@ -265,7 +266,7 @@ jobs:
         if: steps.target.outputs.skip == 'false'
         env:
           ENVIRONMENT: ${{ inputs.environment }}
-          GCLOUD_PROJECT: ${{ fromJSON(steps.cmms-config.outputs.config).GCLOUD_PROJECT }}
+          GCLOUD_PROJECT: ${{ fromJSON(steps.cmms-config.outputs.config || '{}').GCLOUD_PROJECT }}
         run: |
           set -euo pipefail
           fail() { echo "::error::$1"; exit 1; }
