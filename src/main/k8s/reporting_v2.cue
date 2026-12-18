@@ -36,8 +36,19 @@ package k8s
 	_certificateCacheExpirationDuration:  string | *"60m"
 	_dataProviderCacheExpirationDuration: string | *"60m"
 
-	_maxCreatedBasicReportAge:           string | *"15m"
-	_kingdomMeasurementBatchConcurrency: string | *"8"
+	_maxCreatedBasicReportAge:           string | *"1h"
+	_kingdomMeasurementBatchConcurrency: string | *"32"
+	_reportingMetricBatchSize:           string | *"8"
+	_reportingMetricBatchConcurrency:    string | *"16"
+	_kingdomMeasurementCreateBatchSize:  string | *"2"
+	_kingdomMeasurementGetBatchSize:     string | *"50"
+
+	_disableMetricsReuse:                  string | *"false"
+	_postProcessorKingdomBatchConcurrency: string | *_kingdomMeasurementBatchConcurrency
+	_postProcessorKingdomGetBatchSize:     string | *_kingdomMeasurementGetBatchSize
+	_postProcessorMetricBatchSize:         string | *_reportingMetricBatchSize
+
+	_internalServerExtraArgs: [...string] | *[]
 
 	_postgresConfig:         #PostgresConfig
 	_reportingSpannerConfig: #SpannerConfig & {
@@ -178,9 +189,9 @@ package k8s
 						"--port=8443",
 						"--health-port=8080",
 						"--basic-reports-enabled=" + Reporting._basicReportsEnabled,
-						"--disable-metrics-reuse=false",
+						"--disable-metrics-reuse=" + Reporting._disableMetricsReuse,
 						_impressionQualificationFilterConfigFileFlag,
-			] + _postgresConfig.flags + _reportingSpannerConfig.flags + _tlsArgs + _eventDescriptorArgs
+			] + _internalServerExtraArgs + _postgresConfig.flags + _reportingSpannerConfig.flags + _tlsArgs + _eventDescriptorArgs
 
 			_updatePostgresSchemaContainer: Container=#Container & {
 				image:            _images[Container.name]
@@ -230,6 +241,10 @@ package k8s
 						"--default-report-start-hour=6",
 						"--enable-reporting-set-reporting-unit-components=\(_reportingSetReportingUnitComponentsEnabled)",
 						"--kingdom-measurement-batch-concurrency=\(Reporting._kingdomMeasurementBatchConcurrency)",
+						"--reporting-metric-batch-size=\(Reporting._reportingMetricBatchSize)",
+						"--reporting-metric-batch-concurrency=\(Reporting._reportingMetricBatchConcurrency)",
+						"--kingdom-measurement-create-batch-size=\(Reporting._kingdomMeasurementCreateBatchSize)",
+						"--kingdom-measurement-get-batch-size=\(Reporting._kingdomMeasurementGetBatchSize)",
 			] + _tlsArgs + _internalApiTarget.args + _kingdomApiTarget.args + _accessApiTarget.args + _eventDescriptorArgs
 
 			spec: template: spec: {
@@ -266,7 +281,9 @@ package k8s
 			}
 
 			spec: template: spec: {
-				_dependencies: _ | *[_reportingApiTarget.serviceName]
+				// Give the gateway's two-minute HTTP drain time to complete.
+				terminationGracePeriodSeconds: 130
+				_dependencies:                 _ | *[_reportingApiTarget.serviceName]
 			}
 		}
 
@@ -377,6 +394,10 @@ package k8s
 						"--health-port=8080",
 						"--pdp-name=\(_populationDataProviderName)",
 						"--kingdom-measurement-batch-concurrency=\(Reporting._kingdomMeasurementBatchConcurrency)",
+						"--reporting-metric-batch-size=\(Reporting._reportingMetricBatchSize)",
+						"--reporting-metric-batch-concurrency=\(Reporting._reportingMetricBatchConcurrency)",
+						"--kingdom-measurement-create-batch-size=\(Reporting._kingdomMeasurementCreateBatchSize)",
+						"--kingdom-measurement-get-batch-size=\(Reporting._kingdomMeasurementGetBatchSize)",
 			] + _tlsArgs + _internalApiTarget.args + _kingdomApiTarget.args + _accessApiTarget.args
 			spec: {
 				jobTemplate: spec: template: spec: _mounts: {
@@ -428,7 +449,11 @@ package k8s
 							"--health-port=8080",
 							"--pdp-name=\(_populationDataProviderName)",
 							"--max-created-basic-report-age=\(Reporting._maxCreatedBasicReportAge)",
-							"--kingdom-measurement-batch-concurrency=\(Reporting._kingdomMeasurementBatchConcurrency)",
+							"--kingdom-measurement-batch-concurrency=\(Reporting._postProcessorKingdomBatchConcurrency)",
+							"--reporting-metric-batch-size=\(Reporting._postProcessorMetricBatchSize)",
+							"--reporting-metric-batch-concurrency=\(Reporting._reportingMetricBatchConcurrency)",
+							"--kingdom-measurement-create-batch-size=\(Reporting._kingdomMeasurementCreateBatchSize)",
+							"--kingdom-measurement-get-batch-size=\(Reporting._postProcessorKingdomGetBatchSize)",
 						] + _tlsArgs + _internalApiTarget.args + _kingdomApiTarget.args + _accessApiTarget.args + _eventDescriptorArgs
 					}
 				}

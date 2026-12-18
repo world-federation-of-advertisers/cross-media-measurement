@@ -158,3 +158,31 @@ java_binary(
     main_class = "org.wfanet.measurement.loadtest.edpaggregator.tools.SeedHighOverlapDatasetKt",
     runtime_deps = [":seed_high_overlap_dataset"],
 )
+
+kt_jvm_library(
+    name = "seed_vid_labeling_rollout_smoke",
+    srcs = ["SeedVidLabelingRolloutSmoke.kt"],
+    deps = [
+        "//imports/java/com/google/crypto/tink/integration/gcpkms",
+        "//src/main/kotlin/org/wfanet/measurement/loadtest/dataprovider:labeled_event",
+        "//src/main/kotlin/org/wfanet/measurement/loadtest/edpaggregator/testing:raw_impressions_writer",
+        "//src/main/proto/wfa/measurement/api/v2alpha:model_line_kt_jvm_proto",
+        "//src/main/proto/wfa/measurement/api/v2alpha:model_lines_service_kt_jvm_grpc_proto",
+        "//src/main/proto/wfa/measurement/api/v2alpha/event_templates/testing/v1:test_event_kt_jvm_proto",
+        "//src/main/proto/wfa/measurement/config/edpaggregator:vid_labeling_config_kt_jvm_proto",
+        "@wfa_common_jvm//imports/java/com/google/cloud/storage",
+        "@wfa_common_jvm//imports/java/com/google/protobuf",
+        "@wfa_common_jvm//imports/java/io/grpc:api",
+        "@wfa_common_jvm//imports/java/org/apache/hadoop:hadoop_client_api",
+        "@wfa_common_jvm//imports/kotlin/kotlinx/coroutines:core",
+        "@wfa_common_jvm//src/main/kotlin/org/wfanet/measurement/common/crypto:signing_certs",
+        "@wfa_common_jvm//src/main/kotlin/org/wfanet/measurement/common/grpc",
+        "@wfa_common_jvm//src/main/proto/wfa/measurement/storage:parquet_row_kt_jvm_proto",
+    ],
+)
+
+java_binary(
+    name = "SeedVidLabelingRolloutSmoke",
+    main_class = "org.wfanet.measurement.loadtest.edpaggregator.tools.SeedVidLabelingRolloutSmokeKt",
+    runtime_deps = [":seed_vid_labeling_rollout_smoke"],
+)

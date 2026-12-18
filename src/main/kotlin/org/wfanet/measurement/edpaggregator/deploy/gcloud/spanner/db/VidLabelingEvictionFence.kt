@@ -16,6 +16,7 @@
 
 package org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db
 
+import com.google.cloud.Timestamp
 import com.google.cloud.spanner.Key
 import com.google.cloud.spanner.Mutation
 import com.google.cloud.spanner.Options
@@ -23,6 +24,7 @@ import com.google.cloud.spanner.Value
 import com.google.protobuf.ByteString
 import com.google.protobuf.kotlin.toByteString
 import java.util.UUID
+import kotlinx.coroutines.flow.collect
 import org.wfanet.measurement.common.singleOrNullIfEmpty
 import org.wfanet.measurement.gcloud.common.toGcloudByteArray
 import org.wfanet.measurement.gcloud.spanner.AsyncDatabaseClient
@@ -68,6 +70,31 @@ suspend fun AsyncDatabaseClient.ReadContext.getVidLabelingEvictionFence(
   )
 }
 
+/** The last deletion attempt is retained after the active fence is released. */
+suspend fun AsyncDatabaseClient.ReadContext.getImpressionScrubFenceAttempt(
+  provider: String,
+  operation: String,
+): Long? =
+  readRow("ImpressionScrubFenceAttempt", Key.of(provider, operation), listOf("AttemptNumber"))
+    ?.getLong("AttemptNumber")
+
+fun AsyncDatabaseClient.TransactionContext.recordImpressionScrubFenceAttempt(
+  provider: String,
+  operation: String,
+  attempt: Long,
+) {
+  buffer(
+    Mutation.newInsertOrUpdateBuilder("ImpressionScrubFenceAttempt")
+      .set("DataProviderResourceId")
+      .to(provider)
+      .set("OperationId")
+      .to(operation)
+      .set("AttemptNumber")
+      .to(attempt)
+      .build()
+  )
+}
+
 /** Reads a recorded eviction-fence mutation. */
 suspend fun AsyncDatabaseClient.ReadContext.findVidLabelingEvictionFenceMutation(
   dataProviderResourceId: String,
@@ -93,15 +120,28 @@ suspend fun AsyncDatabaseClient.ReadContext.getVidLabelingEvictionOperationId(
 
 /** Returns whether any upload registration is incomplete for the data provider. */
 suspend fun AsyncDatabaseClient.ReadContext.hasIncompleteRawImpressionUploadRegistration(
-  dataProviderResourceId: String
+  dataProviderResourceId: String,
+  deletionCutoff: Timestamp? = null,
 ): Boolean {
   val sql =
     """
-    SELECT RawImpressionUploadId
-    FROM RawImpressionUpload@{FORCE_INDEX=RawImpressionUploadByRegistrationComplete}
-    WHERE DataProviderResourceId = @dataProviderResourceId
-      AND RegistrationComplete = FALSE
-      AND State = @createdState
+    SELECT upload.RawImpressionUploadId
+    FROM RawImpressionUpload@{FORCE_INDEX=RawImpressionUploadByRegistrationComplete} AS upload
+    WHERE upload.DataProviderResourceId = @dataProviderResourceId
+      AND upload.RegistrationComplete = FALSE
+      AND upload.State = @createdState
+      AND (
+        @deletionCutoff IS NULL
+        OR upload.CreateTime <= @deletionCutoff
+        OR EXISTS (
+          SELECT 1
+          FROM RawImpressionUploadFile AS file
+          WHERE file.DataProviderResourceId = upload.DataProviderResourceId
+            AND file.RawImpressionUploadId = upload.RawImpressionUploadId
+            AND file.DeleteTime IS NULL
+            AND (file.SourceBlobCreateTime IS NULL OR file.SourceBlobCreateTime <= @deletionCutoff)
+        )
+      )
     LIMIT 1
     """
       .trimIndent()
@@ -110,6 +150,7 @@ suspend fun AsyncDatabaseClient.ReadContext.hasIncompleteRawImpressionUploadRegi
         bind("dataProviderResourceId").to(dataProviderResourceId)
         bind("createdState")
           .to(Value.protoEnum(RawImpressionUploadState.RAW_IMPRESSION_UPLOAD_STATE_CREATED))
+        bind("deletionCutoff").to(Value.timestamp(deletionCutoff))
       },
       Options.tag("action=hasIncompleteRawImpressionUploadRegistration"),
     )
@@ -118,7 +159,9 @@ suspend fun AsyncDatabaseClient.ReadContext.hasIncompleteRawImpressionUploadRegi
 
 /** Returns whether any model line is queued or processing for the data provider. */
 suspend fun AsyncDatabaseClient.ReadContext.hasActiveRawImpressionUploadModelLine(
-  dataProviderResourceId: String
+  dataProviderResourceId: String,
+  deletionCutoff: Timestamp? = null,
+  drainRankWork: Boolean = false,
 ): Boolean {
   val activeStates =
     listOf(
@@ -142,6 +185,23 @@ suspend fun AsyncDatabaseClient.ReadContext.hasActiveRawImpressionUploadModelLin
     WHERE modelLine.DataProviderResourceId = @dataProviderResourceId
       AND CAST(modelLine.State AS INT64) IN UNNEST(@activeStates)
       AND (
+        @deletionCutoff IS NULL
+        OR (
+          modelLine.State != @createdState
+          AND (
+            upload.OldestSourceBlobCreateTime IS NULL
+            OR upload.OldestSourceBlobCreateTime <= @deletionCutoff
+            OR (
+              @drainRankWork
+              AND (
+                CAST(modelLine.State AS INT64) IN UNNEST(@rankWriterStates)
+                OR (modelLine.State = @labelingState AND modelLine.MarkRankingRequestId IS NOT NULL)
+              )
+            )
+          )
+        )
+      )
+      AND (
         modelLine.State != @createdState
         OR (
           CAST(upload.State AS INT64) IN UNNEST(@dispatchableUploadStates)
@@ -155,6 +215,22 @@ suspend fun AsyncDatabaseClient.ReadContext.hasActiveRawImpressionUploadModelLin
       statement(sql) {
         bind("dataProviderResourceId").to(dataProviderResourceId)
         bind("activeStates").toInt64Array(activeStates.map { it.number.toLong() })
+        bind("drainRankWork").to(drainRankWork)
+        bind("labelingState")
+          .to(RawImpressionUploadModelLineState.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_LABELING)
+        bind("rankWriterStates")
+          .toInt64Array(
+            listOf(
+              RawImpressionUploadModelLineState
+                .RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_POOL_ASSIGNING
+                .number
+                .toLong(),
+              RawImpressionUploadModelLineState.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_RANKING
+                .number
+                .toLong(),
+            )
+          )
+        bind("deletionCutoff").to(Value.timestamp(deletionCutoff))
         bind("createdState")
           .to(RawImpressionUploadModelLineState.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_CREATED)
         bind("dispatchableUploadStates")
@@ -254,6 +330,16 @@ fun AsyncDatabaseClient.TransactionContext.transferVidLabelingEvictionFence(
     set("State").to(state)
     set("Etag").to(etag)
   }
+}
+
+/** Releases the fence and makes deferred uploads eligible for processing. */
+suspend fun AsyncDatabaseClient.TransactionContext.releaseVidLabelingEvictionFence(
+  dataProviderResourceId: String
+) {
+  readProcessingDeferredRawImpressionUploadIds(dataProviderResourceId).collect { uploadId ->
+    updateRawImpressionUploadProcessingDeferred(dataProviderResourceId, uploadId, false)
+  }
+  deleteVidLabelingEvictionFence(dataProviderResourceId)
 }
 
 /** Buffers deletion of the VID-labeling eviction fence. */

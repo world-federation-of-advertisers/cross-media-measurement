@@ -18,6 +18,7 @@ package(
         "//src/main/kotlin/org/wfanet/measurement/testing:__subpackages__",
         "//src/test/kotlin/org/wfanet/measurement/access:__subpackages__",
         "//src/test/kotlin/org/wfanet/measurement/api:__subpackages__",
+        "//src/test/kotlin/org/wfanet/measurement/common/api/grpc:__pkg__",
         "//src/test/kotlin/org/wfanet/measurement/edpaggregator:__subpackages__",
         "//src/test/kotlin/org/wfanet/measurement/integration:__subpackages__",
         "//src/test/kotlin/org/wfanet/measurement/kingdom/batch:__subpackages__",
@@ -294,6 +295,24 @@ SECRET_FILES = [
 filegroup(
     name = "secret_files",
     srcs = SECRET_FILES,
+)
+
+filegroup(
+    name = "entity_key_report_test_credentials",
+    testonly = True,
+    srcs = [
+        "edp7_tls.key",
+        "edp7_tls.pem",
+        "edpa_retail_pub_tls.key",
+        "edpa_retail_pub_tls.pem",
+        "edpa_video_pub_tls.key",
+        "edpa_video_pub_tls.pem",
+        "kingdom_root.pem",
+    ],
+    visibility = [
+        "//src/main/kotlin/org/wfanet/measurement/integration/testing:__pkg__",
+        "//src/test/kotlin/org/wfanet/measurement/integration/testing:__pkg__",
+    ],
 )
 
 DATA_WATCHER_SECRET_FILES = [

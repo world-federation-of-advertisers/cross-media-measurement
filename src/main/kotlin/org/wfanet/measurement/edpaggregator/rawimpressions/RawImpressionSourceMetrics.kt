@@ -38,7 +38,7 @@ class RawImpressionSourceMetrics(meter: Meter = Instrumentation.meter) {
       .setDescription("Number of raw-impression rows read")
       .build()
 
-  /** Counter for rows dropped because their event-id digest belongs to another shard. */
+  /** Counter for rows dropped because their user ID digest belongs to another shard. */
   val rowsDroppedOtherShardCounter: LongCounter =
     meter
       .counterBuilder("edpa.raw_impression_source.rows_dropped_other_shard")

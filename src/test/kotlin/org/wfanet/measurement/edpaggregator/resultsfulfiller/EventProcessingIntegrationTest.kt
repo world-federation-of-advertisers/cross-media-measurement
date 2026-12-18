@@ -48,6 +48,7 @@ import org.wfanet.measurement.api.v2alpha.ProtocolConfigKt
 import org.wfanet.measurement.api.v2alpha.Requisition
 import org.wfanet.measurement.api.v2alpha.RequisitionSpec
 import org.wfanet.measurement.api.v2alpha.RequisitionSpecKt
+import org.wfanet.measurement.api.v2alpha.copy
 import org.wfanet.measurement.api.v2alpha.differentialPrivacyParams
 import org.wfanet.measurement.api.v2alpha.event_templates.testing.v1.Common
 import org.wfanet.measurement.api.v2alpha.event_templates.testing.v1.TestEvent
@@ -122,7 +123,10 @@ class EventProcessingIntegrationTest {
 
     // Create EventProcessingOrchestrator
     eventProcessingOrchestrator =
-      EventProcessingOrchestrator(privateEncryptionKey = privateEncryptionKey)
+      EventProcessingOrchestrator(
+        privateEncryptionKey = privateEncryptionKey,
+        trackTrusTeeV2Clipping = false,
+      )
   }
 
   @Test
@@ -193,6 +197,7 @@ class EventProcessingIntegrationTest {
                 readConcurrency = 1,
               ),
             eventDescriptor = TestEvent.getDescriptor(),
+            eventTemplateVersion = null,
           )
         }
       assertThat(thrown.message).isEqualTo("SYNTHETIC_PRIVATE_VALUE")
@@ -213,6 +218,93 @@ class EventProcessingIntegrationTest {
       logger.removeHandler(handler)
     }
   }
+
+  @Test
+  fun `run saturates a TrusTEE v2 vector without trackers when clipping diagnostics are off`() =
+    runBlocking {
+      val eventGroup = "event-group-1"
+      val interval = createTimeRange(LocalDate.of(2025, 1, 1))
+      val legacyRequisition =
+        createRequisition("requisitions/trustee-v2", mapOf(eventGroup to interval), filter = "")
+      val plainSpec: RequisitionSpec =
+        decryptRequisitionSpec(legacyRequisition.encryptedRequisitionSpec, privateEncryptionKey)
+          .unpack()
+      val requisition =
+        legacyRequisition.copy {
+          clearMeasurementSpec()
+          clearEncryptedRequisitionSpec()
+          unsignedMeasurementSpec = measurementSpec {
+            multi = MeasurementSpecKt.multiMeasurementSpec {}
+            vidSamplingInterval =
+              MeasurementSpecKt.vidSamplingInterval {
+                start = 0f
+                width = 1f
+              }
+          }
+          requisitionSpec =
+            plainSpec.copy {
+              clearMeasurementPublicKey()
+              clearNonce()
+            }
+          protocolConfig = protocolConfig {
+            measurementType = ProtocolConfig.MeasurementType.MULTI
+            protocols +=
+              ProtocolConfigKt.protocol {
+                trusTeeV2 = ProtocolConfig.TrusTeeV2.getDefaultInstance()
+              }
+          }
+        }
+
+      val population = loadPopulationSpecFromFile(TEST_DATA_RUNTIME_PATH.toString(), true)
+      val indexMap = InMemoryVidIndexMap.build(population)
+      val vid = population.subpopulationsList.first().vidRangesList.first().startVid
+      val time = interval.start.plusSeconds(1)
+      val event = LabeledEvent<Message>(time, vid, TestEvent.getDefaultInstance(), emptyList())
+      val source =
+        object : EventSource<Message> {
+          override fun generateEventBatches(): Flow<EventBatch<Message>> = flow {
+            emit(
+              EventBatch(
+                events = List(200) { event },
+                minTime = time,
+                maxTime = time,
+                eventGroupIdentifier =
+                  EventGroupIdentifier(
+                    eventGroupReferenceId = eventGroup,
+                    entityKeys = emptySet(),
+                    wholeBlobEntityKeyGroups = emptySet(),
+                  ),
+              )
+            )
+          }
+        }
+
+      val vector =
+        eventProcessingOrchestrator
+          .run(
+            eventSource = source,
+            vidIndexMap = indexMap,
+            populationSpec = population,
+            requisitions = listOf(requisition),
+            resolvedEventGroups =
+              createResolvedEventGroups(mapOf(eventGroup to eventGroup), emptyMap()),
+            config =
+              PipelineConfiguration(
+                batchSize = 256,
+                channelCapacity = 10,
+                threadPoolSize = 1,
+                workers = 1,
+                readConcurrency = 1,
+              ),
+            eventDescriptor = TestEvent.getDescriptor(),
+            eventTemplateVersion = null,
+          )
+          .getValue(requisition.name)
+          .getOrThrow()
+      val frequencies = vector.getByteArray()
+      assertThat(frequencies[indexMap[vid]]).isEqualTo(Byte.MAX_VALUE)
+      assertThat(vector.takeClippingStats()).isNull()
+    }
 
   @Test
   fun `process multiple requisitions with different event groups`() = runBlocking {
@@ -290,19 +382,20 @@ class EventProcessingIntegrationTest {
           ),
         config = config,
         eventDescriptor = TestEvent.getDescriptor(),
+        eventTemplateVersion = null,
       )
 
     // Verify results
     assertThat(result).hasSize(2)
 
     // Requisition 1 should have processed male users from event group 1
-    val freq1 = result[requisition1.name]
+    val freq1 = result[requisition1.name]?.getOrThrow()
     assertThat(freq1).isNotNull()
     val freq1Sum = freq1!!.getByteArray().sum()
     assertThat(freq1Sum).isEqualTo(30)
 
     // Requisition 2 should have processed female users aged 35-54 from event group 2
-    val freq2 = result[requisition2.name]
+    val freq2 = result[requisition2.name]?.getOrThrow()
     assertThat(freq2).isNotNull()
     val freq2Sum = freq2!!.getByteArray().sum()
     assertThat(freq2Sum).isEqualTo(40L) // All 40 events match the filter
@@ -424,15 +517,16 @@ class EventProcessingIntegrationTest {
           ),
         config = config,
         eventDescriptor = TestEvent.getDescriptor(),
+        eventTemplateVersion = null,
       )
 
     // Verify results
     assertThat(result).hasSize(4)
 
-    val allMales = result["requisitions/all-males"]!!.getReach()
-    val allFemales = result["requisitions/all-females"]!!.getReach()
-    val age18To34 = result["requisitions/age-18-34"]!!.getReach()
-    val seniorFemales = result["requisitions/senior-females"]!!.getReach()
+    val allMales = result["requisitions/all-males"]!!.getOrThrow().getReach()
+    val allFemales = result["requisitions/all-females"]!!.getOrThrow().getReach()
+    val age18To34 = result["requisitions/age-18-34"]!!.getOrThrow().getReach()
+    val seniorFemales = result["requisitions/senior-females"]!!.getOrThrow().getReach()
 
     assertThat(allMales).isEqualTo(45L) // 20 + 25
     assertThat(allFemales).isEqualTo(25L) // 15 + 10
@@ -539,13 +633,14 @@ class EventProcessingIntegrationTest {
           ),
         config = config,
         eventDescriptor = TestEvent.getDescriptor(),
+        eventTemplateVersion = null,
       )
 
     // Verify results
     assertThat(result).hasSize(2)
 
-    val allMalesReach = result[multiGroupRequisition.name]!!.getReach()
-    val youngMalesReach = result[youngMalesRequisition.name]!!.getReach()
+    val allMalesReach = result[multiGroupRequisition.name]!!.getOrThrow().getReach()
+    val youngMalesReach = result[youngMalesRequisition.name]!!.getOrThrow().getReach()
 
     // All males across all platforms (40 + 30 + 20 = 90)
     assertThat(allMalesReach).isEqualTo(90L)
@@ -554,8 +649,8 @@ class EventProcessingIntegrationTest {
     assertThat(youngMalesReach).isEqualTo(70L)
 
     // Verify frequency distributions
-    val allMalesFreq = result[multiGroupRequisition.name]!!.getByteArray().sum()
-    val youngMalesFreq = result[youngMalesRequisition.name]!!.getByteArray().sum()
+    val allMalesFreq = result[multiGroupRequisition.name]!!.getOrThrow().getByteArray().sum()
+    val youngMalesFreq = result[youngMalesRequisition.name]!!.getOrThrow().getByteArray().sum()
 
     assertThat(allMalesFreq).isEqualTo(90L) // Total impressions
     assertThat(youngMalesFreq).isEqualTo(70L) // Young males only
@@ -642,18 +737,19 @@ class EventProcessingIntegrationTest {
           ),
         config = config,
         eventDescriptor = TestEvent.getDescriptor(),
+        eventTemplateVersion = null,
       )
 
     // Verify results
     assertThat(result).hasSize(2)
 
     // Yesterday only should have 25 events
-    val freqYesterday = result[requisitionYesterday.name]
+    val freqYesterday = result[requisitionYesterday.name]?.getOrThrow()
     assertThat(freqYesterday).isNotNull()
     assertThat(freqYesterday!!.getByteArray().sum()).isEqualTo(25L)
 
     // Both days should have 50 events
-    val freqBothDays = result[requisitionBothDays.name]
+    val freqBothDays = result[requisitionBothDays.name]?.getOrThrow()
     assertThat(freqBothDays).isNotNull()
     assertThat(freqBothDays!!.getByteArray().sum()).isEqualTo(50L)
   }
@@ -778,19 +874,20 @@ class EventProcessingIntegrationTest {
           ),
         config = config,
         eventDescriptor = TestEvent.getDescriptor(),
+        eventTemplateVersion = null,
       )
 
     // Verify results
     assertThat(result).hasSize(4)
 
-    assertThat(result["requisitions/all-males"]!!.getReach()).isEqualTo(45L)
-    assertThat(result["requisitions/age-18-34"]!!.getReach()).isEqualTo(35L)
-    assertThat(result["requisitions/male-18-34"]!!.getReach()).isEqualTo(20L)
-    assertThat(result["requisitions/all-events"]!!.getReach()).isEqualTo(70L)
+    assertThat(result["requisitions/all-males"]!!.getOrThrow().getReach()).isEqualTo(45L)
+    assertThat(result["requisitions/age-18-34"]!!.getOrThrow().getReach()).isEqualTo(35L)
+    assertThat(result["requisitions/male-18-34"]!!.getOrThrow().getReach()).isEqualTo(20L)
+    assertThat(result["requisitions/all-events"]!!.getOrThrow().getReach()).isEqualTo(70L)
 
     // Verify that we get the expected reach (frequency distribution not tested here)
     // Each VID appears once, so total reach equals total count
-    assertThat(result["requisitions/all-events"]!!.getReach()).isEqualTo(70L)
+    assertThat(result["requisitions/all-events"]!!.getOrThrow().getReach()).isEqualTo(70L)
   }
 
   @Test
@@ -909,18 +1006,20 @@ class EventProcessingIntegrationTest {
           ),
         config = config,
         eventDescriptor = TestEvent.getDescriptor(),
+        eventTemplateVersion = null,
       )
 
     // Verify results
     assertThat(result).hasSize(6)
 
-    val youngMalesReach = result["requisitions/young-males"]!!.getReach()
-    val youngOrSeniorReach = result["requisitions/young-or-senior"]!!.getReach()
+    val youngMalesReach = result["requisitions/young-males"]!!.getOrThrow().getReach()
+    val youngOrSeniorReach = result["requisitions/young-or-senior"]!!.getOrThrow().getReach()
     val youngMalesOrSeniorFemalesReach =
-      result["requisitions/young-males-or-senior-females"]!!.getReach()
-    val premiumDemographicReach = result["requisitions/premium-demographic"]!!.getReach()
-    val nonYoungMalesReach = result["requisitions/non-young-males"]!!.getReach()
-    val complexNestedReach = result["requisitions/complex-nested"]!!.getReach()
+      result["requisitions/young-males-or-senior-females"]!!.getOrThrow().getReach()
+    val premiumDemographicReach =
+      result["requisitions/premium-demographic"]!!.getOrThrow().getReach()
+    val nonYoungMalesReach = result["requisitions/non-young-males"]!!.getOrThrow().getReach()
+    val complexNestedReach = result["requisitions/complex-nested"]!!.getOrThrow().getReach()
 
     // Verify logical relationships
     // Young males: age_group=1 AND gender=1 → 5 events (1 age * 1 gender * 2 us_states * 5
@@ -1027,16 +1126,18 @@ class EventProcessingIntegrationTest {
           ),
         config = config,
         eventDescriptor = TestEvent.getDescriptor(),
+        eventTemplateVersion = null,
       )
 
     // Verify results
     assertThat(result).hasSize(5)
 
-    val noMatchesGenderReach = result["requisitions/no-matches-gender"]!!.getReach()
-    val noMatchesAgeReach = result["requisitions/no-matches-age"]!!.getReach()
-    val noTimeOverlapReach = result["requisitions/no-time-overlap"]!!.getReach()
-    val nonexistentEventGroupReach = result["requisitions/nonexistent-event-group"]!!.getReach()
-    val matchAllMalesReach = result["requisitions/match-all-males"]!!.getReach()
+    val noMatchesGenderReach = result["requisitions/no-matches-gender"]!!.getOrThrow().getReach()
+    val noMatchesAgeReach = result["requisitions/no-matches-age"]!!.getOrThrow().getReach()
+    val noTimeOverlapReach = result["requisitions/no-time-overlap"]!!.getOrThrow().getReach()
+    val nonexistentEventGroupReach =
+      result["requisitions/nonexistent-event-group"]!!.getOrThrow().getReach()
+    val matchAllMalesReach = result["requisitions/match-all-males"]!!.getOrThrow().getReach()
 
     // Verify empty results
     assertThat(noMatchesGenderReach).isEqualTo(0L) // No females in data
@@ -1048,7 +1149,8 @@ class EventProcessingIntegrationTest {
     assertThat(matchAllMalesReach).isEqualTo(20L) // Should match all events
 
     // Verify all frequency vectors are well-formed (no negative values, etc.)
-    result.values.forEach { freq ->
+    result.values.forEach { outcome ->
+      val freq = outcome.getOrThrow()
       assertThat(freq.getByteArray().all { it >= 0 }).isTrue()
       assertThat(freq.getByteArray().sum() >= 0L).isTrue()
     }
@@ -1175,15 +1277,16 @@ class EventProcessingIntegrationTest {
           ),
         config = config,
         eventDescriptor = TestEvent.getDescriptor(),
+        eventTemplateVersion = null,
       )
 
     // Verify results
     assertThat(result).hasSize(4)
 
-    val day1OnlyReach = result["requisitions/day1-only"]!!.getReach()
-    val day12SpanReach = result["requisitions/day1-2-span"]!!.getReach()
-    val allDaysReach = result["requisitions/all-days"]!!.getReach()
-    val day23SpanReach = result["requisitions/day2-3-span"]!!.getReach()
+    val day1OnlyReach = result["requisitions/day1-only"]!!.getOrThrow().getReach()
+    val day12SpanReach = result["requisitions/day1-2-span"]!!.getOrThrow().getReach()
+    val allDaysReach = result["requisitions/all-days"]!!.getOrThrow().getReach()
+    val day23SpanReach = result["requisitions/day2-3-span"]!!.getOrThrow().getReach()
 
     // Verify time range filtering
     assertThat(day1OnlyReach).isEqualTo(15L) // Only day1 events
@@ -1751,12 +1854,14 @@ class EventProcessingIntegrationTest {
           collectionIntervals = emptyList(),
           eventGroupReferenceId = "ref/campaign",
           entityKey = labeledImpressionEntityKey("campaign", "entity/campaign"),
+          entityKeyFromEventGroup = true,
         ),
         eventGroupKey("eventGroups/ad"),
         ResolvedEventGroup(
           collectionIntervals = emptyList(),
           eventGroupReferenceId = null,
           entityKey = labeledImpressionEntityKey("ad", "ad-1"),
+          entityKeyFromEventGroup = true,
         ),
       )
     assertThat(resolvedEventGroups.mappedEntityType).isEqualTo("campaign")
@@ -1799,6 +1904,7 @@ class EventProcessingIntegrationTest {
           collectionIntervals = emptyList(),
           eventGroupReferenceId = "campaign",
           entityKey = labeledImpressionEntityKey("campaign", "campaign"),
+          entityKeyFromEventGroup = true,
         )
       )
   }
@@ -1938,11 +2044,12 @@ class EventProcessingIntegrationTest {
           ),
         config = config,
         eventDescriptor = TestEvent.getDescriptor(),
+        eventTemplateVersion = null,
       )
 
     assertThat(result).hasSize(2)
-    val freq1 = result[req1.name]
-    val freq2 = result[req2.name]
+    val freq1 = result[req1.name]?.getOrThrow()
+    val freq2 = result[req2.name]?.getOrThrow()
     assertThat(freq1).isNotNull()
     assertThat(freq2).isNotNull()
     // Each requisition's CEL filter selects all events in its event group, so every impression

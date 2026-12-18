@@ -74,6 +74,7 @@ import org.wfanet.measurement.edpaggregator.v1alpha.acquireRawImpressionUploadEv
 import org.wfanet.measurement.edpaggregator.v1alpha.advanceRawImpressionUploadEvictionFenceRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.approveUploadHealingOperationRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.batchUndeleteImpressionMetadataRequest
+import org.wfanet.measurement.edpaggregator.v1alpha.blobDetails
 import org.wfanet.measurement.edpaggregator.v1alpha.createImpressionMetadataRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.createRankIndexBlobRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.createRawImpressionUploadFileRequest
@@ -105,6 +106,7 @@ import org.wfanet.measurement.edpaggregator.vidlabeling.RawImpressionBlobMetadat
 import org.wfanet.measurement.edpaggregator.vidlabeling.RawImpressionUploadManifestClassifier
 import org.wfanet.measurement.edpaggregator.vidlabeling.VidLabelingDispatchSequencer
 import org.wfanet.measurement.edpaggregator.vidlabeling.VidLabelingDispatcher
+import org.wfanet.measurement.edpaggregator.vidlabeling.VidLabelingMetadataReader
 import org.wfanet.measurement.edpaggregator.vidlabeling.healing.AdvanceUploadHealingOperationCommand
 import org.wfanet.measurement.edpaggregator.vidlabeling.healing.AdvanceUploadHealingStepCommand
 import org.wfanet.measurement.edpaggregator.vidlabeling.healing.CorrectionCandidateCleaner
@@ -243,6 +245,12 @@ class VidLabelingHealingChronologyIntegrationTest {
             "Eviction attempted to delete a blob outside the labeled-output prefix: $blobUri"
           }
           outputBlobUris.remove(blobUri)
+        },
+        readBlobDetails = { uri, _ ->
+          blobDetails { blobUri = uri.removeSuffix(".metadata.binpb") }
+        },
+        listBlobGenerations = { prefix ->
+          outputBlobUris.filter { it.startsWith(prefix) }.associateWith { 100L }
         },
         rpcThrottlers = VidLabelingRpcThrottlersTestHelper.alwaysReady(),
       )
@@ -495,6 +503,12 @@ class VidLabelingHealingChronologyIntegrationTest {
           deleteBlob = { _, _ ->
             deletedOutputs++
             true
+          },
+          readBlobDetails = { uri, _ ->
+            blobDetails { blobUri = uri.removeSuffix(".metadata.binpb") }
+          },
+          listBlobGenerations = { prefix ->
+            outputBlobUris.filter { it.startsWith(prefix) }.associateWith { 100L }
           },
           rpcThrottlers = VidLabelingRpcThrottlersTestHelper.alwaysReady(),
         )
@@ -769,11 +783,7 @@ class VidLabelingHealingChronologyIntegrationTest {
   }
 
   private suspend fun getOperation(name: String): UploadHealingOperation =
-    operationsStub.getUploadHealingOperation(
-      org.wfanet.measurement.edpaggregator.v1alpha.getUploadHealingOperationRequest {
-        this.name = name
-      }
-    )
+    VidLabelingMetadataReader.getHealingOperationWithSteps(operationsStub, name)
 
   private suspend fun beginCorrection(operationName: String, source: UploadFixture) {
     val generation =

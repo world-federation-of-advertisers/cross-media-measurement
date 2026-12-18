@@ -219,7 +219,6 @@ class PopulationRequisitionFulfillerTest {
 
   private fun versionedFulfiller(
     repositoryVersion: Int?,
-    configuredVersion: Int?,
     attributes: VersionedCommon,
     filterExpression: String,
   ): PopulationRequisitionFulfiller {
@@ -276,22 +275,20 @@ class PopulationRequisitionFulfillerTest {
       populationsStub,
       VersionedEvent.getDescriptor(),
       modelLinesStub,
-      if (configuredVersion == null) emptyMap() else mapOf(MODEL_LINE_NAME to configuredVersion),
       dummyKingdomRpcThrottler,
       logMeasurementValues = false,
     )
   }
 
-  private suspend fun assertPopulationAcrossBackfill(
+  private suspend fun assertPopulationResult(
     version: Int,
     attributes: VersionedCommon,
     filterExpression: String,
   ) {
-    // The population and model line stay identical as metadata is backfilled and config removed.
-    for ((repositoryVersion, configuredVersion) in
-      listOf(null to version, version to version, version to null)) {
+    val repositoryVersions = if (version == 1) listOf(null, 1) else listOf(version)
+    for (repositoryVersion in repositoryVersions) {
       clearInvocations(requisitionsServiceMock)
-      versionedFulfiller(repositoryVersion, configuredVersion, attributes, filterExpression)
+      versionedFulfiller(repositoryVersion, attributes, filterExpression)
         .executeRequisitionFulfillingWorkflow()
       val request =
         verifyAndCapture(
@@ -306,8 +303,8 @@ class PopulationRequisitionFulfillerTest {
   }
 
   @Test
-  fun `historical population result is unchanged by backfill and config removal`() = runBlocking {
-    assertPopulationAcrossBackfill(
+  fun `historical population uses v1 whether the version is unset or explicit`() = runBlocking {
+    assertPopulationResult(
       1,
       versionedCommon {
         original = VersionedCommon.Segment.SEGMENT_A
@@ -318,8 +315,8 @@ class PopulationRequisitionFulfillerTest {
   }
 
   @Test
-  fun `new population result is unchanged by backfill and config removal`() = runBlocking {
-    assertPopulationAcrossBackfill(
+  fun `new population uses the explicit Kingdom version`() = runBlocking {
+    assertPopulationResult(
       3,
       versionedCommon {
         original = VersionedCommon.Segment.SEGMENT_A
@@ -329,16 +326,17 @@ class PopulationRequisitionFulfillerTest {
     )
   }
 
-  private suspend fun assertRefusedForEitherVersionSource(
+  private suspend fun assertRefusedForVersion(
     version: Int,
     attributes: VersionedCommon,
     filterExpression: String,
     justification: Requisition.Refusal.Justification,
     message: String,
   ) {
-    for ((repositoryVersion, configuredVersion) in listOf(null to version, version to null)) {
+    val repositoryVersions = if (version == 1) listOf(null, 1) else listOf(version)
+    for (repositoryVersion in repositoryVersions) {
       clearInvocations(requisitionsServiceMock)
-      versionedFulfiller(repositoryVersion, configuredVersion, attributes, filterExpression)
+      versionedFulfiller(repositoryVersion, attributes, filterExpression)
         .executeRequisitionFulfillingWorkflow()
       val request =
         verifyAndCapture(requisitionsServiceMock, RequisitionsCoroutineImplBase::refuseRequisition)
@@ -351,7 +349,7 @@ class PopulationRequisitionFulfillerTest {
   @Test
   fun `historical population still requires fields active in its version for either source`() =
     runBlocking {
-      assertRefusedForEitherVersionSource(
+      assertRefusedForVersion(
         1,
         versionedCommon { original = VersionedCommon.Segment.SEGMENT_A },
         "",
@@ -361,8 +359,8 @@ class PopulationRequisitionFulfillerTest {
     }
 
   @Test
-  fun `removed population field cannot be filtered for either version source`() = runBlocking {
-    assertRefusedForEitherVersionSource(
+  fun `removed population field cannot be filtered`() = runBlocking {
+    assertRefusedForVersion(
       3,
       versionedCommon {
         original = VersionedCommon.Segment.SEGMENT_A
@@ -376,7 +374,7 @@ class PopulationRequisitionFulfillerTest {
 
   @Test
   fun `version newer than descriptor is refused for either source`() = runBlocking {
-    assertRefusedForEitherVersionSource(
+    assertRefusedForVersion(
       4,
       versionedCommon {
         original = VersionedCommon.Segment.SEGMENT_A
@@ -389,10 +387,10 @@ class PopulationRequisitionFulfillerTest {
   }
 
   @Test
-  fun `present invalid repository version cannot use valid local fallback`() = runBlocking {
+  fun `present invalid repository version does not default to v1`() = runBlocking {
     for (repositoryVersion in listOf(0, -1)) {
       clearInvocations(requisitionsServiceMock)
-      versionedFulfiller(repositoryVersion, 1, VersionedCommon.getDefaultInstance(), "")
+      versionedFulfiller(repositoryVersion, VersionedCommon.getDefaultInstance(), "")
         .executeRequisitionFulfillingWorkflow()
       val request =
         verifyAndCapture(requisitionsServiceMock, RequisitionsCoroutineImplBase::refuseRequisition)
@@ -404,72 +402,49 @@ class PopulationRequisitionFulfillerTest {
   }
 
   @Test
-  fun `new population missing required added field is refused for either version source`() =
-    runBlocking {
-      assertRefusedForEitherVersionSource(
-        3,
-        versionedCommon { original = VersionedCommon.Segment.SEGMENT_A },
-        "",
-        Requisition.Refusal.Justification.UNFULFILLABLE,
-        "PopulationSpec is invalid",
-      )
-    }
-
-  @Test
-  fun `conflicting repository and local versions are refused`() = runBlocking {
-    val fulfiller = versionedFulfiller(3, 1, VersionedCommon.getDefaultInstance(), "")
-    fulfiller.executeRequisitionFulfillingWorkflow()
-    val request =
-      verifyAndCapture(requisitionsServiceMock, RequisitionsCoroutineImplBase::refuseRequisition)
-    assertThat(request.refusal.justification)
-      .isEqualTo(Requisition.Refusal.Justification.UNFULFILLABLE)
+  fun `new population missing required added field is refused`() = runBlocking {
+    assertRefusedForVersion(
+      3,
+      versionedCommon { original = VersionedCommon.Segment.SEGMENT_A },
+      "",
+      Requisition.Refusal.Justification.UNFULFILLABLE,
+      "PopulationSpec is invalid",
+    )
   }
 
   @Test
-  fun `missing repository and local versions are refused`() = runBlocking {
-    val fulfiller = versionedFulfiller(null, null, VersionedCommon.getDefaultInstance(), "")
-    fulfiller.executeRequisitionFulfillingWorkflow()
-    val request =
-      verifyAndCapture(requisitionsServiceMock, RequisitionsCoroutineImplBase::refuseRequisition)
-    assertThat(request.refusal.justification)
-      .isEqualTo(Requisition.Refusal.Justification.UNFULFILLABLE)
+  fun `historical population rejects a later field filter`() = runBlocking {
+    assertRefusedForVersion(
+      1,
+      versionedCommon {
+        original = VersionedCommon.Segment.SEGMENT_A
+        retired = VersionedCommon.Segment.SEGMENT_B
+      },
+      "versioned_common.later == 2",
+      Requisition.Refusal.Justification.SPEC_INVALID,
+      "Population filter is invalid",
+    )
   }
 
   @Test
-  fun `historical population rejects a later field filter for either version source`() =
-    runBlocking {
-      assertRefusedForEitherVersionSource(
-        1,
-        versionedCommon {
-          original = VersionedCommon.Segment.SEGMENT_A
-          retired = VersionedCommon.Segment.SEGMENT_B
-        },
-        "versioned_common.later == 2",
-        Requisition.Refusal.Justification.SPEC_INVALID,
-        "Population filter is invalid",
-      )
-    }
-
-  @Test
-  fun `historical population rejects whole template comparisons for either version source`() =
-    runBlocking {
-      assertRefusedForEitherVersionSource(
-        1,
-        versionedCommon {
-          original = VersionedCommon.Segment.SEGMENT_A
-          retired = VersionedCommon.Segment.SEGMENT_B
-        },
-        "versioned_common == ${VersionedCommon.getDescriptor().fullName}" +
-          "{original: 1, retired: 2, later: 0}",
-        Requisition.Refusal.Justification.SPEC_INVALID,
-        "Population filter is invalid",
-      )
-    }
+  fun `historical population rejects whole template comparisons`() = runBlocking {
+    assertRefusedForVersion(
+      1,
+      versionedCommon {
+        original = VersionedCommon.Segment.SEGMENT_A
+        retired = VersionedCommon.Segment.SEGMENT_B
+      },
+      "versioned_common == ${VersionedCommon.getDescriptor().fullName}" +
+        "{original: 1, retired: 2, later: 0}",
+      Requisition.Refusal.Justification.SPEC_INVALID,
+      "Population filter is invalid",
+    )
+  }
 
   @Test
   fun `current population rejects whole template comparisons with removed fields for either source`() =
     runBlocking {
-      assertRefusedForEitherVersionSource(
+      assertRefusedForVersion(
         3,
         versionedCommon {
           original = VersionedCommon.Segment.SEGMENT_A
@@ -485,7 +460,7 @@ class PopulationRequisitionFulfillerTest {
   @Test
   fun `whole template comparisons with all fields active survive backfill and config removal`() =
     runBlocking {
-      assertPopulationAcrossBackfill(
+      assertPopulationResult(
         2,
         versionedCommon {
           original = VersionedCommon.Segment.SEGMENT_A
@@ -498,8 +473,8 @@ class PopulationRequisitionFulfillerTest {
     }
 
   @Test
-  fun `repository lookup failure does not use local fallback`() = runBlocking {
-    val fulfiller = versionedFulfiller(null, 1, VersionedCommon.getDefaultInstance(), "")
+  fun `repository lookup failure does not default to v1`() = runBlocking {
+    val fulfiller = versionedFulfiller(null, VersionedCommon.getDefaultInstance(), "")
     modelLinesServiceMock.stub {
       onBlocking { getModelLine(any()) }.thenThrow(io.grpc.Status.UNAVAILABLE.asRuntimeException())
     }
@@ -547,7 +522,6 @@ class PopulationRequisitionFulfillerTest {
             populationsStub,
             EVENT_MESSAGE_DESCRIPTOR,
             modelLinesStub = modelLinesStub,
-            modelLineEventTemplateVersions = emptyMap(),
             kingdomRpcThrottler = dummyKingdomRpcThrottler,
             logMeasurementValues = logMeasurementValues,
           )
@@ -598,7 +572,6 @@ class PopulationRequisitionFulfillerTest {
         populationsStub,
         EVENT_MESSAGE_DESCRIPTOR,
         modelLinesStub = modelLinesStub,
-        modelLineEventTemplateVersions = emptyMap(),
         kingdomRpcThrottler = dummyKingdomRpcThrottler,
         logMeasurementValues = false,
       )
@@ -651,7 +624,6 @@ class PopulationRequisitionFulfillerTest {
         populationsStub,
         EVENT_MESSAGE_DESCRIPTOR,
         modelLinesStub = modelLinesStub,
-        modelLineEventTemplateVersions = emptyMap(),
         kingdomRpcThrottler = dummyKingdomRpcThrottler,
         logMeasurementValues = false,
       )
@@ -707,7 +679,6 @@ class PopulationRequisitionFulfillerTest {
         populationsStub,
         EVENT_MESSAGE_DESCRIPTOR,
         modelLinesStub = modelLinesStub,
-        modelLineEventTemplateVersions = emptyMap(),
         kingdomRpcThrottler = dummyKingdomRpcThrottler,
         logMeasurementValues = false,
       )
@@ -764,7 +735,6 @@ class PopulationRequisitionFulfillerTest {
         populationsStub,
         EVENT_MESSAGE_DESCRIPTOR,
         modelLinesStub = modelLinesStub,
-        modelLineEventTemplateVersions = emptyMap(),
         kingdomRpcThrottler = dummyKingdomRpcThrottler,
         logMeasurementValues = false,
       )
@@ -817,7 +787,6 @@ class PopulationRequisitionFulfillerTest {
         populationsStub,
         EVENT_MESSAGE_DESCRIPTOR,
         modelLinesStub = modelLinesStub,
-        modelLineEventTemplateVersions = emptyMap(),
         kingdomRpcThrottler = dummyKingdomRpcThrottler,
         logMeasurementValues = false,
       )
@@ -864,7 +833,6 @@ class PopulationRequisitionFulfillerTest {
         populationsStub,
         EVENT_MESSAGE_DESCRIPTOR,
         modelLinesStub = modelLinesStub,
-        modelLineEventTemplateVersions = emptyMap(),
         kingdomRpcThrottler = dummyKingdomRpcThrottler,
         logMeasurementValues = false,
       )
@@ -915,7 +883,6 @@ class PopulationRequisitionFulfillerTest {
         populationsStub,
         EVENT_MESSAGE_DESCRIPTOR,
         modelLinesStub = modelLinesStub,
-        modelLineEventTemplateVersions = emptyMap(),
         kingdomRpcThrottler = dummyKingdomRpcThrottler,
         logMeasurementValues = false,
       )
@@ -966,7 +933,6 @@ class PopulationRequisitionFulfillerTest {
         populationsStub,
         EVENT_MESSAGE_DESCRIPTOR,
         modelLinesStub = modelLinesStub,
-        modelLineEventTemplateVersions = emptyMap(),
         kingdomRpcThrottler = dummyKingdomRpcThrottler,
         logMeasurementValues = false,
       )
@@ -996,7 +962,6 @@ class PopulationRequisitionFulfillerTest {
         populationsStub,
         EVENT_MESSAGE_DESCRIPTOR,
         modelLinesStub = modelLinesStub,
-        modelLineEventTemplateVersions = emptyMap(),
         kingdomRpcThrottler = dummyKingdomRpcThrottler,
         logMeasurementValues = false,
       )
@@ -1052,7 +1017,6 @@ class PopulationRequisitionFulfillerTest {
         populationsStub,
         EVENT_MESSAGE_DESCRIPTOR,
         modelLinesStub = modelLinesStub,
-        modelLineEventTemplateVersions = emptyMap(),
         kingdomRpcThrottler = dummyKingdomRpcThrottler,
         logMeasurementValues = false,
       )
@@ -1108,7 +1072,6 @@ class PopulationRequisitionFulfillerTest {
         populationsStub,
         EVENT_MESSAGE_DESCRIPTOR,
         modelLinesStub = modelLinesStub,
-        modelLineEventTemplateVersions = emptyMap(),
         kingdomRpcThrottler = dummyKingdomRpcThrottler,
         logMeasurementValues = false,
       )
@@ -1159,7 +1122,6 @@ class PopulationRequisitionFulfillerTest {
         populationsStub,
         EVENT_MESSAGE_DESCRIPTOR,
         modelLinesStub = modelLinesStub,
-        modelLineEventTemplateVersions = emptyMap(),
         kingdomRpcThrottler = dummyKingdomRpcThrottler,
         logMeasurementValues = false,
       )
@@ -1189,7 +1151,6 @@ class PopulationRequisitionFulfillerTest {
         populationsStub,
         EVENT_MESSAGE_DESCRIPTOR,
         modelLinesStub = modelLinesStub,
-        modelLineEventTemplateVersions = emptyMap(),
         kingdomRpcThrottler = sharedThrottler,
         logMeasurementValues = false,
       )

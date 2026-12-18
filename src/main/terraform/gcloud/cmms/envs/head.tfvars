@@ -32,7 +32,7 @@ data_watcher_env_var                         = "CERT_FILE_PATH=/secrets/cert/dat
 data_watcher_secret_mapping                  = "/secrets/key/data_watcher_tls.key=edpa-data-watcher-tls-key:latest,/secrets/cert/data_watcher_tls.pem=edpa-data-watcher-tls-pem:latest,/secrets/ca/secure_computation_root.pem=securecomputation-root-ca:latest"
 data_watcher_delete_env_var                  = "CERT_FILE_PATH=/secrets/cert/data_watcher_tls.pem,PRIVATE_KEY_FILE_PATH=/secrets/key/data_watcher_tls.key,CERT_COLLECTION_FILE_PATH=/secrets/ca/secure_computation_root.pem,CONTROL_PLANE_TARGET=v1alpha.secure-computation.head.halo-cmm.org:8443,CONTROL_PLANE_CERT_HOST=data-watcher.secure-computation.head.halo-cmm.org,GOOGLE_PROJECT_ID=halo-cmm-head,EDPA_CONFIG_STORAGE_BUCKET=gs://edpa-configs-storage-head-bucket,OTEL_SERVICE_NAME=edpa.data_watcher_delete,OTEL_METRICS_EXPORTER=google_cloud_monitoring,OTEL_TRACES_EXPORTER=google_cloud_trace,OTEL_LOGS_EXPORTER=logging,OTEL_METRIC_EXPORT_INTERVAL=60000"
 data_watcher_delete_secret_mapping           = "/secrets/key/data_watcher_tls.key=edpa-data-watcher-tls-key:latest,/secrets/cert/data_watcher_tls.pem=edpa-data-watcher-tls-pem:latest,/secrets/ca/secure_computation_root.pem=securecomputation-root-ca:latest"
-requisition_fetcher_env_var                  = "KINGDOM_TARGET=v2alpha.kingdom.head.halo-cmm.org:8443,EDPA_CONFIG_STORAGE_BUCKET=gs://edpa-configs-storage-head-bucket,GOOGLE_PROJECT_ID=halo-cmm-head,GRPC_REQUEST_INTERVAL=1s,METADATA_STORAGE_TARGET=system.edp-aggregator.head.halo-cmm.org:8443,OTEL_SERVICE_NAME=edpa.requisition_fetcher,OTEL_METRICS_EXPORTER=google_cloud_monitoring,OTEL_TRACES_EXPORTER=google_cloud_trace,OTEL_LOGS_EXPORTER=logging,OTEL_METRIC_EXPORT_INTERVAL=60000,PAGE_SIZE=200"
+requisition_fetcher_env_var                  = "KINGDOM_TARGET=v2alpha.kingdom.head.halo-cmm.org:8443,EDPA_CONFIG_STORAGE_BUCKET=gs://edpa-configs-storage-head-bucket,GOOGLE_PROJECT_ID=halo-cmm-head,GRPC_REQUEST_INTERVAL=1s,METADATA_STORAGE_TARGET=system.edp-aggregator.head.halo-cmm.org:8443,OTEL_SERVICE_NAME=edpa.requisition_fetcher,OTEL_METRICS_EXPORTER=google_cloud_monitoring,OTEL_TRACES_EXPORTER=google_cloud_trace,OTEL_LOGS_EXPORTER=logging,OTEL_METRIC_EXPORT_INTERVAL=60000,KINGDOM_EVENT_GROUP_REQUEST_INTERVAL=50ms,PAGE_SIZE=200"
 event_group_env_var                          = "KINGDOM_TARGET=v2alpha.kingdom.head.halo-cmm.org:8443,OTEL_SERVICE_NAME=edpa.event_group_sync,OTEL_METRICS_EXPORTER=google_cloud_monitoring,OTEL_TRACES_EXPORTER=google_cloud_trace,OTEL_LOGS_EXPORTER=logging,OTEL_METRIC_EXPORT_INTERVAL=60000"
 data_availability_env_var                    = "KINGDOM_TARGET=v2alpha.kingdom.head.halo-cmm.org:8443,IMPRESSION_METADATA_TARGET=system.edp-aggregator.head.halo-cmm.org:8443,OTEL_SERVICE_NAME=edpa.data_availability,OTEL_METRICS_EXPORTER=google_cloud_monitoring,OTEL_TRACES_EXPORTER=google_cloud_trace,OTEL_LOGS_EXPORTER=logging,OTEL_METRIC_EXPORT_INTERVAL=60000"
 data_availability_cleanup_env_var            = "KINGDOM_TARGET=v2alpha.kingdom.head.halo-cmm.org:8443,IMPRESSION_METADATA_TARGET=system.edp-aggregator.head.halo-cmm.org:8443,OTEL_SERVICE_NAME=edpa.data_availability_cleanup,OTEL_METRICS_EXPORTER=google_cloud_monitoring,OTEL_TRACES_EXPORTER=google_cloud_trace,OTEL_LOGS_EXPORTER=logging,OTEL_METRIC_EXPORT_INTERVAL=60000"
@@ -56,3 +56,40 @@ vid_labeling_healing_labeled_output_object_prefixes = [
 ]
 
 data_watcher_delete_work_item_config_file_path = "envs/head/data-watcher-delete-work-items-config.textproto"
+
+meta_impression_query_ad_account_id_metadata_key = "ad_account_id"
+
+edpa_fetcher_freshness_wait_minutes = 70
+
+# The shared GKE deployment runs this EDP7 sync daily at 06:00 UTC in preview.
+edpa_scheduled_job_inventory = {
+  # Weekly at 06:00 UTC Sunday. Track both configured paths with one day of grace.
+  recover-missing-impression-metadata-edp7-raw = {
+    job = "recovery"
+    labels = {
+      container_name                                      = "recover-missing-impression-metadata-edp7-container"
+      edpa_data_availability_recovery_edp_impression_path = "edp/edp7"
+    }
+    enabled_since_seconds = 1788990586
+    max_age_seconds       = 691200
+  }
+  recover-missing-impression-metadata-edp7-vid-labeled = {
+    job = "recovery"
+    labels = {
+      container_name                                      = "recover-missing-impression-metadata-edp7-container"
+      edpa_data_availability_recovery_edp_impression_path = "vid-labeled-impressions/edp/edp7"
+    }
+    enabled_since_seconds = 1788990586
+    max_age_seconds       = 691200
+  }
+  sync-event-group-activities-edp7-cronjob = {
+    job = "event_group_activities"
+    labels = {
+      container_name     = "sync-event-group-activities-edp7-container"
+      data_provider_name = "dataProviders/Z1YwJJmvvN8"
+    }
+    # Creation time of the enabled CronJob in the kingdom cluster.
+    enabled_since_seconds = 1783462751
+    max_age_seconds       = 90000
+  }
+}

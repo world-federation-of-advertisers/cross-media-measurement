@@ -43,11 +43,12 @@ import org.wfanet.measurement.common.pack
 import org.wfanet.measurement.common.telemetry.W3CTraceContext
 import org.wfanet.measurement.common.telemetry.XmmTraceAttributes
 import org.wfanet.measurement.edpaggregator.VidLabelingRpcThrottlers
+import org.wfanet.measurement.edpaggregator.rawimpressions.LabelerInputMapper
+import org.wfanet.measurement.edpaggregator.rawimpressions.RankUserIdColumn
 import org.wfanet.measurement.edpaggregator.rawimpressions.RawImpressionFileBinPacker
 import org.wfanet.measurement.edpaggregator.telemetry.Tracing
 import org.wfanet.measurement.edpaggregator.telemetry.VidLabelingTraceAttributes
 import org.wfanet.measurement.edpaggregator.telemetry.VidLabelingTraceLogging
-import org.wfanet.measurement.edpaggregator.v1alpha.ListRankIndexBlobsRequestKt
 import org.wfanet.measurement.edpaggregator.v1alpha.ListRawImpressionUploadsRequestKt
 import org.wfanet.measurement.edpaggregator.v1alpha.ListUploadHealingOperationsRequestKt
 import org.wfanet.measurement.edpaggregator.v1alpha.PoolAssignmentJobServiceGrpcKt
@@ -74,10 +75,7 @@ import org.wfanet.measurement.edpaggregator.v1alpha.createPoolAssignmentJobReque
 import org.wfanet.measurement.edpaggregator.v1alpha.createVidLabelingJobRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.getRawImpressionUploadModelLineRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.getRawImpressionUploadRequest
-import org.wfanet.measurement.edpaggregator.v1alpha.getUploadHealingOperationRequest
-import org.wfanet.measurement.edpaggregator.v1alpha.listRankIndexBlobsRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.listRawImpressionUploadFilesRequest
-import org.wfanet.measurement.edpaggregator.v1alpha.listRawImpressionUploadModelLinesRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.listRawImpressionUploadsRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.listUploadHealingOperationsRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.markRawImpressionUploadModelLineLabelingRequest
@@ -357,27 +355,14 @@ class VidLabelingDispatchSequencer(
       snapshotLists[key]?.let {
         return it
       }
-      val result = mutableListOf<RankIndexBlob>()
-      var page = ""
-      do {
-        val response =
-          rpcThrottlers.metadataRead.onReady {
-            rankIndexBlobStub.listRankIndexBlobs(
-              listRankIndexBlobsRequest {
-                parent = uploadName
-                this.showDeleted = showDeleted
-                filter =
-                  ListRankIndexBlobsRequestKt.filter {
-                    blobType = RankIndexBlob.BlobType.SNAPSHOT
-                    this.cmmsModelLine = cmmsModelLine
-                  }
-                pageToken = page
-              }
-            )
-          }
-        result += response.rankIndexBlobsList
-        page = response.nextPageToken
-      } while (page.isNotEmpty())
+      val result =
+        VidLabelingMetadataReader.snapshots(
+          rankIndexBlobStub,
+          rpcThrottlers.metadataRead,
+          uploadName,
+          cmmsModelLine,
+          showDeleted,
+        )
       snapshotLists[key] = result
       return result
     }
@@ -387,11 +372,11 @@ class VidLabelingDispatchSequencer(
         return it
       }
       val operation =
-        rpcThrottlers.metadataRead.onReady {
-          uploadHealingOperationStub.getUploadHealingOperation(
-            getUploadHealingOperationRequest { this.name = name }
-          )
-        }
+        VidLabelingMetadataReader.getHealingOperationWithSteps(
+          uploadHealingOperationStub,
+          name,
+          rpcThrottlers.metadataRead,
+        )
       check(operation.name == name) {
         "UploadHealingOperation lookup for $name returned ${operation.name}"
       }
@@ -487,21 +472,12 @@ class VidLabelingDispatchSequencer(
         return it
       }
       val found =
-        rpcThrottlers.metadataRead
-          .onReady {
-            rankIndexBlobStub.listRankIndexBlobs(
-              listRankIndexBlobsRequest {
-                parent = uploadName
-                pageSize = 1
-                filter =
-                  ListRankIndexBlobsRequestKt.filter {
-                    blobType = RankIndexBlob.BlobType.SNAPSHOT
-                    this.cmmsModelLine = cmmsModelLine
-                  }
-              }
-            )
-          }
-          .rankIndexBlobsCount > 0
+        VidLabelingMetadataReader.hasActiveSnapshot(
+          rankIndexBlobStub,
+          rpcThrottlers.metadataRead,
+          uploadName,
+          cmmsModelLine,
+        )
       liveSnapshots[key] = found
       return found
     }
@@ -552,6 +528,7 @@ class VidLabelingDispatchSequencer(
             it.state == RawImpressionUpload.State.ACTIVE
         }
         .filter { it.registrationComplete }
+        .filter { it.state == RawImpressionUpload.State.ACTIVE || !it.impressionDeletionHold }
         .filter {
           it.state == RawImpressionUpload.State.ACTIVE ||
             !it.processingDeferred ||
@@ -611,6 +588,12 @@ class VidLabelingDispatchSequencer(
               RawImpressionUploadModelLine.State.POOL_ASSIGNING,
               RawImpressionUploadModelLine.State.LABELING,
             )
+        ) {
+          continue
+        }
+        if (
+          upload.impressionDeletionHold &&
+            modelLine.state == RawImpressionUploadModelLine.State.CREATED
         ) {
           continue
         }
@@ -832,11 +815,7 @@ class VidLabelingDispatchSequencer(
             requireNotNull(modelLineConfigs[modelLineName]) {
               "No ModelLineConfig found for model line: $modelLineName"
             }
-          val version =
-            ModelLineEventTemplateVersions.resolve(
-              resolved,
-              config.eventTemplateVersion.takeUnless { it == 0 },
-            )
+          val version = ModelLineEventTemplateVersions.resolve(resolved)
           validateEventTemplateVersion(config, version)
           resolved
         }
@@ -1028,12 +1007,20 @@ class VidLabelingDispatchSequencer(
       }
     // The active window is read from the ModelLine so the TEE can drop out-of-window impressions.
     val resolvedModelLine: ModelLine = getModelLine(modelLine.cmmsModelLine)
-    val version =
-      ModelLineEventTemplateVersions.resolve(
-        resolvedModelLine,
-        modelLineConfig.eventTemplateVersion.takeUnless { it == 0 },
-      )
+    val version = ModelLineEventTemplateVersions.resolve(resolvedModelLine)
     validateEventTemplateVersion(modelLineConfig, version)
+
+    val mappings = modelLineConfig.labelerInputFieldMappingList
+    try {
+      val rankUserIdColumn = RankUserIdColumn.require(mappings)
+      val mapper = LabelerInputMapper(mappings)
+      require(mapper.referencedColumnKinds().getValue(rankUserIdColumn).isNotEmpty()) {
+        "The memoized rank key column has incompatible types in labeler_input_field_mapping."
+      }
+    } catch (e: IllegalArgumentException) {
+      logger.warning("Skipping memoized dispatch for ${modelLine.name}: ${e.message}")
+      return false
+    }
 
     if (!alreadyClaimed && !markPoolAssigning(modelLine.name, modelLine.etag)) return false
 
@@ -1162,18 +1149,12 @@ class VidLabelingDispatchSequencer(
   private suspend fun listUploadModelLines(uploadName: String): List<RawImpressionUploadModelLine> =
     rawImpressionUploadModelLineStub
       .listResources { pageToken: String ->
-        val response =
-          rpcThrottlers.metadataRead.onReady {
-            rawImpressionUploadModelLineStub.listRawImpressionUploadModelLines(
-              listRawImpressionUploadModelLinesRequest {
-                parent = uploadName
-                if (pageToken.isNotEmpty()) {
-                  this.pageToken = pageToken
-                }
-              }
-            )
-          }
-        ResourceList(response.rawImpressionUploadModelLinesList, response.nextPageToken)
+        VidLabelingMetadataReader.uploadModelLinesPage(
+          rawImpressionUploadModelLineStub,
+          rpcThrottlers.metadataRead,
+          uploadName,
+          pageToken,
+        )
       }
       .flattenConcat()
       .toList()
@@ -1282,11 +1263,7 @@ class VidLabelingDispatchSequencer(
           // Phase-2 resolves each assigned VID's population attributes from this spec, and rejects
           // a WorkItem without it. Like the fields above, it is dropped unless copied explicitly.
           populationSpecBlobUri = modelLineConfig.populationSpecBlobUri
-          eventTemplateVersion =
-            ModelLineEventTemplateVersions.resolve(
-              resolvedModelLine,
-              modelLineConfig.eventTemplateVersion.takeUnless { it == 0 },
-            )
+          eventTemplateVersion = ModelLineEventTemplateVersions.resolve(resolvedModelLine)
           // The active window lets the TEE drop out-of-window impressions before labeling.
           activeStartTime = resolvedModelLine.activeStartTime
           if (resolvedModelLine.hasActiveEndTime()) {
@@ -1601,11 +1578,7 @@ class VidLabelingDispatchSequencer(
         // Pass-through for the same reason: Phase-2 resolves each assigned VID's population
         // attributes from this spec and rejects a WorkItem without it.
         populationSpecBlobUri = modelLineConfig.populationSpecBlobUri
-        eventTemplateVersion =
-          ModelLineEventTemplateVersions.resolve(
-            resolvedModelLine,
-            modelLineConfig.eventTemplateVersion.takeUnless { it == 0 },
-          )
+        eventTemplateVersion = ModelLineEventTemplateVersions.resolve(resolvedModelLine)
         // Pass-through so the Phase-1 last-out can stamp the per-impression entity-key columns on
         // the memoized VidLabeler ModelLineConfig.
         requiredEntityKeyFieldMapping.putAll(modelLineConfig.requiredEntityKeyFieldMappingMap)

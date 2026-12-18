@@ -1437,6 +1437,177 @@ abstract class BasicReportsServiceTest<T : BasicReportsCoroutineImplBase> {
   }
 
   @Test
+  @Suppress("DEPRECATION") // Exercise legacy membership as well as its compact projection.
+  fun `compact reads omit repeated EventGroups without changing results or stored membership`():
+    Unit = runBlocking {
+    measurementConsumersService.createMeasurementConsumer(
+      measurementConsumer { cmmsMeasurementConsumerId = CMMS_MEASUREMENT_CONSUMER_ID }
+    )
+    val providers = (1..3).map { "provider-$it" }
+    val keys =
+      providers.flatMap { provider ->
+        (1..500).map { index ->
+          ReportingSetKt.PrimitiveKt.eventGroupKey {
+            cmmsDataProviderId = provider
+            cmmsEventGroupId = "event-group-$provider-${index.toString().padStart(4, '0')}"
+          }
+        }
+      }
+    val campaign =
+      reportingSetsService.createReportingSet(
+        createReportingSetRequest {
+          reportingSet =
+            REPORTING_SET.copy {
+              clearFilter()
+              primitive = ReportingSetKt.primitive { eventGroupKeys += keys }
+            }
+          externalReportingSetId = REPORTING_SET.externalReportingSetId
+        }
+      )
+    val components =
+      providers.map { provider ->
+        reportingSetsService.createReportingSet(
+          createReportingSetRequest {
+            reportingSet =
+              campaign.copy {
+                primitive =
+                  ReportingSetKt.primitive {
+                    eventGroupKeys += keys.filter { it.cmmsDataProviderId == provider }
+                  }
+              }
+            externalReportingSetId = "component-$provider"
+          }
+        )
+      }
+    val compactSummary =
+      ResultGroupKt.MetricMetadataKt.reportingUnitSummary {
+        reportingUnitComponentSummary +=
+          components.map { component ->
+            ResultGroupKt.MetricMetadataKt.reportingUnitComponentSummary {
+              cmmsDataProviderId = component.primitive.eventGroupKeysList.first().cmmsDataProviderId
+              externalReportingSetId = component.externalReportingSetId
+            }
+          }
+      }
+    val fullSummary =
+      compactSummary.copy {
+        reportingUnitComponentSummary.clear()
+        reportingUnitComponentSummary +=
+          compactSummary.reportingUnitComponentSummaryList.map { component ->
+            component.copy {
+              eventGroupSummaries +=
+                keys
+                  .filter { it.cmmsDataProviderId == component.cmmsDataProviderId }
+                  .map { key ->
+                    ResultGroupKt.MetricMetadataKt.ReportingUnitComponentSummaryKt
+                      .eventGroupSummary {
+                        cmmsMeasurementConsumerId = CMMS_MEASUREMENT_CONSUMER_ID
+                        cmmsEventGroupId = key.cmmsEventGroupId
+                      }
+                  }
+            }
+          }
+      }
+    val compactResults =
+      (1..180).map { weekAndSlice ->
+        ResultGroupKt.result {
+          metadata =
+            ResultGroupKt.metricMetadata {
+              reportingUnitSummary = compactSummary
+              metricEndTime = timestamp { seconds = weekAndSlice.toLong() }
+            }
+          metricSet =
+            ResultGroupKt.metricSet {
+              populationSize = 1_000_000
+              reportingUnit =
+                ResultGroupKt.MetricSetKt.reportingUnitMetricSet {
+                  cumulative = basicMetricSet { reach = 100_000 + weekAndSlice.toLong() }
+                }
+            }
+        }
+      }
+    val compactReport =
+      INSERT_BASIC_REPORT.copy {
+        details =
+          details.copy {
+            resultGroupSpecs.clear()
+            resultGroupSpecs += resultGroupSpec {
+              reportingUnit = reportingUnit {
+                dataProviderKeys =
+                  ReportingUnitKt.dataProviderKeys {
+                    dataProviderKeys +=
+                      providers.map { provider ->
+                        dataProviderKey { cmmsDataProviderId = provider }
+                      }
+                  }
+              }
+            }
+          }
+        resultDetails = basicReportResultDetails {
+          resultGroups += resultGroup { results += compactResults }
+        }
+      }
+    val fullReport =
+      compactReport.copy {
+        resultDetails = basicReportResultDetails {
+          resultGroups += resultGroup {
+            results +=
+              compactResults.map {
+                it.copy { metadata = it.metadata.copy { reportingUnitSummary = fullSummary } }
+              }
+          }
+        }
+      }
+    // Model weekly demographic results repeating 3 x 500 EventGroups. Size checks belong in tests,
+    // not the runtime projection, and leave ample headroom below the normal 4 MiB receiver limit.
+    assertThat(fullReport.serializedSize).isGreaterThan(4 * 1024 * 1024)
+    assertThat(compactReport.serializedSize).isLessThan(1024 * 1024)
+    val inserted = service.insertBasicReport(insertBasicReportRequest { basicReport = fullReport })
+    val request = getBasicReportRequest {
+      cmmsMeasurementConsumerId = CMMS_MEASUREMENT_CONSUMER_ID
+      externalBasicReportId = inserted.externalBasicReportId
+    }
+    val expected = inserted.copy { resultDetails = compactReport.resultDetails }
+    assertThat(service.getBasicReport(request)).isEqualTo(inserted)
+    val compactRead =
+      service.getBasicReport(request.copy { excludeDeprecatedEventGroupSummaries = true })
+    assertThat(compactRead.serializedSize).isLessThan(1024 * 1024)
+    assertThat(compactRead).isEqualTo(expected)
+    val second =
+      service.insertBasicReport(
+        insertBasicReportRequest {
+          basicReport = compactReport.copy { externalBasicReportId = "second" }
+        }
+      )
+    val listRequest = listBasicReportsRequest {
+      filter =
+        ListBasicReportsRequestKt.filter {
+          cmmsMeasurementConsumerId = CMMS_MEASUREMENT_CONSUMER_ID
+        }
+      pageSize = 1
+      excludeDeprecatedEventGroupSummaries = true
+    }
+    val firstPage = service.listBasicReports(listRequest)
+    assertThat(firstPage.serializedSize).isLessThan(1024 * 1024)
+    assertThat(firstPage.basicReportsList).containsExactly(expected)
+    assertThat(firstPage.hasNextPageToken()).isTrue()
+    val secondPage =
+      service.listBasicReports(listRequest.copy { pageToken = firstPage.nextPageToken })
+    assertThat(secondPage.basicReportsList).containsExactly(second)
+    assertThat(secondPage.hasNextPageToken()).isFalse()
+    assertThat(
+        service.getBasicReport(request.copy { excludeDeprecatedEventGroupSummaries = false })
+      )
+      .isEqualTo(inserted)
+    assertThat(
+        service
+          .listBasicReports(listRequest.copy { clearExcludeDeprecatedEventGroupSummaries() })
+          .basicReportsList
+      )
+      .containsExactly(inserted)
+  }
+
+  @Test
   fun `getBasicReport with insertBasicReport succeeds`(): Unit = runBlocking {
     measurementConsumersService.createMeasurementConsumer(
       measurementConsumer { cmmsMeasurementConsumerId = CMMS_MEASUREMENT_CONSUMER_ID }
@@ -2266,6 +2437,30 @@ abstract class BasicReportsServiceTest<T : BasicReportsCoroutineImplBase> {
         }
 
       assertThat(retrievedBasicReport).isEqualTo(expectedBasicReport)
+      val compact =
+        service.getBasicReport(
+          getBasicReportRequest {
+            cmmsMeasurementConsumerId = createdBasicReport.cmmsMeasurementConsumerId
+            externalBasicReportId = createdBasicReport.externalBasicReportId
+            excludeDeprecatedEventGroupSummaries = true
+          }
+        )
+      val component =
+        compact.resultDetails.resultGroupsList
+          .single()
+          .resultsList
+          .single()
+          .metadata
+          .reportingUnitSummary
+          .reportingUnitComponentSummaryList
+          .single()
+      assertThat(component.eventGroupSummariesList).isEmpty()
+      assertThat(component.externalReportingSetId)
+        .isEqualTo(primitiveReportingSet.externalReportingSetId)
+      assertThat(compact.resultDetails.resultGroupsList.single().resultsList.single().metricSet)
+        .isEqualTo(
+          expectedBasicReport.resultDetails.resultGroupsList.single().resultsList.single().metricSet
+        )
 
       val existingBasicReport = service.createBasicReport(createBasicReportRequest)
       assertThat(existingBasicReport).isEqualTo(retrievedBasicReport)
@@ -4293,6 +4488,45 @@ abstract class BasicReportsServiceTest<T : BasicReportsCoroutineImplBase> {
   }
 
   @Test
+  fun `createBasicReport returns the multimeasurement BasicReport when replayed without ReportComputations`():
+    Unit = runBlocking {
+    val createdBasicReport = createMultimeasurementBasicReport(requestId = "replayed-request")
+    val storedComputation: ReportComputation = listReportComputations(createdBasicReport).single()
+
+    val replayedBasicReport =
+      service.createBasicReport(
+        multimeasurementBasicReportRequest(AMI_IQF.externalImpressionQualificationFilterId).copy {
+          requestId = "replayed-request"
+          reportComputations.clear()
+        }
+      )
+
+    assertThat(replayedBasicReport.externalBasicReportId)
+      .isEqualTo(createdBasicReport.externalBasicReportId)
+    assertThat(replayedBasicReport.state).isEqualTo(BasicReport.State.CREATED_MULTIMEASUREMENT)
+    assertThat(listReportComputations(createdBasicReport)).containsExactly(storedComputation)
+  }
+
+  @Test
+  fun `createBasicReport returns the BasicReport when replayed with ReportComputations it lacks`():
+    Unit = runBlocking {
+    createCampaignGroup()
+    val request: CreateBasicReportRequest =
+      multimeasurementBasicReportRequest(AMI_IQF.externalImpressionQualificationFilterId).copy {
+        requestId = "replayed-request"
+      }
+    val createdBasicReport: BasicReport =
+      service.createBasicReport(request.copy { reportComputations.clear() })
+
+    val replayedBasicReport: BasicReport = service.createBasicReport(request)
+
+    assertThat(replayedBasicReport.externalBasicReportId)
+      .isEqualTo(createdBasicReport.externalBasicReportId)
+    assertThat(replayedBasicReport.state).isEqualTo(BasicReport.State.CREATED)
+    assertThat(listReportComputations(createdBasicReport)).isEmpty()
+  }
+
+  @Test
   fun `createBasicReport stores ReportComputations that share an impression qualification filter`():
     Unit = runBlocking {
     val createdBasicReport =
@@ -4986,10 +5220,10 @@ abstract class BasicReportsServiceTest<T : BasicReportsCoroutineImplBase> {
       externalImpressionQualificationFilterId: String
     ): ReportComputation = reportComputation {
       multimeasurement =
-        MeasurementKt.multimeasurement {
+        MeasurementKt.multiMeasurement {
             // Distinguishes the computations of different impression qualification filters.
             dataProviderVectors +=
-              MeasurementKt.MultimeasurementKt.dataProviderVectors {
+              MeasurementKt.MultiMeasurementKt.dataProviderVectors {
                 dataProvider = "dataProviders/$externalImpressionQualificationFilterId"
               }
             queries += query { id = "reporting-unit" }

@@ -203,7 +203,7 @@ class MultimeasurementCompiler(
         compile(reportingUnitSpecIndexes.associateWith { "" }, componentUnions.associateWith { "" })
       for (reportComputation in reportComputations) {
         val queries: List<Query> =
-          Measurement.Multimeasurement.parseFrom(reportComputation.multimeasurement).queriesList
+          Measurement.MultiMeasurement.parseFrom(reportComputation.multimeasurement).queriesList
         require(queries.size <= maxQueries) {
           "BasicReport compiles into a multimeasurement of ${queries.size} queries, over the " +
             "limit of $maxQueries. Use fewer windows, groupings or ResultGroupSpecs."
@@ -316,6 +316,8 @@ class MultimeasurementCompiler(
       val term: EventTemplateField? = filter.termsList.singleOrNull()
       // A disjunction, a non-enum value, or a second filter on the same attribute has no
       // `VidFilter.attributes` form, so the DataProvider applies it as an event filter instead.
+      // TODO(world-federation-of-advertisers/cross-media-measurement#5245): Send multi-value
+      // demographic filters as `VidFilter.attributes` once it holds a set of values per field.
       if (
         term != null &&
           term.value.selectorCase == EventTemplateField.FieldValue.SelectorCase.ENUM_VALUE &&
@@ -558,11 +560,14 @@ class MultimeasurementCompiler(
       slot: Slot,
       maxFrequency: Int,
     ) {
+      // Each EventGroup is counted once, even if several of the components entail it.
       fun vectorsOf(componentIndexes: Iterable<Int>): VectorSet = vectorSet {
         baseVectors +=
-          componentIndexes
-            .flatMap { vectorsFor(plan.components[it], filter, window) }
-            .distinct()
+          vectorsFor(
+              componentIndexes.flatMap { plan.components[it].cmmsEventGroups },
+              filter,
+              window,
+            )
             .sorted()
       }
 
@@ -635,14 +640,15 @@ class MultimeasurementCompiler(
       }
     }
 
-    /** Returns the indexes of the vectors that sum to [component] over [window]. */
+    /** Returns the indexes of the vectors that sum to [cmmsEventGroups] over [window]. */
     private fun vectorsFor(
-      component: ReportingUnitComponent,
+      cmmsEventGroups: List<String>,
       filter: String,
       window: Window,
     ): List<Int> {
       val eventGroupsByDataProvider: Map<String, List<String>> =
-        component.cmmsEventGroups
+        cmmsEventGroups
+          .distinct()
           .groupBy { eventGroup ->
             requireNotNull(CmmsEventGroupKey.fromName(eventGroup)) {
                 "Invalid EventGroup name $eventGroup"
@@ -655,7 +661,7 @@ class MultimeasurementCompiler(
         for ((dataProvider, eventGroups) in eventGroupsByDataProvider) {
           for (period in periods) {
             if (period.start >= window.start && period.end <= window.end) {
-              val key = VectorKey(dataProvider, eventGroups.distinct().sorted(), filter, period)
+              val key = VectorKey(dataProvider, eventGroups.sorted(), filter, period)
               add(indexesByVector.getOrPut(key) { indexesByVector.size })
             }
           }
@@ -663,17 +669,17 @@ class MultimeasurementCompiler(
       }
     }
 
-    fun buildMultimeasurement(): Measurement.Multimeasurement {
+    fun buildMultimeasurement(): Measurement.MultiMeasurement {
       val vectorsByDataProvider: Map<String, List<Map.Entry<VectorKey, Int>>> =
         indexesByVector.entries.groupBy { it.key.dataProvider }
-      return MeasurementKt.multimeasurement {
+      return MeasurementKt.multiMeasurement {
         for ((dataProvider, entries) in vectorsByDataProvider) {
           dataProviderVectors +=
-            MeasurementKt.MultimeasurementKt.dataProviderVectors {
+            MeasurementKt.MultiMeasurementKt.dataProviderVectors {
               this.dataProvider = dataProvider
               for ((key, index) in entries) {
                 vectors +=
-                  MeasurementKt.MultimeasurementKt.vector {
+                  MeasurementKt.MultiMeasurementKt.vector {
                     this.index = index
                     requisitionSpec = buildRequisitionSpec(key)
                   }
@@ -684,9 +690,18 @@ class MultimeasurementCompiler(
       }
     }
 
-    /** Highest frequency a `BasicMetricSetSpec` needs a histogram bin for. */
+    /**
+     * Highest frequency a `BasicMetricSetSpec` needs a histogram bin for.
+     *
+     * @throws IllegalArgumentException if it is above [MAX_FREQUENCY]
+     */
     private val ResultGroupMetricSpec.BasicMetricSetSpec.maxFrequency: Int
-      get() = maxOf(1, kPlusReach)
+      get() {
+        require(kPlusReach <= MAX_FREQUENCY) {
+          "k_plus_reach $kPlusReach is above the multimeasurement limit of $MAX_FREQUENCY"
+        }
+        return maxOf(1, kPlusReach)
+      }
 
     /**
      * Builds the ID of the query filling [slot] of `ResultGroupSpec` [specIndex] in [window]. The
@@ -750,6 +765,9 @@ class MultimeasurementCompiler(
   companion object {
     /** Maximum number of queries in one multimeasurement. */
     const val MAX_QUERIES = 10_000
+
+    /** Largest `max_frequency` of a multimeasurement query, the largest count a vector holds. */
+    const val MAX_FREQUENCY = 127
 
     /**
      * Maximum worst-case encoded size of one multimeasurement's result, under the 4 MiB gRPC

@@ -32,6 +32,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import org.apache.parquet.schema.LogicalTypeAnnotation
+import org.apache.parquet.schema.PrimitiveType.PrimitiveTypeName
+import org.apache.parquet.schema.Type
 import org.wfanet.measurement.common.api.grpc.ResourceList
 import org.wfanet.measurement.common.api.grpc.listResources
 import org.wfanet.measurement.common.throttler.Throttler
@@ -39,10 +42,11 @@ import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadFileServi
 import org.wfanet.measurement.edpaggregator.v1alpha.getRawImpressionUploadFileRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.listRawImpressionUploadFilesRequest
 import org.wfanet.measurement.storage.ParquetStorageClient
+import org.wfanet.measurement.storage.ParquetStorageClient.ParquetFooter
 import org.wfanet.measurement.storage.ParquetValue
 
 /**
- * A shard-surviving parquet row + its event-id digest, delivered to a
+ * A shard-surviving parquet row + its user ID digest, delivered to a
  * [RawImpressionSource.BlobSink].
  */
 typealias ParquetRawEvent = RawEvent<Map<String, ParquetValue>>
@@ -54,7 +58,7 @@ typealias ParquetUndigestedEvent = UndigestedEvent<Map<String, ParquetValue>>
 /**
  * Reads the local VM's shard of raw impressions for one upload in parallel and hands shard-filtered
  * batches to a caller-supplied per-file [BlobSink]. The class owns the **parallel reading
- * skeleton** (discovery, decode/decrypt, event-id digest, shard filter, batching, bounded
+ * skeleton** (discovery, decode/decrypt, user ID digest, shard filter, batching, bounded
  * concurrency, backpressure, per-blob lifecycle) and is **agnostic to what downstream does** with
  * the events — labeling, pool assignment, etc. all live in the [BlobSink].
  *
@@ -65,7 +69,7 @@ typealias ParquetUndigestedEvent = UndigestedEvent<Map<String, ParquetValue>>
  * file coroutine:
  * 1. opens its [BlobSink];
  * 2. reads the file's rows (parquet decode + PME AES-GCM decrypt + decompression), computes the
- *    event-id [EventIdDigest], shard-filters, and batches survivors;
+ *    user ID [UserIdDigest], shard-filters, and batches survivors;
  * 3. inside a **per-file [coroutineScope]**, launches each batch as a child on the shared
  *    `cpuDispatcher` (= [workerDispatcher] limited to [workers] threads) — so one file's batches
  *    run on many cores at once (intra-file parallelism), and even a lone large file saturates the
@@ -146,19 +150,24 @@ typealias ParquetUndigestedEvent = UndigestedEvent<Map<String, ParquetValue>>
  * @property metadataReadThrottler shared rate limiter for metadata discovery RPCs.
  * @property rawImpressionUpload resource name of the upload to read, format
  *   `dataProviders/{data_provider}/rawImpressionUploads/{raw_impression_upload}`.
- * @property eventIdColumn parquet column holding the event id (used for the digest). A `STRING`
- *   (BINARY+STRING) or raw `BINARY` column; both are accepted. Downstream reads any other columns
- *   it needs (e.g. event time for per-model-line windowing) from [DigestedEvent.row].
+ * @property userIdColumn parquet column hashed into each row's [UserIdDigest]: the shard key and,
+ *   on the memoized path, the rank key. Required only for sharding or rank lookup. A `STRING`
+ *   (BINARY+STRING) or integer column is accepted. Integers are hashed as their decimal strings. A
+ *   NULL or empty value yields a null digest, and such rows are kept only by shard 0. Downstream
+ *   reads any other columns it needs (e.g. event time for per-model-line windowing) from
+ *   [DigestedEvent.row].
+ * @param labelerUserIdColumns additional columns mapped to a labeler's user IDs. Their declared
+ *   Parquet types must also be string or integer, even when no digest is needed.
  */
 class RawImpressionSource<E : ParquetRawEvent>(
   private val parquetStorageClient: ParquetStorageClient,
   private val rawImpressionUploadFilesStub: RawImpressionUploadFileServiceCoroutineStub,
   private val metadataReadThrottler: Throttler,
   private val rawImpressionUpload: String,
-  private val eventIdColumn: String,
+  userIdColumn: String? = null,
   private val shardIndex: Int = 0,
   private val totalShards: Int = 1,
-  private val eventIdDigestExtractor: EventIdDigestExtractor,
+  private val userIdDigestExtractor: UserIdDigestExtractor,
   // OpenTelemetry instruments (read/drop/emit counters + per-file latency
   // histogram) that surface on operator dashboards via EdpaTelemetry.
   private val metrics: RawImpressionSourceMetrics = RawImpressionSourceMetrics(),
@@ -182,20 +191,25 @@ class RawImpressionSource<E : ParquetRawEvent>(
   // fingerprint-shard filter and NO whole-upload discovery. When null (Phase 0), discover all
   // of [rawImpressionUpload]'s files and apply the shard filter.
   private val inputFiles: List<String>? = null,
-  // Whether the event-id [EventIdDigest] is needed downstream. When false AND [totalShards] == 1
+  // Whether the user ID [UserIdDigest] is needed downstream. When false AND [totalShards] == 1
   // (no shard filter to apply either), the per-row SHA-256 digest is skipped and a null digest
   // is delivered — used by the non-memoized single-shard Phase-2 path, whose consumer never reads
   // the digest. A null (rather than a placeholder value) makes any accidental future read fail fast
   // instead of silently colliding. Defaults to true (compute), matching all prior callers
   // (Phase-0 subpool assignment and memoized Phase-2, which key on the digest). When [totalShards]
   // > 1 the digest is always computed regardless, since the shard filter needs it.
-  private val needsDigest: Boolean = true,
-  // Builds the reader's event type from a decoded row and the (nullable) computed digest.
-  // Digested readers pass `{ row, digest -> DigestedEvent(row, checkNotNull(digest)) }`; the
-  // non-memoized single-shard reader passes `{ row, _ -> UndigestedEvent(row) }`. Concentrating
-  // the digest-presence check here lets the digested consumers get a compile-time-non-null digest.
-  private val toEvent: (Map<String, ParquetValue>, EventIdDigest?) -> E,
+  needsDigest: Boolean = true,
+  labelerUserIdColumns: Set<String> = emptySet(),
+  private val referenceBucketColumns: Set<String> = emptySet(),
+  // Builds the reader's event type from a decoded row and the (nullable) computed digest. The
+  // digest is null when it was not computed or when the row's [userIdColumn] is NULL or empty.
+  // Digested readers pass `{ row, digest -> DigestedEvent(row, digest) }`; the non-memoized
+  // single-shard reader passes `{ row, _ -> UndigestedEvent(row) }`.
+  private val toEvent: (Map<String, ParquetValue>, UserIdDigest?) -> E,
 ) {
+  private val userIdColumn: String?
+  private val userIdColumns: Set<String>
+
   init {
     require(totalShards > 0) { "totalShards must be positive, got $totalShards" }
     require(shardIndex in 0 until totalShards) {
@@ -208,7 +222,15 @@ class RawImpressionSource<E : ParquetRawEvent>(
       "maxInFlightBatches must be positive, got $maxInFlightBatches"
     }
     require(rawImpressionUpload.isNotBlank()) { "rawImpressionUpload must be non-blank" }
-    require(eventIdColumn.isNotBlank()) { "eventIdColumn must be non-blank" }
+    this.userIdColumn =
+      if (needsDigest || totalShards > 1) {
+        requireNotNull(userIdColumn?.takeIf { it.isNotBlank() }) {
+          "userIdColumn must be non-blank when a user ID digest is required"
+        }
+      } else {
+        null
+      }
+    userIdColumns = labelerUserIdColumns + listOfNotNull(this.userIdColumn)
     if (inputFiles != null) {
       // File-list mode reads exactly the given files (an empty list reads nothing, matching the
       // prior whole-upload behavior for an upload with no files); it never applies the shard
@@ -233,7 +255,7 @@ class RawImpressionSource<E : ParquetRawEvent>(
    *   so the output is single-threaded); `commit` finalizes/uploads it and `close` releases the
    *   writer.
    * - **Phase 0 (pool assignment):** `processBatch` records each event's `(subpoolId,
-   *   eventIdDigest)` into a single shared map (concurrency-safe — e.g. a striped wrapper around
+   *   userIdDigest)` into a single shared map (concurrency-safe — e.g. a striped wrapper around
    *   `Bytes12IntMap`); `commit`/`close` are no-ops and the whole map is uploaded once after
    *   [streamBlobs] returns.
    */
@@ -259,27 +281,27 @@ class RawImpressionSource<E : ParquetRawEvent>(
 
   /**
    * Streams this VM's shard of the upload exactly once and suspends until every file has been fully
-   * read and processed. Decode + decrypt + event-id digest + the shard filter are paid once per row
+   * read and processed. Decode + decrypt + user ID digest + the shard filter are paid once per row
    * in the reader.
    *
-   * Delivers **every** row that passes the shard filter — including **duplicate [EventIdDigest]s**:
-   * the same event id can appear in many impressions across files, and no de-duplication is
+   * Delivers **every** row that passes the shard filter — including **duplicate [UserIdDigest]s**:
+   * the same user ID can appear in many impressions across files, and no de-duplication is
    * performed here. Callers that need unique digests (e.g. Phase 0's subpool map keyed by
-   * [EventIdDigest]) are responsible for de-duplicating in their [BlobSink].
+   * [UserIdDigest]) are responsible for de-duplicating in their [BlobSink].
    *
    * @param openSink mints a fresh [BlobSink] for one input file, given its `blobUri` and the file's
-   *   plaintext Parquet footer key-value metadata (read once per file). Called once per file. The
-   *   returned sink's [BlobSink.processBatch] is invoked concurrently (see [BlobSink]); any state
-   *   shared across files captured by this lambda must be concurrency-safe.
+   *   plaintext Parquet footer (read once per file). Called once per file. The returned sink's
+   *   [BlobSink.processBatch] is invoked concurrently (see [BlobSink]); any state shared across
+   *   files captured by this lambda must be concurrency-safe.
    */
   /**
    * Reads the schema of the upload's first input file and fails if any column the mapping needs is
    * absent or has an incompatible type, so a renamed/dropped/retyped raw-impression column fails
    * loud at startup rather than silently leaving the target
    * [org.wfanet.virtualpeople.common.LabelerInput] field unset (or throwing) on every row
-   * (schema-drift detection, cross-media-measurement#3993). The schema is derived from the first
-   * row, so an **empty (zero-row)** first file fails loud immediately (there is also nothing to
-   * process). No-op if [columnKinds] is empty or the upload has no files.
+   * (schema-drift detection, cross-media-measurement#3993). The schema comes from the footer, so a
+   * NULL in the first row does not affect validation. No-op if [columnKinds] is empty or the upload
+   * has no files.
    *
    * @param columnKinds column -> the [ParquetValue.KindCase]s the mapper accepts for it (see
    *   [org.wfanet.measurement.edpaggregator.rawimpressions.LabelerInputMapper.referencedColumnKinds]).
@@ -303,8 +325,12 @@ class RawImpressionSource<E : ParquetRawEvent>(
   }
 
   suspend fun streamBlobs(
-    openSink: suspend (blobUri: String, footerMetadata: Map<String, String>) -> BlobSink<E>
+    openSink: suspend (blobUri: String, footer: ParquetFooter) -> BlobSink<E>
   ) {
+    val openValidatedSink: suspend (String, ParquetFooter) -> BlobSink<E> = { blobUri, footer ->
+      validateUserIdColumns(blobUri, footer)
+      openSink(blobUri, footer)
+    }
     val blobs = discoverBlobs()
     logger.info(
       "Starting raw-impression read of ${blobs.size} file(s) for shard " +
@@ -321,7 +347,9 @@ class RawImpressionSource<E : ParquetRawEvent>(
     coroutineScope {
       for (blob in blobs) {
         launch(readDispatcher) {
-          openFiles.withPermit { processBlob(blob, openSink, cpuDispatcher, inFlight, progress) }
+          openFiles.withPermit {
+            processBlob(blob, openValidatedSink, cpuDispatcher, inFlight, progress)
+          }
         }
       }
     }
@@ -335,7 +363,7 @@ class RawImpressionSource<E : ParquetRawEvent>(
    */
   private suspend fun processBlob(
     blob: RawImpressionBlob,
-    openSink: suspend (blobUri: String, footerMetadata: Map<String, String>) -> BlobSink<E>,
+    openSink: suspend (blobUri: String, footer: ParquetFooter) -> BlobSink<E>,
     cpuDispatcher: CoroutineDispatcher,
     inFlight: Semaphore,
     progress: ProgressTracker,
@@ -343,12 +371,12 @@ class RawImpressionSource<E : ParquetRawEvent>(
     val blobUri = blob.blobUri
     val startTime: TimeSource.Monotonic.ValueTimeMark = TimeSource.Monotonic.markNow()
     logger.fine { "Reading raw-impression file $blobUri" }
+    val generationMatchedBlobUri = blob.generationMatchedBlobUri
     val parquetBlob =
-      parquetStorageClient.getBlob(blob.generationMatchedBlobUri)
+      parquetStorageClient.getBlob(generationMatchedBlobUri)
         ?: error("Raw-impression blob not found: $blobUri")
-    // Read the file's plaintext footer key-value metadata once and hand it to the sink factory; the
-    // Phase-2 sink derives its entity keys from it ("Option Y"). Phase-0/1 sinks ignore it.
-    val sink = openSink(blobUri, parquetBlob.readKeyValueMetadata())
+    // The labeler uses the event date and the declared nullability of its identity columns.
+    val sink = openSink(blobUri, parquetStorageClient.readFooter(generationMatchedBlobUri))
     var primary: Throwable? = null
     try {
       // The per-file scope owns this file's batch jobs; it returns the reader's
@@ -397,14 +425,14 @@ class RawImpressionSource<E : ParquetRawEvent>(
     }
   }
 
-  internal fun belongsToShard(digest: EventIdDigest): Boolean {
+  internal fun belongsToShard(digest: UserIdDigest): Boolean {
     // SHA-256's avalanche makes the upper Long a uniform shard hash on its own.
     val shard = Math.floorMod(digest.high, totalShards.toLong()).toInt()
     return shard == shardIndex
   }
 
   /**
-   * Reads one blob, computes the event-id digest, applies the shard filter, and invokes [onBatch]
+   * Reads one blob, computes the user ID digest, applies the shard filter, and invokes [onBatch]
    * for each full batch of survivors (a fresh list each time, so it is safe to hand to a concurrent
    * worker). Runs on the file's reader coroutine; returns the file's row tallies.
    */
@@ -421,16 +449,15 @@ class RawImpressionSource<E : ParquetRawEvent>(
     // On the non-memoized single-shard path both are false, so the SHA-256 per row is skipped and
     // the (never-read) digest is null; the shard filter is also skipped (it is a no-op at
     // totalShards == 1, where belongsToShard is always true).
-    val computeDigest = needsDigest || totalShards > 1
     parquetBlob.readRows().collect { row ->
       read++
       val digest =
-        if (computeDigest) {
-          eventIdDigestExtractor.extract(readEventIdBytes(row, blobUri))
-        } else {
-          null
+        userIdColumn?.let { column ->
+          readUserIdBytes(row, column, blobUri)?.let { userIdDigestExtractor.extract(it) }
         }
-      if (digest != null && !belongsToShard(digest)) {
+      // A row without a key has no shard hash; shard 0 keeps it so it is delivered exactly once.
+      val inShard = if (digest != null) belongsToShard(digest) else shardIndex == 0
+      if (!inShard) {
         droppedOtherShard++
         return@collect
       }
@@ -510,21 +537,65 @@ class RawImpressionSource<E : ParquetRawEvent>(
   private fun org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadFile
     .toRawImpressionBlob(): RawImpressionBlob = RawImpressionBlob(blobUri, blobGeneration)
 
-  /**
-   * Reads the [eventIdColumn] from [row] as bytes. Parquet may surface it either as a
-   * `STRING_VALUE` (BINARY+STRING) or a `BYTES_VALUE` (raw BINARY); both are accepted.
-   */
-  private fun readEventIdBytes(row: Map<String, ParquetValue>, blobUri: String): ByteString {
-    val v = row.getValue(eventIdColumn)
-    return when (v.kindCase) {
-      ParquetValue.KindCase.STRING_VALUE -> ByteString.copyFromUtf8(v.stringValue)
-      ParquetValue.KindCase.BYTES_VALUE -> v.bytesValue
-      else ->
-        error(
-          "event-id column '$eventIdColumn' of '$blobUri' has unexpected kind " +
-            "${v.kindCase} (expected STRING_VALUE or BYTES_VALUE)"
-        )
+  private fun validateUserIdColumns(blobUri: String, footer: ParquetFooter) {
+    for (field in footer.schema.fields) {
+      if (field.name in referenceBucketColumns) {
+        require(field.isStringOrIntegerId(referenceBucket = true)) {
+          "Reference bucket column '${field.name}' of '$blobUri' must be a scalar Parquet " +
+            "UTF-8 string, unsigned 32-bit integer, or 64-bit integer (found $field)"
+        }
+      } else if (field.name in userIdColumns) {
+        require(field.isStringOrIntegerId()) {
+          "User ID column '${field.name}' of '$blobUri' must be a scalar Parquet string or integer " +
+            "(found $field)"
+        }
+      }
     }
+  }
+
+  /** Tests the declared type before the row decoder can collapse distinct logical types. */
+  private fun Type.isStringOrIntegerId(referenceBucket: Boolean = false): Boolean {
+    if (!isPrimitive || isRepetition(Type.Repetition.REPEATED)) return false
+    val primitive = asPrimitiveType()
+    val annotation = primitive.logicalTypeAnnotation
+    return when (primitive.primitiveTypeName) {
+      PrimitiveTypeName.BINARY -> annotation is LogicalTypeAnnotation.StringLogicalTypeAnnotation
+      PrimitiveTypeName.INT32 ->
+        if (referenceBucket) {
+          annotation is LogicalTypeAnnotation.IntLogicalTypeAnnotation &&
+            !annotation.isSigned &&
+            annotation.bitWidth == 32
+        } else {
+          annotation == null || annotation is LogicalTypeAnnotation.IntLogicalTypeAnnotation
+        }
+      PrimitiveTypeName.INT64 ->
+        annotation == null || annotation is LogicalTypeAnnotation.IntLogicalTypeAnnotation
+      else -> false
+    }
+  }
+
+  /**
+   * Reads the [userIdColumn] from [row] as bytes, or returns null when it is NULL or empty.
+   * Integers use the same decimal string as LabelerInput.
+   */
+  private fun readUserIdBytes(
+    row: Map<String, ParquetValue>,
+    column: String,
+    blobUri: String,
+  ): ByteString? {
+    val v = row.getValue(column)
+    val bytes =
+      when (v.kindCase) {
+        ParquetValue.KindCase.KIND_NOT_SET -> return null
+        ParquetValue.KindCase.STRING_VALUE -> ByteString.copyFromUtf8(v.stringValue)
+        else ->
+          ProtoRowProjector.decimalIntegerOrNull(v)?.let(ByteString::copyFromUtf8)
+            ?: error(
+              "user ID column '$column' of '$blobUri' has unexpected kind " +
+                "${v.kindCase} (expected a string or integer)"
+            )
+      }
+    return if (bytes.isEmpty) null else bytes
   }
 
   /** Per-file row tallies returned by [readEventsFromBlob]. */

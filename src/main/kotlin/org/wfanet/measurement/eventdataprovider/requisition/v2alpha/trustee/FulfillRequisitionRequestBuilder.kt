@@ -45,7 +45,8 @@ import org.wfanet.measurement.consent.client.dataprovider.computeRequisitionFing
  * Builds a Sequence of FulfillRequisitionRequests
  *
  * @param requisition The requisition being fulfilled
- * @param requisitionNonce The nonce value from the encrypted_requisition_spec
+ * @param requisitionNonce The nonce value from the encrypted_requisition_spec. Not sent for a
+ *   `TrusTeeV2` requisition.
  * @param frequencyVector The payload for the fulfillment
  * @param encryptionParams The parameters for encryption. If null, the payload will not be
  *   encrypted.
@@ -173,8 +174,11 @@ class FulfillRequisitionRequestBuilder(
     return fulfillRequisitionRequest {
       header = header {
         name = requisition.name
-        requisitionFingerprint = computeRequisitionFingerprint(requisition)
-        nonce = requisitionNonce
+        // The Duchy identifies a TrusTEE v2 Requisition by name alone.
+        if (!isTrusTeeV2) {
+          requisitionFingerprint = computeRequisitionFingerprint(requisition)
+          nonce = requisitionNonce
+        }
         protocolConfig = requisition.protocolConfig
         if (isTrusTeeV2) {
           trusTeeV2 = trusTeeV2 {
@@ -241,8 +245,11 @@ class FulfillRequisitionRequestBuilder(
     return fulfillRequisitionRequest {
       header = header {
         name = requisition.name
-        requisitionFingerprint = computeRequisitionFingerprint(requisition)
-        nonce = requisitionNonce
+        // The Duchy identifies a TrusTEE v2 Requisition by name alone.
+        if (!isTrusTeeV2) {
+          requisitionFingerprint = computeRequisitionFingerprint(requisition)
+          nonce = requisitionNonce
+        }
         protocolConfig = requisition.protocolConfig
         if (isTrusTeeV2) {
           trusTeeV2 = trusTeeV2 {

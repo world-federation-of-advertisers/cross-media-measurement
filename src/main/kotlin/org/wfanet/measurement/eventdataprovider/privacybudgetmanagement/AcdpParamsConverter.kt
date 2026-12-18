@@ -21,8 +21,9 @@ import kotlin.math.ln
 import kotlin.math.min
 import kotlin.math.pow
 import kotlin.math.sqrt
+import org.wfanet.measurement.computation.DifferentialPrivacyParams
+import org.wfanet.measurement.computation.GaussianMechanism
 import org.wfanet.measurement.eventdataprovider.noiser.DpParams
-import org.wfanet.measurement.eventdataprovider.noiser.GaussianNoiser
 
 /**
  * A utility Object to convert per-query DP params(epsilon, delta) to ACDP params(rho, theta) for
@@ -68,7 +69,11 @@ object AcdpParamsConverter {
       "Epsilon and delta must be positive, but got: epsilon=${privacyParams.epsilon} delta=${privacyParams.delta}"
     }
 
-    val rho = 0.5 / (GaussianNoiser.getSigma(privacyParams) / sensitivity).pow(2)
+    val rho =
+      GaussianMechanism.rho(
+        DifferentialPrivacyParams(privacyParams.epsilon, privacyParams.delta),
+        sensitivity,
+      )
     // For direct measurements, theta will be 0.
     val theta = 0.0
 

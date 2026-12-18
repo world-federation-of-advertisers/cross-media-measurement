@@ -322,3 +322,12 @@ report alone does not establish that cleanup received the notification. Inspect
 the dead-letter subscription for failed deliveries and keep the event, object,
 and metadata identifiers in the test record. Remove the remaining test objects
 and verify cleanup after completing the check.
+
+## Durable VID dispatch WorkItems
+
+Configure `vid_labeling_dispatch_work_item_queue` to create the dispatch queue,
+its authenticated push delivery to the dispatcher, the dead-letter queue, their
+IAM grants and failure alerts. The DataWatcher configuration upload depends on
+the queue and its publisher grant, so raw-upload routes can use the queue in the
+same apply. The dispatcher also accepts legacy HTTP deliveries. See the
+[migration and retry guide](../../../../../../docs/operations/migrating-vid-labeling-dispatch.md).

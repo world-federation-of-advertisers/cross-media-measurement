@@ -15,6 +15,7 @@
 package org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.testing
 
 import com.google.protobuf.DescriptorProtos
+import com.google.protobuf.Descriptors
 import java.util.Base64
 import liquibase.Scope
 import liquibase.change.AbstractSQLChange
@@ -25,7 +26,10 @@ import liquibase.util.StringUtil
 
 /** Checks Spanner proto bundle membership in Liquibase migration order. */
 object ProtoBundleValidator {
-  private data class Definition(val dependencies: Set<String>)
+  private data class Definition(
+    val dependencies: Set<String>,
+    val enumValues: Map<String, Int> = emptyMap(),
+  )
 
   private val descriptorStatement = Regex("(?is)SET\\s+PROTO_DESCRIPTORS\\s*=\\s*'([^']*)'")
   private val createStatement = Regex("(?is)CREATE\\s+PROTO\\s+BUNDLE\\s*\\(([^)]*)\\)")
@@ -33,7 +37,11 @@ object ProtoBundleValidator {
   private val action = Regex("(?is)(INSERT|UPDATE|DELETE)\\s*\\(([^)]*)\\)")
   private val typeName = Regex("[A-Za-z_][A-Za-z_0-9]*(?:\\.[A-Za-z_][A-Za-z_0-9]*)*")
 
-  fun validate(changeLogPath: String, resourceAccessor: ResourceAccessor) {
+  fun validate(
+    changeLogPath: String,
+    resourceAccessor: ResourceAccessor,
+    requiredEnums: Collection<Descriptors.EnumDescriptor> = emptyList(),
+  ) {
     Scope.child(mapOf(Scope.Attr.resourceAccessor.name to resourceAccessor)) {
       val changelog =
         ChangeLogParserFactory.getInstance()
@@ -57,6 +65,17 @@ object ProtoBundleValidator {
           }
         }
       }
+      // Emulator writes can accept enum numbers absent from the stored descriptor. Check the
+      // final bundle against the application enums as well as executing the migrations.
+      for (enum in requiredEnums) {
+        val definition =
+          requireNotNull(bundle[enum.fullName]) { "Unregistered enum ${enum.fullName}" }
+        for (value in enum.values) {
+          require(definition.enumValues[value.name] == value.number) {
+            "${enum.fullName} is missing ${value.name} = ${value.number}"
+          }
+        }
+      }
     }
   }
 
@@ -76,7 +95,8 @@ object ProtoBundleValidator {
           addMessage(message, file.`package`, null, definitions)
         }
         for (enum in file.enumTypeList) {
-          definitions["${file.`package`}.${enum.name}"] = Definition(emptySet())
+          definitions["${file.`package`}.${enum.name}"] =
+            Definition(emptySet(), enum.valueList.associate { it.name to it.number })
         }
       }
       return
@@ -167,7 +187,8 @@ object ProtoBundleValidator {
         }
       )
     for (enum in message.enumTypeList) {
-      definitions["$name.${enum.name}"] = Definition(setOf(name))
+      definitions["$name.${enum.name}"] =
+        Definition(setOf(name), enum.valueList.associate { it.name to it.number })
     }
     for (nested in message.nestedTypeList) {
       addMessage(nested, name, name, definitions)
