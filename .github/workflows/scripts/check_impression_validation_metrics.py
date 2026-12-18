@@ -64,6 +64,25 @@ class Monitoring:
         `start` and `end` are whole epoch seconds at least a minute apart. A distribution
         metric counts its observations.
         """
+        counts = {}
+        for label, value in self.points(metric, group_by, start, end, data_provider):
+            counts[label] = counts.get(label, 0) + point_count(value)
+        return {label: count for label, count in counts.items() if count > 0}
+
+    def nonzero_means(self, metric, group_by, start, end, data_provider=None):
+        """Returns the nonzero means of distribution `metric` by `group_by` label.
+
+        A label is absent when every observation in the window had a mean of zero.
+        """
+        means = {}
+        for label, value in self.points(metric, group_by, start, end, data_provider):
+            mean = value.get("distributionValue", {}).get("mean", 0)
+            if mean != 0:
+                means.setdefault(label, []).append(mean)
+        return means
+
+    def points(self, metric, group_by, start, end, data_provider=None):
+        """Yields the label and value of each aligned point of `metric` in the window."""
         if end - start < MIN_WINDOW_SECONDS:
             raise ValueError(f"The window must be at least {MIN_WINDOW_SECONDS} seconds")
         metric_filter = f'metric.type="{METRIC_PREFIX}{metric}"'
@@ -80,21 +99,20 @@ class Monitoring:
             "aggregation.crossSeriesReducer": "REDUCE_SUM",
             "aggregation.groupByFields": f"metric.labels.{group_by}",
         }
-        counts = {}
         page_token = None
         while True:
             if page_token:
                 params["pageToken"] = page_token
             response = self.list_time_series(params)
             if response is None:
-                return {}
+                return
             for series in response.get("timeSeries", []):
                 label = series.get("metric", {}).get("labels", {}).get(group_by, "")
                 for point in series.get("points", []):
-                    counts[label] = counts.get(label, 0) + point_count(point["value"])
+                    yield label, point["value"]
             page_token = response.get("nextPageToken")
             if not page_token:
-                return {label: count for label, count in counts.items() if count > 0}
+                return
 
     def list_time_series(self, params):
         """Returns one page of time series, or None while the metric is not yet registered."""
@@ -156,14 +174,25 @@ def collect(monitoring, data_provider, start, end):
             "skipped_queries", SKIP_REASON_LABEL, start, end, data_provider
         ),
         "cf_errors": monitoring.counts("cf_errors", ERROR_TYPE_LABEL, start, end, data_provider),
+        # Deviations are absolute, so a mean of zero means every observation was zero.
+        "nonzero_deviation": monitoring.nonzero_means(
+            "deviation_fraction", VERDICT_LABEL, start, end, data_provider
+        ),
     }
 
 
-def problems(observed, expected_results, expected_verdicts, expected_skip_reasons):
+def problems(
+    observed,
+    expected_results,
+    expected_verdicts,
+    expected_skip_reasons,
+    zero_deviation_verdicts=(),
+):
     """Returns why `observed` differs from the expected outcomes.
 
     Each expected value must be observed at least once and nothing else may be observed.
-    deviation_fraction must have one observation per verdict, and cf_errors none.
+    deviation_fraction must have one observation per verdict, every deviation of a
+    `zero_deviation_verdicts` verdict must be zero, and cf_errors must have none.
 
     Returns:
       A pair of lists. The first holds outcomes not observed yet, which a later reading may
@@ -193,6 +222,9 @@ def problems(observed, expected_results, expected_verdicts, expected_skip_reason
             f"deviation_fraction {observed['deviation_fraction']} does not match "
             f"queries_total {observed['queries_total']}"
         )
+    for verdict in zero_deviation_verdicts:
+        if means := observed["nonzero_deviation"].get(verdict):
+            unexpected.append(f"deviation_fraction for {verdict} is not 0: means {means}")
     if observed["cf_errors"]:
         unexpected.append(f"cf_errors recorded {observed['cf_errors']}")
     return missing, unexpected
@@ -206,6 +238,7 @@ def wait_for_outcomes(
     expected_verdicts,
     expected_skip_reasons,
     *,
+    zero_deviation_verdicts=(),
     timeout,
     poll_interval,
     settle,
@@ -228,7 +261,11 @@ def wait_for_outcomes(
     while True:
         observed = collect(monitoring, data_provider, start, int(clock()))
         missing, unexpected = problems(
-            observed, expected_results, expected_verdicts, expected_skip_reasons
+            observed,
+            expected_results,
+            expected_verdicts,
+            expected_skip_reasons,
+            zero_deviation_verdicts,
         )
         if unexpected or (settled and not missing):
             return observed, missing + unexpected
@@ -270,6 +307,12 @@ def main(argv=None):
         default=[],
         help="Expected skipped_queries reason; repeat for each reason",
     )
+    parser.add_argument(
+        "--expect-zero-deviation",
+        action="append",
+        default=[],
+        help="Verdict whose deviation_fraction must be exactly 0; repeat for each verdict",
+    )
     parser.add_argument("--timeout", type=int, default=900, help="Seconds to wait")
     parser.add_argument("--poll-interval", type=int, default=30, help="Seconds between reads")
     parser.add_argument(
@@ -278,6 +321,8 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if not args.expect_result:
         parser.error("at least one --expect-result is required")
+    if extra := sorted(set(args.expect_zero_deviation) - set(args.expect_verdict)):
+        parser.error(f"--expect-zero-deviation needs a matching --expect-verdict: {extra}")
 
     observed, found = wait_for_outcomes(
         Monitoring(args.project),
@@ -286,6 +331,7 @@ def main(argv=None):
         args.expect_result,
         args.expect_verdict,
         args.expect_skip_reason,
+        zero_deviation_verdicts=args.expect_zero_deviation,
         timeout=args.timeout,
         poll_interval=args.poll_interval,
         settle=args.settle,

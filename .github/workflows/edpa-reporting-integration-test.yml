@@ -478,7 +478,8 @@ jobs:
             //src/test/kotlin/org/wfanet/measurement/integration/k8s:ImpressionValidationCloudTest
 
       # The test checks each Report's state. This checks that the states came from validation
-      # verdicts, with no skip or failed call to the function.
+      # verdicts, with no skip or failed call to the function, and that the PASS count matched
+      # exactly.
       - name: Check impression validation metrics
         # Skip when the test step failed before recording its start, such as on a missing secret field.
         if: ${{ !cancelled() && steps.run-tests.outputs.started_at != '' && (steps.run-tests.outcome == 'success' || steps.run-tests.outcome == 'failure') }}
@@ -497,6 +498,7 @@ jobs:
             --expect-verdict=PASS \
             --expect-verdict=WARNING \
             --expect-verdict=FAIL \
+            --expect-zero-deviation=PASS \
             --expect-skip-reason=FILTER_NOT_SUPPORTED
 
       - name: Locate Bazel testlogs
