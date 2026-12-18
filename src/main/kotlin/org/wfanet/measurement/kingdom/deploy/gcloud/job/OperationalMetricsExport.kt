@@ -35,6 +35,7 @@ import java.time.Instant
 import java.util.concurrent.ExecutionException
 import java.util.logging.Logger
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.count
 import kotlinx.coroutines.flow.singleOrNull
 import org.jetbrains.annotations.Blocking
 import org.wfanet.measurement.api.Version
@@ -50,6 +51,7 @@ import org.wfanet.measurement.internal.kingdom.Requisition
 import org.wfanet.measurement.internal.kingdom.RequisitionsGrpcKt
 import org.wfanet.measurement.internal.kingdom.StreamMeasurementsRequest
 import org.wfanet.measurement.internal.kingdom.StreamMeasurementsRequestKt
+import org.wfanet.measurement.internal.kingdom.StreamRequisitionsRequest
 import org.wfanet.measurement.internal.kingdom.StreamRequisitionsRequestKt
 import org.wfanet.measurement.internal.kingdom.bigquerytables.ComputationParticipantStagesTableRow
 import org.wfanet.measurement.internal.kingdom.bigquerytables.LatestComputationReadTableRow
@@ -323,29 +325,15 @@ class OperationalMetricsExport(
     val results = bigQuery.query(queryJobConfiguration).iterateAll()
     logger.info("Retrieved latest requisition read info from BigQuery")
 
-    val latestRequisitionReadFromPreviousJob: FieldValueList? = results.firstOrNull()
-
-    var streamRequisitionsRequest = streamRequisitionsRequest {
-      limit = batchSize
-      filter =
-        StreamRequisitionsRequestKt.filter {
-          states += Requisition.State.FULFILLED
-          states += Requisition.State.REFUSED
-          if (latestRequisitionReadFromPreviousJob != null) {
-            after =
-              StreamRequisitionsRequestKt.FilterKt.after {
-                updateTime =
-                  Timestamps.fromNanos(
-                    latestRequisitionReadFromPreviousJob.get("update_time").longValue
-                  )
-                externalDataProviderId =
-                  latestRequisitionReadFromPreviousJob.get("external_data_provider_id").longValue
-                externalRequisitionId =
-                  latestRequisitionReadFromPreviousJob.get("external_requisition_id").longValue
-              }
-          }
+    val after =
+      results.firstOrNull()?.let { checkpoint ->
+        StreamRequisitionsRequestKt.FilterKt.after {
+          updateTime = Timestamps.fromNanos(checkpoint.get("update_time").longValue)
+          externalDataProviderId = checkpoint.get("external_data_provider_id").longValue
+          externalRequisitionId = checkpoint.get("external_requisition_id").longValue
         }
-    }
+      }
+    var streamRequisitionsRequest = requisitionMetricsRequest(batchSize, after)
 
     DataWriter(
         projectId = projectId,
@@ -463,19 +451,14 @@ class OperationalMetricsExport(
               )
 
               streamRequisitionsRequest =
-                streamRequisitionsRequest.copy {
-                  filter =
-                    filter.copy {
-                      after =
-                        StreamRequisitionsRequestKt.FilterKt.after {
-                          updateTime = latestUpdateTime
-                          externalDataProviderId =
-                            latestRequisitionReadTableRow.externalDataProviderId
-                          externalRequisitionId =
-                            latestRequisitionReadTableRow.externalRequisitionId
-                        }
-                    }
-                }
+                requisitionMetricsRequest(
+                  batchSize,
+                  StreamRequisitionsRequestKt.FilterKt.after {
+                    updateTime = latestUpdateTime
+                    externalDataProviderId = latestRequisitionReadTableRow.externalDataProviderId
+                    externalRequisitionId = latestRequisitionReadTableRow.externalRequisitionId
+                  },
+                )
             } while (requisitionsQueryResponseSize == batchSize)
           }
       }
@@ -722,6 +705,53 @@ class OperationalMetricsExport(
     private val logger: Logger = Logger.getLogger(this::class.java.name)
     private const val DEFAULT_BATCH_SIZE = 1000
     private val MEASUREMENT_WINDOW = Duration.ofDays(1)
+
+    /** Checks that the exporter can read a full page and resume from its cursor. */
+    suspend fun checkRequisitionReads(
+      requisitionsClient: RequisitionsGrpcKt.RequisitionsCoroutineStub,
+      batchSize: Int,
+    ) {
+      require(batchSize > 0) { "Batch size must be positive." }
+      var rowCount = 0
+      var last: Requisition? = null
+      requisitionsClient.streamRequisitions(requisitionMetricsRequest(batchSize)).collect {
+        rowCount++
+        last = it
+      }
+      check(rowCount <= batchSize) { "The initial requisition metrics page exceeded the limit." }
+      logger.info("Initial requisition metrics page completed ($rowCount rows)")
+
+      if (rowCount == batchSize) {
+        val lastRequisition = checkNotNull(last)
+        val after =
+          StreamRequisitionsRequestKt.FilterKt.after {
+            updateTime = lastRequisition.updateTime
+            externalDataProviderId = lastRequisition.externalDataProviderId
+            externalRequisitionId = lastRequisition.externalRequisitionId
+          }
+        val nextPageCount =
+          requisitionsClient.streamRequisitions(requisitionMetricsRequest(batchSize, after)).count()
+        check(nextPageCount <= batchSize) {
+          "The resumed requisition metrics page exceeded the limit."
+        }
+        logger.info("Resumed requisition metrics page completed ($nextPageCount rows)")
+      }
+    }
+
+    private fun requisitionMetricsRequest(
+      batchSize: Int,
+      after: StreamRequisitionsRequest.Filter.After? = null,
+    ) = streamRequisitionsRequest {
+      limit = batchSize
+      filter =
+        StreamRequisitionsRequestKt.filter {
+          states += Requisition.State.FULFILLED
+          states += Requisition.State.REFUSED
+          if (after != null) {
+            this.after = after
+          }
+        }
+    }
 
     private fun getMeasurementType(
       measurementSpecByteString: com.google.protobuf.ByteString,

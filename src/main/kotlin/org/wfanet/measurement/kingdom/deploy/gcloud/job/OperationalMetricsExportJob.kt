@@ -53,11 +53,28 @@ private fun run(
       trustedCertCollectionFile = tlsFlags.certCollectionFile,
     )
 
-  val channel =
+  val managedChannel =
     buildMutualTlsChannel(internalApiFlags.target, clientCerts, internalApiFlags.certHost)
+  if (operationalMetricsFlags.checkRequisitionReads) {
+    try {
+      runBlocking {
+        OperationalMetricsExport.checkRequisitionReads(
+          RequisitionsGrpcKt.RequisitionsCoroutineStub(
+            managedChannel.withDefaultDeadline(internalApiFlags.defaultDeadlineDuration)
+          ),
+          operationalMetricsFlags.batchSize,
+        )
+      }
+    } finally {
+      managedChannel.shutdownNow()
+    }
+    return
+  }
+
+  val channel =
+    managedChannel
       .withVerboseLogging(operationalMetricsFlags.debugVerboseGrpcClientLogging)
       .withDefaultDeadline(internalApiFlags.defaultDeadlineDuration)
-
   val measurementsClient = MeasurementsGrpcKt.MeasurementsCoroutineStub(channel)
   val requisitionsClient = RequisitionsGrpcKt.RequisitionsCoroutineStub(channel)
 
@@ -104,6 +121,13 @@ private fun run(
 fun main(args: Array<String>) = commandLineMain(::run, args)
 
 class OperationalMetricsFlags {
+  @CommandLine.Option(
+    names = ["--check-requisition-reads"],
+    description = ["Read the first requisition metrics pages without accessing BigQuery."],
+  )
+  var checkRequisitionReads: Boolean = false
+    private set
+
   @set:CommandLine.Option(
     names = ["--debug-verbose-grpc-client-logging"],
     description = ["Enables full gRPC request and response logging for outgoing gRPCs"],

@@ -113,12 +113,13 @@ class RequisitionReader private constructor(override val builder: Statement.Buil
       FillableTemplate(
         """
         @{spanner_emulator.disable_query_null_filtered_index_check=TRUE}
+        {{pageKeysCte}}
         SELECT
           $COMMON_COLUMNS
           $COMPUTATION_PARTICIPANTS_COLUMN
           $MEASUREMENT_REQUISITIONS_COUNT_COLUMN
         FROM
-          Requisitions
+          {{requisitionsFrom}}
           JOIN DataProviders USING (DataProviderId)
           JOIN MeasurementConsumers USING (MeasurementConsumerId)
           JOIN Measurements USING (MeasurementConsumerId, MeasurementId)
@@ -136,9 +137,11 @@ class RequisitionReader private constructor(override val builder: Statement.Buil
     ),
   }
 
-  class Builder(parent: Parent) {
+  class Builder(private val parent: Parent) {
     private val sqlTemplate: FillableTemplate = parent.sqlTemplate
     private val statementBuilder = Statement.newBuilder("")
+
+    private var pageKeysQuery: String? = null
 
     var whereClause: String = ""
     var orderByClause: String = ""
@@ -146,10 +149,23 @@ class RequisitionReader private constructor(override val builder: Statement.Buil
 
     fun bind(parameter: String): ValueBinder<Statement.Builder> = statementBuilder.bind(parameter)
 
+    fun selectPageKeys(query: String) {
+      check(parent == Parent.NONE)
+      pageKeysQuery = query
+    }
+
     fun build(): RequisitionReader {
+      val pageKeys = pageKeysQuery
       statementBuilder.append(
         sqlTemplate.fill(
           mapOf(
+            "pageKeysCte" to (pageKeys?.let { "WITH PageKeys AS (\n$it\n)" } ?: ""),
+            "requisitionsFrom" to
+              if (pageKeys != null) {
+                "PageKeys JOIN Requisitions USING (MeasurementConsumerId, MeasurementId, RequisitionId)"
+              } else {
+                "Requisitions"
+              },
             "whereClause" to whereClause,
             "orderByClause" to orderByClause,
             "limitClause" to limitClause,

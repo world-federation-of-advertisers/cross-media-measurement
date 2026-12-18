@@ -229,6 +229,63 @@ class OperationalMetricsExportTest {
   }
 
   @Test
+  fun `requisition metrics check reads a page and resumes using the last row`() = runBlocking {
+    whenever(requisitionsMock.streamRequisitions(any()))
+      .thenReturn(flowOf(REQUISITION, REQUISITION_2), flowOf())
+
+    OperationalMetricsExport.checkRequisitionReads(requisitionsClient, batchSize = 2)
+
+    val request = argumentCaptor<StreamRequisitionsRequest>()
+    verify(requisitionsMock, times(2)).streamRequisitions(request.capture())
+    assertThat(request.firstValue)
+      .isEqualTo(
+        streamRequisitionsRequest {
+          limit = 2
+          filter =
+            StreamRequisitionsRequestKt.filter {
+              states += Requisition.State.FULFILLED
+              states += Requisition.State.REFUSED
+            }
+        }
+      )
+    assertThat(request.secondValue)
+      .isEqualTo(
+        request.firstValue.copy {
+          filter =
+            filter.copy {
+              after =
+                StreamRequisitionsRequestKt.FilterKt.after {
+                  updateTime = REQUISITION_2.updateTime
+                  externalDataProviderId = REQUISITION_2.externalDataProviderId
+                  externalRequisitionId = REQUISITION_2.externalRequisitionId
+                }
+            }
+        }
+      )
+  }
+
+  @Test
+  fun `requisition metrics check propagates deadline exceeded after streaming a row`() =
+    runBlocking {
+      val failure = io.grpc.Status.DEADLINE_EXCEEDED
+      whenever(requisitionsMock.streamRequisitions(any()))
+        .thenReturn(
+          flowOf(REQUISITION, REQUISITION_2),
+          flow {
+            emit(REQUISITION)
+            throw failure.asException()
+          },
+        )
+
+      val thrown =
+        assertFailsWith<StatusException> {
+          OperationalMetricsExport.checkRequisitionReads(requisitionsClient, batchSize = 2)
+        }
+
+      assertThat(thrown.status.code).isEqualTo(failure.code)
+    }
+
+  @Test
   fun `job successfully creates protos for appending to streams`() = runBlocking {
     val tableResultMock: TableResult = mock { tableResult ->
       whenever(tableResult.iterateAll()).thenReturn(emptyList())
