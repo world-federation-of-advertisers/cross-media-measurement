@@ -19,6 +19,13 @@ variable "log_measurement_values" {
   nullable    = false
 }
 
+variable "edpa_operator_dashboards_enabled" {
+  description = "Deploy the six EDPA operator dashboards after verifying their metric producers and configured scheduled jobs."
+  type        = bool
+  default     = false
+  nullable    = false
+}
+
 variable "cluster_location" {
   description = "Location of Kubernetes clusters. Defaults to provider zone."
   type        = string
@@ -584,6 +591,43 @@ variable "vid_labeling_healing_labeled_output_object_prefixes" {
   }
 }
 
+variable "edpa_operator_alert_route" {
+  description = "Approved EDPA operator notification route. Null preserves legacy channel inputs during migration."
+  type = object({
+    owner          = string
+    channels       = optional(list(string), [])
+    opt_out_reason = optional(string)
+  })
+  default = null
+
+  validation {
+    condition = var.edpa_operator_alert_route == null ? true : try(
+      trimspace(var.edpa_operator_alert_route.owner) != "" &&
+      (
+        var.edpa_operator_alert_route.opt_out_reason == null ?
+        length(var.edpa_operator_alert_route.channels) > 0 :
+        length(var.edpa_operator_alert_route.channels) == 0 && trimspace(var.edpa_operator_alert_route.opt_out_reason) != ""
+      ) &&
+      alltrue([
+        for channel in var.edpa_operator_alert_route.channels :
+        can(regex("^projects/[A-Za-z0-9._:-]+/notificationChannels/[0-9]+$", channel))
+      ]) &&
+      length(distinct(var.edpa_operator_alert_route.channels)) == length(var.edpa_operator_alert_route.channels),
+      false,
+    )
+    error_message = "Set a route owner and unique Cloud Monitoring channel resource names, or an owner and an explicit opt-out reason with no channels."
+  }
+
+  validation {
+    condition = var.edpa_operator_alert_route == null ? true : alltrue([
+      for channel in var.edpa_operator_alert_route.channels :
+      startswith(channel, "projects/${data.google_client_config.default.project}/notificationChannels/") ||
+      startswith(channel, "projects/${data.google_project.project.number}/notificationChannels/")
+    ])
+    error_message = "EDPA operator channels must belong to the CMMS project."
+  }
+}
+
 variable "vid_labeling_healing_alert_notification_channels" {
   description = "Monitoring notification channels for VID-labeling healing alerts."
   type        = list(string)
@@ -714,4 +758,52 @@ variable "impression_deletion_scale_test" {
   description = "Use the larger worker profile for the opt-in synthetic deletion benchmark."
   type        = bool
   default     = false
+}
+
+variable "edpa_fetcher_data_providers" {
+  description = "Data provider resource names from the validated deployed Requisition Fetcher configuration."
+  type        = set(string)
+  default     = null
+}
+
+variable "edpa_fetcher_freshness_wait_minutes" {
+  description = "Minutes without a completed provider pass before the Requisition Fetcher is overdue."
+  type        = number
+  default     = 20
+  nullable    = false
+}
+
+# Job labels are the stable series identity exported to Cloud Monitoring.
+variable "edpa_scheduled_job_inventory" {
+  description = "Deployed EDPA schedules by stable ID. Omit retired and undeployed jobs. Leave paused unset to use the deployment epoch; set it to true before suspending and false after resuming to start a new monitoring window."
+  type = map(object({
+    job                   = string
+    labels                = optional(map(string), {})
+    enabled_since_seconds = number
+    max_age_seconds       = number
+    paused                = optional(bool)
+  }))
+  default  = {}
+  nullable = false
+}
+
+variable "edpa_function_metric_policies_enabled" {
+  description = "Enable EDPA function and schedule alerts that depend on verified telemetry."
+  type        = bool
+  default     = false
+  nullable    = false
+}
+
+variable "edpa_worker_metric_policies_enabled" {
+  description = "Enable EDPA worker alerts that depend on verified telemetry."
+  type        = bool
+  default     = false
+  nullable    = false
+}
+
+variable "edpa_impression_validation_metric_policies_enabled" {
+  description = "Enable Results Fulfiller impression validation alerts after validation telemetry is verified."
+  type        = bool
+  default     = false
+  nullable    = false
 }
