@@ -400,6 +400,50 @@ class PostProcessReportResultTest(unittest.TestCase):
         self.assertEqual(list(basic_metric_set.percent_k_plus_reach),
                          [50.0, 40.0, 20.0, 5.0, 0.0])
 
+    def test_compute_basic_metric_set_one_plus_reach_from_reach(self):
+        basic_metric_set = compute_basic_metric_set(
+            reach=45,
+            frequency_values=[10, 20, 15, 5, 0],
+            impressions=200,
+            population=100,
+            enable_correction=False,
+            one_plus_reach_from_reach=True,
+        )
+
+        self.assertEqual(basic_metric_set.reach, 45)
+        self.assertEqual(list(basic_metric_set.k_plus_reach),
+                         [45, 40, 20, 5, 0])
+
+    def test_one_plus_reach_from_reach_keeps_higher_buckets(
+        self,
+    ):
+        basic_metric_set = compute_basic_metric_set(
+            reach=35,
+            frequency_values=[10, 20, 15, 5, 0],
+            impressions=200,
+            population=100,
+            enable_correction=False,
+            one_plus_reach_from_reach=True,
+        )
+
+        self.assertEqual(list(basic_metric_set.k_plus_reach),
+                         [35, 40, 20, 5, 0])
+
+    def test_compute_basic_metric_set_without_correction_sums_frequencies(
+        self,
+    ):
+        basic_metric_set = compute_basic_metric_set(
+            reach=45,
+            frequency_values=[10, 20, 15, 5, 0],
+            impressions=200,
+            population=100,
+            enable_correction=False,
+        )
+
+        self.assertEqual(basic_metric_set.reach, 45)
+        self.assertEqual(list(basic_metric_set.k_plus_reach),
+                         [50, 40, 20, 5, 0])
+
     def test_compute_basic_metric_set_without_reach(self):
         basic_metric_set = compute_basic_metric_set(
             reach=None,
