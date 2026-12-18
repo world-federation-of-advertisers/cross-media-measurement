@@ -389,6 +389,32 @@ class EventGroupsServiceTest {
   }
 
   @Test
+  fun `listEventGroups returns entity metadata without ad metadata`() {
+    val cmmsEventGroup =
+      CMMS_EVENT_GROUP.copy {
+        eventGroupMetadata = eventGroupMetadata { entityMetadata = ENTITY_METADATA }
+      }
+    wheneverBlocking { cmmsEventGroupsMock.listEventGroups(any()) } doReturn
+      cmmsListEventGroupsResponse {
+        eventGroups += cmmsEventGroup
+        eventGroups += CMMS_EVENT_GROUP_2
+      }
+
+    val response =
+      withPrincipalAndScopes(PRINCIPAL, SCOPES) {
+        runBlocking {
+          service.listEventGroups(listEventGroupsRequest { parent = MEASUREMENT_CONSUMER_NAME })
+        }
+      }
+
+    val expected =
+      EVENT_GROUP.copy {
+        eventGroupMetadata = EventGroupKt.eventGroupMetadata { entityMetadata = ENTITY_METADATA }
+      }
+    assertThat(response.eventGroupsList).containsExactly(expected, EVENT_GROUP_2).inOrder()
+  }
+
+  @Test
   fun `listEventGroups uses page token when page token present`() {
     val pageToken =
       listEventGroupsPageToken { externalMeasurementConsumerId = 1234 }
@@ -435,6 +461,25 @@ class EventGroupsServiceTest {
           name = MeasurementConsumerEventGroupKey(MEASUREMENT_CONSUMER_ID, EVENT_GROUP_ID).toName()
         }
       )
+  }
+
+  @Test
+  fun `getEventGroup returns entity metadata without ad metadata`() {
+    wheneverBlocking { cmmsEventGroupsMock.getEventGroup(any()) } doReturn
+      CMMS_EVENT_GROUP.copy {
+        eventGroupMetadata = eventGroupMetadata { entityMetadata = ENTITY_METADATA }
+      }
+
+    val response =
+      withPrincipalAndScopes(PRINCIPAL, SCOPES) {
+        runBlocking { service.getEventGroup(getEventGroupRequest { name = EVENT_GROUP.name }) }
+      }
+
+    val expected =
+      EVENT_GROUP.copy {
+        eventGroupMetadata = EventGroupKt.eventGroupMetadata { entityMetadata = ENTITY_METADATA }
+      }
+    assertThat(response).isEqualTo(expected)
   }
 
   @Test
