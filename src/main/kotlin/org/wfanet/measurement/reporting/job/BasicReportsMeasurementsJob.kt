@@ -16,7 +16,6 @@
 
 package org.wfanet.measurement.reporting.job
 
-import com.google.protobuf.Any as ProtoAny
 import io.grpc.Status
 import io.grpc.StatusException
 import java.time.Clock
@@ -33,7 +32,6 @@ import org.wfanet.measurement.api.v2alpha.MeasurementKey
 import org.wfanet.measurement.api.v2alpha.MeasurementSpecKt
 import org.wfanet.measurement.api.v2alpha.MeasurementsGrpcKt.MeasurementsCoroutineStub
 import org.wfanet.measurement.api.v2alpha.ModelLineKey
-import org.wfanet.measurement.api.v2alpha.copy
 import org.wfanet.measurement.api.v2alpha.createMeasurementRequest
 import org.wfanet.measurement.api.v2alpha.getMeasurementConsumerRequest
 import org.wfanet.measurement.api.v2alpha.measurement
@@ -45,7 +43,6 @@ import org.wfanet.measurement.config.reporting.MeasurementConsumerConfigs
 import org.wfanet.measurement.internal.reporting.v2.BasicReport
 import org.wfanet.measurement.internal.reporting.v2.BasicReportsGrpcKt.BasicReportsCoroutineStub as InternalBasicReportsCoroutineStub
 import org.wfanet.measurement.internal.reporting.v2.ReportComputation
-import org.wfanet.measurement.internal.reporting.v2.copy
 import org.wfanet.measurement.internal.reporting.v2.listReportComputationsRequest
 import org.wfanet.measurement.internal.reporting.v2.setReportComputationMeasurementIdRequest
 import org.wfanet.measurement.reporting.service.api.v2alpha.BasicReportKey
@@ -250,7 +247,6 @@ class BasicReportsMeasurementsJob(
     measurementConsumer: MeasurementConsumer,
     measurementConsumerConfig: MeasurementConsumerConfig,
   ): CreateMeasurementRequest {
-    val measurementPublicKey: ProtoAny = measurementConsumer.publicKey.message
     val requestId: String = reportComputation.cmmsCreateMeasurementRequestId
     val basicReportName: String = basicReport.name
     return createMeasurementRequest {
@@ -258,7 +254,6 @@ class BasicReportsMeasurementsJob(
       measurement = measurement {
         measurementConsumerCertificate = measurementConsumerConfig.signingCertificateName
         unsignedMeasurementSpec = measurementSpec {
-          this.measurementPublicKey = measurementPublicKey
           multi = MeasurementSpecKt.multiMeasurementSpec {}
           vidSamplingInterval =
             MeasurementSpecKt.vidSamplingInterval {
@@ -291,37 +286,9 @@ class BasicReportsMeasurementsJob(
         }
         multiMeasurement =
           Measurement.MultiMeasurement.parseFrom(reportComputation.multimeasurement)
-            .withRequisitionSpecKeys(measurementPublicKey)
         measurementReferenceId = requestId
       }
       this.requestId = requestId
-    }
-  }
-
-  /**
-   * Returns this multimeasurement with [measurementPublicKey] in each `RequisitionSpec`.
-   *
-   * A multimeasurement `RequisitionSpec` is plaintext, so it has no nonce.
-   */
-  private fun Measurement.MultiMeasurement.withRequisitionSpecKeys(
-    measurementPublicKey: ProtoAny
-  ): Measurement.MultiMeasurement {
-    val source = this
-    return source.copy {
-      dataProviderVectors.clear()
-      dataProviderVectors +=
-        source.dataProviderVectorsList.map { entry ->
-          entry.copy {
-            vectors.clear()
-            vectors +=
-              entry.vectorsList.map { vector ->
-                vector.copy {
-                  requisitionSpec =
-                    vector.requisitionSpec.copy { this.measurementPublicKey = measurementPublicKey }
-                }
-              }
-          }
-        }
     }
   }
 
