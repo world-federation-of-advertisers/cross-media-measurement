@@ -61,7 +61,7 @@ EOF
 export IMPRESSION_SCRUB_CLOUD_FIXTURE="$scratch/fixture.properties"
 export IMPRESSION_SCRUB_CLOUD_ENVIRONMENT="$environment"
 # The fixture and Application Default Credentials are files on this runner.
-bazel test //src/test/kotlin/org/wfanet/measurement/edpaggregator/impressionscrub:"$target" \
+tools/bazel-with-results bazel test //src/test/kotlin/org/wfanet/measurement/edpaggregator/impressionscrub:"$target" \
   --test_env="LD_LIBRARY_PATH=$(bazel info output_base)/external/cloud-spanner-emulator-bin+" \
   --test_env=IMPRESSION_SCRUB_CLOUD_FIXTURE --test_env=IMPRESSION_SCRUB_CLOUD_ENVIRONMENT \
   "${scale_test_options[@]}" --test_env=GOOGLE_APPLICATION_CREDENTIALS \
