@@ -51,6 +51,44 @@ class ImpressionValidationFilterTest {
   }
 
   @Test
+  fun `validationFilter returns unfiltered for display over a display-only EventGroup`() {
+    val filter =
+      ImpressionValidationFilter.validationFilter(
+        "display != null",
+        listOf(setOf(MediaType.DISPLAY)),
+        EVENT_DESCRIPTOR,
+      )
+
+    assertThat(filter).isEqualTo(ImpressionValidationFilter.UNFILTERED)
+  }
+
+  @Test
+  fun `validationFilter returns unfiltered for all media over single-media EventGroups`() {
+    for (mediaType in listOf(MediaType.DISPLAY, MediaType.OTHER, MediaType.VIDEO)) {
+      val filter =
+        ImpressionValidationFilter.validationFilter(
+          ALL_MEDIA,
+          listOf(setOf(mediaType)),
+          EVENT_DESCRIPTOR,
+        )
+
+      assertThat(filter).isEqualTo(ImpressionValidationFilter.UNFILTERED)
+    }
+  }
+
+  @Test
+  fun `validationFilter keeps the filter when it accepts none of the declared media types`() {
+    val filter =
+      ImpressionValidationFilter.validationFilter(
+        "display != null",
+        listOf(setOf(MediaType.OTHER)),
+        EVENT_DESCRIPTOR,
+      )
+
+    assertThat(filter).isEqualTo("display != null")
+  }
+
+  @Test
   fun `validationFilter keeps the filter when it misses a declared media type`() {
     val filter =
       ImpressionValidationFilter.validationFilter(

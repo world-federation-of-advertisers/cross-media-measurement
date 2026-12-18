@@ -30,6 +30,14 @@ import org.wfanet.measurement.api.v2alpha.MediaType
  * those checks accept every media type the selected `EventGroup`s declare, the filter selects every
  * impression of those `EventGroup`s, so the query asks for an unfiltered count with `true`. The
  * requisition itself is still fulfilled with its own filter.
+ *
+ * Any other filter is sent as is, including presence checks that accept only some or none of the
+ * declared media types. Fulfillment currently reads an unset template as its default message, so
+ * such checks select every impression there too; `true` is only sent where both readings agree.
+ *
+ * TODO(world-federation-of-advertisers/cross-media-measurement#5347): Once unset templates are null
+ *   in fulfillment, evaluate presence-only filters per declared template and use a known zero,
+ *   without a query, when no template matches.
  */
 object ImpressionValidationFilter {
   /** Filter expression that asks the impression-query function for an unfiltered count. */
