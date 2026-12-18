@@ -52,6 +52,7 @@ bazel_dep(
     version = "0.111.0",
     repo_name = "wfa_measurement_proto",
 )
+
 bazel_dep(
     name = "consent-signaling-client",
     version = "0.23.0",
