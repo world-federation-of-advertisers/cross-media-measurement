@@ -402,6 +402,7 @@ class PostProcessReportResultJobTest(unittest.TestCase):
             enable_correction=True,
             potential_direct_result_minimum_thresholds=thresholds,
             potential_direct_thresholding_edps=["dataProviders/edp1"],
+            one_plus_reach_from_reach=False,
         )
         self.mock_post_processor_class.assert_any_call(
             self.mock_report_results_stub,
@@ -410,6 +411,7 @@ class PostProcessReportResultJobTest(unittest.TestCase):
             enable_correction=False,
             potential_direct_result_minimum_thresholds=thresholds,
             potential_direct_thresholding_edps=["dataProviders/edp1"],
+            one_plus_reach_from_reach=True,
         )
 
     def _create_job_with_separate_post_processors(self):
@@ -462,6 +464,12 @@ class PostProcessReportResultJobTest(unittest.TestCase):
             ],
             False,
         )
+        self.assertEqual(
+            self.mock_post_processor_class.call_args_list[1].kwargs[
+                "one_plus_reach_from_reach"
+            ],
+            True,
+        )
         self.mock_report_results_stub.AddProcessedResultValues.assert_called_once_with(
             request
         )
@@ -501,6 +509,12 @@ class PostProcessReportResultJobTest(unittest.TestCase):
                 "enable_correction"
             ],
             True,
+        )
+        self.assertEqual(
+            self.mock_post_processor_class.call_args_list[0].kwargs[
+                "one_plus_reach_from_reach"
+            ],
+            False,
         )
 
     def test_execute_no_unprocessed_reports(self):

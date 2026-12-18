@@ -248,10 +248,11 @@ class PostProcessReportResultJob:
         )
         # Multimeasurement BasicReports are released by TrusTEE v2 without
         # noise correction, so their results are neither validated nor
-        # corrected.
+        # corrected. Their 1+ reach is the released reach.
         self._multimeasurement_post_processor = self._build_post_processor(
             enable_validation=False,
             enable_correction=False,
+            one_plus_reach_from_reach=True,
             potential_direct_result_minimum_thresholds=(
                 potential_direct_result_minimum_thresholds
             ),
@@ -280,6 +281,7 @@ class PostProcessReportResultJob:
             PotentialDirectResultMinimumThresholds | None
         ),
         potential_direct_thresholding_edps: Iterable[str] | None,
+        one_plus_reach_from_reach: bool = False,
     ) -> post_process_report_result.PostProcessReportResult:
         return post_process_report_result.PostProcessReportResult(
             self._report_results_stub,
@@ -292,6 +294,7 @@ class PostProcessReportResultJob:
             potential_direct_thresholding_edps=(
                 potential_direct_thresholding_edps
             ),
+            one_plus_reach_from_reach=one_plus_reach_from_reach,
         )
 
     @staticmethod

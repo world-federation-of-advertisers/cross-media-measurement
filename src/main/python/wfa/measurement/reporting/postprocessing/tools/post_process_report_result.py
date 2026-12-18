@@ -495,11 +495,13 @@ class PostProcessReportResult:
         *,
         enable_validation: bool,
         enable_correction: bool,
+        one_plus_reach_from_reach: bool = False,
     ):
         self._report_results_stub = report_results_stub
         self._reporting_sets_stub = reporting_sets_stub
         self._enable_validation = enable_validation
         self._enable_correction = enable_correction
+        self._one_plus_reach_from_reach = one_plus_reach_from_reach
         self._potential_direct_result_minimum_thresholds = (
             potential_direct_result_minimum_thresholds
         )
@@ -1603,6 +1605,7 @@ class PostProcessReportResult:
         computed_metrics = compute_basic_metric_set(
             reach, frequency_values, impressions, population,
             enable_correction=self._enable_correction,
+            one_plus_reach_from_reach=self._one_plus_reach_from_reach,
         )
 
         basic_metric_set.CopyFrom(computed_metrics)
@@ -1614,6 +1617,7 @@ def compute_basic_metric_set(
     impressions: int | None,
     population: int,
     enable_correction: bool,
+    one_plus_reach_from_reach: bool = False,
 ) -> BasicMetricSet:
     """Computes a BasicMetricSet from reach, frequencies, and impressions.
  
@@ -1623,6 +1627,9 @@ def compute_basic_metric_set(
         impressions: The impressions.
         population: The total population for the demographic group.
         enable_correction: Whether to reconcile frequency and impression identities.
+        one_plus_reach_from_reach: Whether the 1+ reach is the reach value
+            rather than the sum of the frequency histogram, when correction is
+            disabled.
 
     Returns:
         A populated BasicMetricSet message. If population is not provided, an
@@ -1669,6 +1676,13 @@ def compute_basic_metric_set(
         # total capacity of all higher-frequency buckets. The forward-
         # clamp must run before the cascade because clamping reduces
         # sum(k_plus_reach) and thus changes the excess. See Issue #4049.
+        if (
+            one_plus_reach_from_reach
+            and not enable_correction
+            and reach is not None
+            and k_plus_reach_values
+        ):
+            k_plus_reach_values[0] = reach
         if enable_correction and k_plus_reach_values:
             if reach is not None:
                 k_plus_reach_values[0] = reach
