@@ -74,6 +74,7 @@ import org.wfanet.measurement.api.v2alpha.event_templates.testing.v1.testEvent
 import org.wfanet.measurement.api.v2alpha.listEventGroupsRequest
 import org.wfanet.measurement.api.v2alpha.listMeasurementsRequest
 import org.wfanet.measurement.api.v2alpha.unpack
+import org.wfanet.measurement.api.v2alpha.updateEventGroupRequest
 import org.wfanet.measurement.api.withAuthenticationKey
 import org.wfanet.measurement.aws.kms.AwsKmsClientFactory
 import org.wfanet.measurement.common.crypto.SigningCerts
@@ -262,7 +263,12 @@ class ImpressionValidationCloudTest {
       }
     }
 
-  /** Returns the EventGroup with the campaign's entity key, creating it the first time. */
+  /**
+   * Returns the EventGroup with the campaign's entity key, creating it the first time.
+   *
+   * The Kingdom allows one EventGroup per entity key, so an existing one is found by that key and
+   * updated to the campaign's current interval and media types, such as after the interval changes.
+   */
   private suspend fun ensureEventGroup(stub: EventGroupsCoroutineStub): EventGroup {
     val referenceId = "$FIXTURE_NAME-${campaign.digest}"
     var template: EventGroup? = null
@@ -286,20 +292,34 @@ class ImpressionValidationCloudTest {
           )
       }
       for (group in page.eventGroupsList) {
-        if (group.eventGroupReferenceId == referenceId) {
+        if (
+          group.entityKey.entityType == campaign.entityType &&
+            group.entityKey.entityId == campaign.entityId
+        ) {
           check(group.state == EventGroup.State.ACTIVE) {
             "The campaign's EventGroup is not active"
           }
-          check(
-            group.entityKey.entityType == campaign.entityType &&
-              group.entityKey.entityId == campaign.entityId
+          if (
+            group.dataAvailabilityInterval == campaign.interval &&
+              group.mediaTypesList.toSet() == EVENT_GROUP_MEDIA_TYPES
           ) {
-            "The campaign's EventGroup has a different entity key"
+            return group
           }
-          check(group.mediaTypesList.toSet() == EVENT_GROUP_MEDIA_TYPES) {
-            "The campaign's EventGroup declares different media types"
+          logger.info("Updating the campaign's EventGroup")
+          return retryKingdom {
+            stub
+              .withDeadlineAfter(RPC_DEADLINE_SECONDS, TimeUnit.SECONDS)
+              .updateEventGroup(
+                updateEventGroupRequest {
+                  eventGroup =
+                    group.copy {
+                      dataAvailabilityInterval = campaign.interval
+                      mediaTypes.clear()
+                      mediaTypes += EVENT_GROUP_MEDIA_TYPES
+                    }
+                }
+              )
           }
-          return group
         }
         if (template == null && group.entityKey.entityId.startsWith("high-overlap-")) {
           template = group
