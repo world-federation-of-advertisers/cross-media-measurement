@@ -47,11 +47,21 @@ internal class MultiEdpEntityKeyReportChecks(
     val demographics: Boolean,
     val frequency: Boolean = !weekly,
     val components: Boolean = weekly,
-  )
+    val cumulativeUnique: Boolean = false,
+  ) {
+    val componentFrequency: Boolean
+      get() = frequency && !cumulativeUnique
+  }
 
   private val groups =
     listOf(
-      Group("Total reach, frequency and impressions", false, false),
+      Group(
+        "Total reach, frequency and impressions",
+        weekly = false,
+        demographics = false,
+        components = true,
+        cumulativeUnique = true,
+      ),
       Group(
         "Weekly publisher unique reach and cumulative union reach by age and gender",
         true,
@@ -113,7 +123,10 @@ internal class MultiEdpEntityKeyReportChecks(
                       ResultGroupMetricSpecKt.uniqueMetricSetSpec { reach = true }
                   }
                 } else {
-                  cumulative = frequencySpec()
+                  cumulative = if (group.componentFrequency) frequencySpec() else reachSpec()
+                  if (group.cumulativeUnique) {
+                    cumulativeUnique = ResultGroupMetricSpecKt.uniqueMetricSetSpec { reach = true }
+                  }
                 }
               }
           }
@@ -190,11 +203,23 @@ internal class MultiEdpEntityKeyReportChecks(
               verifyBasic(
                 components.map { if (group.weekly) it.nonCumulative else it.cumulative },
                 scenario.expectedMetrics(days, mrc, providerCount = 1),
-                group.frequency,
+                group.componentFrequency,
                 group.weekly,
                 group.demographics,
               )
-              if (group.weekly && !group.frequency) {
+              if (group.cumulativeUnique) {
+                val component = components.single()
+                assertThat(component.hasCumulativeUnique()).isTrue()
+                val expectedUniqueReach = scenario.expectedUniqueReach(days, mrc)
+                // Unique reach subtracts two independently noised, sampled estimates.
+                close(
+                  component.cumulativeUnique.reach,
+                  expectedUniqueReach,
+                  weekly = false,
+                  demographics = false,
+                  minimumTolerance = expectedUniqueReach / 4,
+                )
+              } else if (group.weekly && !group.frequency) {
                 for (component in components) {
                   assertThat(component.hasNonCumulativeUnique()).isTrue()
                   assertThat(component.nonCumulativeUnique.reach).isAtLeast(0L)
@@ -263,11 +288,9 @@ internal class MultiEdpEntityKeyReportChecks(
             fullPeriodRows,
             demographicCells.associateWith { expectedCellReach },
           )
-          // These weeks use distinct people, but correction clamps small noisy unique
-          // estimates to zero. Their sum can be biased upward and is not a fresh
-          // full-period measurement. Keep each week's magnitude bounds above and
-          // the directly measured full-period union checks; detect missing publisher
-          // results in every populated cohort over the whole period.
+          // Summing weekly demographic unique reaches accumulates privacy noise.
+          // Check full-period unique reach in the ungrouped total and keep checking
+          // every weekly cohort for a publisher signal here.
           for (provider in scenario.dataProviders) {
             val publisherValues =
               qualified.map {
@@ -275,8 +298,8 @@ internal class MultiEdpEntityKeyReportChecks(
                   .single { component -> component.key == provider.name }
                   .value
               }
-            // Retain the earlier full-window lower bounds across all demographic cells.
-            // Clamping can bias the sums upward, so only the per-week checks cap them.
+            // Clamping can bias the sum of ordinary reach upward, so only the
+            // per-week checks cap it.
             val expectedReach =
               scenario.expectedMetrics(scenario.dates.size, mrc, providerCount = 1).reach
             assertThat(publisherValues.sumOf { it.nonCumulative.reach })
@@ -284,14 +307,6 @@ internal class MultiEdpEntityKeyReportChecks(
                 maxOf(
                   0L,
                   expectedReach - tolerance(expectedReach, weekly = false, demographics = true),
-                )
-              )
-            val expectedUnique = scenario.expectedUniqueReach(scenario.dates.size, mrc)
-            assertThat(publisherValues.sumOf { it.nonCumulativeUnique.reach })
-              .isAtLeast(
-                maxOf(
-                  0L,
-                  expectedUnique - tolerance(expectedUnique, weekly = true, demographics = true),
                 )
               )
             for (demographicCell in demographicCells) {
