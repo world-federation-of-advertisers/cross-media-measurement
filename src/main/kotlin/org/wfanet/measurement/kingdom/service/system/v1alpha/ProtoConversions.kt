@@ -15,6 +15,7 @@
 package org.wfanet.measurement.kingdom.service.system.v1alpha
 
 import org.wfanet.measurement.api.Version
+import org.wfanet.measurement.api.v2alpha.DataProviderKey
 import org.wfanet.measurement.api.v2alpha.DuchyCertificateKey
 import org.wfanet.measurement.api.v2alpha.MeasurementKey
 import org.wfanet.measurement.common.crypto.Hashing
@@ -70,6 +71,7 @@ fun InternalRequisition.toSystemRequisition(): Requisition {
     nonceHash = source.details.nonceHash
     state = source.state.toSystemRequisitionState()
     nonce = source.details.nonce
+    dataProvider = DataProviderKey(externalIdToApiId(source.externalDataProviderId)).toName()
     if (source.externalFulfillingDuchyId.isNotBlank()) {
       fulfillingComputationParticipant =
         ComputationParticipantKey(
