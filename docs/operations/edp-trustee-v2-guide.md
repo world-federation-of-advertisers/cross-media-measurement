@@ -1,5 +1,8 @@
 # TrusTEE v2: Guide for EDPs
 
+> **Note:** TrusTEE v2 is not released yet. This guide describes the planned
+> behavior, which may change before release.
+
 This guide is for engineers at an Event Data Provider (EDP) that will fulfill
 TrusTEE v2 requisitions, and for operators of an EDP Aggregator that fulfills
 them for EDPs. The operator is often the market operator. It covers only what
