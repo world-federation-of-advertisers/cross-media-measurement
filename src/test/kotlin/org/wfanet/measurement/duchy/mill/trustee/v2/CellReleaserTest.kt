@@ -27,6 +27,7 @@ import org.wfanet.measurement.api.v2alpha.PopulationAttributeValue
 import org.wfanet.measurement.api.v2alpha.populationAttributeValue
 import org.wfanet.measurement.computation.ResultMinimumThresholds
 import org.wfanet.measurement.internal.duchy.NoiseMechanism
+import org.wfanet.measurement.measurementconsumer.stats.FrequencyVectorBasedVariance
 
 @RunWith(JUnit4::class)
 class CellReleaserTest {
@@ -114,25 +115,27 @@ class CellReleaserTest {
         reportedImpressions = null,
       )
 
+    // At width 0.5 a count c of the 1,000 VIDs has sampling variance c (1000 - c) / 999.
     assertThat(released)
       .isEqualTo(
         QueryResultKt.cell {
           attributeValues += populationAttributeValue { enumValue = YOUNG }
           attributeValues += PopulationAttributeValue.getDefaultInstance()
           reach = 12L
-          reachVariance = 0.0
+          reachVariance = 12.0 * 988 / 999
           impressions = 26L
-          impressionVariance = 0.0
+          // The largest count in the cell, 3, bounds each VID's impressions.
+          impressionVariance = 3.0 * 26
           frequencyBins += listOf(6L, 2L, 4L)
-          frequencyBinVariance += listOf(0.0, 0.0, 0.0)
+          frequencyBinVariance += listOf(6.0 * 994 / 999, 2.0 * 998 / 999, 4.0 * 996 / 999)
           populationSize = POPULATION_SIZE
         }
       )
   }
 
   @Test
-  fun `release scales noised figures and their variances by the sampling width`() {
-    val cell = testCell(longArrayOf(300L, 100L, 200L), impressions = 1300L)
+  fun `release adds the sampling variance to the scaled noise variance`() {
+    val cell = testCell(longArrayOf(30L, 10L, 20L), impressions = 130L)
     val full =
       CellReleaser(null, noise(TRUNCATED_LAPLACE), FULL_SAMPLING_WIDTH)
         .release(cell, reportedImpressions = null)
@@ -142,12 +145,59 @@ class CellReleaserTest {
         .release(cell, reportedImpressions = null)
 
     assertThat(half.reach).isEqualTo(full.reach * 2)
-    assertThat(half.reachVariance).isEqualTo(full.reachVariance * 4)
+    assertThat(half.reachVariance)
+      .isWithin(TOLERANCE)
+      .of(full.reachVariance * 4 + halfWidthSamplingVariance(half.reach))
     assertThat(half.frequencyBinsList).isEqualTo(full.frequencyBinsList.map { it * 2 })
-    assertThat(half.frequencyBinVarianceList)
-      .isEqualTo(full.frequencyBinVarianceList.map { it * 4 })
+    for ((index, variance) in half.frequencyBinVarianceList.withIndex()) {
+      assertThat(variance)
+        .isWithin(TOLERANCE)
+        .of(
+          full.frequencyBinVarianceList[index] * 4 +
+            halfWidthSamplingVariance(half.frequencyBinsList[index])
+        )
+    }
     assertThat(half.impressions).isEqualTo(full.impressions * 2)
-    assertThat(half.impressionVariance).isEqualTo(full.impressionVariance * 4)
+    val clip: Int = checkNotNull(noise(TRUNCATED_LAPLACE).impressions(cell).clip)
+    assertThat(half.impressionVariance)
+      .isWithin(TOLERANCE)
+      .of(full.impressionVariance * 4 + clip.toDouble() * half.impressions)
+  }
+
+  @Test
+  fun `release computes the reach variance as the measurement consumer does`() {
+    val cell = testCell(longArrayOf(30L, 10L, 20L), impressions = 130L)
+    val noise = noise(TRUNCATED_LAPLACE)
+
+    val released =
+      CellReleaser(null, noise, vidSamplingIntervalWidth = 0.5)
+        .release(cell, reportedImpressions = null)
+
+    assertThat(released.reachVariance)
+      .isWithin(TOLERANCE)
+      .of(
+        FrequencyVectorBasedVariance.reachVariance(
+          // Half of the population's VIDs are in the sampling interval.
+          frequencyVectorSize = POPULATION_SIZE / 2,
+          vidSamplingIntervalWidth = 0.5,
+          reach = released.reach,
+          reachNoiseVariance = noise.unitVariance,
+        )
+      )
+  }
+
+  @Test
+  fun `release keeps the noise variance alone at full sampling width`() {
+    val cell = testCell(longArrayOf(30L, 10L, 20L), impressions = 130L)
+    val noise = noise(TRUNCATED_LAPLACE)
+
+    val released =
+      CellReleaser(null, noise, FULL_SAMPLING_WIDTH).release(cell, reportedImpressions = null)
+
+    assertThat(released.reachVariance).isEqualTo(noise.unitVariance)
+    assertThat(released.frequencyBinVarianceList)
+      .containsExactly(noise.unitVariance, noise.unitVariance, noise.unitVariance)
+    assertThat(released.impressionVariance).isEqualTo(noise.impressions(cell).variance)
   }
 
   @Test
@@ -353,6 +403,7 @@ class CellReleaserTest {
     private const val YOUNG = "YEARS_18_TO_34"
     private const val FULL_SAMPLING_WIDTH = 1.0
     private const val POPULATION_SIZE = 1000L
+    private const val TOLERANCE = 1e-9
     private val NO_NOISE = CellPrivacyParams(NoiseMechanism.NONE, resultMinimumThresholds = null)
     private val TRUNCATED_LAPLACE =
       CellPrivacyParams(
@@ -361,6 +412,13 @@ class CellReleaserTest {
       )
 
     private fun noise(params: CellPrivacyParams) = CellNoise(params)
+
+    /**
+     * The sampling variance of a released count of [POPULATION_SIZE] VIDs at width 0.5, scaled up:
+     * 0.5 * 0.5 * count * (N - count) / (N - 1) / 0.5^2.
+     */
+    private fun halfWidthSamplingVariance(count: Long): Double =
+      count.toDouble() * (POPULATION_SIZE - count) / (POPULATION_SIZE - 1)
 
     private fun testCell(histogram: LongArray, impressions: Long) =
       QueryEvaluator.Cell(
