@@ -36,6 +36,7 @@ import java.util.concurrent.ExecutionException
 import java.util.logging.Logger
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.count
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.singleOrNull
 import org.jetbrains.annotations.Blocking
 import org.wfanet.measurement.api.Version
@@ -350,54 +351,8 @@ class OperationalMetricsExport(
                   requisitionsQueryResponseSize++
                   latestUpdateTime = requisition.updateTime
 
-                  val measurementType =
-                    getMeasurementType(
-                      requisition.parentMeasurement.measurementSpec,
-                      requisition.parentMeasurement.apiVersion,
-                    )
-
-                  val measurementConsumerId =
-                    externalIdToApiId(requisition.externalMeasurementConsumerId)
-                  val measurementId = externalIdToApiId(requisition.externalMeasurementId)
-
-                  val requisitionState =
-                    @Suppress("WHEN_ENUM_CAN_BE_NULL_IN_JAVA") // Proto enum fields are never null.
-                    when (requisition.state) {
-                      Requisition.State.STATE_UNSPECIFIED,
-                      Requisition.State.UNRECOGNIZED,
-                      Requisition.State.PENDING_PARAMS,
-                      Requisition.State.WITHDRAWN,
-                      Requisition.State.UNFULFILLED -> RequisitionsTableRow.State.UNRECOGNIZED
-                      Requisition.State.FULFILLED -> RequisitionsTableRow.State.FULFILLED
-                      Requisition.State.REFUSED -> RequisitionsTableRow.State.REFUSED
-                    }
-
-                  val requisitionCompletionDurationSeconds =
-                    Duration.between(
-                        requisition.parentMeasurement.createTime.toInstant(),
-                        requisition.updateTime.toInstant(),
-                      )
-                      .seconds
-
                   requisitionsProtoRowsBuilder.addSerializedRows(
-                    requisitionsTableRow {
-                        this.measurementConsumerId = measurementConsumerId
-                        this.measurementId = measurementId
-                        requisitionId = externalIdToApiId(requisition.externalRequisitionId)
-                        dataProviderId = externalIdToApiId(requisition.externalDataProviderId)
-                        isDirect = requisition.parentMeasurement.protocolConfig.hasDirect()
-                        this.measurementType = measurementType
-                        buildLabel = requisition.details.fulfillmentContext.buildLabel
-                        warnings += requisition.details.fulfillmentContext.warningsList
-                        state = requisitionState
-                        createTime = requisition.parentMeasurement.createTime
-                        updateTime = requisition.updateTime
-                        completionDurationSeconds = requisitionCompletionDurationSeconds
-                        completionDurationSecondsSquared =
-                          requisitionCompletionDurationSeconds *
-                            requisitionCompletionDurationSeconds
-                      }
-                      .toByteString()
+                    buildRequisitionMetricsRow(requisition).toByteString()
                   )
                 }
 
@@ -708,7 +663,7 @@ class OperationalMetricsExport(
       }
     }
 
-    /** Checks the next export page and, if full, the page after its last row. */
+    /** Checks reading and converting the next export page and its continuation. */
     suspend fun checkRequisitionReads(
       requisitionsClient: RequisitionsGrpcKt.RequisitionsCoroutineStub,
       bigQuery: BigQuery,
@@ -723,6 +678,7 @@ class OperationalMetricsExport(
       requisitionsClient
         .streamRequisitions(requisitionMetricsRequest(batchSize, checkpoint))
         .collect {
+          buildRequisitionMetricsRow(it)
           rowCount++
           last = it
         }
@@ -739,7 +695,10 @@ class OperationalMetricsExport(
             externalRequisitionId = lastRequisition.externalRequisitionId
           }
         val nextPageCount =
-          requisitionsClient.streamRequisitions(requisitionMetricsRequest(batchSize, after)).count()
+          requisitionsClient
+            .streamRequisitions(requisitionMetricsRequest(batchSize, after))
+            .onEach { buildRequisitionMetricsRow(it) }
+            .count()
         check(nextPageCount <= batchSize) {
           "The resumed requisition metrics page exceeded the limit."
         }
@@ -763,6 +722,47 @@ class OperationalMetricsExport(
         }
     }
 
+    private fun buildRequisitionMetricsRow(requisition: Requisition): RequisitionsTableRow {
+      val measurementType =
+        getMeasurementType(
+          requisition.parentMeasurement.measurementSpec,
+          requisition.parentMeasurement.apiVersion,
+        )
+      val requisitionState =
+        @Suppress("WHEN_ENUM_CAN_BE_NULL_IN_JAVA") // Proto enum fields are never null.
+        when (requisition.state) {
+          Requisition.State.STATE_UNSPECIFIED,
+          Requisition.State.UNRECOGNIZED,
+          Requisition.State.PENDING_PARAMS,
+          Requisition.State.WITHDRAWN,
+          Requisition.State.UNFULFILLED -> RequisitionsTableRow.State.UNRECOGNIZED
+          Requisition.State.FULFILLED -> RequisitionsTableRow.State.FULFILLED
+          Requisition.State.REFUSED -> RequisitionsTableRow.State.REFUSED
+        }
+      val duration =
+        Duration.between(
+            requisition.parentMeasurement.createTime.toInstant(),
+            requisition.updateTime.toInstant(),
+          )
+          .seconds
+
+      return requisitionsTableRow {
+        measurementConsumerId = externalIdToApiId(requisition.externalMeasurementConsumerId)
+        measurementId = externalIdToApiId(requisition.externalMeasurementId)
+        requisitionId = externalIdToApiId(requisition.externalRequisitionId)
+        dataProviderId = externalIdToApiId(requisition.externalDataProviderId)
+        isDirect = requisition.parentMeasurement.protocolConfig.hasDirect()
+        this.measurementType = measurementType
+        buildLabel = requisition.details.fulfillmentContext.buildLabel
+        warnings += requisition.details.fulfillmentContext.warningsList
+        state = requisitionState
+        createTime = requisition.parentMeasurement.createTime
+        updateTime = requisition.updateTime
+        completionDurationSeconds = duration
+        completionDurationSecondsSquared = duration * duration
+      }
+    }
+
     private fun getMeasurementType(
       measurementSpecByteString: com.google.protobuf.ByteString,
       apiVersion: String,
@@ -780,8 +780,7 @@ class OperationalMetricsExport(
           MeasurementSpec.MeasurementTypeCase.DURATION -> MeasurementType.DURATION
           MeasurementSpec.MeasurementTypeCase.REACH -> MeasurementType.REACH
           MeasurementSpec.MeasurementTypeCase.POPULATION -> MeasurementType.POPULATION
-          MeasurementSpec.MeasurementTypeCase.MULTI ->
-            error("Multi measurements are not supported.")
+          MeasurementSpec.MeasurementTypeCase.MULTI -> MeasurementType.MULTI
           MeasurementSpec.MeasurementTypeCase.MEASUREMENTTYPE_NOT_SET ->
             MeasurementType.MEASUREMENT_TYPE_UNSPECIFIED
         }

@@ -37,6 +37,7 @@ import com.google.cloud.bigquery.storage.v1.WriteStream
 import com.google.common.truth.Truth.assertThat
 import com.google.common.truth.extensions.proto.ProtoTruth.assertThat
 import com.google.protobuf.ByteString
+import com.google.protobuf.InvalidProtocolBufferException
 import com.google.protobuf.timestamp
 import com.google.protobuf.util.Timestamps
 import com.google.rpc.Code
@@ -67,6 +68,7 @@ import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import org.wfanet.measurement.api.Version
 import org.wfanet.measurement.api.v2alpha.EncryptionPublicKey
+import org.wfanet.measurement.api.v2alpha.MeasurementSpec
 import org.wfanet.measurement.api.v2alpha.MeasurementSpecKt
 import org.wfanet.measurement.api.v2alpha.differentialPrivacyParams
 import org.wfanet.measurement.api.v2alpha.encryptionPublicKey
@@ -302,6 +304,20 @@ class OperationalMetricsExportTest {
       assertThat(thrown.status.code).isEqualTo(failure.code)
     }
 
+  @Test
+  fun `requisition metrics check rejects an invalid measurement spec on the resumed page`() =
+    runBlocking<Unit> {
+      val invalidRequisition =
+        REQUISITION.copy {
+          parentMeasurement =
+            parentMeasurement.copy { measurementSpec = ByteString.copyFrom(byteArrayOf(0)) }
+        }
+      whenever(requisitionsMock.streamRequisitions(any()))
+        .thenReturn(flowOf(REQUISITION, REQUISITION_2), flowOf(invalidRequisition))
+
+      assertFailsWith<InvalidProtocolBufferException> { checkRequisitionReads() }
+    }
+
   private suspend fun checkRequisitionReads(checkpoint: Requisition? = null) {
     val checkpointRow =
       checkpoint?.let {
@@ -330,6 +346,26 @@ class OperationalMetricsExportTest {
 
   @Test
   fun `job successfully creates protos for appending to streams`() = runBlocking {
+    val multiSpec =
+      measurementSpec {
+          measurementPublicKey = PUBLIC_API_ENCRYPTION_PUBLIC_KEY.pack()
+          multi = MeasurementSpec.MultiMeasurementSpec.getDefaultInstance()
+        }
+        .toByteString()
+    val multiMeasurement =
+      DIRECT_MEASUREMENT.copy { details = details.copy { measurementSpec = multiSpec } }
+    val multiRequisition =
+      REQUISITION_2.copy {
+        parentMeasurement = parentMeasurement.copy { measurementSpec = multiSpec }
+      }
+    whenever(measurementsMock.streamMeasurements(any())).thenAnswer {
+      val request: StreamMeasurementsRequest = it.getArgument(0)
+      if (request.limit == 1) flowOf(multiMeasurement)
+      else flowOf(multiMeasurement, COMPUTATION_MEASUREMENT)
+    }
+    whenever(requisitionsMock.streamRequisitions(any()))
+      .thenReturn(flowOf(REQUISITION, multiRequisition))
+
     val tableResultMock: TableResult = mock { tableResult ->
       whenever(tableResult.iterateAll()).thenReturn(emptyList())
     }
@@ -396,7 +432,7 @@ class OperationalMetricsExportTest {
               externalIdToApiId(DIRECT_MEASUREMENT.externalMeasurementConsumerId)
             measurementId = externalIdToApiId(DIRECT_MEASUREMENT.externalMeasurementId)
             isDirect = true
-            measurementType = MeasurementType.REACH_AND_FREQUENCY
+            measurementType = MeasurementType.MULTI
             state = MeasurementsTableRow.State.SUCCEEDED
             createTime = DIRECT_MEASUREMENT.createTime
             updateTime = DIRECT_MEASUREMENT.updateTime
@@ -451,7 +487,7 @@ class OperationalMetricsExportTest {
             requisitionId = externalIdToApiId(REQUISITION_2.externalRequisitionId)
             dataProviderId = externalIdToApiId(REQUISITION_2.externalDataProviderId)
             isDirect = true
-            measurementType = MeasurementType.REACH_AND_FREQUENCY
+            measurementType = MeasurementType.MULTI
             buildLabel = REQUISITION_2.details.fulfillmentContext.buildLabel
             warnings += REQUISITION_2.details.fulfillmentContext.warningsList
             state = RequisitionsTableRow.State.FULFILLED

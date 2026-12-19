@@ -127,7 +127,9 @@ class OperationalMetricsFlags {
   @CommandLine.Option(
     names = ["--check-requisition-reads"],
     description =
-      ["Check the next requisition metrics pages from the read-only BigQuery checkpoint."],
+      [
+        "Read and convert the next requisition metrics pages from the saved checkpoint without writing."
+      ],
   )
   var checkRequisitionReads: Boolean = false
     private set
