@@ -1379,6 +1379,34 @@ class MeasurementsServiceTest {
       .contains("unsigned_measurement_spec.measurement_public_key must not be set")
   }
 
+  @Test
+  @Suppress("DEPRECATION") // Sets a deprecated field to check that it is rejected.
+  fun `createMeasurement throws INVALID_ARGUMENT when type MULTI has a serialized public key`() {
+    stubTrusTeeV2CapableDataProviders()
+    val request = createMeasurementRequest {
+      parent = MEASUREMENT_CONSUMER_NAME
+      measurement =
+        MULTI_MEASUREMENT.copy {
+          unsignedMeasurementSpec =
+            unsignedMeasurementSpec.copy {
+              serializedMeasurementPublicKey = MEASUREMENT_PUBLIC_KEY.toByteString()
+            }
+        }
+    }
+
+    val exception =
+      assertFailsWith<StatusRuntimeException> {
+        withMeasurementConsumerPrincipal(MEASUREMENT_CONSUMER_NAME) {
+          runBlocking { service.createMeasurement(request) }
+        }
+      }
+
+    assertThat(exception.status.code).isEqualTo(Status.Code.INVALID_ARGUMENT)
+    assertThat(exception)
+      .hasMessageThat()
+      .contains("unsigned_measurement_spec.serialized_measurement_public_key must not be set")
+  }
+
   private fun assertCreateFailsForFirstRequisitionSpec(spec: RequisitionSpec, message: String) {
     stubTrusTeeV2CapableDataProviders()
     val request = createMeasurementRequest {

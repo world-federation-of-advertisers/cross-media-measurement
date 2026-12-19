@@ -1087,10 +1087,14 @@ private fun DifferentialPrivacyParams.hasValidEpsilonAndDelta(): Boolean {
 }
 
 /** Validates a [MeasurementSpec] for a request. */
+@Suppress("DEPRECATION") // Deprecated fields are read in order to reject them.
 private fun MeasurementSpec.validate(fieldPath: String) {
   if (hasMulti()) {
     grpcRequire(!hasMeasurementPublicKey()) {
       "$fieldPath.measurement_public_key must not be set for a Measurement of type MULTI"
+    }
+    grpcRequire(serializedMeasurementPublicKey.isEmpty) {
+      "$fieldPath.serialized_measurement_public_key must not be set for a Measurement of type MULTI"
     }
   } else {
     grpcRequire(hasMeasurementPublicKey()) { "Measurement public key is unspecified" }
