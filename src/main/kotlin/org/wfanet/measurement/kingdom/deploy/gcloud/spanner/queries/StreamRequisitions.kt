@@ -20,8 +20,11 @@ import org.wfanet.measurement.internal.kingdom.Requisition
 import org.wfanet.measurement.internal.kingdom.StreamRequisitionsRequest
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.readers.RequisitionReader
 
-class StreamRequisitions(requestFilter: StreamRequisitionsRequest.Filter, limit: Int = 0) :
-  SimpleSpannerQuery<RequisitionReader.Result>() {
+class StreamRequisitions(
+  requestFilter: StreamRequisitionsRequest.Filter,
+  limit: Int,
+  view: StreamRequisitionsRequest.View,
+) : SimpleSpannerQuery<RequisitionReader.Result>() {
 
   private val parent: RequisitionReader.Parent =
     if (requestFilter.externalMeasurementId != 0L) {
@@ -33,7 +36,7 @@ class StreamRequisitions(requestFilter: StreamRequisitionsRequest.Filter, limit:
     }
 
   override val reader =
-    RequisitionReader.build(parent) {
+    RequisitionReader.build(parent, metricsView = view == StreamRequisitionsRequest.View.METRICS) {
       orderByClause = ORDER_BY_CLAUSE
       if (limit > 0) {
         bind(LIMIT).to(limit.toLong())

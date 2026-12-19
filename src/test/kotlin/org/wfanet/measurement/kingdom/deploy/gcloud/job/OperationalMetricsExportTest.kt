@@ -233,13 +233,14 @@ class OperationalMetricsExportTest {
     whenever(requisitionsMock.streamRequisitions(any()))
       .thenReturn(flowOf(REQUISITION, REQUISITION_2), flowOf())
 
-    OperationalMetricsExport.checkRequisitionReads(requisitionsClient, batchSize = 2)
+    checkRequisitionReads()
 
     val request = argumentCaptor<StreamRequisitionsRequest>()
     verify(requisitionsMock, times(2)).streamRequisitions(request.capture())
     assertThat(request.firstValue)
       .isEqualTo(
         streamRequisitionsRequest {
+          requisitionView = StreamRequisitionsRequest.View.METRICS
           limit = 2
           filter =
             StreamRequisitionsRequestKt.filter {
@@ -265,6 +266,25 @@ class OperationalMetricsExportTest {
   }
 
   @Test
+  fun `requisition metrics check starts from the saved checkpoint`() = runBlocking {
+    whenever(requisitionsMock.streamRequisitions(any())).thenReturn(flowOf())
+    val checkpoint = REQUISITION_2
+
+    checkRequisitionReads(checkpoint)
+
+    val request = argumentCaptor<StreamRequisitionsRequest>()
+    verify(requisitionsMock).streamRequisitions(request.capture())
+    assertThat(request.firstValue.filter.after)
+      .isEqualTo(
+        StreamRequisitionsRequestKt.FilterKt.after {
+          updateTime = checkpoint.updateTime
+          externalDataProviderId = checkpoint.externalDataProviderId
+          externalRequisitionId = checkpoint.externalRequisitionId
+        }
+      )
+  }
+
+  @Test
   fun `requisition metrics check propagates deadline exceeded after streaming a row`() =
     runBlocking {
       val failure = io.grpc.Status.DEADLINE_EXCEEDED
@@ -277,13 +297,36 @@ class OperationalMetricsExportTest {
           },
         )
 
-      val thrown =
-        assertFailsWith<StatusException> {
-          OperationalMetricsExport.checkRequisitionReads(requisitionsClient, batchSize = 2)
-        }
+      val thrown = assertFailsWith<StatusException> { checkRequisitionReads() }
 
       assertThat(thrown.status.code).isEqualTo(failure.code)
     }
+
+  private suspend fun checkRequisitionReads(checkpoint: Requisition? = null) {
+    val checkpointRow =
+      checkpoint?.let {
+        FieldValueList.of(
+          listOf(
+              Timestamps.toNanos(it.updateTime),
+              it.externalDataProviderId,
+              it.externalRequisitionId,
+            )
+            .map { value -> FieldValue.of(FieldValue.Attribute.PRIMITIVE, value.toString()) },
+          LATEST_REQUISITION_FIELD_LIST,
+        )
+      }
+    val result: TableResult = mock {
+      whenever(it.iterateAll()).thenReturn(listOfNotNull(checkpointRow))
+    }
+    val bigQuery: BigQuery = mock { whenever(it.query(any())).thenReturn(result) }
+    OperationalMetricsExport.checkRequisitionReads(
+      requisitionsClient,
+      bigQuery,
+      DATASET_ID,
+      LATEST_REQUISITION_READ_TABLE_ID,
+      batchSize = 2,
+    )
+  }
 
   @Test
   fun `job successfully creates protos for appending to streams`() = runBlocking {
@@ -1161,6 +1204,7 @@ class OperationalMetricsExportTest {
           .ignoringRepeatedFieldOrder()
           .isEqualTo(
             streamRequisitionsRequest {
+              requisitionView = StreamRequisitionsRequest.View.METRICS
               filter =
                 StreamRequisitionsRequestKt.filter {
                   states += Requisition.State.FULFILLED
@@ -1242,6 +1286,7 @@ class OperationalMetricsExportTest {
         .ignoringRepeatedFieldOrder()
         .isEqualTo(
           streamRequisitionsRequest {
+            requisitionView = StreamRequisitionsRequest.View.METRICS
             filter =
               StreamRequisitionsRequestKt.filter {
                 states += Requisition.State.FULFILLED

@@ -55,6 +55,12 @@ private fun run(
 
   val managedChannel =
     buildMutualTlsChannel(internalApiFlags.target, clientCerts, internalApiFlags.certHost)
+  val bigQuery: BigQuery =
+    BigQueryOptions.newBuilder()
+      .apply { setProjectId(operationalMetricsFlags.bigQueryProject) }
+      .build()
+      .service
+
   if (operationalMetricsFlags.checkRequisitionReads) {
     try {
       runBlocking {
@@ -62,6 +68,9 @@ private fun run(
           RequisitionsGrpcKt.RequisitionsCoroutineStub(
             managedChannel.withDefaultDeadline(internalApiFlags.defaultDeadlineDuration)
           ),
+          bigQuery,
+          operationalMetricsFlags.bigQueryDataSet,
+          operationalMetricsFlags.latestRequisitionReadTable,
           operationalMetricsFlags.batchSize,
         )
       }
@@ -77,12 +86,6 @@ private fun run(
       .withDefaultDeadline(internalApiFlags.defaultDeadlineDuration)
   val measurementsClient = MeasurementsGrpcKt.MeasurementsCoroutineStub(channel)
   val requisitionsClient = RequisitionsGrpcKt.RequisitionsCoroutineStub(channel)
-
-  val bigQuery: BigQuery =
-    BigQueryOptions.newBuilder()
-      .apply { setProjectId(operationalMetricsFlags.bigQueryProject) }
-      .build()
-      .service
 
   runBlocking {
     val projectId = operationalMetricsFlags.bigQueryProject
@@ -123,7 +126,8 @@ fun main(args: Array<String>) = commandLineMain(::run, args)
 class OperationalMetricsFlags {
   @CommandLine.Option(
     names = ["--check-requisition-reads"],
-    description = ["Read the first requisition metrics pages without accessing BigQuery."],
+    description =
+      ["Check the next requisition metrics pages from the read-only BigQuery checkpoint."],
   )
   var checkRequisitionReads: Boolean = false
     private set

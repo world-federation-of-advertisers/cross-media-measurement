@@ -310,30 +310,8 @@ class OperationalMetricsExport(
   private suspend fun exportRequisitions() {
     var requisitionsQueryResponseSize: Int
 
-    val query =
-      """
-    SELECT update_time, external_data_provider_id, external_requisition_id
-    FROM `$datasetId.$latestRequisitionReadTableId`
-    ORDER BY update_time DESC, external_data_provider_id DESC, external_requisition_id DESC
-    LIMIT 1
-    """
-        .trimIndent()
-
-    val queryJobConfiguration: QueryJobConfiguration =
-      QueryJobConfiguration.newBuilder(query).build()
-
-    val results = bigQuery.query(queryJobConfiguration).iterateAll()
-    logger.info("Retrieved latest requisition read info from BigQuery")
-
-    val after =
-      results.firstOrNull()?.let { checkpoint ->
-        StreamRequisitionsRequestKt.FilterKt.after {
-          updateTime = Timestamps.fromNanos(checkpoint.get("update_time").longValue)
-          externalDataProviderId = checkpoint.get("external_data_provider_id").longValue
-          externalRequisitionId = checkpoint.get("external_requisition_id").longValue
-        }
-      }
-    var streamRequisitionsRequest = requisitionMetricsRequest(batchSize, after)
+    val checkpoint = readRequisitionCheckpoint(bigQuery, datasetId, latestRequisitionReadTableId)
+    var streamRequisitionsRequest = requisitionMetricsRequest(batchSize, checkpoint)
 
     DataWriter(
         projectId = projectId,
@@ -706,20 +684,51 @@ class OperationalMetricsExport(
     private const val DEFAULT_BATCH_SIZE = 1000
     private val MEASUREMENT_WINDOW = Duration.ofDays(1)
 
-    /** Checks that the exporter can read a full page and resume from its cursor. */
+    private fun readRequisitionCheckpoint(
+      bigQuery: BigQuery,
+      datasetId: String,
+      checkpointTableId: String,
+    ): StreamRequisitionsRequest.Filter.After? {
+      val query =
+        """
+        SELECT update_time, external_data_provider_id, external_requisition_id
+        FROM `$datasetId.$checkpointTableId`
+        ORDER BY update_time DESC, external_data_provider_id DESC, external_requisition_id DESC
+        LIMIT 1
+        """
+          .trimIndent()
+      val results = bigQuery.query(QueryJobConfiguration.newBuilder(query).build()).iterateAll()
+      logger.info("Retrieved latest requisition read info from BigQuery")
+      return results.firstOrNull()?.let { checkpoint ->
+        StreamRequisitionsRequestKt.FilterKt.after {
+          updateTime = Timestamps.fromNanos(checkpoint.get("update_time").longValue)
+          externalDataProviderId = checkpoint.get("external_data_provider_id").longValue
+          externalRequisitionId = checkpoint.get("external_requisition_id").longValue
+        }
+      }
+    }
+
+    /** Checks the next export page and, if full, the page after its last row. */
     suspend fun checkRequisitionReads(
       requisitionsClient: RequisitionsGrpcKt.RequisitionsCoroutineStub,
+      bigQuery: BigQuery,
+      datasetId: String,
+      checkpointTableId: String,
       batchSize: Int,
     ) {
       require(batchSize > 0) { "Batch size must be positive." }
+      val checkpoint = readRequisitionCheckpoint(bigQuery, datasetId, checkpointTableId)
       var rowCount = 0
       var last: Requisition? = null
-      requisitionsClient.streamRequisitions(requisitionMetricsRequest(batchSize)).collect {
-        rowCount++
-        last = it
-      }
+      requisitionsClient
+        .streamRequisitions(requisitionMetricsRequest(batchSize, checkpoint))
+        .collect {
+          rowCount++
+          last = it
+        }
       check(rowCount <= batchSize) { "The initial requisition metrics page exceeded the limit." }
-      logger.info("Initial requisition metrics page completed ($rowCount rows)")
+      val start = if (checkpoint == null) "start of export" else "saved checkpoint"
+      logger.info("Requisition metrics page completed from $start ($rowCount rows)")
 
       if (rowCount == batchSize) {
         val lastRequisition = checkNotNull(last)
@@ -743,6 +752,7 @@ class OperationalMetricsExport(
       after: StreamRequisitionsRequest.Filter.After? = null,
     ) = streamRequisitionsRequest {
       limit = batchSize
+      requisitionView = StreamRequisitionsRequest.View.METRICS
       filter =
         StreamRequisitionsRequestKt.filter {
           states += Requisition.State.FULFILLED

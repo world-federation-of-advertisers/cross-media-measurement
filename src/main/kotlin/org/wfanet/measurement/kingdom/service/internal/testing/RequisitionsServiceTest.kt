@@ -56,6 +56,7 @@ import org.wfanet.measurement.internal.kingdom.RequisitionDetailsKt
 import org.wfanet.measurement.internal.kingdom.RequisitionKt.parentMeasurement
 import org.wfanet.measurement.internal.kingdom.RequisitionRefusal
 import org.wfanet.measurement.internal.kingdom.RequisitionsGrpcKt.RequisitionsCoroutineImplBase as RequisitionsCoroutineService
+import org.wfanet.measurement.internal.kingdom.StreamRequisitionsRequest
 import org.wfanet.measurement.internal.kingdom.StreamRequisitionsRequestKt.FilterKt.after
 import org.wfanet.measurement.internal.kingdom.StreamRequisitionsRequestKt.filter
 import org.wfanet.measurement.internal.kingdom.cancelMeasurementRequest
@@ -504,6 +505,11 @@ abstract class RequisitionsServiceTest<T : RequisitionsCoroutineService> {
           fulfillRequisitionRequest {
             externalRequisitionId = requisition.externalRequisitionId
             nonce = NONCE_1
+            fulfillmentContext =
+              RequisitionDetailsKt.fulfillmentContext {
+                buildLabel = "metrics-test"
+                warnings += "test warning"
+              }
             directParams = directRequisitionParams {
               externalDataProviderId = requisition.externalDataProviderId
               encryptedData = REQUISITION_ENCRYPTED_DATA
@@ -534,11 +540,15 @@ abstract class RequisitionsServiceTest<T : RequisitionsCoroutineService> {
               { it.externalRequisitionId },
             )
           )
-      suspend fun readPage(cursor: Requisition? = null): List<Requisition> =
+      suspend fun readPage(
+        cursor: Requisition? = null,
+        view: StreamRequisitionsRequest.View = StreamRequisitionsRequest.View.VIEW_UNSPECIFIED,
+      ): List<Requisition> =
         service
           .streamRequisitions(
             streamRequisitionsRequest {
               limit = 2
+              requisitionView = view
               filter = filter {
                 states += Requisition.State.FULFILLED
                 states += Requisition.State.REFUSED
@@ -557,6 +567,32 @@ abstract class RequisitionsServiceTest<T : RequisitionsCoroutineService> {
       val firstPage = readPage()
       assertThat(firstPage).containsExactlyElementsIn(expected.take(2)).inOrder()
       assertThat(readPage(firstPage.last())).containsExactly(expected.last())
+
+      val expectedMetrics =
+        expected.map { full ->
+          requisition {
+            externalMeasurementConsumerId = full.externalMeasurementConsumerId
+            externalMeasurementId = full.externalMeasurementId
+            externalRequisitionId = full.externalRequisitionId
+            externalDataProviderId = full.externalDataProviderId
+            updateTime = full.updateTime
+            state = full.state
+            if (full.details.hasFulfillmentContext()) {
+              details = requisitionDetails { fulfillmentContext = full.details.fulfillmentContext }
+            }
+            parentMeasurement = parentMeasurement {
+              apiVersion = full.parentMeasurement.apiVersion
+              measurementSpec = full.parentMeasurement.measurementSpec
+              protocolConfig = full.parentMeasurement.protocolConfig
+              createTime = full.parentMeasurement.createTime
+            }
+          }
+        }
+      val metricsView = StreamRequisitionsRequest.View.METRICS
+      val firstMetricsPage = readPage(view = metricsView)
+      assertThat(firstMetricsPage).containsExactlyElementsIn(expectedMetrics.take(2)).inOrder()
+      assertThat(readPage(firstMetricsPage.last(), metricsView))
+        .containsExactly(expectedMetrics.last())
     }
 
   @Test
