@@ -58,6 +58,10 @@ import org.wfanet.measurement.reporting.service.api.v2alpha.ReportKey
  * [maxCreatedBasicReportAge], is FAILED, and its Measurements already created are cancelled. Any
  * other error leaves the [BasicReport] for the next execution, which reuses the stored
  * `CreateMeasurement` request IDs.
+ *
+ * @param vidSamplingIntervalWidth the width of the VID sampling interval of every Measurement,
+ *   which starts at 0. The base vectors cover only that share of the population, and the CMMS
+ *   scales the results it releases to the whole population.
  */
 class BasicReportsMeasurementsJob(
   private val measurementConsumerConfigs: MeasurementConsumerConfigs,
@@ -65,8 +69,15 @@ class BasicReportsMeasurementsJob(
   private val measurementConsumersStub: MeasurementConsumersCoroutineStub,
   private val measurementsStub: MeasurementsCoroutineStub,
   private val maxCreatedBasicReportAge: Duration,
+  private val vidSamplingIntervalWidth: Float = FULL_SAMPLING_WIDTH,
   private val clock: Clock = Clock.systemUTC(),
 ) {
+  init {
+    require(vidSamplingIntervalWidth > 0.0f && vidSamplingIntervalWidth <= FULL_SAMPLING_WIDTH) {
+      "VID sampling interval width must be in (0, 1], got $vidSamplingIntervalWidth"
+    }
+  }
+
   private val failer = MultimeasurementBasicReportFailer(internalBasicReportsStub, measurementsStub)
 
   suspend fun execute() {
@@ -258,7 +269,7 @@ class BasicReportsMeasurementsJob(
           vidSamplingInterval =
             MeasurementSpecKt.vidSamplingInterval {
               start = 0.0f
-              width = 1.0f
+              width = vidSamplingIntervalWidth
             }
           if (basicReport.hasModelLineKey()) {
             modelLine =
@@ -314,6 +325,9 @@ class BasicReportsMeasurementsJob(
     get() = BasicReportKey(cmmsMeasurementConsumerId, externalBasicReportId).toName()
 
   companion object {
+    /** The width of a VID sampling interval that covers the whole population. */
+    const val FULL_SAMPLING_WIDTH = 1.0f
+
     private val logger: Logger = Logger.getLogger(BasicReportsMeasurementsJob::class.java.name)
   }
 }
