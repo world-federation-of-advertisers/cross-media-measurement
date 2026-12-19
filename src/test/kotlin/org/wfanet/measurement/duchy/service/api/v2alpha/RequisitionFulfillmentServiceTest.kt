@@ -41,7 +41,9 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.junit.runners.JUnit4
 import org.mockito.kotlin.any
+import org.mockito.kotlin.never
 import org.mockito.kotlin.stub
+import org.mockito.kotlin.verifyBlocking
 import org.wfanet.measurement.api.Version
 import org.wfanet.measurement.api.v2alpha.CanonicalRequisitionKey
 import org.wfanet.measurement.api.v2alpha.DataProviderKey
@@ -213,7 +215,6 @@ private val ENCRYPTED_FULFILLMENT_DETAILS = encryptedMessage {
 }
 private val PLAIN_TRUS_TEE_V2_HEADER = header {
   name = CanonicalRequisitionKey(DATA_PROVIDER_API_ID, REQUISITION_API_ID).toName()
-  requisitionFingerprint = REQUISITION_FINGERPRINT
   trusTeeV2 = trusTeeV2 {
     trusTee = PLAIN_TRUS_TEE_HEADER.trusTee
     fulfillmentDetails = FULFILLMENT_DETAILS
@@ -221,17 +222,20 @@ private val PLAIN_TRUS_TEE_V2_HEADER = header {
 }
 private val ENCRYPTED_TRUS_TEE_V2_HEADER = header {
   name = CanonicalRequisitionKey(DATA_PROVIDER_API_ID, REQUISITION_API_ID).toName()
-  requisitionFingerprint = REQUISITION_FINGERPRINT
   trusTeeV2 = trusTeeV2 {
     trusTee = ENCRYPTED_TRUS_TEE_HEADER.trusTee
     encryptedFulfillmentDetails = ENCRYPTED_FULFILLMENT_DETAILS
   }
 }
+private val TRUS_TEE_V2_REQUISITION_KEY = externalRequisitionKey {
+  externalRequisitionId = REQUISITION_API_ID
+}
 private val TRUS_TEE_V2_REQUISITION_METADATA = requisitionMetadata {
-  externalKey = REQUISITION_KEY
+  externalKey = TRUS_TEE_V2_REQUISITION_KEY
   details = requisitionDetails {
     externalFulfillingDuchyId = DUCHY_ID
     vectorIndex = 1
+    dataProviderResourceId = DATA_PROVIDER_API_ID
   }
 }
 
@@ -580,7 +584,7 @@ class RequisitionFulfillmentServiceTest {
       .isEqualTo(
         recordRequisitionFulfillmentRequest {
           token = fakeToken
-          key = REQUISITION_KEY
+          key = TRUS_TEE_V2_REQUISITION_KEY
           blobPath = blob.blobKey
           publicApiVersion = Version.V2_ALPHA.string
           protocolDetails =
@@ -633,7 +637,7 @@ class RequisitionFulfillmentServiceTest {
         .isEqualTo(
           recordRequisitionFulfillmentRequest {
             token = fakeToken
-            key = REQUISITION_KEY
+            key = TRUS_TEE_V2_REQUISITION_KEY
             blobPath = blob.blobKey
             publicApiVersion = Version.V2_ALPHA.string
             protocolDetails =
@@ -651,7 +655,12 @@ class RequisitionFulfillmentServiceTest {
                         impersonatedServiceAccount = IMPERSONATED_SERVICE_ACCOUNT
                         populationSpecFingerprint = POPULATION_SPEC_FINGERPRINT
                       }
-                    encryptedFulfillmentDetails = ENCRYPTED_FULFILLMENT_DETAILS.toByteString()
+                    encryptedFulfillmentDetails =
+                      RequisitionDetailsKt.RequisitionProtocolKt.TrusTeeV2Kt
+                        .encryptedFulfillmentDetails {
+                          ciphertext = ENCRYPTED_FULFILLMENT_DETAILS.ciphertext
+                          typeUrl = ENCRYPTED_FULFILLMENT_DETAILS.typeUrl
+                        }
                     dataProviderResourceId = DATA_PROVIDER_API_ID
                   }
               }
@@ -720,6 +729,57 @@ class RequisitionFulfillmentServiceTest {
     assertThat(e.status.code).isEqualTo(Status.Code.INVALID_ARGUMENT)
     assertThat(e.message).contains("nonce")
   }
+
+  @Test
+  fun `fulfillRequisition fails when a TrusTEE v2 header carries a requisition fingerprint`() =
+    runBlocking {
+      val e =
+        assertFailsWith<StatusRuntimeException> {
+          withPrincipal(DATA_PROVIDER_PRINCIPAL) {
+            service.fulfillRequisition(
+              PLAIN_TRUS_TEE_V2_HEADER.copy { requisitionFingerprint = REQUISITION_FINGERPRINT }
+                .withContent(TEST_REQUISITION_DATA)
+            )
+          }
+        }
+
+      assertThat(e.status.code).isEqualTo(Status.Code.INVALID_ARGUMENT)
+      assertThat(e.message).contains("requisition_fingerprint")
+      assertThat(requisitionStore.get(REQUISITION_BLOB_CONTEXT)).isNull()
+    }
+
+  @Test
+  fun `fulfillRequisition fails when another DataProvider owns the TrusTEE v2 Requisition`() =
+    runBlocking {
+      computationsServiceMock.stub {
+        onBlocking { getComputationToken(any()) }
+          .thenReturn(
+            getComputationTokenResponse {
+              token = computationToken {
+                globalComputationId = COMPUTATION_ID
+                computationStage = computationStage { trusTeeV2 = TrusTeeV2Stage.INITIALIZED }
+                computationDetails = COMPUTATION_DETAILS
+                requisitions +=
+                  TRUS_TEE_V2_REQUISITION_METADATA.copy {
+                    details = details.copy { dataProviderResourceId = "another-data-provider" }
+                  }
+              }
+            }
+          )
+      }
+
+      val e =
+        assertFailsWith<StatusRuntimeException> {
+          withPrincipal(DATA_PROVIDER_PRINCIPAL) {
+            service.fulfillRequisition(PLAIN_TRUS_TEE_V2_HEADER.withContent(TEST_REQUISITION_DATA))
+          }
+        }
+
+      assertThat(e.status.code).isEqualTo(Status.Code.PERMISSION_DENIED)
+      assertThat(requisitionStore.get(REQUISITION_BLOB_CONTEXT)).isNull()
+      verifyBlocking(computationsServiceMock, never()) { recordRequisitionFulfillment(any()) }
+      verifyBlocking(requisitionsServiceMock, never()) { fulfillRequisition(any()) }
+    }
 
   @Test
   fun `fulfillRequisition fails when a TrusTEE v2 computation gets a v1 header`() = runBlocking {

@@ -239,6 +239,9 @@ private constructor(
       // A VID no summand reached is in no cell.
       if (frequency == 0L) return
       accumulator.addFrequency(frequency)
+      // TODO(world-federation-of-advertisers/cross-media-measurement#5350): A VID's count summed
+      // over weekly vectors can differ from its count in one campaign vector, so the same total can
+      // get a different seed when a report adds a weekly breakdown.
       accumulator.fingerprinter.add(position, frequency.toInt())
 
       // A DataProvider's slice holds the VIDs in the cell that any of its vectors reached, counted
