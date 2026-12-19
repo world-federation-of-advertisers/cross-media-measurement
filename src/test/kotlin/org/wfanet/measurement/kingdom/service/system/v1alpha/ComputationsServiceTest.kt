@@ -412,6 +412,7 @@ class ComputationsServiceTest {
                 nonceHash = NONCE_HASH.bytes
                 fulfillingComputationParticipant = SYSTEM_COMPUTATION_PARTICIPATE_NAME
                 nonce = NONCE
+                dataProvider = "dataProviders/${externalIdToApiId(EXTERNAL_DATA_PROVIDER_ID)}"
               }
             )
             addComputationParticipants(
@@ -511,6 +512,7 @@ class ComputationsServiceTest {
             nonceHash = NONCE_HASH.bytes
             fulfillingComputationParticipant = SYSTEM_COMPUTATION_PARTICIPATE_NAME
             nonce = NONCE
+            dataProvider = "dataProviders/${externalIdToApiId(EXTERNAL_DATA_PROVIDER_ID)}"
           }
           computationParticipants += computationParticipant {
             name = SYSTEM_COMPUTATION_PARTICIPATE_NAME
@@ -592,6 +594,7 @@ class ComputationsServiceTest {
             nonceHash = NONCE_HASH.bytes
             fulfillingComputationParticipant = SYSTEM_COMPUTATION_PARTICIPATE_NAME
             nonce = NONCE
+            dataProvider = "dataProviders/${externalIdToApiId(EXTERNAL_DATA_PROVIDER_ID)}"
           }
           computationParticipants += computationParticipant {
             name = SYSTEM_COMPUTATION_PARTICIPATE_NAME

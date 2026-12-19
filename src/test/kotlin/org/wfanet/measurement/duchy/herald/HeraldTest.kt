@@ -2719,10 +2719,12 @@ class HeraldTest {
     val systemApiRequisition1 =
       MULTI_REQUISITION_1.toSystemRequisition("2", Requisition.State.UNFULFILLED).copy {
         vectorIndex = 0
+        dataProvider = "dataProviders/edp1"
       }
     val systemApiRequisition2 =
       MULTI_REQUISITION_2.toSystemRequisition("2", Requisition.State.UNFULFILLED).copy {
         vectorIndex = 1
+        dataProvider = "dataProviders/edp2"
       }
     val confirmingUnknown =
       buildComputationAtKingdom(
@@ -2744,10 +2746,20 @@ class HeraldTest {
     assertThat(fakeComputationDatabase.getValue(globalId).requisitionsList)
       .containsExactly(
         MULTI_REQUISITION_1.toRequisitionMetadata(Requisition.State.UNFULFILLED).copy {
-          details = details.copy { vectorIndex = 0 }
+          externalKey = externalKey.copy { clearRequisitionFingerprint() }
+          details =
+            details.copy {
+              vectorIndex = 0
+              dataProviderResourceId = "edp1"
+            }
         },
         MULTI_REQUISITION_2.toRequisitionMetadata(Requisition.State.UNFULFILLED).copy {
-          details = details.copy { vectorIndex = 1 }
+          externalKey = externalKey.copy { clearRequisitionFingerprint() }
+          details =
+            details.copy {
+              vectorIndex = 1
+              dataProviderResourceId = "edp2"
+            }
         },
       )
     val computationDetails = fakeComputationDatabase.getValue(globalId).computationDetails
@@ -2794,7 +2806,7 @@ class HeraldTest {
           populationSpec = internalPopulationSpec {
             subpopulations +=
               InternalPopulationSpecKt.subPopulation {
-                attributes += PUBLIC_API_ENCRYPTION_PUBLIC_KEY.pack().toByteString()
+                attributes += PUBLIC_API_ENCRYPTION_PUBLIC_KEY.pack()
                 vidRanges +=
                   InternalPopulationSpecKt.vidRange {
                     startVid = 1
