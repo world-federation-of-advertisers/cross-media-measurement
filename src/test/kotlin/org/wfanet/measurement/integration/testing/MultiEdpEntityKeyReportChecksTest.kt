@@ -132,6 +132,27 @@ class MultiEdpEntityKeyReportChecksTest {
   }
 
   @Test
+  fun `2+ reach above 1+ reach by the most scaled noise passes at a tenth of the population`() {
+    // The noise of 35 scaled by 1 / 0.1, plus 1 for rounding each scaled count down.
+    uncorrectedChecks.verify(raiseTwoPlusReach(351L), samplingWidth = 0.1)
+    assertFailsWith<AssertionError> { uncorrectedChecks.verify(raiseTwoPlusReach(351L)) }
+  }
+
+  @Test
+  fun `2+ reach above 1+ reach by more than scaled noise fails at a tenth of the population`() {
+    assertFailsWith<AssertionError> {
+      uncorrectedChecks.verify(raiseTwoPlusReach(352L), samplingWidth = 0.1)
+    }
+  }
+
+  @Test
+  fun `verify throws for a sampling width outside the unit interval`() {
+    val report = report(checks.resultGroupSpecs)
+    assertFailsWith<IllegalArgumentException> { checks.verify(report, samplingWidth = 0.0) }
+    assertFailsWith<IllegalArgumentException> { checks.verify(report, samplingWidth = 1.5) }
+  }
+
+  @Test
   fun `every mismatched row is reported`() {
     val error =
       assertFailsWith<AssertionError> { uncorrectedChecks.verify(offsetOnePlusReach(-2L)) }
