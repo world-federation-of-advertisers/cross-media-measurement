@@ -110,4 +110,8 @@ message Requisition {
   // the `MeasurementConsumer` assigned. A Duchy resolves a base vector from
   // the [Requisition][] its blob arrived on. Set only for a multimeasurement.
   optional int32 vector_index = 8;
+
+  // Resource name of the public API `DataProvider` that owns this
+  // [Requisition][].
+  string data_provider = 9 [(google.api.field_behavior) = IMMUTABLE];
 }
