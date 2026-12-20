@@ -51,6 +51,7 @@ import org.wfanet.measurement.api.v2alpha.MeasurementSpecKt
 import org.wfanet.measurement.api.v2alpha.MeasurementsGrpcKt.MeasurementsCoroutineImplBase
 import org.wfanet.measurement.api.v2alpha.MeasurementsGrpcKt.MeasurementsCoroutineStub
 import org.wfanet.measurement.api.v2alpha.ModelLineKey
+import org.wfanet.measurement.api.v2alpha.copy
 import org.wfanet.measurement.api.v2alpha.createMeasurementRequest
 import org.wfanet.measurement.api.v2alpha.measurement
 import org.wfanet.measurement.api.v2alpha.measurementConsumer
@@ -535,6 +536,7 @@ class BasicReportsMeasurementsJobTest {
       measurement = measurement {
         measurementConsumerCertificate = SIGNING_CERTIFICATE_NAME
         unsignedMeasurementSpec = measurementSpec {
+          measurementPublicKey = MEASUREMENT_PUBLIC_KEY
           multi = MeasurementSpec.MultiMeasurementSpec.getDefaultInstance()
           vidSamplingInterval =
             MeasurementSpecKt.vidSamplingInterval {
@@ -548,7 +550,17 @@ class BasicReportsMeasurementsJobTest {
               basicReport = BASIC_REPORT_NAME
             }
         }
-        multiMeasurement = MULTIMEASUREMENT
+        multiMeasurement =
+          MULTIMEASUREMENT.copy {
+            dataProviderVectors[0] =
+              dataProviderVectors[0].copy {
+                vectors[0] =
+                  vectors[0].copy {
+                    requisitionSpec =
+                      requisitionSpec.copy { measurementPublicKey = MEASUREMENT_PUBLIC_KEY }
+                  }
+              }
+          }
         measurementReferenceId = reportComputation.cmmsCreateMeasurementRequestId
       }
     }
