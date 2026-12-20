@@ -115,9 +115,8 @@ class SubpopulationAttributesTest {
     val populationSpec = populationSpec {
       subpopulations +=
         PopulationSpecKt.subPopulation {
-          attributes += ProtoAny.pack(person { gender = Person.Gender.MALE }).toByteString()
-          attributes +=
-            ProtoAny.pack(person { ageGroup = Person.AgeGroup.YEARS_18_TO_34 }).toByteString()
+          attributes += ProtoAny.pack(person { gender = Person.Gender.MALE })
+          attributes += ProtoAny.pack(person { ageGroup = Person.AgeGroup.YEARS_18_TO_34 })
         }
     }
 
@@ -134,7 +133,7 @@ class SubpopulationAttributesTest {
       for (attribute in attributes) {
         subpopulations +=
           PopulationSpecKt.subPopulation {
-            this.attributes += ProtoAny.pack(attribute).toByteString()
+            this.attributes += ProtoAny.pack(attribute)
           }
       }
     }
