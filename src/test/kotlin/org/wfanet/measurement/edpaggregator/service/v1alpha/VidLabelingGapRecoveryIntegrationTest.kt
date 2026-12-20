@@ -23,6 +23,7 @@ import java.time.Duration
 import java.time.LocalDate
 import java.time.ZoneOffset
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Test
 import org.wfanet.measurement.edpaggregator.dataavailability.DataAvailabilityPublicationStatus
 import org.wfanet.measurement.edpaggregator.service.v1alpha.VidLabelingPipelineTestHarness.Companion.DIRECT_MODEL_LINE
@@ -80,6 +81,89 @@ internal abstract class VidLabelingGapRecoveryHarness :
 }
 
 internal class VidLabelingGapRecoveryIntegrationTest : VidLabelingGapRecoveryHarness() {
+  @Test
+  fun `early memoized labeler waits for the ranker without starting availability`() =
+    runBlocking<Unit> {
+      withTimeout(90_000L) {
+        setVisibleModelLines(MEMOIZED_MODEL_LINE)
+        val write =
+          edpaBeforeCallFaults.holdNextCall(
+            "wfa.measurement.edpaggregator.v1alpha.RawImpressionUploadModelLineService/" +
+              "MarkRawImpressionUploadModelLineLabeling"
+          )
+        try {
+          writeRawFile("rank-handoff", "input.parquet", listOf("handoff-person"), date(1))
+          val generation = finalizeRawUpload("rank-handoff")
+          write.held.await()
+          val read =
+            edpaBeforeCallFaults.holdNextCall(
+              "wfa.measurement.edpaggregator.v1alpha.RawImpressionUploadModelLineService/" +
+                "GetRawImpressionUploadModelLine"
+            )
+          try {
+            read.held.await()
+            val upload = listUploads().single { it.doneBlobGeneration == generation }
+            assertThat(listModelLines(upload.name).single().state)
+              .isEqualTo(RawImpressionUploadModelLine.State.RANKING)
+            assertThat(vidLabelerWorkItems().single().state).isEqualTo(WorkItem.State.RUNNING)
+            assertThat(listAvailabilityTasks(upload.name)).isEmpty()
+            assertThat(listMetadata()).isEmpty()
+          } finally {
+            write.release()
+            read.release()
+          }
+          awaitPipelineIdle()
+          val upload = listUploads().single { it.doneBlobGeneration == generation }
+          val labeler = vidLabelerWorkItems().single()
+          assertThat(workItemTransport.attemptCount(labeler.name)).isEqualTo(1)
+          assertThat(labeler.state).isEqualTo(WorkItem.State.SUCCEEDED)
+          assertThat(listModelLines(upload.name).single().state)
+            .isEqualTo(RawImpressionUploadModelLine.State.COMPLETED)
+          assertThat(listAvailabilityTasks(upload.name).single().state)
+            .isEqualTo(WorkItem.State.SUCCEEDED)
+        } finally {
+          write.release()
+        }
+      }
+    }
+
+  @Test
+  fun `monitor creates missing availability work after the labeler commits the checkpoint`() =
+    runBlocking<Unit> {
+      withTimeout(90_000L) {
+        setVisibleModelLines(MEMOIZED_MODEL_LINE)
+        withholdNextVidLabelerPublications()
+        val upload = uploadDay(1, folder = "availability-create-failure")
+        assertThat(listModelLines(upload.name).single().state)
+          .isEqualTo(RawImpressionUploadModelLine.State.LABELING)
+
+        workItemRpcFaults.arm(
+          "wfa.measurement.securecomputation.controlplane.v1alpha.WorkItems/CreateWorkItem"
+        )
+        holdNextVidLabelerRedelivery()
+        republishQueuedVidLabelers()
+        awaitHeldVidLabelerRedelivery()
+        try {
+          val checkpoint = listModelLines(upload.name).single()
+          assertThat(checkpoint.state)
+            .isEqualTo(RawImpressionUploadModelLine.State.AVAILABILITY_SYNCING)
+          assertThat(checkpoint.pendingAvailabilityDatesList).hasSize(1)
+          assertThat(listAvailabilityTasks(upload.name)).isEmpty()
+
+          buildVidLabelingMonitor().runHealth()
+          val recovered = listAvailabilityTasks(upload.name).single()
+          workItemTransport.awaitSucceeded(recovered.name)
+          assertThat(listModelLines(upload.name).single().state)
+            .isEqualTo(RawImpressionUploadModelLine.State.COMPLETED)
+        } finally {
+          releaseHeldVidLabelerRedelivery()
+        }
+        awaitPipelineIdle()
+        assertThat(listAvailabilityTasks(upload.name).single().state)
+          .isEqualTo(WorkItem.State.SUCCEEDED)
+      }
+    }
+
   @Test
   fun `permanently missing day remains blocked and visible through repeated monitor ticks`() =
     runBlocking<Unit> {
