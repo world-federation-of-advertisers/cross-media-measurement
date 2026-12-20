@@ -144,12 +144,22 @@ internal class MultiEdpEntityKeyReportChecks(
     }
   }
 
+  /** The VID sampling interval width of the report being verified. */
+  private var samplingWidth: Double = FULL_SAMPLING_WIDTH
+
   /**
    * Verifies the shape and values of [report].
    *
+   * @param samplingWidth the VID sampling interval width [report] was computed at. Uncorrected
+   *   values sampled below full width are scaled up, so their noise is too, and sums over them
+   *   differ from unsampled counts by sampling error as well.
    * @throws AssertionError on the first wrong label or missing row, or with every wrong value
    */
-  fun verify(report: BasicReport) {
+  fun verify(report: BasicReport, samplingWidth: Double = FULL_SAMPLING_WIDTH) {
+    require(samplingWidth > 0.0 && samplingWidth <= FULL_SAMPLING_WIDTH) {
+      "Sampling width must be in (0, 1], got $samplingWidth"
+    }
+    this.samplingWidth = samplingWidth
     val mismatches = Mismatches()
     assertThat(demographicCells).hasSize(6)
     assertThat(report.resultGroupsList.map { it.title })
@@ -406,13 +416,13 @@ internal class MultiEdpEntityKeyReportChecks(
           for ((index, pair) in metric.kPlusReachList.zipWithNext().withIndex()) {
             val (lower, higher) = pair
             // Uncorrected 1+ reach is the noisy reach, while 2+ reach sums noisy frequency bins.
-            val allowance = if (uncorrected && index == 0) TWO_PLUS_REACH_NOISE else 0L
+            val allowance = if (uncorrected && index == 0) twoPlusReachAllowance() else 0L
             assertThat(higher).isAtMost(lower + allowance)
           }
           // Each k-plus count contributes one impression per reached person. Integer
           // conversion of corrected values can lose at most one per histogram entry.
           val impressionsMargin =
-            if (uncorrected) UNCORRECTED_IMPRESSIONS_NOISE
+            if (uncorrected) uncorrectedImpressionsMargin(metric.kPlusReachList.sum())
             else EntityKeyReportTestScenario.MAX_FREQUENCY.toLong()
           assertThat(metric.impressions)
             .isAtLeast(maxOf(0L, metric.kPlusReachList.sum() - impressionsMargin))
@@ -474,6 +484,31 @@ internal class MultiEdpEntityKeyReportChecks(
         demographics,
       )
     }
+  }
+
+  /**
+   * The most that uncorrected 2+ reach can exceed the noisy reach. Below full width, the noise is
+   * scaled up with the counts, and each count's scaling rounds down by up to one.
+   */
+  private fun twoPlusReachAllowance(): Long =
+    if (samplingWidth == FULL_SAMPLING_WIDTH) TWO_PLUS_REACH_NOISE
+    else ceil(TWO_PLUS_REACH_NOISE / samplingWidth).toLong() + 1
+
+  /**
+   * How far the sum of uncorrected k+ reach, [kPlusReachSum], may exceed the impressions. Below
+   * full width the k+ counts are scaled up from a sample while the DataProviders count the
+   * impressions of everyone, so the margin adds five standard deviations of the sampling error of
+   * the sum, a sum over people of at most [EntityKeyReportTestScenario.MAX_FREQUENCY] each.
+   */
+  private fun uncorrectedImpressionsMargin(kPlusReachSum: Long): Long {
+    if (samplingWidth == FULL_SAMPLING_WIDTH) return UNCORRECTED_IMPRESSIONS_NOISE
+    val samplingVariance: Double =
+      (1.0 - samplingWidth) / samplingWidth *
+        EntityKeyReportTestScenario.MAX_FREQUENCY *
+        kPlusReachSum.coerceAtLeast(0L)
+    return ceil(UNCORRECTED_IMPRESSIONS_NOISE / samplingWidth).toLong() +
+      EntityKeyReportTestScenario.MAX_FREQUENCY +
+      ceil(5 * sqrt(samplingVariance)).toLong()
   }
 
   private fun close(
@@ -552,6 +587,9 @@ internal class MultiEdpEntityKeyReportChecks(
     private val UNCORRECTED_IMPRESSIONS_NOISE: Long =
       COUNT_NOISE * (1..EntityKeyReportTestScenario.MAX_FREQUENCY).sum() +
         ceil(5 * 2.575 * 6).toLong()
+
+    /** The width of a VID sampling interval that covers the whole population. */
+    const val FULL_SAMPLING_WIDTH = 1.0
 
     private const val GENDER = "common.gender"
     private const val AGE = "common.age_group"

@@ -338,8 +338,9 @@ class EntityKeyReportTest(
           )
       }
     assertThat(report.state).isEqualTo(BasicReport.State.SUCCEEDED)
+    var samplingWidth: Double = MultiEdpEntityKeyReportChecks.FULL_SAMPLING_WIDTH
     if (expectedProtocol == ProtocolCase.TRUS_TEE_V2) {
-      verifyMultimeasurements(report)
+      samplingWidth = verifyMultimeasurements(report)
     } else if (expectedProtocol != null) {
       verifyProtocols(report, expectedProtocol)
     }
@@ -375,7 +376,7 @@ class EntityKeyReportTest(
       }
     }
     if (multiEdpChecks != null) {
-      multiEdpChecks.verify(report)
+      multiEdpChecks.verify(report, samplingWidth)
     } else {
       assertThat(report.resultGroupsList.map { it.title })
         .containsExactly(resultGroupTitle, DEMOGRAPHIC_REACH_TITLE, DEMOGRAPHIC_FREQUENCY_TITLE)
@@ -414,8 +415,10 @@ class EntityKeyReportTest(
   /**
    * Verifies that [report] was computed by one succeeded TrusTEE v2 multimeasurement per impression
    * qualification filter. Such a BasicReport has no Report to find them by.
+   *
+   * @return the VID sampling interval width the multimeasurements share
    */
-  private suspend fun verifyMultimeasurements(report: BasicReport) {
+  private suspend fun verifyMultimeasurements(report: BasicReport): Double {
     val measurementsStub =
       MeasurementsCoroutineStub(
           channel(CONFIG.kingdomPublicApiTarget, "mc_tls", "mc_trusted_certs")
@@ -451,7 +454,15 @@ class EntityKeyReportTest(
       assertThat(measurement.multimeasurement.dataProviderVectorsList.map { it.dataProvider })
         .containsExactlyElementsIn(scenario.dataProviders.map { it.name })
     }
-    logger.info("Verified multimeasurements of ${report.name}: ${measurements.map { it.name }}")
+    val samplingWidths: Set<Float> =
+      measurements.map { it.unsignedMeasurementSpec.vidSamplingInterval.width }.toSet()
+    assertThat(samplingWidths).hasSize(1)
+    val samplingWidth: Float = samplingWidths.single()
+    logger.info(
+      "Verified multimeasurements of ${report.name} at VID sampling width $samplingWidth: " +
+        "${measurements.map { it.name }}"
+    )
+    return samplingWidth.toDouble()
   }
 
   private suspend fun verifyProtocols(report: BasicReport, protocol: ProtocolCase) {
