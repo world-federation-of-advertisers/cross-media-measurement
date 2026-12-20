@@ -887,7 +887,7 @@ internal class VidLabelingRevisionHealingIntegrationTest : VidLabelingPipelineTe
   }
 
   @Test
-  fun `middle day correction rebuilds every later memoized snapshot`() = runBlocking {
+  fun `middle day correction rebuilds snapshots after original Phase 0 cleanup`() = runBlocking {
     setVisibleModelLines(MEMOIZED_MODEL_LINE)
     val originalsByDate = linkedMapOf<java.time.LocalDate, RawImpressionUpload>()
     for ((offset, uniquePerson) in listOf("day-1", "day-2", "day-3").withIndex()) {
@@ -905,6 +905,21 @@ internal class VidLabelingRevisionHealingIntegrationTest : VidLabelingPipelineTe
     }
     val originalRankRows =
       originalsByDate.mapValues { (_, upload) -> listRankIndexBlobs(upload.name) }
+
+    assertThat(listHealingOperations()).isEmpty()
+    val modelLineId = MEMOIZED_MODEL_LINE.substringAfterLast('/')
+    for (date in listOf(EVENT_DATE.plusDays(1), EVENT_DATE.plusDays(2))) {
+      val upload = originalsByDate.getValue(date)
+      assertThat(listModelLines(upload.name).single().state)
+        .isEqualTo(RawImpressionUploadModelLine.State.COMPLETED)
+      val uploadId = upload.name.substringAfterLast('/')
+      val phaseZero =
+        fileStorageRoot.resolve("$rootKey/subpool/upload/$uploadId/modelLine/$modelLineId")
+      // Simulate cleanup's storage effect before the correction creates a healing plan.
+      assertThat(phaseZero.resolve("merged-complete").walkTopDown().any { it.isFile }).isTrue()
+      assertThat(phaseZero.deleteRecursively()).isTrue()
+      assertThat(phaseZero.exists()).isFalse()
+    }
 
     setToday(EVENT_DATE.plusDays(2))
     writeRawFile(

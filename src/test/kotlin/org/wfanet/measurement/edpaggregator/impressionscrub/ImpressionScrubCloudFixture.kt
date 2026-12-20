@@ -65,8 +65,12 @@ import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadFileServi
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadModelLine.FailureReason
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadModelLineServiceGrpcKt.RawImpressionUploadModelLineServiceCoroutineStub
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadServiceGrpcKt.RawImpressionUploadServiceCoroutineStub
+import org.wfanet.measurement.edpaggregator.v1alpha.admitRankIndexPublicationAttemptRequest
+import org.wfanet.measurement.edpaggregator.v1alpha.batchCreateRankIndexBlobsRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.batchCreateRawImpressionUploadFilesRequest
+import org.wfanet.measurement.edpaggregator.v1alpha.copy
 import org.wfanet.measurement.edpaggregator.v1alpha.createRankIndexBlobRequest
+import org.wfanet.measurement.edpaggregator.v1alpha.createRankIndexPublicationAttemptRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.createRawImpressionUploadFileRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.createRawImpressionUploadModelLineRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.createRawImpressionUploadRequest
@@ -80,6 +84,7 @@ import org.wfanet.measurement.edpaggregator.v1alpha.markRawImpressionUploadModel
 import org.wfanet.measurement.edpaggregator.v1alpha.markRawImpressionUploadRegistrationCompleteRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.rankIndexBlob
 import org.wfanet.measurement.edpaggregator.v1alpha.rankIndexMap
+import org.wfanet.measurement.edpaggregator.v1alpha.rankIndexPublicationAttempt
 import org.wfanet.measurement.edpaggregator.v1alpha.rawImpressionUpload
 import org.wfanet.measurement.edpaggregator.v1alpha.rawImpressionUploadFile
 import org.wfanet.measurement.edpaggregator.v1alpha.rawImpressionUploadModelLine
@@ -278,30 +283,6 @@ internal class ImpressionScrubCloudFixture(
         fixture.setProperty("raw-impressions-" + suffix, uri(raw))
         fixture.setProperty("raw-registration-" + suffix, registration.name)
 
-        val rank = "ranks/$runId/$suffix"
-        val checksum =
-          rankStore.writeBlob(
-            rank,
-            dek,
-            flowOf(
-              rankIndexMap {
-                poolOffset = 700
-                rankedSize = 100
-                fingerprints =
-                  fingerprint(erasedUser)
-                    .concat(fingerprint(keptUser))
-                    .concat(fingerprint(rawOnlyUser))
-                ranks += listOf(24, 31, 43)
-                lastSeenDays = ByteString.copyFrom(byteArrayOf(0, 1, 0, 2, 0, 3))
-              }
-            ),
-          )
-        val oldRank = checkNotNull(storage.get(BlobId.of(binding.bucket, rank)))
-        create(
-          rank,
-          storage.readAllBytes(oldRank.blobId, Storage.BlobSourceOption.generationMatch()),
-          oldRank.generation,
-        )
         val registeredRank =
           registerRankBlob(
             modelLines,
@@ -312,8 +293,6 @@ internal class ImpressionScrubCloudFixture(
               cmmsModelLine =
                 if (index == 0) MODEL_LINE else MODEL_LINE.replace("scrub-target", "scrub-other")
               poolOffset = 700
-              blobUri = rank
-              blobChecksum = checksum
               encryptedDek = dek
               maxEventDate =
                 Date.newBuilder()
@@ -322,9 +301,37 @@ internal class ImpressionScrubCloudFixture(
                   .setDay(date.dayOfMonth)
                   .build()
             },
-          )
+            storageRoot = "gs://${binding.bucket}/ranks/$runId/$suffix",
+          ) { rank, primary ->
+            val checksum =
+              rankStore.writeBlob(
+                rank,
+                dek,
+                flowOf(
+                  rankIndexMap {
+                    poolOffset = 700
+                    rankedSize = 100
+                    fingerprints =
+                      fingerprint(erasedUser)
+                        .concat(fingerprint(keptUser))
+                        .concat(fingerprint(rawOnlyUser))
+                    ranks += listOf(24, 31, 43)
+                    lastSeenDays = ByteString.copyFrom(byteArrayOf(0, 1, 0, 2, 0, 3))
+                  }
+                ),
+              )
+            if (primary) {
+              val oldRank = checkNotNull(storage.get(BlobId.of(binding.bucket, rank)))
+              create(
+                rank,
+                storage.readAllBytes(oldRank.blobId, Storage.BlobSourceOption.generationMatch()),
+                oldRank.generation,
+              )
+            }
+            checksum
+          }
         fixture.setProperty("rank-registration-$suffix", registeredRank.name)
-        fixture.setProperty("rank-object-$suffix", uri(rank))
+        fixture.setProperty("rank-object-$suffix", uri(registeredRank.blobUri))
       }
       val control = "controls/$runId"
       val firstControl = create(control, "archived synthetic control".encodeToByteArray())
@@ -529,6 +536,22 @@ internal class ImpressionScrubCloudFixture(
         spanner.getDatabaseClient(
           DatabaseId.of(binding.project, binding.spannerInstance, "edp-aggregator")
         )
+      // Attempts are not children of the upload. Remove only this run's attempts before its
+      // uploads.
+      database.executePartitionedUpdate(
+        Statement.newBuilder(
+            "DELETE FROM RankIndexPublicationAttempt " +
+              "WHERE DataProviderResourceId = @provider AND StorageBucket = @bucket AND " +
+              "STARTS_WITH(StoragePrefix, @rankPrefix)"
+          )
+          .bind("provider")
+          .to(PROVIDER.substringAfter('/'))
+          .bind("bucket")
+          .to(binding.bucket)
+          .bind("rankPrefix")
+          .to("ranks/$runId/")
+          .build()
+      )
       database.executePartitionedUpdate(
         Statement.newBuilder(
             "DELETE FROM RawImpressionUpload " +
@@ -649,6 +672,8 @@ internal class ImpressionScrubCloudFixture(
     rankBlobs: RankIndexBlobServiceCoroutineStub,
     uploadName: String,
     blob: RankIndexBlob,
+    storageRoot: String,
+    write: suspend (String, Boolean) -> ByteString,
   ): RankIndexBlob {
     var line =
       modelLines.createRawImpressionUploadModelLine(
@@ -677,14 +702,50 @@ internal class ImpressionScrubCloudFixture(
             requestId = id()
           }
         )
-      val registered =
-        rankBlobs.createRankIndexBlob(
-          createRankIndexBlobRequest {
+      val attempt =
+        rankBlobs.createRankIndexPublicationAttempt(
+          createRankIndexPublicationAttemptRequest {
             parent = uploadName
             requestId = id()
-            rankIndexBlob = blob
+            rankIndexPublicationAttempt = rankIndexPublicationAttempt {
+              cmmsModelLine = blob.cmmsModelLine
+              poolOffset = blob.poolOffset
+              this.storageRoot = storageRoot
+            }
           }
         )
+      rankBlobs.admitRankIndexPublicationAttempt(
+        admitRankIndexPublicationAttemptRequest {
+          name = attempt.name
+          requestId = id()
+        }
+      )
+      val items =
+        listOf(BlobType.SNAPSHOT to attempt.snapshotUri, BlobType.DAY_ONLY to attempt.dayOnlyUri)
+          .map { (type, uri) ->
+            val key = uri.removePrefix("gs://").substringAfter("/")
+            val checksum = write(key, type == blob.blobType)
+            createRankIndexBlobRequest {
+              requestId = id()
+              rankIndexBlob =
+                blob.copy {
+                  blobType = type
+                  blobUri = key
+                  blobChecksum = checksum
+                }
+            }
+          }
+      val registered =
+        rankBlobs
+          .batchCreateRankIndexBlobs(
+            batchCreateRankIndexBlobsRequest {
+              parent = uploadName
+              publicationAttempt = attempt.name
+              requests.addAll(items)
+            }
+          )
+          .rankIndexBlobsList
+          .single { it.blobType == blob.blobType }
       line =
         modelLines.markRawImpressionUploadModelLineLabeling(
           markRawImpressionUploadModelLineLabelingRequest {
