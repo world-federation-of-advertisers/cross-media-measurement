@@ -48,6 +48,8 @@ package k8s
 	// Resource names of the MeasurementConsumers whose BasicReports are computed by TrusTEE v2
 	// multimeasurements when they are not enabled for every BasicReport.
 	_multimeasurementBasicReportsMeasurementConsumers: [...string] | *[]
+	// Width of the VID sampling interval of each multimeasurement, in (0, 1].
+	_multimeasurementVidSamplingWidth: number & >0 & <=1 | *1.0
 
 	_disableMetricsReuse:                  string | *"false"
 	_postProcessorKingdomBatchConcurrency: string | *_kingdomMeasurementBatchConcurrency
@@ -430,6 +432,7 @@ package k8s
 						_debugVerboseGrpcServerLoggingFlag,
 						_reportingCertCollectionFileFlag,
 						_measurementConsumerConfigFileFlag,
+						"--multimeasurement-vid-sampling-width=\(Reporting._multimeasurementVidSamplingWidth)",
 						"--port=8443",
 						"--health-port=8080",
 			] + _tlsArgs + _internalApiTarget.args + _kingdomApiTarget.args

@@ -134,6 +134,9 @@ reporting: #Reporting & {
 	_postProcessorKingdomBatchConcurrency: "8"
 	_postProcessorKingdomGetBatchSize:     "4"
 	_postProcessorMetricBatchSize:         "8"
+	// TrusTEE v2 multimeasurements sample a tenth of the VIDs. The DataProviders still report
+	// impressions over the whole population.
+	_multimeasurementVidSamplingWidth: 0.1
 
 	// The high-overlap test MeasurementConsumer computes its BasicReports by TrusTEE v2
 	// multimeasurements.

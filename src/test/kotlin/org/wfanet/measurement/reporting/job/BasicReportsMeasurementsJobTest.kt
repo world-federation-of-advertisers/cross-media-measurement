@@ -25,6 +25,7 @@ import java.time.Clock
 import java.time.Duration
 import java.time.Instant
 import java.time.ZoneOffset
+import kotlin.test.assertFailsWith
 import kotlinx.coroutines.runBlocking
 import org.junit.Before
 import org.junit.Rule
@@ -50,7 +51,6 @@ import org.wfanet.measurement.api.v2alpha.MeasurementSpecKt
 import org.wfanet.measurement.api.v2alpha.MeasurementsGrpcKt.MeasurementsCoroutineImplBase
 import org.wfanet.measurement.api.v2alpha.MeasurementsGrpcKt.MeasurementsCoroutineStub
 import org.wfanet.measurement.api.v2alpha.ModelLineKey
-import org.wfanet.measurement.api.v2alpha.copy
 import org.wfanet.measurement.api.v2alpha.createMeasurementRequest
 import org.wfanet.measurement.api.v2alpha.measurement
 import org.wfanet.measurement.api.v2alpha.measurementConsumer
@@ -146,7 +146,7 @@ class BasicReportsMeasurementsJobTest {
         MeasurementConsumersCoroutineStub(grpcTestServerRule.channel),
         MeasurementsCoroutineStub(grpcTestServerRule.channel),
         MAX_CREATED_BASIC_REPORT_AGE,
-        CLOCK,
+        clock = CLOCK,
       )
   }
 
@@ -165,6 +165,43 @@ class BasicReportsMeasurementsJobTest {
       assertThat(requests[0]).isEqualTo(buildExpectedCreateMeasurementRequest(REPORT_COMPUTATION_1))
       assertThat(requests[1]).isEqualTo(buildExpectedCreateMeasurementRequest(REPORT_COMPUTATION_2))
     }
+
+  @Test
+  fun `execute sets the VID sampling interval width it was given`(): Unit = runBlocking {
+    val sampledJob =
+      BasicReportsMeasurementsJob(
+        MEASUREMENT_CONSUMER_CONFIGS,
+        BasicReportsCoroutineStub(grpcTestServerRule.channel),
+        MeasurementConsumersCoroutineStub(grpcTestServerRule.channel),
+        MeasurementsCoroutineStub(grpcTestServerRule.channel),
+        MAX_CREATED_BASIC_REPORT_AGE,
+        vidSamplingIntervalWidth = 0.1f,
+        clock = CLOCK,
+      )
+
+    sampledJob.execute()
+
+    val requests: List<CreateMeasurementRequest> = captureCreateMeasurementRequests(2)
+    assertThat(requests[0])
+      .isEqualTo(buildExpectedCreateMeasurementRequest(REPORT_COMPUTATION_1, samplingWidth = 0.1f))
+  }
+
+  @Test
+  fun `constructor throws for a sampling width outside the unit interval`() {
+    for (width in listOf(0.0f, 1.5f)) {
+      assertFailsWith<IllegalArgumentException> {
+        BasicReportsMeasurementsJob(
+          MEASUREMENT_CONSUMER_CONFIGS,
+          BasicReportsCoroutineStub(grpcTestServerRule.channel),
+          MeasurementConsumersCoroutineStub(grpcTestServerRule.channel),
+          MeasurementsCoroutineStub(grpcTestServerRule.channel),
+          MAX_CREATED_BASIC_REPORT_AGE,
+          vidSamplingIntervalWidth = width,
+          clock = CLOCK,
+        )
+      }
+    }
+  }
 
   @Test
   fun `execute records Measurement IDs and sets Measurements created`(): Unit = runBlocking {
@@ -411,7 +448,7 @@ class BasicReportsMeasurementsJobTest {
         MeasurementConsumersCoroutineStub(grpcTestServerRule.channel),
         MeasurementsCoroutineStub(grpcTestServerRule.channel),
         MAX_CREATED_BASIC_REPORT_AGE,
-        CLOCK,
+        clock = CLOCK,
       )
 
     jobWithoutApiKey.execute()
@@ -460,13 +497,13 @@ class BasicReportsMeasurementsJobTest {
         }
     }
 
-    private val MULTIMEASUREMENT: Measurement.Multimeasurement =
-      MeasurementKt.multimeasurement {
+    private val MULTIMEASUREMENT: Measurement.MultiMeasurement =
+      MeasurementKt.multiMeasurement {
         dataProviderVectors +=
-          MeasurementKt.MultimeasurementKt.dataProviderVectors {
+          MeasurementKt.MultiMeasurementKt.dataProviderVectors {
             dataProvider = "dataProviders/dp1"
             vectors +=
-              MeasurementKt.MultimeasurementKt.vector {
+              MeasurementKt.MultiMeasurementKt.vector {
                 index = 0
                 requisitionSpec = requisitionSpec {}
               }
@@ -490,19 +527,19 @@ class BasicReportsMeasurementsJobTest {
     private val REPORT_COMPUTATION_2: ReportComputation = buildReportComputation(2L)
 
     private fun buildExpectedCreateMeasurementRequest(
-      reportComputation: ReportComputation
+      reportComputation: ReportComputation,
+      samplingWidth: Float = BasicReportsMeasurementsJob.FULL_SAMPLING_WIDTH,
     ): CreateMeasurementRequest = createMeasurementRequest {
       parent = MEASUREMENT_CONSUMER_NAME
       requestId = reportComputation.cmmsCreateMeasurementRequestId
       measurement = measurement {
         measurementConsumerCertificate = SIGNING_CERTIFICATE_NAME
         unsignedMeasurementSpec = measurementSpec {
-          measurementPublicKey = MEASUREMENT_PUBLIC_KEY
           multi = MeasurementSpec.MultiMeasurementSpec.getDefaultInstance()
           vidSamplingInterval =
             MeasurementSpecKt.vidSamplingInterval {
               start = 0.0f
-              width = 1.0f
+              width = samplingWidth
             }
           modelLine = MODEL_LINE_NAME
           reportingMetadata =
@@ -511,17 +548,7 @@ class BasicReportsMeasurementsJobTest {
               basicReport = BASIC_REPORT_NAME
             }
         }
-        multimeasurement =
-          MULTIMEASUREMENT.copy {
-            dataProviderVectors[0] =
-              dataProviderVectors[0].copy {
-                vectors[0] =
-                  vectors[0].copy {
-                    requisitionSpec =
-                      requisitionSpec.copy { measurementPublicKey = MEASUREMENT_PUBLIC_KEY }
-                  }
-              }
-          }
+        multiMeasurement = MULTIMEASUREMENT
         measurementReferenceId = reportComputation.cmmsCreateMeasurementRequestId
       }
     }

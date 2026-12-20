@@ -40,9 +40,9 @@ import org.wfanet.measurement.api.v2alpha.CancelMeasurementRequest
 import org.wfanet.measurement.api.v2alpha.GetMeasurementRequest
 import org.wfanet.measurement.api.v2alpha.Measurement
 import org.wfanet.measurement.api.v2alpha.MeasurementKt
-import org.wfanet.measurement.api.v2alpha.MeasurementKt.ResultKt.MultimeasurementResultKt.QueryResultKt
-import org.wfanet.measurement.api.v2alpha.MeasurementKt.ResultKt.MultimeasurementResultKt.queryResult
-import org.wfanet.measurement.api.v2alpha.MeasurementKt.ResultKt.multimeasurementResult
+import org.wfanet.measurement.api.v2alpha.MeasurementKt.ResultKt.MultiMeasurementResultKt.QueryResultKt
+import org.wfanet.measurement.api.v2alpha.MeasurementKt.ResultKt.MultiMeasurementResultKt.queryResult
+import org.wfanet.measurement.api.v2alpha.MeasurementKt.ResultKt.multiMeasurementResult
 import org.wfanet.measurement.api.v2alpha.MeasurementsGrpcKt.MeasurementsCoroutineImplBase
 import org.wfanet.measurement.api.v2alpha.MeasurementsGrpcKt.MeasurementsCoroutineStub
 import org.wfanet.measurement.api.v2alpha.measurement
@@ -897,7 +897,7 @@ class BasicReportsMultimeasurementResultsJobTest {
     }
 
     private fun succeededMeasurement(
-      vararg queryResults: Measurement.Result.MultimeasurementResult.QueryResult
+      vararg queryResults: Measurement.Result.MultiMeasurementResult.QueryResult
     ): Measurement = measurement {
       name = MEASUREMENT_NAME
       state = Measurement.State.SUCCEEDED
@@ -905,7 +905,7 @@ class BasicReportsMultimeasurementResultsJobTest {
         MeasurementKt.resultOutput {
           result =
             MeasurementKt.result {
-              multimeasurementResult = multimeasurementResult {
+              multiMeasurementResult = multiMeasurementResult {
                 this.queryResults += queryResults.toList()
               }
             }

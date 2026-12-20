@@ -16,7 +16,6 @@
 
 package org.wfanet.measurement.reporting.job
 
-import com.google.protobuf.Any as ProtoAny
 import io.grpc.Status
 import io.grpc.StatusException
 import java.time.Clock
@@ -33,7 +32,6 @@ import org.wfanet.measurement.api.v2alpha.MeasurementKey
 import org.wfanet.measurement.api.v2alpha.MeasurementSpecKt
 import org.wfanet.measurement.api.v2alpha.MeasurementsGrpcKt.MeasurementsCoroutineStub
 import org.wfanet.measurement.api.v2alpha.ModelLineKey
-import org.wfanet.measurement.api.v2alpha.copy
 import org.wfanet.measurement.api.v2alpha.createMeasurementRequest
 import org.wfanet.measurement.api.v2alpha.getMeasurementConsumerRequest
 import org.wfanet.measurement.api.v2alpha.measurement
@@ -45,7 +43,6 @@ import org.wfanet.measurement.config.reporting.MeasurementConsumerConfigs
 import org.wfanet.measurement.internal.reporting.v2.BasicReport
 import org.wfanet.measurement.internal.reporting.v2.BasicReportsGrpcKt.BasicReportsCoroutineStub as InternalBasicReportsCoroutineStub
 import org.wfanet.measurement.internal.reporting.v2.ReportComputation
-import org.wfanet.measurement.internal.reporting.v2.copy
 import org.wfanet.measurement.internal.reporting.v2.listReportComputationsRequest
 import org.wfanet.measurement.internal.reporting.v2.setReportComputationMeasurementIdRequest
 import org.wfanet.measurement.reporting.service.api.v2alpha.BasicReportKey
@@ -61,6 +58,10 @@ import org.wfanet.measurement.reporting.service.api.v2alpha.ReportKey
  * [maxCreatedBasicReportAge], is FAILED, and its Measurements already created are cancelled. Any
  * other error leaves the [BasicReport] for the next execution, which reuses the stored
  * `CreateMeasurement` request IDs.
+ *
+ * @param vidSamplingIntervalWidth the width of the VID sampling interval of every Measurement,
+ *   which starts at 0. The base vectors cover only that share of the population, and the CMMS
+ *   scales the results it releases to the whole population.
  */
 class BasicReportsMeasurementsJob(
   private val measurementConsumerConfigs: MeasurementConsumerConfigs,
@@ -68,8 +69,15 @@ class BasicReportsMeasurementsJob(
   private val measurementConsumersStub: MeasurementConsumersCoroutineStub,
   private val measurementsStub: MeasurementsCoroutineStub,
   private val maxCreatedBasicReportAge: Duration,
+  private val vidSamplingIntervalWidth: Float = FULL_SAMPLING_WIDTH,
   private val clock: Clock = Clock.systemUTC(),
 ) {
+  init {
+    require(vidSamplingIntervalWidth > 0.0f && vidSamplingIntervalWidth <= FULL_SAMPLING_WIDTH) {
+      "VID sampling interval width must be in (0, 1], got $vidSamplingIntervalWidth"
+    }
+  }
+
   private val failer = MultimeasurementBasicReportFailer(internalBasicReportsStub, measurementsStub)
 
   suspend fun execute() {
@@ -250,7 +258,6 @@ class BasicReportsMeasurementsJob(
     measurementConsumer: MeasurementConsumer,
     measurementConsumerConfig: MeasurementConsumerConfig,
   ): CreateMeasurementRequest {
-    val measurementPublicKey: ProtoAny = measurementConsumer.publicKey.message
     val requestId: String = reportComputation.cmmsCreateMeasurementRequestId
     val basicReportName: String = basicReport.name
     return createMeasurementRequest {
@@ -258,12 +265,11 @@ class BasicReportsMeasurementsJob(
       measurement = measurement {
         measurementConsumerCertificate = measurementConsumerConfig.signingCertificateName
         unsignedMeasurementSpec = measurementSpec {
-          this.measurementPublicKey = measurementPublicKey
           multi = MeasurementSpecKt.multiMeasurementSpec {}
           vidSamplingInterval =
             MeasurementSpecKt.vidSamplingInterval {
               start = 0.0f
-              width = 1.0f
+              width = vidSamplingIntervalWidth
             }
           if (basicReport.hasModelLineKey()) {
             modelLine =
@@ -289,39 +295,11 @@ class BasicReportsMeasurementsJob(
               this.basicReport = basicReportName
             }
         }
-        multimeasurement =
-          Measurement.Multimeasurement.parseFrom(reportComputation.multimeasurement)
-            .withRequisitionSpecKeys(measurementPublicKey)
+        multiMeasurement =
+          Measurement.MultiMeasurement.parseFrom(reportComputation.multimeasurement)
         measurementReferenceId = requestId
       }
       this.requestId = requestId
-    }
-  }
-
-  /**
-   * Returns this multimeasurement with [measurementPublicKey] in each `RequisitionSpec`.
-   *
-   * A multimeasurement `RequisitionSpec` is plaintext, so it has no nonce.
-   */
-  private fun Measurement.Multimeasurement.withRequisitionSpecKeys(
-    measurementPublicKey: ProtoAny
-  ): Measurement.Multimeasurement {
-    val source = this
-    return source.copy {
-      dataProviderVectors.clear()
-      dataProviderVectors +=
-        source.dataProviderVectorsList.map { entry ->
-          entry.copy {
-            vectors.clear()
-            vectors +=
-              entry.vectorsList.map { vector ->
-                vector.copy {
-                  requisitionSpec =
-                    vector.requisitionSpec.copy { this.measurementPublicKey = measurementPublicKey }
-                }
-              }
-          }
-        }
     }
   }
 
@@ -347,6 +325,9 @@ class BasicReportsMeasurementsJob(
     get() = BasicReportKey(cmmsMeasurementConsumerId, externalBasicReportId).toName()
 
   companion object {
+    /** The width of a VID sampling interval that covers the whole population. */
+    const val FULL_SAMPLING_WIDTH = 1.0f
+
     private val logger: Logger = Logger.getLogger(BasicReportsMeasurementsJob::class.java.name)
   }
 }
