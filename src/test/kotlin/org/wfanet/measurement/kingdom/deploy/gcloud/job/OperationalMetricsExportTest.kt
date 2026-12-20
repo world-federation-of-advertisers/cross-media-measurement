@@ -1233,8 +1233,15 @@ class OperationalMetricsExportTest {
           .thenReturn(emptyList())
       }
 
+      val computationPage =
+        List(250) { index -> computationMeasurement.copy { externalComputationId += index + 1 } }
       whenever(measurementsMock.streamMeasurements(any()))
-        .thenReturn(flowOf(COMPUTATION_MEASUREMENT))
+        .thenReturn(
+          flowOf(COMPUTATION_MEASUREMENT),
+          flowOf(COMPUTATION_MEASUREMENT),
+          computationPage.asFlow(),
+          flowOf(),
+        )
 
       val bigQueryMock: BigQuery = mock { bigQuery ->
         whenever(bigQuery.query(any())).thenReturn(tableResultMock)
@@ -1261,10 +1268,10 @@ class OperationalMetricsExportTest {
       operationalMetricsExport.execute()
 
       with(argumentCaptor<StreamMeasurementsRequest>()) {
-        verify(measurementsMock, times(3)).streamMeasurements(capture())
-        val streamMeasurementsRequest = allValues.last()
+        verify(measurementsMock, times(4)).streamMeasurements(capture())
+        val firstComputationRequest = allValues[2]
 
-        assertThat(streamMeasurementsRequest)
+        assertThat(firstComputationRequest)
           .ignoringRepeatedFieldOrder()
           .isEqualTo(
             streamMeasurementsRequest {
@@ -1281,7 +1288,23 @@ class OperationalMetricsExportTest {
                       }
                     }
                 }
-              limit = 1000
+              limit = 250
+            }
+          )
+        val lastComputation = computationPage.last()
+        assertThat(allValues.last())
+          .isEqualTo(
+            firstComputationRequest.copy {
+              filter =
+                filter.copy {
+                  after =
+                    after.copy {
+                      updateTime = lastComputation.updateTime
+                      computation = computationKey {
+                        externalComputationId = lastComputation.externalComputationId
+                      }
+                    }
+                }
             }
           )
       }
@@ -1377,7 +1400,7 @@ class OperationalMetricsExportTest {
       .thenReturn(flowOf(DIRECT_MEASUREMENT), flowOf(DIRECT_MEASUREMENT, COMPUTATION_MEASUREMENT))
       .thenReturn(
         buildList {
-            for (i in 1..1000) {
+            for (i in 1..250) {
               add(DIRECT_MEASUREMENT)
             }
           }
