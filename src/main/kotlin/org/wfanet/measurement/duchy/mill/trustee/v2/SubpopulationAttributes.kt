@@ -85,7 +85,8 @@ private constructor(
         populationSpec.subpopulationsList.mapIndexed { index, subpopulation ->
           val templateTypeNames = mutableSetOf<String>()
           buildMap {
-            for (attribute: ProtoAny in subpopulation.attributesList) {
+            for (serializedAttribute in subpopulation.attributesList) {
+              val attribute: ProtoAny = ProtoAny.parseFrom(serializedAttribute)
               val templateType: Descriptors.Descriptor =
                 requireNotNull(typeRegistry.getDescriptorForTypeUrl(attribute.typeUrl)) {
                   "Attribute type ${attribute.typeUrl} is not an event template type"
