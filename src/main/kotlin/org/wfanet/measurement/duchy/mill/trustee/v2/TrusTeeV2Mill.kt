@@ -22,7 +22,6 @@ import java.time.Clock
 import java.time.Duration
 import java.util.logging.Logger
 import org.wfanet.measurement.api.v2alpha.CustomDirectMethodology
-import org.wfanet.measurement.api.v2alpha.EncryptedMessage
 import org.wfanet.measurement.api.v2alpha.FulfillRequisitionRequest
 import org.wfanet.measurement.api.v2alpha.Measurement.Result.Impression
 import org.wfanet.measurement.api.v2alpha.Measurement.Result.MultimeasurementResult
@@ -223,13 +222,13 @@ class TrusTeeV2Mill(
           )
         RequisitionDetails.RequisitionProtocol.TrusTeeV2.DetailsCase
           .ENCRYPTED_FULFILLMENT_DETAILS -> {
-          val message = EncryptedMessage.parseFrom(protocol.encryptedFulfillmentDetails)
+          val encrypted = protocol.encryptedFulfillmentDetails
           // The DataProvider binds the ciphertext to the message type as associated data.
           FulfillRequisitionRequest.Header.TrusTeeV2.FulfillmentDetails.parseFrom(
             requisitionDecryptor.decrypt(
               protocol.trusTee,
-              message.ciphertext,
-              associatedData = message.typeUrl.toByteArray(Charsets.UTF_8),
+              encrypted.ciphertext,
+              associatedData = encrypted.typeUrl.toByteArray(Charsets.UTF_8),
             )
           )
         }
