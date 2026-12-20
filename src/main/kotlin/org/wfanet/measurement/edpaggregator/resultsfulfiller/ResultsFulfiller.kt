@@ -492,6 +492,7 @@ class ResultsFulfiller(
                         requisitionsMetadata = requisitionMetadataByName,
                         kekUri = kekUri,
                         resolvedEventGroups = resolvedEventGroups,
+                        eventDescriptor = eventDescriptor,
                       )
                     val span = Span.current()
                     span.setAttribute(
@@ -619,6 +620,7 @@ class ResultsFulfiller(
     requisitionsMetadata: Map<String, RequisitionMetadata>,
     kekUri: String?,
     resolvedEventGroups: ResolvedEventGroups,
+    eventDescriptor: Descriptors.Descriptor,
   ): Boolean {
 
     val requisitionProcessingTimer = TimeSource.Monotonic.markNow()
@@ -687,6 +689,7 @@ class ResultsFulfiller(
           measurementSpec = measurementSpec,
           requisitionSpec = requisitionSpec,
           resolvedEventGroups = resolvedEventGroups,
+          eventDescriptor = eventDescriptor,
           frequencyVector = frequencyVector,
         )
 
@@ -790,6 +793,7 @@ class ResultsFulfiller(
     measurementSpec: MeasurementSpec,
     requisitionSpec: RequisitionSpec,
     resolvedEventGroups: ResolvedEventGroups,
+    eventDescriptor: Descriptors.Descriptor,
     frequencyVector: StripedByteFrequencyVector,
   ) {
     val validator = impressionValidator ?: return
@@ -801,6 +805,7 @@ class ResultsFulfiller(
             measurementSpec = measurementSpec,
             requisitionSpec = requisitionSpec,
             resolvedEventGroups = resolvedEventGroups,
+            eventDescriptor = eventDescriptor,
             totalUncappedImpressions = frequencyVector.getTotalUncappedImpressions(),
           )
         }
