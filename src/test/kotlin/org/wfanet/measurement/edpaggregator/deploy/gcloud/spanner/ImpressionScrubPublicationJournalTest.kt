@@ -51,7 +51,6 @@ import org.wfanet.measurement.edpaggregator.impressionscrub.ScrubObjectVersion
 import org.wfanet.measurement.edpaggregator.service.v1alpha.Services
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubParams.InputFormat
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubPublicationServiceGrpcKt.ImpressionScrubPublicationServiceCoroutineStub
-import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubRequestParams.ArchivedFilesAction
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadServiceGrpcKt.RawImpressionUploadServiceCoroutineStub
 import org.wfanet.measurement.gcloud.spanner.insertMutation
 import org.wfanet.measurement.gcloud.spanner.testing.SpannerEmulatorDatabaseRule
@@ -85,12 +84,13 @@ class ImpressionScrubPublicationJournalTest {
   private val operation = UUID.randomUUID().toString()
 
   @Test
-  fun `worker enters and releases the provider fence through the real service`() = runBlocking {
+  fun `worker releases the provider fence once through the real service`() = runBlocking {
+    val uploadService = SpannerRawImpressionUploadService(database)
     val serverName = InProcessServerBuilder.generateName()
     grpcCleanup.register(
       InProcessServerBuilder.forName(serverName)
         .directExecutor()
-        .addService(SpannerRawImpressionUploadService(database))
+        .addService(uploadService)
         .build()
         .start()
     )
@@ -119,10 +119,6 @@ class ImpressionScrubPublicationJournalTest {
           override fun admitsPublication(original: ScrubObjectVersion, staged: ScrubObjectVersion) =
             error("No publications expected")
 
-          override suspend fun plannedFiles() = error("No files expected")
-
-          override suspend fun retiredOnlyFiles() = error("No files expected")
-
           override suspend fun exactSizeBytes(published: ScrubObjectVersion) =
             error("No files expected")
         }
@@ -131,12 +127,7 @@ class ImpressionScrubPublicationJournalTest {
       database.readOnlyTransaction().use { it.getVidLabelingEvictionFence(PROVIDER) }
     val request =
       ImpressionScrubRequest(
-        ImpressionScrubScope.ReferenceBuckets(
-          "dataProviders/$PROVIDER",
-          "reference_bucket",
-          false,
-          ArchivedFilesAction.DELETE_ARCHIVED_FILES,
-        ),
+        ImpressionScrubScope.ReferenceBuckets("dataProviders/$PROVIDER", "reference_bucket", false),
         ScrubObjectVersion("gs://test/ids.csv", 1L),
         InputFormat.PLAINTEXT,
       )
@@ -145,6 +136,40 @@ class ImpressionScrubPublicationJournalTest {
         .isEqualTo(VidLabelingEvictionFenceState.VID_LABELING_EVICTION_FENCE_STATE_EVICTING)
     }
     assertThat(readFence()).isNull()
+
+    assertFailsWith<IllegalStateException> {
+      store.withFencedScope(
+        request,
+        ImpressionScrubAttempt(request, 2),
+        releaseOnSuccess = { error("Checkpoint failed") },
+      ) {}
+    }
+    assertThat(readFence()).isNull()
+
+    store.withFencedScope(
+      request,
+      ImpressionScrubAttempt(request, 3),
+      releaseOnSuccess = {
+        val fence = checkNotNull(readFence())
+        uploadService.releaseRawImpressionUploadEvictionFence(
+          releaseRawImpressionUploadEvictionFenceRequest {
+            dataProviderResourceId = PROVIDER
+            evictionOperationId = fence.evictionOperationId
+            requestId = UUID.randomUUID().toString()
+            etag = fence.etag
+          }
+        )
+        uploadService.acquireRawImpressionUploadEvictionFence(
+          acquireRawImpressionUploadEvictionFenceRequest {
+            dataProviderResourceId = PROVIDER
+            evictionOperationId = operation
+            requestId = UUID.randomUUID().toString()
+            state = VidLabelingEvictionFenceState.VID_LABELING_EVICTION_FENCE_STATE_EVICTING
+          }
+        )
+      },
+    ) {}
+    assertThat(readFence()?.evictionOperationId).isEqualTo(operation)
   }
 
   @Test
@@ -220,6 +245,69 @@ class ImpressionScrubPublicationJournalTest {
       rejected { service.acquireRawImpressionUploadEvictionFence(first) }
       rejected { service.acquireRawImpressionUploadEvictionFence(retry) }
       assertThat(service.acquireRawImpressionUploadEvictionFence(acquire(3)).newlyAcquired).isTrue()
+    }
+
+  @Test
+  fun `different raw names can be pending and are recovered before releasing the fence`() =
+    runBlocking<Unit> {
+      seedFence()
+      val peerUri = "gs://data/raw/peer.parquet"
+      database.write(
+        listOf(
+          rawUpload(),
+          rawUpload(id = 2L, resourceId = "other-upload", doneUri = "gs://data/raw/other-done"),
+          rawFile(id = 4L, uri = RAW_URI, generation = 7L),
+          rawFile(id = 5L, uri = RAW_URI, generation = 8L, uploadId = 2L),
+          rawFile(id = 6L, uri = peerUri, generation = 9L),
+        )
+      )
+      val first = Publication(ObjectVersion(RAW_URI, 7L), STAGED, Raw)
+      val peer =
+        Publication(ObjectVersion(peerUri, 9L), STAGED.copy(uri = STAGED.uri + "-peer"), Raw)
+      val journal = ImpressionScrubPublicationJournal(database)
+      val firstToken = journal.prepare(PROVIDER, operation, ETAG, first)
+      val peerToken = journal.prepare(PROVIDER, operation, ETAG, peer)
+      assertThat(
+          assertFailsWith<PublicationFailure> {
+              journal.prepare(
+                PROVIDER,
+                operation,
+                ETAG,
+                first.copy(original = first.original.copy(generation = 8L)),
+              )
+            }
+            .reason
+        )
+        .isEqualTo(Failure.PUBLICATION_PENDING)
+      val tokens = mapOf(first to firstToken, peer to peerToken)
+      val resumed = ImpressionScrubPublicationJournal(database)
+      val next = resumed.pending(PROVIDER, operation, ETAG).single()
+      resumed.commit(PROVIDER, operation, ETAG, tokens.getValue(next), 14L, 67L)
+      val remaining = resumed.pending(PROVIDER, operation, ETAG).single()
+      assertThat(listOf(next, remaining)).containsExactly(first, peer)
+
+      val service = SpannerRawImpressionUploadService(database)
+      val release = releaseRawImpressionUploadEvictionFenceRequest {
+        dataProviderResourceId = PROVIDER
+        evictionOperationId = operation
+        requestId = UUID.randomUUID().toString()
+        etag = ETAG
+      }
+      assertThat(
+          assertFailsWith<StatusRuntimeException> {
+              service.releaseRawImpressionUploadEvictionFence(release)
+            }
+            .status
+            .code
+        )
+        .isEqualTo(Status.Code.FAILED_PRECONDITION)
+      resumed.commit(PROVIDER, operation, ETAG, tokens.getValue(remaining), 15L, 68L)
+      val later = first.copy(original = first.original.copy(generation = 8L))
+      val laterToken = resumed.prepare(PROVIDER, operation, ETAG, later)
+      assertThat(resumed.pending(PROVIDER, operation, ETAG)).containsExactly(later)
+      resumed.commit(PROVIDER, operation, ETAG, laterToken, 16L, 69L)
+      assertThat(resumed.pending(PROVIDER, operation, ETAG)).isEmpty()
+      service.releaseRawImpressionUploadEvictionFence(release)
     }
 
   @Test
@@ -362,6 +450,7 @@ class ImpressionScrubPublicationJournalTest {
         rawUpload(),
         rankMap(1L, selected, oldChecksum, blobType),
         rankMap(2L, other, oldChecksum, blobType),
+        rawFile(id = 4L, uri = RAW_URI, generation = 7L),
       )
     )
     val original = ObjectVersion("gs://data/$selected", 11L)
@@ -402,6 +491,12 @@ class ImpressionScrubPublicationJournalTest {
     journal.prepare(PROVIDER, operation, ETAG, publication)
     val resumed = ImpressionScrubPublicationJournal(database, mapOf(PROVIDER to "gs://data/rank"))
     assertThat(resumed.pending(PROVIDER, operation, ETAG)).containsExactly(publication)
+    val raw = Publication(ObjectVersion(RAW_URI, 7L), STAGED.copy(uri = STAGED.uri + "-raw"), Raw)
+    assertThat(
+        assertFailsWith<PublicationFailure> { resumed.prepare(PROVIDER, operation, ETAG, raw) }
+          .reason
+      )
+      .isEqualTo(Failure.PUBLICATION_PENDING)
     assertFailsWith<IllegalArgumentException> {
       resumed.commit(PROVIDER, operation, ETAG, publication.token, 14L, 67L)
     }
@@ -592,12 +687,16 @@ class ImpressionScrubPublicationJournalTest {
       set("UpdateTime").to(Value.COMMIT_TIMESTAMP)
     }
 
-  private fun rawUpload() =
+  private fun rawUpload(
+    id: Long = 1L,
+    resourceId: String = "upload",
+    doneUri: String = "gs://data/raw/done",
+  ) =
     insertMutation("RawImpressionUpload") {
       set("DataProviderResourceId").to(PROVIDER)
-      set("RawImpressionUploadId").to(1L)
-      set("RawImpressionUploadResourceId").to("upload")
-      set("DoneBlobUri").to("gs://data/raw/done")
+      set("RawImpressionUploadId").to(id)
+      set("RawImpressionUploadResourceId").to(resourceId)
+      set("DoneBlobUri").to(doneUri)
       set("RegistrationComplete").to(true)
       set("State").to(Value.protoEnum(RawImpressionUploadState.RAW_IMPRESSION_UPLOAD_STATE_ACTIVE))
       set("CreateTime").to(Value.COMMIT_TIMESTAMP)
@@ -623,10 +722,10 @@ class ImpressionScrubPublicationJournalTest {
     )
   }
 
-  private fun rawFile(id: Long, uri: String, generation: Long) =
+  private fun rawFile(id: Long, uri: String, generation: Long, uploadId: Long = 1L) =
     insertMutation("RawImpressionUploadFile") {
       set("DataProviderResourceId").to(PROVIDER)
-      set("RawImpressionUploadId").to(1L)
+      set("RawImpressionUploadId").to(uploadId)
       set("FileId").to(id)
       if (uri == RAW_URI) set("CreateRequestId").to(RAW_CREATE_REQUEST_ID)
       set("FileResourceId").to("file-$id")

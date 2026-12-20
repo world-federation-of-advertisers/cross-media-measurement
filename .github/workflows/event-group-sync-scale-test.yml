@@ -94,6 +94,21 @@ jobs:
           fi
           echo "EVENT_GROUP_SCALE_DATA_PROVIDER=$event_group_scale_data_provider" >> "$GITHUB_ENV"
 
+      - name: Load DataProvider credentials
+        run: |
+          credentials_dir="$(mktemp -d)"
+          gcloud secrets versions access latest \
+            --project="halo-cmm-${{ inputs.environment }}" \
+            --secret=event_group_scale-tls-pem \
+            --out-file="$credentials_dir/cert.pem"
+          gcloud secrets versions access latest \
+            --project="halo-cmm-${{ inputs.environment }}" \
+            --secret=event_group_scale-tls-key \
+            --out-file="$credentials_dir/key.pem"
+          chmod 600 "$credentials_dir/key.pem"
+          echo "EVENT_GROUP_SCALE_CERT_FILE=$credentials_dir/cert.pem" >> "$GITHUB_ENV"
+          echo "EVENT_GROUP_SCALE_PRIVATE_KEY_FILE=$credentials_dir/key.pem" >> "$GITHUB_ENV"
+
       - name: Run scale test
         id: run-test
         env:
@@ -117,6 +132,8 @@ jobs:
             --test_env=STORAGE_BUCKET \
             --test_env=EVENT_GROUP_SCALE_DATA_PROVIDER \
             --test_env=EVENT_GROUP_SCALE_SEED \
+            --test_env=EVENT_GROUP_SCALE_CERT_FILE \
+            --test_env=EVENT_GROUP_SCALE_PRIVATE_KEY_FILE \
             //src/test/kotlin/org/wfanet/measurement/integration/k8s:EventGroupSyncScaleTest
 
       - name: Verify exported EventGroupSync metrics

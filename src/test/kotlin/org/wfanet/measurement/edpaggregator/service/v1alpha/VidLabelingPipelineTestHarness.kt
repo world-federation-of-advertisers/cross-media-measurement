@@ -224,6 +224,7 @@ import org.wfanet.measurement.edpaggregator.vidlabeling.RawImpressionUploadManif
 import org.wfanet.measurement.edpaggregator.vidlabeling.RequestIds
 import org.wfanet.measurement.edpaggregator.vidlabeling.VidLabelingDispatchSequencer
 import org.wfanet.measurement.edpaggregator.vidlabeling.VidLabelingDispatcher
+import org.wfanet.measurement.edpaggregator.vidlabeling.VidLabelingMetadataReader
 import org.wfanet.measurement.edpaggregator.vidlabeling.VidLabelingMonitor
 import org.wfanet.measurement.edpaggregator.vidlabeling.VidLabelingMonitorMetrics
 import org.wfanet.measurement.edpaggregator.vidlabeling.WorkItemIds
@@ -601,7 +602,11 @@ abstract class VidLabelingPipelineTestHarness(
     modelBlobUri = "file:///$fileBucket/$rootKey/models/model.riegeli"
     kekUri = "fake-kms://vid-labeling/$rootKey"
     fileStorage =
-      GenerationEnforcingStorageClient(FileSystemStorageClient(fileStorageRoot), fileStorageRoot)
+      GenerationEnforcingStorageClient(
+        FileSystemStorageClient(fileStorageRoot),
+        fileStorageRoot,
+        tempFolder.newFolder("rank-storage"),
+      )
     mapStorage = UriNormalizingStorageClient(fileStorage)
     metadataStorage = RecordingBlobMetadataStorageClient(fileStorage)
     kmsClient = TestEncryptedStorage.buildFakeKmsClient(kekUri, keyTemplate = "AES128_GCM")
@@ -1464,7 +1469,7 @@ abstract class VidLabelingPipelineTestHarness(
         params.rawImpressionUpload,
         params.modelLine,
         params.allowedPriorSnapshotRawImpressionUploadsList.toSet(),
-        SelectedStorageClient.parseBlobUri(params.vidRankMapStorageParams.blobPrefix).key,
+        params.vidRankMapStorageParams.blobPrefix,
         params.encryptedSubpoolMapsDek.kekUri,
         params.encryptedSubpoolMapsDek,
         params.maxEventDate,
@@ -1542,10 +1547,22 @@ abstract class VidLabelingPipelineTestHarness(
 
   protected suspend fun listHealingOperations(
     dataProviderName: String = providerName
-  ): List<UploadHealingOperation> =
-    operationsStub
-      .listUploadHealingOperations(listUploadHealingOperationsRequest { parent = dataProviderName })
-      .uploadHealingOperationsList
+  ): List<UploadHealingOperation> = buildList {
+    var pageToken = ""
+    do {
+      val page =
+        operationsStub.listUploadHealingOperations(
+          listUploadHealingOperationsRequest {
+            parent = dataProviderName
+            this.pageToken = pageToken
+          }
+        )
+      for (operation in page.uploadHealingOperationsList) {
+        add(VidLabelingMetadataReader.withHealingSteps(operationsStub, operation))
+      }
+      pageToken = page.nextPageToken
+    } while (pageToken.isNotEmpty())
+  }
 
   protected suspend fun listCorrectionCandidates(
     dataProviderName: String = providerName
@@ -2073,11 +2090,7 @@ abstract class VidLabelingPipelineTestHarness(
 
   private suspend fun readHealingOperation(name: String): UploadHealingOperation? {
     return try {
-      operationsStub.getUploadHealingOperation(
-        org.wfanet.measurement.edpaggregator.v1alpha.getUploadHealingOperationRequest {
-          this.name = name
-        }
-      )
+      VidLabelingMetadataReader.getHealingOperationWithSteps(operationsStub, name)
     } catch (e: io.grpc.StatusException) {
       if (e.status.code == io.grpc.Status.Code.NOT_FOUND) null else throw e
     }
@@ -2562,7 +2575,7 @@ abstract class VidLabelingPipelineTestHarness(
     subpoolMapStorageParams =
       SubpoolAssignerParamsKt.storageParams { blobPrefix = "file:///$fileBucket/$rootKey/subpool" }
     vidRankMapStorageParams =
-      SubpoolAssignerParamsKt.storageParams { blobPrefix = "file:///$fileBucket/$rootKey/rank" }
+      SubpoolAssignerParamsKt.storageParams { blobPrefix = "gs://fixture-rank" }
     modelStorageParams =
       SubpoolAssignerParamsKt.storageParams { blobPrefix = modelBlobUri.substringBeforeLast('/') }
     maxFileBatchSizeBytes = pipelineConfig.maxFileBatchSizeBytes
@@ -2921,7 +2934,20 @@ abstract class VidLabelingPipelineTestHarness(
   protected class GenerationEnforcingStorageClient(
     private val delegate: ConditionalOperationStorageClient,
     private val rootDirectory: File,
+    private val rankDirectory: File,
   ) : ConditionalOperationStorageClient {
+    // Metadata Storage returns bucket-relative rank keys. This synthetic bucket is local to
+    // each fixture, including when a test accesses rank data through the shared client.
+    private val rankStorage = FileSystemStorageClient(rankDirectory)
+
+    private fun isRankKey(key: String): Boolean = key.startsWith("upload/")
+
+    private fun storageFor(key: String): ConditionalOperationStorageClient =
+      if (isRankKey(key)) rankStorage else delegate
+
+    private fun directoryFor(key: String): File =
+      if (isRankKey(key)) rankDirectory else rootDirectory
+
     private val failNextDeletes = ConcurrentHashMap.newKeySet<String>()
 
     private val createTimeOverrides = ConcurrentHashMap<BlobVersion, Instant>()
@@ -2939,33 +2965,33 @@ abstract class VidLabelingPipelineTestHarness(
     }
 
     override suspend fun writeBlob(blobKey: String, content: Flow<ByteString>): StorageClient.Blob {
-      delegate.getBlob(blobKey)?.let {
-        GenerationMatchedTestHadoopFileSystem.retainVersion(File(rootDirectory, it.blobKey))
+      val storage = storageFor(blobKey)
+      storage.getBlob(blobKey)?.let {
+        GenerationMatchedTestHadoopFileSystem.retainVersion(File(directoryFor(blobKey), it.blobKey))
       }
-      return wrap(delegate.writeBlob(blobKey, content))
+      return wrap(storage.writeBlob(blobKey, content))
     }
 
     override suspend fun getBlob(blobKey: String): StorageClient.Blob? =
-      delegate.getBlob(blobKey)?.let { wrap(it) }
+      storageFor(blobKey).getBlob(blobKey)?.let { wrap(it) }
 
     /** Lists like an object store: a prefix naming no existing path never walks the root. */
     override suspend fun listBlobs(prefix: String?): Flow<StorageClient.Blob> {
-      if (prefix.isNullOrEmpty() || File(rootDirectory, prefix).exists()) {
-        return delegate.listBlobs(prefix).map { wrap(it) }
+      val storage = storageFor(prefix.orEmpty())
+      val directory = directoryFor(prefix.orEmpty())
+      if (prefix.isNullOrEmpty() || File(directory, prefix).exists()) {
+        return storage.listBlobs(prefix).map { wrap(it) }
       }
       val parent = prefix.substringBeforeLast('/', missingDelimiterValue = "")
-      if (parent.isEmpty() || !File(rootDirectory, parent).isDirectory) return emptyFlow()
-      return delegate
-        .listBlobs("$parent/")
-        .filter { it.blobKey.startsWith(prefix) }
-        .map { wrap(it) }
+      if (parent.isEmpty() || !File(directory, parent).isDirectory) return emptyFlow()
+      return storage.listBlobs("$parent/").filter { it.blobKey.startsWith(prefix) }.map { wrap(it) }
     }
 
     override suspend fun listBlobKeysAndPrefixes(prefix: String): Flow<String> =
-      delegate.listBlobKeysAndPrefixes(prefix)
+      storageFor(prefix).listBlobKeysAndPrefixes(prefix)
 
     override suspend fun getFreshnessToken(blobKey: String): String? =
-      delegate.getFreshnessToken(blobKey)
+      storageFor(blobKey).getFreshnessToken(blobKey)
 
     override suspend fun writeBlobIfUnchanged(
       blob: StorageClient.Blob,
@@ -2979,12 +3005,13 @@ abstract class VidLabelingPipelineTestHarness(
       blobKey: String,
       freshnessToken: String,
       content: Flow<ByteString>,
-    ): StorageClient.Blob = wrap(delegate.writeBlobIfUnchanged(blobKey, freshnessToken, content))
+    ): StorageClient.Blob =
+      wrap(storageFor(blobKey).writeBlobIfUnchanged(blobKey, freshnessToken, content))
 
     override suspend fun writeBlobIfNotFound(
       blobKey: String,
       content: Flow<ByteString>,
-    ): StorageClient.Blob = wrap(delegate.writeBlobIfNotFound(blobKey, content))
+    ): StorageClient.Blob = wrap(storageFor(blobKey).writeBlobIfNotFound(blobKey, content))
 
     private suspend fun wrap(blob: StorageClient.Blob): StorageClient.Blob {
       val freshnessToken = (blob as ConditionalOperationStorageClient.Blob).freshnessToken
@@ -3019,7 +3046,7 @@ abstract class VidLabelingPipelineTestHarness(
           }
 
           private suspend fun verifyGeneration() {
-            val current = delegate.getFreshnessToken(blobKey)
+            val current = storageFor(blobKey).getFreshnessToken(blobKey)
             if (current != freshnessToken) {
               throw BlobChangedException(
                 "Blob $blobKey is at generation $current, not $freshnessToken"

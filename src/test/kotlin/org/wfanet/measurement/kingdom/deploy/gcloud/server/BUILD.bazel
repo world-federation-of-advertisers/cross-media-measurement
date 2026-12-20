@@ -4,11 +4,12 @@ kt_jvm_test(
     name = "SpannerKingdomDataServerTest",
     srcs = ["SpannerKingdomDataServerTest.kt"],
     associates = [
-        "//src/main/kotlin/org/wfanet/measurement/kingdom/deploy/gcloud/server:spanner_kingdom_data_server",
+        "//src/main/kotlin/org/wfanet/measurement/common/spanner",
     ],
     test_class = "org.wfanet.measurement.kingdom.deploy.gcloud.server.SpannerKingdomDataServerTest",
     deps = [
         "@wfa_common_jvm//imports/java/com/google/common/truth",
         "@wfa_common_jvm//imports/java/org/junit",
+        "@wfa_common_jvm//imports/kotlin/kotlinx/coroutines:core",
     ],
 )

@@ -55,9 +55,10 @@ import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadFileServi
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadModelLineServiceGrpcKt.RawImpressionUploadModelLineServiceCoroutineStub
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadServiceGrpcKt.RawImpressionUploadServiceCoroutineStub
 import org.wfanet.measurement.edpaggregator.v1alpha.UploadHealingOperationServiceGrpcKt.UploadHealingOperationServiceCoroutineStub
-import org.wfanet.measurement.edpaggregator.v1alpha.getUploadHealingOperationRequest
 import org.wfanet.measurement.edpaggregator.vidlabeling.DataAvailabilitySyncWorkItemPublisher
 import org.wfanet.measurement.edpaggregator.vidlabeling.RawImpressionUploadManifestClassifier
+import org.wfanet.measurement.edpaggregator.vidlabeling.VidLabelingMetadataReader
+import org.wfanet.measurement.edpaggregator.vidlabeling.VidLabelingScheduledRunMetrics
 import org.wfanet.measurement.edpaggregator.vidlabeling.healing.CorrectionManifestReader
 import org.wfanet.measurement.edpaggregator.vidlabeling.healing.DoneBlobReplayer
 import org.wfanet.measurement.edpaggregator.vidlabeling.healing.DoneObjectMetadata
@@ -76,17 +77,24 @@ import org.wfanet.measurement.securecomputation.datawatcher.WatchedBlobs
 
 /** Scheduled Cloud Function for automatic VID-labeling correction progression. */
 class VidLabelingHealingControllerFunction(
-  private val runController: suspend () -> Unit = { controller.run() }
+  private val scheduledMetrics: VidLabelingScheduledRunMetrics = VidLabelingScheduledRunMetrics(),
+  private val runController: suspend () -> VidLabelingHealingController.RunResult = {
+    controller.run()
+  },
 ) : HttpFunction {
   override fun service(request: HttpRequest, response: HttpResponse) {
+    var completed = false
     try {
-      Tracing.withW3CTraceContext(request) {
-        runBlocking {
-          Tracing.traceSuspending("VidLabelingHealingControllerFunction") { runController() }
+      val result =
+        Tracing.withW3CTraceContext(request) {
+          runBlocking {
+            Tracing.traceSuspending("VidLabelingHealingControllerFunction") { runController() }
+          }
         }
-      }
+      completed = result.failedDataProviders == 0 && result.recoveryChecksCompleted
       response.setStatusCode(204)
     } finally {
+      scheduledMetrics.record(VidLabelingScheduledRunMetrics.Task.HEALING, null, completed)
       EdpaTelemetry.flush()
     }
   }
@@ -200,11 +208,11 @@ class VidLabelingHealingControllerFunction(
           modelLines,
           ranks,
           getHealingOperation = { name ->
-            rpcThrottlers.metadataRead.onReady {
-              operations.getUploadHealingOperation(
-                getUploadHealingOperationRequest { this.name = name }
-              )
-            }
+            VidLabelingMetadataReader.getHealingOperationWithSteps(
+              operations,
+              name,
+              rpcThrottlers.metadataRead,
+            )
           },
           rewriteDoneBlob = GcsDoneBlobRecoveryWriter(storage)::rewrite,
           rpcThrottlers = rpcThrottlers,

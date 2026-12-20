@@ -14,25 +14,13 @@
 
 package org.wfanet.measurement.edpaggregator.impressionscrub
 
-import com.google.protobuf.Any
-import com.google.protobuf.Timestamp
 import java.nio.ByteBuffer
 import java.security.MessageDigest
 import java.time.Instant
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
-import org.wfanet.measurement.api.v2alpha.DataProviderKey
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubParams
-import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubRequestParams
-import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubRequestParams.ArchivedFilesAction
-import org.wfanet.measurement.edpaggregator.v1alpha.impressionScrubRequestParams
-import org.wfanet.measurement.securecomputation.controlplane.v1alpha.CreateWorkItemRequest
-import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItem
-import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItemKt.WorkItemParamsKt.dataPathParams
-import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItemKt.workItemParams
-import org.wfanet.measurement.securecomputation.controlplane.v1alpha.createWorkItemRequest
-import org.wfanet.measurement.securecomputation.controlplane.v1alpha.workItem
 import org.wfanet.measurement.storage.SelectedStorageClient
 
 /** Exact version of a GCS object. */
@@ -53,7 +41,6 @@ sealed interface ImpressionScrubScope {
     override val dataProvider: String,
     val column: String,
     val purgeRankMaps: Boolean,
-    val archiveAction: ArchivedFilesAction,
   ) : ImpressionScrubScope
 }
 
@@ -65,83 +52,6 @@ data class ImpressionScrubRequest(
   val publicationOperationId: String? = null,
   val rawVersionCutoff: Instant? = null,
 )
-
-object ImpressionScrubWorkItems {
-  const val QUEUE = "impression-scrub-queue"
-
-  fun createRequest(
-    workItemId: String,
-    params: ImpressionScrubParams,
-    idFile: ScrubObjectVersion,
-    createTime: Timestamp,
-    archiveAction: ArchivedFilesAction,
-  ): CreateWorkItemRequest {
-    val payload =
-      Any.pack(
-        workItemParams {
-          appParams =
-            Any.pack(
-              impressionScrubRequestParams {
-                target = params
-                archivedFilesAction = archiveAction
-              }
-            )
-          dataPathParams = dataPathParams {
-            dataPath = idFile.uri
-            generation = idFile.generation
-            this.createTime = createTime
-          }
-        }
-      )
-    val request = parse(payload)
-    return createWorkItemRequest {
-      this.workItemId = workItemId
-      workItem = workItem {
-        queue = QUEUE
-        serializationKey = "impression-scrub:" + request.scope.dataProvider
-        workItemParams = payload
-      }
-    }
-  }
-
-  fun parse(payload: Any): ImpressionScrubRequest {
-    val wrapper = payload.unpack(WorkItem.WorkItemParams::class.java)
-    require(wrapper.appParams.`is`(ImpressionScrubRequestParams::class.java)) {
-      "An archived files action is required"
-    }
-    val options = wrapper.appParams.unpack(ImpressionScrubRequestParams::class.java)
-    val params = options.target
-    val archiveAction = options.archivedFilesAction
-    require(
-      archiveAction != ArchivedFilesAction.ARCHIVED_FILES_ACTION_UNSPECIFIED &&
-        archiveAction != ArchivedFilesAction.UNRECOGNIZED
-    ) {
-      "An archived files action is required"
-    }
-    require(DataProviderKey.fromName(params.dataProvider) != null) { "A DataProvider is required" }
-    require(
-      params.inputFormat == ImpressionScrubParams.InputFormat.PLAINTEXT ||
-        params.inputFormat == ImpressionScrubParams.InputFormat.EDP_KMS
-    ) {
-      "An ID file format is required"
-    }
-    require(params.referenceBucketColumn.isNotBlank()) { "A Parquet column is required" }
-    val scope =
-      ImpressionScrubScope.ReferenceBuckets(
-        params.dataProvider,
-        params.referenceBucketColumn,
-        params.purgeRankMaps,
-        archiveAction,
-      )
-    val file = wrapper.dataPathParams
-    require(wrapper.hasDataPathParams() && file.hasCreateTime()) { "A staged ID file is required" }
-    return ImpressionScrubRequest(
-      scope,
-      ScrubObjectVersion(file.dataPath, file.generation),
-      params.inputFormat,
-    )
-  }
-}
 
 /** The private storage session for one exact staging destination. */
 class StagingUploadSession(val destinationUri: String, val sessionUri: String) {
@@ -208,6 +118,11 @@ class ImpressionScrubAttempt(
 
   init {
     require(number > 0) { "Impression deletion requires a real WorkItem attempt" }
+  }
+
+  companion object {
+    /** A name reserved for raw replacements staged under the all-identity policy. */
+    const val RAW_REPLACEMENT_NAME_PREFIX = "all-identities-v1-"
   }
 }
 

@@ -21,6 +21,7 @@ uploads it) see the companion guides:
 | [Common EDP Onboarding](README.md) | EDP | Complete registration, KMS, workload trust, storage, and campaign setup |
 | [Parquet Onboarding](parquet-onboarding.md) | EDP | Upload encrypted pre-labeled reference VIDs for EDPA-managed VID labeling |
 | [Already VID-Labeled Onboarding](vid-labeled-onboarding.md) | EDP | Upload encrypted labeled RecordIO and `BlobDetails` sidecars |
+| [Impression Deletion Operations](impression-deletion-operations.md) | Operator | Deploy and verify deletion, submit requests, and recover failed work |
 | [Metadata Operator Guide](metadata-operator-guide.md) | Operator | RequisitionFetcher + ImpressionMetadata internals, tuning, scaling |
 | [Report Debugging Guide](report-debugging-guide.md) | Operator | Trace a report end-to-end and diagnose failures |
 | [Reporting Dashboard Deployment](dashboard/deployment-guide.md) | Operator | Deploy the EDPA reporting dashboard |
@@ -76,140 +77,34 @@ applicable processes. Identifiers, stages, verdicts, and failure types remain
 available. The impression verifier omits raw impression fields from both sample
 and failure logs regardless of the count-logging setting.
 
+The Results Fulfiller's [TrusTEE v2 clipping counter](report-debugging-guide.md#telemetry-metrics-and-traces-check-before-grepping-logs)
+is off by default. For an EDP in `UNNOISED` impression-count mode, set
+`enable_trus_tee_v2_clipping_metric: true` in the
+[EDP's config entry](#edp-config-event_data_provider_configs) after confirming
+that the metrics destination is approved for raw impression diagnostics. The
+counter requires [`k_anonymity_params`](#resultsfulfiller-parameters). The distinct
+VIDs that lost impressions and the total impressions lost in the base vector
+must meet `min_users` and `min_impressions`, respectively. This setting is
+independent of the measurement-value logging flag.
+
 See [Measurement value diagnostics](/docs/edpaggregator/report-debugging-guide.md#measurement-value-diagnostics)
 for the values controlled by each flag. Full gRPC request/response debug logging
 has its own setting; markets that disable value logging should review that
 setting as well.
 
-## Scrubbing retained impression identifiers
+## Impression deletion
 
-Deploy the impression scrub worker and its queue before submitting requests.
-Before upgrading a deployment that ran the preview worker, pause submissions and retry or finish
-earlier WorkItems while the preview worker is still deployed. Reconcile any unfinished file
-publications and release their provider fences. The CMMS dev rollout checks all three conditions
-before pausing the existing deployment. It stops if any work remains or if the check cannot read
-the Secure Computation and EDPA Spanner databases using the deployment service account. Fresh
-installations have no preview work to drain; the preview lane was only deployed in dev. To retry a
-terminal failure after upgrading, first confirm it has no unfinished publication or fence, then
-submit a new request with an explicit archive option.
+For setup and day-to-day operation, use the [Impression deletion operations guide](impression-deletion-operations.md).
+It covers operator credentials, archive options, and how to submit a deletion.
 
-Apply the Metadata Storage schema migration and upgrade its backend and public service before
-enabling the new worker and CLI. Workers reject a mismatched request format
-so archive deletion always requires an explicit choice. Give operators access to a private staging prefix dedicated to scrub
-requests. Do not grant public access or configure upload notifications on this
-prefix. Grant operators `storage.objects.create` and `storage.objects.get` on the
-private request prefix so the CLI can verify retries against the staged generation.
-The CLI reads the request staging location from the deletion worker's `input-prefix` setting.
-Keep the exact request file generation available while a deletion is active.
-A retry cannot use a reuploaded generation. Remove the input only after the
-deletion reaches a terminal state and its workers are done. Configure bucket
-retention and soft delete for the impression object prefixes according to the
-market's erasure obligations. A version held by these policies may remain
-recoverable even after Cloud Storage accepts a delete.
-
-Submit the **reference buckets** to delete from raw Parquet. The request applies to the
-specified top-level column and preserves impression rows, their event IDs, and labeled files.
-
-To also remove matching assignments from the DataProvider’s registered rank index maps across
-model lines and dates, add `--purge-rank-maps` after meeting the rank cleanup rollout
-prerequisite below. The selected reference bucket column finds matching impressions in
-current and retained raw files. The worker then uses each memoized model line's configured
-user ID to find its saved rank, which can come from a different column. The worker checks
-ranks before it clears raw identifiers, so include the flag on the first request. If older raw
-copies are soft-deleted, the worker cannot read them to find fingerprints and stops before
-changing any files.
-
-GCS Object Versioning can retain previous generations, including the files just replaced.
-Every request must choose exactly one way to handle archived copies:
-
-*   `--purge-archived-files` clears only the requested identifiers from archived raw files. GCS
-    generations are immutable, so the worker saves and verifies a replacement in the EDP's
-    configured private archive prefix before removing the original generation. Versions with
-    no matches remain in their original location. Later requests also inspect the private copies.
-*   `--delete-archived-files` deletes all archived raw files in scope, including versions with
-    no matches and any copies already in the EDP's private archive prefix.
-
-Either option also includes archived rank maps if you pass `--purge-rank-maps`. No archive option
-bypasses retention, holds, or soft delete. A request cannot report archive erasure while a copy
-it needs to remove remains recoverable.
-
-Coordinate replays, corrections, and backfills with the operator responsible for the upstream
-data. Deletion requests do not apply to future uploads.
-
-Create a one-column UTF-8 CSV file with a header of `reference_bucket` and one bucket per row.
-Use `--input-format plaintext` for an unencrypted file; the CLI
-uploads it unchanged. Use `--input-format edp-kms` for a file encrypted
-directly with the DataProvider's Cloud KMS key and no additional authenticated
-data. The CLI uploads that ciphertext unchanged; only the worker decrypts it.
-Direct Cloud KMS encryption limits the original CSV to 64 KiB.
-
-Plan for up to about one million users per plaintext request when each user has one reference ID.
-The reference IDs are numbers up to about four billion. Written as decimal digits in the CSV,
-one million IDs take about 10.5 MiB with one ID per line and LF line endings. This should cover
-most deletion requests. Use caution with files larger than 16 MiB or one million data rows:
-the workers load the list into memory. Check memory and runtime at the planned worker
-concurrency before submitting a larger request.
-
-For example, build `//src/main/kotlin/org/wfanet/measurement/edpaggregator/tools:ImpressionScrub`
-and invoke its launcher:
-
-```shell
-ImpressionScrub submit \
-  --metadata-storage-public-api-target=METADATA_STORAGE_API_TARGET \
-  --secure-computation-public-api-target=SECURE_COMPUTATION_API_TARGET \
-  --secure-computation-public-api-cert-host=SECURE_COMPUTATION_CERT_HOST \
-  --tls-cert-file=CLIENT_CERT_PEM \
-  --tls-key-file=CLIENT_KEY_PEM \
-  --cert-collection-file=TRUSTED_ROOTS_PEM \
-  --data-provider=dataProviders/DATA_PROVIDER_ID \
-  --request-id=REQUEST_UUID \
-  --scrub-storage-config=gs://EDPA_CONFIG_BUCKET/impression-scrub.properties \
-  --reference-bucket-column=publisher_reference_bucket \
-  --purge-archived-files \
-  --input-format=plaintext \
-  --input-file=REFERENCE_BUCKETS_CSV
-```
-
-Use the deletion worker's storage configuration. Before staging the request or
-reserving its WorkItem, the CLI checks that the column supplies a VID labeler
-user ID or user ID fingerprint for the selected EDP. Make sure the submitting
-account can read the storage configuration and the VID labeling configuration
-it references.
-
-### Monitor and retry a deletion
-
-The operator who submits the request is responsible for monitoring it through
-completion. Keep the original `--request-id`, input file, and options. The CLI
-prints the deletion resource name and state. A successful CLI exit means the
-request was submitted; it does not confirm deletion or cleanup. The CLI waits
-at most 30 seconds for each request to Metadata Storage or Secure Computation.
-
-1. If the CLI is interrupted or reports that the planner could not be queued,
-   rerun the original command with the same request ID, unchanged input file,
-   and options, even if the CLI printed no resource name. This resumes the
-   same request and queues the planner if it is missing. An accepted request
-   can block the next deletion for the EDP before its planner is queued.
-2. Use the printed resource name to check the overall request with
-   `ImpressionScrub status`. It uses the same Metadata Storage endpoint and
-   operator certificate as submission.
-
-   ```shell
-   ImpressionScrub status \
-     --metadata-storage-public-api-target=METADATA_STORAGE_API_TARGET \
-     --tls-cert-file=CLIENT_CERT_PEM \
-     --tls-key-file=CLIENT_KEY_PEM \
-     --cert-collection-file=TRUSTED_ROOTS_PEM \
-     --deletion=dataProviders/DATA_PROVIDER_ID/impressionDeletions/DELETION_ID
-   ```
-
-   If a WorkItem reaches `FAILED`, resolve the cause and use Secure Computation's
-   `RetryWorkItem` RPC on that item. Then continue monitoring the overall deletion.
-3. Wait for the deletion resource to reach `SUCCEEDED` before confirming
-   deletion and cleanup. A single WorkItem finishing or a GCS purge still
-   pending under a retention policy is not confirmation. `REJECTED` means
-   preflight failed before any files changed. If you need to submit a new
-   request after either terminal state, correct any preflight issue and use a
-   new request ID.
+* <a name="scrubbing-retained-impression-identifiers"></a>[What a deletion changes](impression-deletion-operations.md#what-a-deletion-changes)
+* <a name="deploying-the-impression-scrub-worker"></a>[Deploy the deletion worker and API](impression-deletion-operations.md#deploying-the-impression-scrub-worker)
+* <a name="verify-deletion-with-synthetic-impressions"></a>[Verify deletion with synthetic impressions](impression-deletion-operations.md#verify-deletion-with-synthetic-impressions)
+* <a name="monitor-and-retry-a-deletion"></a>[Monitor and retry a deletion](impression-deletion-operations.md#monitor-and-retry-a-deletion)
+* <a name="upgrade-from-the-prerelease-labeled-file-deletion-worker"></a>[Upgrade from the prerelease worker](impression-deletion-operations.md#upgrade-from-the-prerelease-labeled-file-deletion-worker)
+* <a name="when-temporary-file-cleanup-is-blocked"></a>[Resolve blocked cleanup](impression-deletion-operations.md#when-temporary-file-cleanup-is-blocked)
+* <a name="retiring-a-deletions-planning-records"></a>[Retire planning records](impression-deletion-operations.md#retiring-a-deletions-planning-records)
+* <a name="sizing-a-deletion-for-a-48-hour-target"></a>[Size workers for large deletions](impression-deletion-operations.md#sizing-a-deletion-for-a-48-hour-target)
 
 ## Architecture
 
@@ -355,11 +250,19 @@ The watched-path types per EDP:
    supplies the exact source identity and recovery authorization. The source is application-owned
    so approved historical recovery can reuse its original generation.
 
-Deploy the release that introduces queued routes with one **Update CMMS** run, during a window
-with no raw `done` notifications in flight and no active healing operation. Terraform creates the
-dispatch queue and its IAM grants before it uploads the DataWatcher configuration. Follow
-[the VID dispatch migration guide](../operations/migrating-vid-labeling-dispatch.md) for the
-deployment order, generation-checked CLI retries and rollback.
+Before introducing a queued route, run Update CMMS with `apply: false` from an
+approved current ref that keeps the deployed DataWatcher config path and contents.
+Use a published compatible image tag and set only the approved
+[operator route](#operator-alert-notifications) in the environment's tfvars.
+Review the Terraform plan before applying: it must provision the dispatch queue
+and both dispatch policies without uploading a changed DataWatcher config.
+After review, stage using the same ref and image tag with `apply: true`.
+Verify receipt of a test notification before following the
+[VID dispatch migration guide](../operations/migrating-vid-labeling-dispatch.md)
+to switch DataWatcher. Choose a window with no raw `done` notifications in flight
+and no active healing operation.
+For environments already using queued dispatch, verify the existing route without
+switching modes.
 
 Requisition blobs are not watched in the recommended configuration. RequisitionFetcher creates
 their WorkItems directly after the blob and all associated metadata rows are durable.
@@ -419,6 +322,21 @@ the response but does not terminate application work; retries, duplicate deliver
 and independent test triggers still need idempotent handling. Instance concurrency
 alone is not a durable lock. See the [Metadata Operator Guide](metadata-operator-guide.md)
 for sizing.
+
+The consecutive report failures rule uses one checkpoint per provider under
+`fetcher-monitoring/pass-outcomes/` in that provider's configured
+`requisition_storage.gcs.bucket_name` bucket. The checkpoint stores only whether each of the two
+latest completed passes had report failures. A clean pass, including an empty pass, breaks the
+streak. If writing the checkpoint fails, the Fetcher logs the error and reports a gap. The
+alert waits for two observed failing passes after the gap and does not count a first failure more
+than 24 hours old. Checkpoint work has a two-second budget per provider pass. Once enabled,
+the separate freshness alert covers missing or aborted passes.
+
+Grant the Fetcher service account `storage.objects.get` to read the checkpoint,
+`storage.objects.create` to create it, and `storage.objects.update` to update its metadata.
+For a custom role, scope these permissions to the checkpoint prefix. The bucket's
+**Storage Object Admin** role (`roles/storage.objectAdmin`) also satisfies these requirements
+and is already granted by the standard Terraform deployment.
 
 Config: [`RequisitionFetcherConfig`](#requisitionfetcher-config-requisitionfetcherconfig).
 
@@ -486,6 +404,11 @@ group by `edpa_data_availability_monitor_data_date`,
 the data-date label. Aggregating away the data-date label preserves the total count but loses the
 date that an operator needs for targeted recovery. Healthy-date and legitimate-deletion count
 points omit the data-date label to avoid creating non-actionable per-date series.
+For the dedicated spurious-deletion diagnostics, use
+`edpa.data_availability.monitor_spurious_deletion_count_by_date` for findings grouped by data date
+and `edpa.data_availability.monitor_spurious_deletion_count_without_date` for the latest count of
+findings without a determinable date. The older diagnostics are retained for existing queries.
+
 Alert when `edpa.data_availability.noncanonical_spurious_deletion_count` is greater than zero. This
 gauge counts spurious deletions whose blob URI does not contain the expected model-line prefix and
 `YYYY-MM-DD` folder, so the monitor cannot attach
@@ -1155,9 +1078,11 @@ and secret mapping variables should mount only the metadata and control-plane mT
 roots.
 
 The module creates alerts for approval pending, stalled controllers, manifest mismatches,
-out-of-retention candidates, and plans in `NEEDS_ATTENTION`. Configure
-`vid_labeling_healing_alert_notification_channels`; each incident links its condition to the plan
-inspection or retry action, while approval remains a separate operator decision.
+out-of-retention candidates, and plans in `NEEDS_ATTENTION`. Use the
+[operator notification route](#operator-alert-notifications) in managed CMMS.
+Standalone deployments can use `vid_labeling_healing_alert_notification_channels`
+when no shared route is set. Each incident links to inspection or retry steps;
+approval is a separate operator decision.
 
 Availability recovery uses the same notification channels. The dispatch and health passes emit
 per-DataProvider gauges for pending age, failed execution generations, terminal task
@@ -1180,10 +1105,9 @@ equivalent status-object write access for non-GCS sources.
 The `vid_labeling_availability_alert_thresholds` defaults are 24 hours for pending age, three failed
 execution generations, and one hour of publication silence. Terminal failures and monitoring
 errors alert at one. Each observed threshold breach is evaluated without an additional retest
-window: the ages and execution counts already include the relevant persistence. Configure the existing
-`vid_labeling_healing_alert_notification_channels` to deliver these incidents. An empty list
-creates incidents without sending notifications. Before relying on delivery, verify the channel
-in Cloud Monitoring and confirm that a test notification reaches the intended operator.
+window: the ages and execution counts already include the relevant persistence.
+Availability policies use the same [operator route](#operator-alert-notifications) as healing.
+Verify test receipt before relying on delivery.
 
 With Terraform 1.7 or newer, check the alert policy module without creating cloud resources with
 `terraform test` in
@@ -1293,6 +1217,80 @@ The ResultsFulfiller calls it to compare its impression count with the count Met
 
 ---
 
+## Operator alert notifications
+
+TODO(world-federation-of-advertisers/cross-media-measurement#4912): Configure
+approved routes in the managed environments and record test notification receipt.
+Track this work in [issue #4912](https://github.com/world-federation-of-advertisers/cross-media-measurement/issues/4912).
+
+The weekly recovery completion check uses the existing recovery errors metric. On CMMS rollback to
+a revision without its Terraform descriptor resource, remove that resource from the CMMS Terraform
+state before applying the earlier revision so it cannot delete the descriptor:
+
+```sh
+terraform state rm module.edp_aggregator.google_monitoring_metric_descriptor.availability_recovery_errors
+```
+
+For each CMMS environment, record the team responsible for receiving EDPA alerts.
+Set `edpa_operator_alert_route` in that environment's Terraform inputs. Set
+`owner` to the responsible team and `channels` to the approved Cloud Monitoring
+resource names (`projects/PROJECT/notificationChannels/CHANNEL_ID`). Review the
+plan for both DataWatcher triggers, cleanup, VID healing and availability,
+queued VID dispatch, and Dashboard Compliance where those policies are deployed.
+CMMS reads managed settings from `src/main/terraform/gcloud/cmms/envs/dev.tfvars`,
+`head.tfvars`, and `qa.tfvars` in the same directory.
+
+From the repository root, review the saved CMMS plan before applying it:
+
+```shell
+terraform -chdir=src/main/terraform/gcloud/cmms show tfplan
+```
+
+For each affected alert, compare `notification_channels` with the approved
+channel IDs (or confirm the list is empty for an approved opt-out). Check that
+existing alert policies are not marked for deletion or replacement. Run this
+review against the environment's existing Terraform state before adding a
+managed route. To verify the notification channels for every targeted policy using
+mocked Terraform plans, run these commands from the repository root:
+
+```shell
+terraform -chdir=src/main/terraform/gcloud/cmms init -backend=false
+python3 src/test/terraform/gcloud/cmms/edpa_observability_test.py
+```
+
+An approved opt-out still needs an `owner` and a nonempty `opt_out_reason`; omit
+`channels` for that case. An omitted route preserves the legacy channel inputs
+during migration. In particular, opening a Monitoring incident on an unrouted
+policy does not notify the operator.
+
+Send a test to each approved route during setup and confirm receipt with the
+intended operator. Record the environment, route and owner, linked policy IDs,
+test time and receipt evidence in the operator's deployment record. Before a new
+queued VID dispatch cutover, the failed-dispatch and retry-exhausted policies
+must be deployed on a nonempty approved route with confirmed test delivery.
+An opt-out cannot satisfy this prerequisite.
+
+### Impression validation alerts
+
+Results Fulfiller impression validation has four alert policies on the operator route:
+
+| Policy | Severity | Fires when |
+|---|---|---|
+| `impression_validation_failure` | `ERROR` | A deviation exceeds an EDP's failure band, so a requisition was refused. |
+| `impression_validation_warning` | `WARNING` | A deviation exceeds an EDP's warning band. The requisition was fulfilled. |
+| `impression_validation_request_errors` | `WARNING` | A call to an EDP's impression query endpoint did not complete, so requisitions were fulfilled without validation. |
+| `impression_validation_errors` | `ERROR` | Validation failed unexpectedly, usually from a bug, so requisitions were fulfilled without validation. |
+
+Incidents are grouped by DataProvider. The policies are created disabled and are enabled only
+when `edpa_operator_alert_route` sets channels and
+`edpa_impression_validation_metric_policies_enabled` is `true`. Set it in an environment after
+validation is running there and its metrics appear in Cloud Monitoring. Their metrics appear in Cloud Monitoring only after validation runs for an EDP, so the
+policies can be deployed before any EDP enables validation.
+
+Cloud Monitoring is stateful: every mismatch counts toward its policy, but a DataProvider's open
+incident notifies once and re-notifies daily, so further mismatches while it is open do not send
+separate notifications. An incident closes an hour after the last event.
+
 ## Config file formats
 
 All examples use generic placeholders. Each file is uploaded to `EDPA_CONFIG_BUCKET`
@@ -1397,6 +1395,13 @@ configs {
         client_private_key_resource_path: "/tmp/edp_certs/<edp-id>_tls.key"
       }
       noise_params { noise_type: CONTINUOUS_GAUSSIAN }
+      # Optional. Validates impression counts against the EDP's own count. See
+      # "Impression validation" below.
+      # impression_validation {
+      #   endpoint_uri: "https://IMPRESSION_QUERY_ENDPOINT"
+      #   warning { threshold_fraction: 0.02 minimum_absolute_deviation: 100 }
+      #   failure { threshold_fraction: 0.1 minimum_absolute_deviation: 100 }
+      # }
       # Required for each contributor when model_line_cutovers is configured.
       # The prefix is immediately above the model-line directory.
       # model_line_data_sources {
@@ -1474,6 +1479,66 @@ For rollback, pause the RequisitionFetcher scheduler and disable the WorkItem co
 or repair all directly dispatched groups in `STORED`, `QUEUED`, or `PROCESSING`. Restore the
 RequisitionFetcher binary and configuration as a unit before resuming the scheduler. Do not remove
 `work_item_dispatch` while the new binary is deployed: the field is required.
+
+### Impression validation
+
+The Results Fulfiller can compare each impression requisition's count with the EDP's own count
+before fulfilling it. The EDP provides an HTTP endpoint that implements `DataProviderImpressionQuery`
+(`wfa/measurement/api/v2alpha/data_provider_impression_query.proto`), and validation for that EDP is
+configured in the `impression_validation` block of its `results_fulfiller_params` in the
+RequisitionFetcher config. RequisitionFetcher attaches those params to every WorkItem, so each
+WorkItem carries the policy it was dispatched with. Deploying an endpoint alone does not enable
+validation: an EDP is validated only when its `results_fulfiller_params` include
+`impression_validation`.
+
+Fields of `impression_validation` (`ResultsFulfillerParams.ImpressionValidationParams`):
+
+| Field | Required | Default | Meaning |
+|---|---|---|---|
+| `endpoint_uri` | Yes | | The EDP's endpoint. Must use HTTPS. |
+| `warning` | Yes | | Band that records a warning. Fulfillment continues. |
+| `failure` | No | Never refuse | Band that refuses the requisition. Each threshold must be at least the `warning` one. |
+| `minimum_impression_count` | No | 1000 | EDP count below which the counts are not compared. 0 always compares. |
+| `request_timeout` | No | 30 seconds | Timeout of each call to the endpoint. |
+
+A band triggers only when the deviation is strictly greater than both its `threshold_fraction` and
+its `minimum_absolute_deviation`. RequisitionFetcher and the Results Fulfiller both reject invalid
+values.
+
+The count compared is the requisition's total before any per-user cap, VID sampling, or noise. The
+Results Fulfiller sends the entity keys of the requisition's EventGroups, its collection interval,
+and its event filter, and authenticates with a Google-issued ID token for its service account, with
+the endpoint URI as the audience. The EDP must allow that service account to invoke the endpoint.
+
+Outcomes:
+
+| Outcome | Effect |
+|---|---|
+| The deviation is within the failure band (`PASSED`, possibly with a warning) | The requisition is fulfilled. |
+| The deviation exceeds the failure band (`FAILED`) | The requisition is refused as `UNFULFILLABLE` before its result is published. |
+| The EDP skips the query, or its count is below `minimum_impression_count` | The requisition is fulfilled. |
+| The call does not complete: a timeout, or an HTTP, authentication, or client error | The error is recorded and logged, and the requisition is fulfilled. |
+
+Roll out the reader before the producer. Deploy Results Fulfiller and RequisitionFetcher versions
+that read `impression_validation` first; an older RequisitionFetcher rejects a config containing the
+field, and an older Results Fulfiller ignores it. Then add the block to the EDP's
+`results_fulfiller_params`.
+
+Operators can follow validation in Cloud Monitoring through the Results Fulfiller's metrics, under
+`workload.googleapis.com/`:
+
+| Metric | Labels | Use |
+|---|---|---|
+| `edp_validation.report_results` | `edp_validation.result` | `PASSED`, `FAILED`, or `SKIPPED` per requisition. A `FAILED` point is a refused requisition. |
+| `edp_validation.queries_total` | `edp_validation.data_provider`, `edp_validation.verdict` | Verdicts per EDP. |
+| `edp_validation.deviation_fraction` | `edp_validation.data_provider`, `edp_validation.verdict` | How far counts deviate. |
+| `edp_validation.skipped_queries` | `edp_validation.data_provider`, `edp_validation.skip_reason` | Skips, by reason. |
+| `edp_validation.cf_errors` | `edp_validation.data_provider`, `edp_validation.error_type` | Calls that did not complete, such as `http_403` or a timeout. |
+
+Publisher-specific setup, such as deploying an EDP's endpoint and its credentials, is documented
+with the endpoint. For Meta's endpoint, see the
+[Meta impression-query function](https://github.com/world-federation-of-advertisers/edp-components/blob/main/src/main/kotlin/org/wfanet/measurement/edpcomponents/meta/README.md)
+in edp-components.
 
 ### EventGroupSync config (`EventGroupSyncConfigs`)
 
@@ -1830,8 +1895,9 @@ model_line_cutovers {
 
 For every nonempty DataAvailabilitySync `external_impression_path`, configure the same
 `data_provider_name`, storage backend and root, and normalized `edp_impression_path` here.
-`data_provider_name` is also required when the spurious-deletion check is enabled. VidLabelingMonitor retains internal pipeline recovery. DataAvailabilityMonitor may also
-inspect internal cutover contributors with the matching data provider ownership.
+`data_provider_name` is also required when the spurious-deletion check is enabled.
+VidLabelingMonitor retains internal pipeline recovery. DataAvailabilityMonitor may also inspect
+internal cutover contributors with the matching data provider ownership.
 
 Configure the same cutover in RequisitionFetcher, DataAvailabilitySync, and
 DataAvailabilityMonitor. Monitor both contributing model lines. The replacement line is required
@@ -1840,16 +1906,66 @@ from `cutover_date`; the historical line remains required through
 uses its own storage client and `edp_impression_path`. Dates outside the configured windows do not
 produce cutover alerts.
 
+To enable the spurious-deletion check, set these two fields in the selected `configs` entry:
+
+- `spurious_deletion_lookback_days`: a positive lookback in days. Omit it or set it to zero to
+  skip the check. The deleted record's data interval must overlap the lookback.
+- `impression_metadata_connection`: the mounted client certificate, private key, and Metadata
+  Storage trust bundle paths (`cert_file_path`, `private_key_file_path`, and
+  `cert_collection_file_path`). Use the matching `data_provider_name`. The function reads its
+  config at startup.
+
+#### Verify the spurious-deletion incident in Dev
+
+1. Deploy the stack to Dev with **Apply the new configuration**. Deploy the same
+   `data-availability-monitor` artifact and entry point as a separate, private Dev function for
+   this test. Reuse the Dev `IMPRESSION_METADATA_TARGET` and Cloud Monitoring exporter settings.
+   Point `EDPA_CONFIG_STORAGE_BUCKET` and `CONFIG_BLOB_KEY` at a temporary config with only the
+   synthetic delivery below, using a one-day lookback and UTC. Give its service account access
+   to read the config and list and read objects in the synthetic fixture bucket, plus Cloud
+   Monitoring metric write access. Grant it `roles/secretmanager.secretAccessor` on the three
+   existing Dev secrets (data-availability client certificate, key, and Metadata Storage CA),
+   and mount them at the configured paths. Grant the operator `roles/run.invoker` on the
+   temporary function's Cloud Run service for authenticated calls.
+2. Use the synthetic provider `dataProviders/edpa-scrub-cloud-fixture` and its Dev fixture bucket
+   `halo-cmm-dev-edpa-scrub-fixture`. Use impression path `availability-monitor-fixture` and model
+   line `modelProviders/scrub-fixture/modelSuites/scrub-fixture/modelLines/spurious-deletion-monitor`,
+   separate from the scrub test's model line. Upload a uniquely named disposable file under
+   `availability-monitor-fixture/model-line/spurious-deletion-monitor/YYYY-MM-DD/`. Use the
+   authorized Dev client to call `AcquireDataAvailabilitySyncLease` with
+   `name=dataProviders/edpa-scrub-cloud-fixture/dataAvailabilitySyncLeases/<uuid-v4>` and a
+   separate UUIDv4 `request_id`. Call `CreateImpressionMetadata` with the provider as `parent`
+   and the returned lease name as `data_availability_sync_lease`. Supply the exact GCS URI,
+   file type URL, test model line, interval within the lookback, and synthetic entity key or
+   event-group reference. Save the metadata name and etag. Call `ReleaseDataAvailabilitySyncLease`
+   with the lease name, lease etag, and a fresh UUIDv4 request ID.
+3. Save the existing Dev policy settings, then temporarily enable only **EDPA: Availability
+   monitor found spurious deletions**, with no notification channels. Call
+   `MarkImpressionMetadataDeleted` with the metadata name and etag. Leave the file in place and
+   invoke the temporary function. In Cloud Monitoring, save the `findings` point from
+   `edpa.data_availability.monitor_spurious_deletion_check_time` and the open incident link for
+   the test delivery.
+4. Delete only that file generation and invoke the same function again. Verify that a newer
+   `clean` result for the same provider, model line, path, and bucket clears the condition before
+   the ten-minute findings window expires. Save the same incident's closed state. Whether the
+   trial passes or fails, restore the policy settings. If the test record is still active, mark
+   it deleted using its current etag before removing any remaining test file generation. Remove
+   the temporary function, config, and access grants.
+
 ### EDP config (`event_data_provider_configs`)
 
 Proto: `wfa/measurement/config/edpaggregator/event_data_provider_configs.proto`.
-Read by the ResultsFulfiller TEE. One `event_data_provider_config` per EDP; carries
-that EDP's KMS, TLS, and consent material.
+The Results Fulfiller, VID Labeler, VID Rank Builder, and Subpool Assigner
+workers read the shared file. It has one `event_data_provider_config` entry
+per EDP. The Results Fulfiller rejects duplicate `data_provider` values at
+startup.
 
 ```textproto
 # proto-message: wfa.measurement.config.edpaggregator.EventDataProviderConfigs
 event_data_provider_config {
   data_provider: "dataProviders/DATA_PROVIDER_ID"
+  # Optional. Set to true to enable TrusTEE v2 clipping telemetry for this EDP.
+  # enable_trus_tee_v2_clipping_metric: true
   kms_config {
     kms_type: GCP                                  # or an AWS type; see common onboarding
     kms_audience: "//iam.googleapis.com/projects/EDP_PROJECT_NUMBER/locations/global/workloadIdentityPools/POOL/providers/PROVIDER"
@@ -1873,6 +1989,14 @@ fields without `kms_audience` or `service_account`. The alternative
 `kms_type: AWS` uses a GCP-WIF hop and therefore requires those two GCP fields as
 well. Both paths are documented in the
 [common onboarding guide](README.md#aws-kms).
+
+The setting controls telemetry only. Leave it absent during the standard image
+upgrade. Older worker images reject unknown fields in this shared file, so
+upgrade every reader before enabling it. Update the config through its normal
+deployment path and restart the Results Fulfiller workers to read the new
+setting. Verify the counter in the approved metrics destination after an
+eligible fulfillment with clipping. Remove the field before rolling back
+any reader to an image that does not recognize it.
 
 ### ResultsFulfiller parameters
 
@@ -1978,6 +2102,36 @@ terraform plan
 terraform apply
 ```
 
+For Requisition Fetcher freshness in the Overview dashboard, derive
+`edpa_fetcher_data_providers` from the same config you
+deploy. From the repository root, set `CONFIG_DIR` to the directory with the two
+deployed configs and `SECURE_COMPUTATION_PUBLIC_API_TARGET` to the deployed public
+API target, then run:
+
+```bash
+FETCHER_MONITORING_DIR=$(mktemp -d)
+bazelisk run \
+  //src/main/kotlin/org/wfanet/measurement/edpaggregator/deploy/gcloud/requisitionfetcher:ValidateRequisitionFetcherConfig \
+  -- \
+  --requisition-fetcher-config="$CONFIG_DIR/requisition-fetcher-config.textproto" \
+  --data-watcher-config="$CONFIG_DIR/data-watcher-config.textproto" \
+  --control-plane-target="$SECURE_COMPUTATION_PUBLIC_API_TARGET" \
+  --data-providers-output="$FETCHER_MONITORING_DIR/providers"
+jq -Rn '{edpa_fetcher_data_providers: [inputs]}' \
+  < "$FETCHER_MONITORING_DIR/providers" > "$FETCHER_MONITORING_DIR/fetcher.tfvars.json"
+```
+
+In the Terraform root, include `-var-file="$FETCHER_MONITORING_DIR/fetcher.tfvars.json"`
+when saving the plan and apply that saved plan. If you wrap the module in your own
+Terraform root, declare `edpa_fetcher_data_providers` as a `set(string)` input and
+forward it to the module. Set `edpa_fetcher_freshness_wait_minutes` in your deployment
+variables to change the wait for both the alert and Overview. If you resume Cloud Scheduler through
+Terraform outside **Update CMMS**, include one `-replace` per configured provider when planning the
+resume, for example `-replace='module.edp_aggregator.time_static.edpa_fetcher_provider_enabled["dataProviders/ID"]'`
+(adjust the address for your Terraform root). This gives each provider a full new grace window.
+Terraform requires the derived list when enabling the dashboard. An explicitly empty
+list is valid if the deployed config has no providers.
+
 Both GKE services are populated by applying a K8s **Kustomization** generated from
 [CUE](https://cuelang.org/) via Bazel. The `src/main/k8s/dev` configuration is a
 usable base — substitute your own values. The steps below are one valid path; adjust
@@ -2065,11 +2219,51 @@ two Update CMMS runs from interleaving.
 
 For an incompatible upgrade requiring coordinated shutdown, select `drain-workers=true` in
 **Update CMMS**. Do not invoke child deployment workflows independently; doing so bypasses its
-worker-quiescence barrier. This opt-in maintenance mode performs the following order:
+worker-quiescence barrier.
 
-1. Pause the RequisitionFetcher scheduler after image publication and configuration validation.
-   Record the confirmed pause time; control-plane and Terraform preparation count toward the
-   full thirty-minute Scheduler attempt window.
+Before starting the workflow, schedule a
+[Cloud Monitoring snooze](https://docs.cloud.google.com/monitoring/alerts/snooze)
+for the planned dead-letter consumption pause. For each affected **EDPA work queue** alert policy,
+use its full policy resource name and the exact ID of its dead-letter subscription. Create one
+snooze per policy, starting before the listener is paused and ending at a fixed time after it is
+expected to resume:
+
+```bash
+gcloud monitoring snoozes create \
+  --project="$PROJECT_ID" \
+  --display-name="EDPA rollout: $DLQ_SUBSCRIPTION_ID" \
+  --criteria-policies="$QUEUE_ALERT_POLICY" \
+  --criteria-filter='resource.labels.subscription_id="'"$DLQ_SUBSCRIPTION_ID"'"' \
+  --start-time="$START_TIME" \
+  --end-time="$END_TIME"
+```
+
+Set `QUEUE_ALERT_POLICY` to `projects/PROJECT_ID/alertPolicies/POLICY_ID` and use
+RFC 3339 timestamps for `START_TIME` and `END_TIME`, with a duration in whole minutes.
+Use the dead-letter **subscription ID**,
+not the topic, work subscription, or full subscription resource name. Keep the policy and filter
+together: an unfiltered snooze would also suppress queue age and new dead-letter arrivals.
+The filtered snooze prevents new matching 30-minute depth incidents and closes existing matching
+ones. Queue age and new dead-letter arrival incidents can still open on the work subscription
+where configured. The separate VID dispatch WorkItem retry-exhaustion
+policy is outside the snooze. Confirm the snooze is active before the listener is paused.
+It expires automatically; use **End now** if the listener resumes early and the snooze is still
+active. If the rollout slips, reassess whether a new bounded window is needed.
+
+Before relying on this procedure for a rollout, verify it in Dev against isolated test
+subscriptions and an enabled copy of the queue policy. Keep the test dead-letter subscription
+nonempty for at least 30 minutes during the snooze and confirm no depth incident opens. Cross the
+queue age threshold and cause a new dead-letter arrival on the work subscription; verify those
+incidents open where configured. Keep the depth condition met through expiry and confirm it can
+open an incident again. Record the policy, subscription IDs, and incident and expiry times.
+
+The opt-in maintenance workflow performs the following order:
+
+1. After image publication and configuration validation, pause the Requisition Fetcher scheduler.
+   If an existing freshness policy is enabled, start a three-hour Cloud Monitoring snooze
+   before pausing; the Terraform service account needs `roles/monitoring.snoozeEditor` for that
+   step. Record the confirmed pause time. Control-plane and Terraform preparation count toward
+   the full thirty-minute Scheduler attempt window.
 2. Roll `secure-computation-internal-api-server` and
    `secure-computation-public-api-server` with WorkItem publication, legacy reconciliation, and
    dead-letter consumption paused. The APIs remain available to producers and existing workers;
@@ -2090,6 +2284,17 @@ worker-quiescence barrier. This opt-in maintenance mode performs the following o
    the TEE autoscalers, changes both process-level gates to enabled, and starts only the new worker
    version.
 8. Continue the remaining deployment and tests normally.
+
+The Fetcher freshness rule and Overview use the same validated provider list and
+`edpa_fetcher_freshness_wait_minutes` setting. A completed empty pass resets the clock.
+If deployed, the dashboard continues to show freshness during the pause. Resuming Scheduler starts
+a full new window; an apply while Scheduler is already enabled preserves the clock. For manual
+deployments, see [the Terraform setup](#step-2--deploy-infrastructure-with-terraform).
+
+If the workflow started a snooze, activation requires at least 30 minutes left on it.
+A successful resume ends the snooze; a failed rollout leaves it to expire at its original
+deadline. Retries cannot extend it. If less than 30 minutes remain, start a new coordinated
+rollout after it expires. A rollout without a snooze skips these checks.
 
 If the workflow fails after pausing RequisitionFetcher but before the final Terraform apply, leave
 RequisitionFetcher and any quiesced TEE consumers paused and rerun the complete **Update CMMS**
@@ -2385,21 +2590,6 @@ For tracing a specific report and the full failure-mode catalog (model-line mism
 missing impression blobs, KMS-type mismatch, MIG scaling, capacity exhaustion), see
 the [Report Debugging Guide](report-debugging-guide.md).
 
-### Upgrade from the prerelease labeled-file deletion worker
-
-Skip this procedure on installations that never ran the prerelease worker that
-rewrote labeled files. On installations that ran it, complete these steps before
-applying `relax-legacy-publication-sidecar-requirements.sql`:
-
-1. Pause deletion submissions. Let the old worker finish accepted requests and
-   reconcile any prepared labeled-file publications with the old worker.
-2. Stop all old deletion workers and disable their access to the old publication
-   API. Verify that no labeled-file publication remains prepared and uncommitted.
-   The migration checks the journal but cannot prevent an old writer from adding
-   an entry after that check.
-3. Apply the migration and deploy the new Metadata Storage service and deletion
-   worker before resuming deletion submissions. Keep the old workers stopped.
-
 ### VID labeling dispatch recovery
 
 Newly registered uploads normally start through fast-path dispatch. Registration
@@ -2460,421 +2650,205 @@ error_message. Identity and immutable membership are retained. GetVidLabelingJob
 exposes current lifecycle metadata and full stored diagnostics. Original creation
 responses prevent later failure text from inflating creation replay batches.
 
-### Deploying the impression scrub worker
+### Respond to a function or scheduled job alert
 
-If a pre-release worker supported labeled-file deletion, finish any pending
-publications with that worker before applying the Metadata Storage schema.
-The migration stops if a labeled-file publication is still pending.
+Inspect the affected function or CronJob and its latest logs before replaying
+work. A successful scheduled check can still report late or missing data. A
+provider series that has never reported does not satisfy history based checks;
+verify the enabled provider and job inventory independently before activation.
+Leave `edpa_function_metric_policies_enabled` off until verification passes;
+routing and legacy alert delivery are independent from this setting.
+Confirm the fallback VID schedule and observe distinct dispatch, health and
+healing series before changing the route. In the saved Terraform plan, check
+that scheduled policies select the expected schedules and that the telemetry
+switch and route produce the intended enabled state. For an inventory schedule with `paused = true`, confirm its identity is absent from the missed-run
+query. During a coordinated rollout, Fetcher keeps the configured providers in Overview. On the
+first resume apply, Terraform assigns the new timestamp during apply, so the query can be unknown
+at plan time.
 
-The deletion worker is opt-in. Deploy the Metadata Storage schema, internal
-server, and public API server before enabling it. The operator CLI uses a dedicated
-deletion submitter certificate. It can create and track a deletion for a configured
-EDP. Store its private key in Secret Manager and grant access only to the approved
-operator identity. Use a certificate chain trusted by both the public Metadata
-Storage API and the Secure Computation Control Plane. Mount only its public
-certificate on the public Metadata Storage server.
+Keep the existing **Metadata cleanup WorkItem requires operator retry** log
+alert and its configured route. The Data availability dashboard also shows
+`edpa.data_availability.cleanup_work_item_failures` for diagnosis; it counts the
+same failure and has no separate policy.
 
-The worker keeps the standard EDPA client certificate used by other TEE apps.
-It can track and advance an accepted deletion and publish its replacements. Its
-trusted configuration and Cloud Storage and KMS permissions govern which EDPs
-it can process. EDP client certificates and the shared worker certificate cannot
-create deletions.
+Deploy the availability and VID monitor producers before enabling the new
+metric policies. Dashboards can be enabled independently. Confirm that a fresh
+finding produces one result per delivery (EDP, model line, impression path and
+storage root) for spurious deletions and one result per EDP for VID upload
+hygiene. Confirm that a clean check clears each result and that a failed VID
+crawl raises its own signal without reusing the previous findings. Compare
+dated and undated deletions on Data availability and the five reason panels on
+VID labelling. If a legacy metadata key matches no configured impression path,
+the enabled monitor with the widest deletion lookback reports it once for that
+bucket and model line; inspect the logs for the actual key. If an earlier alert catalog is already deployed, verify the new
+queries and panels before applying a plan that removes the superseded policies.
+Keep the existing availability alerts while comparing coverage.
 
-Before enabling deletion for a provider, apply the Metadata Storage migration
-and roll both Metadata Storage servers and the VID Labeling Dispatcher. Grant
-the internal Metadata Storage service account `storage.objects.get` only on
-that provider's registered raw object prefixes. The server reads the creation
-metadata for the specified generation; it does not read the file contents
-or need a decryption key. Verify that new uploads have a source creation
-time recorded for every file. Registrations with missing, conflicting, or
-unverified times can still succeed, but their uploads wait for deletion to
-finish before starting new labeling work.
+Weekly recovery uses the EDP7 CronJob container and tracks the raw and VID
+labelled impression paths separately in Dev, Head, and QA. Any error count
+sample counts as completion. A nonzero count also raises the run error alert.
+The separate correctness policy covers missing records and deleted records
+with blobs, including cases the job repaired. Use the two correctness charts
+and the failed blob and failed undelete charts to investigate.
 
-Keep coordinated deletion disabled until the compatible worker and operator CLI
-are available. The worker must use the deletion name admitted by Metadata Storage
-and prove it owns the current finalizer attempt before completing the deletion.
-The earlier worker uses a different publication operation ID and cannot publish
-through the coordinated API. Pause legacy submissions and finish or reconcile
-their WorkItems, pending publications, and fences before switching. The schema
-and servers can be installed with coordinated deletion disabled.
+The Fetcher per-provider freshness, HTTP failure, and consecutive report failure policies
+stay disabled pending Dev verification in [#5339](https://github.com/world-federation-of-advertisers/cross-media-measurement/issues/5339).
+Use the dashboard to check provider freshness and report failures when those panels are available.
+Otherwise, check Fetcher execution logs for provider completions and report failures. For invocation
+failures, check Cloud Run request logs; the Infrastructure dashboard also shows Cloud Run errors
+when deployed.
 
-When the compatible worker is ready on the queue and the earlier work is drained,
-set `_impressionDeletionSubmitterCertFile` in the
-Metadata Storage deployment overlay to the operator certificate filename in the
-configuration ConfigMap. With direct server flags, set
-`--enable-impression-deletion-api` on both servers and
-`--impression-deletion-submitter-cert-file=FILE` on the public server. Set
-`--impression-scrub-publication-client-cert-file=FILE` to the EDPA worker's
-public certificate on the public server, and to the public server's relay
-certificate on the internal server. The worker uses the public API over the
-private network. The public server relays to the internal journal, which verifies
-that publication is tied to the same EDP's active deletion.
+For VID dispatch, use the p95 chart to inspect runtime by EDP and dispatch status. Its HTTP policy
+covers repeated direct invocation failures. The existing queued
+dispatch policies cover a failed WorkItem and exhausted delivery retries;
+verify both and their routes before enabling queued dispatch. The scheduled
+fallback has its own completion and dispatch error signals.
 
-Publish and allowlist the attested `edp-aggregator/impression_scrub` image for the EDPs it will serve.
-Provision `impression-deletion-queue`, `impression-deletion-subscription`, and the dead-letter
-route as for other EDPA WorkItems. Add this queue to the Control Plane config only when its Pub/Sub route
-and worker are ready. The queue accepts
-`type.googleapis.com/wfa.measurement.securecomputation.controlplane.v1alpha.WorkItem.WorkItemParams`.
-If upgrading an installation that ran the earlier worker, pause submissions before replacing
-it. With the earlier worker still deployed, verify that every WorkItem on the impression scrub
-queue has completed and that no provider has a pending publication or an outstanding scrub fence.
-Let any active coordinated deletions finish on the earlier worker too, including deletions with
-batches already staged. The new worker requires a sealed plan with an inventory baseline and
-per-file dates, which the earlier worker did not write. The new worker also cannot process
-the old single-item request payload. Reconcile interrupted publications before cutover,
-including those whose WorkItems failed. Replace the entire worker pool before resuming
-submissions. A first installation has no earlier requests to drain.
+### Choose a response by impact
 
-Enable Object Versioning on the raw and rank publication destination buckets. Give the worker
-`storage.buckets.get` there so it can verify that the registered generation will remain available
-until publication finalizes.
-Give the worker permission to use each configured EDP's Cloud KMS key and only the required
-impression and staging storage. Use a dedicated private staging prefix for each EDP. The worker
-retains temporary replacements needed to recover an interrupted publication, then removes and
-verifies the remaining staged generations before reporting success. When a retry takes over the
-fence, it can recover the same publication journal; the previous attempt can no longer change
-the journal or release the fence. Each attempt has a separate staging path, so delayed cleanup
-cannot delete files staged by a newer attempt. Do not use a lifecycle rule
-to delete these temporary replacements while they may be needed for recovery. Keep the exact
-request CSV generation under the separate input prefix until the deletion is terminal and its
-workers have stopped.
+Use the impact category to choose a runbook. `WARNING` marks early warnings;
+it does not change who is notified. Notification channels and delivery
+verification are tracked in [#4912](https://github.com/world-federation-of-advertisers/cross-media-measurement/issues/4912).
 
-Before changing the staging upload protocol, finish active deletions and stop
-the earlier workers. Do not mix worker versions that use different staging
-protocols on the same queue. The worker records each upload session separately
-in the EDP's private manifest prefix, then checks that it still owns the attempt
-before sending any bytes. It also records the confirmation for each upload
-separately. A retry prevents the previous attempt from starting more uploads
-before checking its unconfirmed sessions. It verifies that each upload completed
-or cancels it in Cloud Storage before clearing temporary objects. If an outcome
-is unknown, the request stays active. Treat these records as private credentials
-until each session has ended; do not share session URLs or expose the manifest
-prefix to uploaders.
+| Impact category | Policies and signals | First response |
+| --- | --- | --- |
+| Customer-visible | Fulfilment failure rate and latency, empty metadata retries, Fulfilment queue age and dead letters, and oldest active WorkItem; Fetcher freshness, HTTP errors and report failures in dashboards, and storage failure and report refusal alerts; System API RPC errors | Identify the affected EDP or API method. Check report deadlines, queued work, and the failing dependency before retrying. |
+| Data delayed | Event and queue function HTTP errors; Event Group Sync function and per-operation failures, and Activity Sync completion and failed items; availability sync RPC and unmapped keys, overdue or first uploads, overdue or incomplete dates, check execution and completion, cleanup queue and WorkItems, and recovery errors or missed runs; VID dispatch, health and healing completion; VID HTTP errors, stuck or failed uploads, fallback errors and recovery failures; VID worker errors and WorkItem latency; queue age and dead letters outside Fulfilment, other old active WorkItems and abandoned attempts; non-System API RPC errors and pod restarts; Dashboard Compliance missed or failed runs | Open the component dashboard for the provider or resource named in the incident. Check recent executions, subscription or WorkItem progress, and downstream deadlines. Repair the failure before replaying work. |
+| Data correctness | Snapshot validation, spurious deletions and weekly recovery discrepancies; VID correction candidates, missing raw files or labelled outputs, unrouted or dropped impressions, rank overflow and backfill collisions, backfills outside retention, metadata state write failures, and healing operation failures | Identify the model line, input or metadata that is wrong. Compare with storage and the run logs before repairing or replaying work. |
+| EDP hygiene | Invalid or unmapped Event Groups; VID upload hygiene issues | Find the affected EDP. Use the diagnostics to identify input or mapping changes and coordinate the fix with the provider. |
+| Early warning or capacity | Cloud Run memory and instance limits, DataWatcher processing latency, Event Group account reconciliation, Fulfilment and VID instance group limits, VID memoized rank usage, API RPC p95 and memory, and high priority Spanner CPU | Look for sustained growth and check load, downstream latency or scaling limits before capacity is exhausted. |
 
-Run `ImpressionScrub` with the standard EDPA TEE flags, the scrub subscription, the private
-`--metadata-storage-public-api-target`, and `--scrub-storage-config=FILE`. The configuration is
-a Java properties file supplied by the deployment. For a Confidential Space deployment, point this
-flag at a `gs://` object in the trusted configuration bucket, for example:
+The VID crawl failure alert is **Data delayed**: inspect the failing check
+before interpreting the hygiene panels. Shared infrastructure is grouped by
+the resource the operator can act on, such as a Pub/Sub subscription,
+Scheduler job, Cloud Run service or Spanner instance. The System API RPC
+error and latency queries require RPC samples. A total outage can leave both
+queries empty; use a separate availability signal to check for an outage.
 
-```properties
-providers=example-edp
-vid-labeling-config=gs://example-edpa-config/vid-labeling-dispatcher-config.textproto
-input-prefix=gs://example-scrub-input/requests
-max-files-in-parallel=10
-metadata-inventory-requests-per-second=10
-example-edp.private-stage=gs://example-scrub-output/encrypted-staging
-example-edp.raw-prefix=gs://example-impressions/raw
-example-edp.managed-raw-prefix=gs://example-impressions/managed-raw
-example-edp.event-id-columns=event_id
-example-edp.rank-prefix=gs://example-impressions/ranks
-example-edp.archive-prefix=gs://example-impressions/retained-archives
-verified-no-soft-delete-buckets=example-impressions
-```
+## Operator monitoring dashboards
 
-Set `max-files-in-parallel` to cap how many files a worker can scan, rewrite,
-or verify at once. The same limit applies to rank key lookups and staging of
-live rank-map replacements. The default is 10. Use 1 to process files
-serially. The worker publishes one verified replacement at a time.
+After verifying the dashboard metric producers and scheduled job inventory, set
+`edpa_operator_dashboards_enabled = true` in the CMMS environment configuration
+and apply Terraform to deploy all six dashboards. The dashboards are off by default.
 
-Set `metadata-inventory-requests-per-second` to a positive integer to cap raw
-upload and file inventory requests to Metadata Storage. The default is 10
-requests per second per deletion worker process, shared across providers and
-including continuation pages. When sizing a deployment, account for the total
-rate across all worker processes separately from file processing concurrency.
+Open **Monitoring → Dashboards** in the CMMS project for the desired environment
+and look for **Halo Ops - EDPA**. Each dashboard reads metrics from that project.
 
-After updating Metadata Storage and the VID Labeling Dispatcher as described
-above, provision `impression-deletion-queue` and its worker subscription.
-Drain the prior deletion queue and reconcile any outstanding publications before
-switching a provider to the new mode. Deploy the worker and use the same trusted
-storage config with these additional settings:
+| Dashboard | Start here when you need to know |
+|---|---|
+| Overview | Are messages aging, retries exhausting, or Cloud Run functions failing? |
+| Fulfilment | Are requisitions completing, and is the worker group near capacity? |
+| VID labelling | Which processing phase is slow, failing, or accumulating work? |
+| Data availability | Is each configured model line receiving and publishing current data? |
+| Event Groups | Are Event Groups and activity being reconciled with the Kingdom? |
+| Infrastructure | Are Cloud Run, Pub/Sub, API servers, or Spanner contributing to a failure? |
 
-```properties
-max-files-per-batch=500
-max-bytes-per-batch=68719476736
-max-concurrent-batches=10
-```
+Break out health signals by EDP when the work can be attributed to a provider
+and knowing who is affected changes the response. Keep fleet totals or a count
+of affected model lines or providers beside the detailed charts. Use the EDP
+breakdowns for data freshness, Event Group sync failures, and requisition
+fulfilment failures. Alert by EDP where a single provider needs action; keep
+additional detail such as the model line or Event Group operation when it helps
+diagnose the incident. For shared infrastructure, use the resource the operator
+can act on: Pub/Sub backlog by subscription, failed Cloud Scheduler attempts by
+job, and Cloud Run instance saturation by service. The Infrastructure dashboard
+shows the number of active instances for each service.
 
-The planner reads files in GCS object name order and keeps all generations of
-one object together. A batch can include files from different impression dates.
-The default limits are 500 object families and 64 GiB per batch. A single larger
-family gets its own batch. By default, a deletion can run up to ten batches at
-once, each bounded by `max-files-in-parallel`. Set `max-concurrent-batches` to
-change the batch limit. The planner records this limit when it seals the plan.
-Sealed plans retain the recorded limit.
+Use the dashboard filters for charts with the corresponding dimensions. The VID
+labelling view has separate provider and model line labels for WorkItems and
+impressions. The Data availability view uses provider keys for sync and cleanup.
+For attributed monitor results, use the EDP, model line, and storage path. Leave
+the Event Groups provider filter on all values when investigating a failure that
+occurred before provider resolution. Error charts only have samples after an
+error is reported; a missing sample also occurs when an optional workload is
+disabled.
 
-The deletion covers raw Cloud Storage generations created at or before the
-request's acceptance time. New labeling work is held if any input was created
-at or before that cutoff or its creation time is unknown. Work already claimed
-can finish, and work using only newer, clean versions can start during staging.
-At cutover the provider fence drains active work. The worker then verifies and
-publishes replacements for in-scope versions and completes archive cleanup.
-When preserving archives, the worker reuses batch results for unchanged raw
-generations. Optional
-rank cleanup also reuses the no-match results for versions already checked
-by the batches. The finalizer still checks matched files, previously retained
-private archives, and any versions that were not scanned by the batches.
+Oldest unacknowledged delivery is the initial stuck-work signal. End-to-end
+fulfilment latency only measures completed work. Confidential Space and Cloud Run
+do not expose a comparable application restart counter; the Infrastructure view
+shows actual Kubernetes container restarts. Overview shows how long it has been
+since each configured EDP completed a Fetcher pass and since the last Dashboard
+Compliance response. Use the Fetcher provider filter for freshness, report
+failures, latency, and volume.
 
-Before upgrading to a worker that reuses archive receipts, pause new submissions
-and let active coordinated deletions finish on the old version. The worker uses
-a new private manifest format and cannot resume plans written in the old format.
+Fulfilment and VID labelling show the same per-VM heap chart because the
+deployed worker templates share a telemetry service name.
 
-The finalizer sends the WorkItem attempt number it used to take the provider
-fence when it starts publication and when it reports success after cleanup.
-Metadata Storage requires that attempt to own a drained fence before allowing
-publication. It checks the attempt again before releasing the provider's
-deletion reservation. Deploy both updated Metadata Storage servers and the
-updated worker before enabling coordinated deletion. Finish any requests
-started with workers that do not send the attempt number on both transitions
-before upgrading.
+The scheduled availability and VID panels report measured execution success.
+The Fulfilment provider panels show data once workers export the dedicated
+per-provider metrics. The fleet charts use worker-wide metrics and remain
+visible when an EDP is selected. In a Fulfilment incident, select the affected
+EDP and compare the rolling one-hour failure rate to the 5% line. The
+failed and total charts cover that same hour. The persistence chart is 1 when
+there was at least one failure in each of the last three five-minute windows.
+Either a rate above 5% or persistent failures can trigger the alert. A blank rate
+means there were no observed outcomes to divide.
 
-The CLI requires `--metadata-storage-public-api-target` and accepts
-optionally `--metadata-storage-public-api-cert-host`. It prints the overall
-deletion resource and state. For a job that exhausts its attempts, use the existing
-Secure Computation WorkItem retry operation on the failed item. The renewable
-attempt lease runs without an overall timeout by default. If the worker sets
-`WORK_ITEM_ATTEMPT_MAX_RUNTIME_SECONDS`, choose a value long enough for the
-longest batch or the final cutover. Reuse the same `--request-id` and input file to
-retry a submission. Metadata Storage accepts the next deletion for the provider
-only when the current one is complete or it was rejected during preflight.
+Observe a recent WorkItem snapshot before treating a zero count as healthy.
+Scheduler failures and Event Group run ratios appear after those producers
+export data.
 
-Deletion and upload correction run in the order they are accepted for the same
-provider:
+Before deploying the completed monitoring panels or enabling metric alerts in an
+environment, verify the metrics and identity labels in that project. For Event
+Group Activities and Requisition Fetcher freshness, verify the registered
+histograms and the configured CronJob and Fetcher EDP identities before the
+first sample. For the other panels, verify emitted metrics.
+WorkItem polling also requires a representative query cost check and a canary
+that verifies snapshot freshness.
 
-* **Correction accepted first:** Deletion returns `UPLOAD_HEALING_IN_PROGRESS`
-  even if the correction is still waiting for approval. Follow the
-  [upload healing runbook](../operations/healing-vid-labeling-uploads.md#inspect-a-correction)
-  to inspect the correction and finish healing. Then retry the deletion.
-* **Deletion accepted first:** Metadata Storage rejects new corrections with
-  `IMPRESSION_DELETION_IN_PROGRESS`. After deletion and cleanup finish, retry
-  with files that already reflect the deletion. Rejected corrections are not
-  queued. Unrelated uploads with only post-cutoff inputs can continue labeling,
-  except during final publication.
+Set `edpa_scheduled_job_inventory` in the environment's CMMS inputs for each
+supported, enabled schedule or mode. Use the labels emitted by that job, set
+`enabled_since_seconds` to the time it was enabled, and set `max_age_seconds`
+to the schedule interval plus startup and processing grace. For example, a
+six-hour fallback can use seven hours (25200 seconds) if one hour covers the
+normal runtime and metric delay. Omit schedules that are retired or undeployed.
+For an availability monitor reading the bucket root, use an empty string for
+the impression path label. Recovery entries use the CronJob container name
+and the relative impression path; separate jobs may use the same path.
 
-For an isolated synthetic cloud run, register the queue and its dead-letter
-queue in the existing Secure Computation queue configuration. Use
-`type.googleapis.com/wfa.measurement.securecomputation.controlplane.v1alpha.WorkItem.WorkItemParams`
-as the parameter type, as for the single-worker deletion queue. Give the
-fixture worker the batched subscription. The test does not provision or
-reconfigure a shared environment.
+CMMS derives the Requisition Fetcher EDP list from the deployed
+`requisition-fetcher-config.textproto`. Set `edpa_fetcher_freshness_wait_minutes`
+to change the shared alert and Overview window (70 minutes in Dev). During a
+coordinated rollout, Overview continues showing freshness. When Terraform
+resumes Scheduler, Overview and the alert start a full new window.
 
-Set `vid-labeling-config` to the same trusted configuration used by the VID
-Labeling Dispatcher. The worker reads it at startup. If the mapping changes,
-finish any active deletion requests, restart the worker with the updated mapping,
-and then resume submissions. A deletable column must feed `user_id` or
-`user_id_fingerprint` for the EDP. This includes email, phone, logged-in and
-logged-out IDs, and all ten proprietary ID spaces. If a column also feeds a
-nonidentity labeler field, an event template, or an entity key, it is protected.
-Event IDs and event ID fingerprints are protected, including explicitly configured
-event ID columns. For a Parquet
-column annotated as an unsigned integer, use unsigned decimal values in the CSV.
+Each new observation in the registered Fetcher latency histogram marks a
+completed provider pass, even when it finds no requisitions. A provider with no
+completions becomes overdue after its grace period. Overview plots age in
+minutes. The adjacent chart shows report failures per EDP because a pass can
+complete with individual report failures. The service-wide HTTP alert remains
+separate.
 
-Use exclusive provider prefixes. Raw file names end in `.parquet`. Configure a
-separate `managed-raw-prefix` for the provider and set the same location in
-`_scrubManagedRawStoragePrefixes` on the internal Metadata Storage deployment
-(or its `--impression-scrub-managed-raw-storage-prefix=PROVIDER=gs://BUCKET/PREFIX`
-flag). Apply the raw relocation schema and update both Metadata Storage servers
-and the VID Labeling Dispatcher before enabling the worker with this setting. If the deletion lane already runs
-an older preview, pause new requests and finish active deletions, including
-pending publications. Replace the entire worker pool before resuming. After
-relocation, keep workers and Metadata Storage versions that support managed
-registrations until no managed registrations remain. Only the deletion worker writes
-managed replacements; the labeling workers need read access. Keep the managed
-prefix outside any publisher upload folder or watched prefix.
+For Event Group Activities, add one inventory entry per enabled data provider.
+Use the Kubernetes CronJob name as the entry ID (for example,
+`sync-event-group-activities-edp7-cronjob`), set `job = "event_group_activities"`,
+and set `max_age_seconds = 90000` (25 hours). Set `labels.container_name` to the
+CronJob's container name (for example, `sync-event-group-activities-edp7-container`)
+and `labels.data_provider_name` to the full Kingdom resource name
+(`dataProviders/<id>`).
 
-Metadata Storage chooses the destination for each registered generation from
-the provider's managed raw prefix.
+For a planned pause of an inventory schedule such as the Event Group Activities
+CronJob, keep its entry and apply `paused = true` before suspending the job. Its
+missed-run alert and Overview signal stop tracking it; other schedules and
+execution-error policies remain active. To resume, unsuspend the job first,
+then apply `paused = false`. This starts a full new completion window (25 hours
+for Event Group Activities). Keep `paused = false` on later applies so Terraform
+retains the resume time. Leave `paused` unset for entries using their original
+deployment timestamp. The inventory setting controls monitoring only; it does
+not change Kubernetes or Cloud Scheduler.
 
-If a clean upload reuses an existing name after admission, its new generation
-is left unchanged. A registered older generation with matching buckets moves to
-a verified replacement in managed raw storage, and then the original is removed.
-With `--delete-archived-files`, a registered older generation without matches
-is also preserved in managed raw storage before its original is removed. An
-archive with no live registration follows the selected archive policy as usual.
+Terraform registers the sync-duration histogram in Cloud Monitoring before the
+first run, so a job that has never completed can still alert. The histogram
+records a completion when the sync reaches the end, even if an individual Event
+Group fails. Those failures use a separate alert.
+If the CronJob has no completion in 25 hours, the missed-run alert identifies it
+by the same inventory ID shown in Overview. Find the latest Kubernetes Job
+owned by that CronJob. Check its status and events with
+`kubectl -n NAMESPACE describe job JOB_NAME` and its logs with
+`kubectl -n NAMESPACE logs job/JOB_NAME`. If there is no Job, check the
+CronJob's status and events.
 
-When healing runs afterward, it reads the registered replacement at its exact
-URI and generation. Metadata Storage records the original upload location and
-verified creation time, which the dispatcher checks against the approved upload
-marker. If neither a verified creation time nor the exact original object is
-available, recovery stops rather than approving an unverified file.
-
-Configure `rank-prefix`
-only for providers that support `--purge-rank-maps`, and include all registered rank maps in that
-prefix. If the provider registers bucket-relative rank map paths, configure the same trusted
-prefix on the internal Metadata Storage server using
-`--impression-scrub-rank-storage-prefix=example-edp=gs://example-impressions/ranks`.
-This is a server setting; a request cannot choose the bucket for a relative registration.
-List raw event ID columns in `event-id-columns` to protect impression identity.
-
-Deploy pool assignment, VID labeling, and deletion with the shared user ID mapping before
-building retained rank maps. All three use the single scalar Parquet column mapped to the model
-line's configured `profile_info.<UserInfo>.user_id`. This rank key can be different from the
-reference bucket column selected for deletion. Before enabling `--purge-rank-maps`, verify that
-the retained rank maps, including recoverable archived versions, were built with the configured
-user ID mapping for their model lines.
-Rebuild or retire any pre-release maps keyed by event ID before enabling the flag.
-
-Keep the user ID mapping fixed for each provider and model line as long as any of its rank maps
-are retained. Keep mappings for retired model lines and retain their original registrations for
-archive cleanup. Before staging replacements for a request with rank cleanup, the planner
-checks that the configured mappings cover the model lines whose rank maps it needs to read.
-If a mapping is missing, restore it and submit a new deletion request. Rank cleanup requires
-access to both current and older copies of the raw Parquet and registered rank maps.
-
-When a registered rank map changes, the worker writes it at a new object name. Metadata Storage
-then switches the registration in one transaction and retains the snapshot's original computation
-time. The worker applies the selected archive option to the retired map, including its formerly current
-object version, before the deletion request can succeed. Raw Parquet still uses the same object
-name for the replacement generation.
-
-Before enabling `--purge-rank-maps` on an existing deployment, finish any pending rank map
-publications from workers that replace maps in place. Apply the Metadata Storage database migration
-and deploy the internal and public Metadata Storage services. Deploy a VID Rank Builder that
-orders snapshots by their original computation time. VID Labeling loads the rank map registered
-for the current upload, so a replacement uses the new object name. Run the updated deletion worker
-with rank map deletion enabled only after these changes are in place.
-Configure `archive-prefix` for providers that support `--purge-archived-files`. Give the worker
-read, list, create, and delete access there. Keep the prefix separate from other providers,
-staging, and the upload or labeling pipeline. Only the worker may write this prefix. Unlike the
-staging prefix, its contents are the retained archive snapshots; set its lifecycle according to
-your archive retention policy. Coordinate lifecycle changes with active deletion requests.
-Only set
-`verified-no-soft-delete-buckets` when the bucket's policy is disabled and you have independently
-verified that no older soft-deleted copies remain. Turning off the policy does not erase previously
-soft-deleted objects.
-
-While a batched deletion is active, the EDP can submit new uploads that already
-exclude the requested identifiers. If an upload reuses an in-scope object name,
-the deletion can wait for reconciliation because an older generation may still
-be registered for a held job.
-Pause replays and outstanding reads of in-scope versions outside the managed
-labeling pipeline. The Metadata Storage fence drains VID labeling and
-availability sync, but cannot stop third-party GCS writers or a Results Fulfiller
-that has already loaded an older generation. Use an isolated, synthetic EDP for
-the first cloud test.
-
-The dev fixture runner expects the dedicated operator credentials in Secret Manager as
-`edpa-deletion-submitter-tls-pem` and `edpa-deletion-submitter-tls-key`. Grant
-the test runner access only when it is approved to submit synthetic deletions.
-Grant the GKE configuration job access to the public certificate secret only,
-and set `EDPA_DELETION_SUBMITTER_ENABLED` to `"true"` in
-`.github/env-configs/dev/cmms.json` before deploying the approved synthetic test
-environment. This pins the certificate on the dev Metadata Storage API. The
-setting defaults to disabled. The test uses the shared EDPA identity for
-seeding and checking the fixture catalog. The dev fixture expires synthetic
-CSVs in its `requests/` prefix after 14 days. Complete synthetic runs and any
-retries before the original CSV generation expires.
-
-#### When temporary file cleanup is blocked
-
-The worker records a batch or finalizer attempt before it can upload temporary
-Parquet or rank-map replacements. Before deleting the temporary files, the
-finalizer closes batch staging to new writers and verifies that Storage has
-acknowledged the older uploads. An empty object listing alone does not prove
-that an in-progress upload will not appear later.
-
-If the worker uses a custom Cloud Storage role, grant it
-`storage.objects.update` on writer records under the EDP's private
-deletion-manifests prefix. The worker updates these records when it starts or
-settles an attempt and when it closes batch staging before cleanup. Individual
-uploads use separate session and confirmation objects.
-
-If a worker exits before Storage confirms an upload, the request stays active
-and another deletion for the same EDP cannot start. The worker error identifies
-the unresolved attempt and its writer record under the request's private manifest
-prefix. Escalate an unresolved upload to the storage operator; do not delete
-the records or treat elapsed time as proof of cleanup. Keep writer, session, and
-confirmation records available for the whole request.
-An older writer record can be left behind if Storage saves it but the worker does
-not receive the response. The recovery worker cannot verify records written by
-that older protocol. Finish active requests and stop workers that use an earlier
-protocol before enabling the new worker.
-
-#### Retiring a deletion's planning records
-
-The worker keeps the sealed plan, inventory, batch manifests, and receipts in
-the EDP's private staging bucket. Worker versions with staging upload tracking
-also keep records for batch and finalizer uploads. Those records do not cover
-planner writes. Retries use these objects to resume the request. There is no
-age-based cleanup rule for this prefix: a deletion may stay active and need
-these records for longer than a fixed retention window.
-
-Include these records in operator maintenance. Before removing a request's
-records:
-
-1. Check `GetImpressionDeletion` for the full resource name. Remove records only
-   after the request reports `SUCCEEDED` or `REJECTED`. A failed or expired WorkItem
-   does not make a request terminal.
-2. Confirm the planner, batch workers, and finalizer for the request have finished
-   or that their instances have stopped and Storage has confirmed any outstanding
-   writes finished or were canceled. Check earlier attempts as well as the latest
-   attempt, including interrupted planners. If a planner was interrupted and
-   its writes cannot be confirmed, retain the entire prefix and request CSV and
-   escalate to the storage operator. Keep the records for any other unconfirmed
-   write as well. A quiet queue or an empty object listing is insufficient.
-3. Remove only
-   `<private-staging-prefix>/deletion-manifests/<plan-work-item-id>/`, including
-   records from abandoned planning attempts. The plan WorkItem ID is
-   `del-<hash>-plan`, where `<hash>` is the first 32 lowercase hexadecimal characters
-   of SHA-256 over the full deletion resource name, without a trailing newline.
-   Verify that the prefix has no live or noncurrent objects left. If this bucket
-   uses soft delete, removed records remain recoverable until the bucket's
-   retention period expires; do not report them as physically purged before then.
-
-After the same terminal-state and writer checks, retire the exact CSV generation
-from the configured request input prefix according to the market's policy. Keep
-access restricted until any retained generation expires. Do not set a fixed
-age-based expiration on active input files: if the original generation is lost,
-resubmitting the same deletion with a new generation cannot recover it.
-
-This maintenance only removes private job records and the request input. The
-worker checks replacement and archive cleanup before marking the deletion
-successful.
-
-#### Sizing a deletion for a 48-hour target
-
-For approximately 4.5 million live Parquet files (15 months at 10,000 files
-per day), start with capacity for **100 Confidential Space VMs**, each with
-**16 vCPUs and 64 GiB of memory** (for example, `n2d-standard-16`). Set a
-starting JVM heap limit of `-Xmx40G` in the worker's `java_tool_options` to
-leave room for native buffers, the workload container, and the operating
-system. This is a sizing recommendation; verify it with your file sizes
-and Parquet row groups.
-
-Set the worker managed instance group's `max_replicas` to at least 100.
-Check regional CPU and VM quota, and verify that the group can reach and
-sustain 100 active workers under load. Set these properties before
-submitting the request:
-
-```properties
-max-concurrent-batches=100
-max-files-in-parallel=20
-```
-
-This allows up to 2,000 files in flight across the worker pool. Start with
-20 per VM. Increase that limit only if a load test shows more throughput
-without memory pressure or increased retries. Keep the default batch size
-limits initially so the queue can spread work across the pool.
-
-Aim for **at least 50 file generations processed per second** in a representative
-synthetic run. With 100 VMs and 20 processing slots per VM, 75% utilization
-means 1,500 slots are busy on average. If a generation takes 30 seconds on
-average to check and, when needed, rewrite and verify, 1,500 slots process
-50 generations per second. That is about 25 hours for 4.5 million generations.
-At 60 seconds per generation and the same utilization, 25 generations per
-second takes about 50 hours. Count archived generations that will be read and
-include a realistic share of files that need rewriting. Watch VM memory,
-Cloud Storage and Cloud KMS throttling, and retries.
-
-The throughput target applies to batch staging. One worker runs the final
-cutover, so adding staging workers does not directly speed up that phase.
-At 50 generations per second, staging 4.5 million generations leaves about
-23 hours for inventory, queue waits, retries, and cutover. New, clean uploads
-can label during staging. The finalizer reconciles in-scope generations,
-publishes replacements, and verifies archive cleanup under the provider fence.
-
-Measure elapsed time from request acceptance to `SUCCEEDED` and report
-the time under the provider fence separately. Use the intended archive
-mode, match rate, and rank-map inventory in the load test. Include retained
-day-only maps, live cumulative snapshots, and archived rank-map generations
-covered by the selected archive action. Confirm the combined time fits
-within 48 hours before setting that expectation for production.
+**Missed scheduled runs** reports configured jobs without a recent completion
+after their grace expires, including jobs that never emitted. It covers the
+entire configured inventory regardless of the provider filters. An empty chart
+also occurs before an inventory is configured.

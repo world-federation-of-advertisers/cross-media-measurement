@@ -334,6 +334,14 @@ class MultiEdpEntityKeyReportBasicChecksTest {
                                           1,
                                         )
                                     }
+                                    if (component.cumulativeUnique.reach) {
+                                      cumulativeUnique =
+                                        ResultGroupKt.MetricSetKt.uniqueMetricSet {
+                                          reach =
+                                            scenario.expectedUniqueReach(cumulativeDays, mrc) /
+                                              divisor
+                                        }
+                                    }
                                     if (component.nonCumulativeUnique.reach) {
                                       nonCumulativeUnique =
                                         ResultGroupKt.MetricSetKt.uniqueMetricSet {

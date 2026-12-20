@@ -209,6 +209,10 @@ message VidLabelingConfig {
   ReferenceBuckets reference_buckets = 20
       [(google.api.field_behavior) = REQUIRED];
 
+  // Optional bucket-relative prefix for Phase-1 rank files. Empty uses the
+  // root of vid_rank_map_storage_params.gcs.bucket_name.
+  string vid_rank_map_blob_prefix = 21 [(google.api.field_behavior) = OPTIONAL];
+
   message ReferenceBuckets {
     // Distinct top-level Parquet columns used only for user identity. They
     // cannot supply other labeler inputs, event template fields, or entity

@@ -19,6 +19,7 @@ package org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db
 import com.google.cloud.ByteArray as GcloudByteArray
 import com.google.cloud.Timestamp
 import com.google.cloud.spanner.Key
+import com.google.cloud.spanner.KeySet
 import com.google.cloud.spanner.Options
 import com.google.cloud.spanner.Struct
 import com.google.cloud.spanner.Value
@@ -154,7 +155,12 @@ class ImpressionScrubPublicationJournal(
     val runner =
       database.readWriteTransaction(Options.tag("action=prepareImpressionScrubPublication"))
     return runner.run { txn ->
-      txn.requireActiveDeletion(provider, operation, allowPreparing = false)
+      txn.requireActiveDeletion(
+        provider,
+        operation,
+        allowPreparing = false,
+        allowRanksCleaned = publication.target !is Rank,
+      )
       txn.requireScrubFence(provider, operation, etag)
       val relocationUri = (publication.target as? RelocatedRaw)?.uri
       if (relocationUri != null) {
@@ -199,7 +205,13 @@ class ImpressionScrubPublicationJournal(
         }
         return@run publication.token
       }
-      if (txn.hasPendingImpressionScrubPublication(provider, operation)) {
+      val hasConflict =
+        if (publication.target is Rank) {
+          txn.hasPendingImpressionScrubPublication(provider, operation)
+        } else {
+          txn.hasPendingPublicationForRawUri(provider, operation, publication.original.uri)
+        }
+      if (hasConflict) {
         throw PublicationFailure(Failure.PUBLICATION_PENDING)
       }
       txn.requireNoHealingPins(provider)
@@ -229,7 +241,7 @@ class ImpressionScrubPublicationJournal(
     }
   }
 
-  /** Loads any uncommitted publication so a resumed worker can reconcile the exact staged bytes. */
+  /** Loads one unfinished publication so a resumed worker can reconcile its exact staged bytes. */
   suspend fun pending(provider: String, operation: String, etag: String): List<Publication> =
     database.readOnlyTransaction().use { txn ->
       txn.requireActiveDeletion(provider, operation, allowPreparing = true)
@@ -241,7 +253,7 @@ class ImpressionScrubPublicationJournal(
               """
           SELECT ${COLUMNS.joinToString(", ")} FROM $TABLE@{FORCE_INDEX=ImpressionScrubPublicationByOperationAndPublishedGeneration}
           WHERE DataProviderResourceId = @provider AND OperationId = @operation
-            AND PublishedGeneration IS NULL LIMIT 2
+            AND PublishedGeneration IS NULL ORDER BY PublicationId LIMIT 1
           """
                 .trimIndent()
             ) {
@@ -251,7 +263,6 @@ class ImpressionScrubPublicationJournal(
           )
           .map { it.asPublication() }
           .toList()
-      check(pending.size <= 1) { "Multiple publications are pending under one fence" }
       if (pending.isEmpty()) txn.requireNoHealingPins(provider)
       pending
     }
@@ -291,6 +302,14 @@ class ImpressionScrubPublicationJournal(
           throw PublicationFailure(Failure.PUBLICATION_REPLAY_MISMATCH)
         }
         return@run
+      }
+      if (publication.target is Rank) {
+        txn.requireActiveDeletion(
+          provider,
+          operation,
+          allowPreparing = false,
+          allowRanksCleaned = false,
+        )
       }
       when (val target = publication.target) {
         Raw,
@@ -346,9 +365,11 @@ class ImpressionScrubPublicationJournal(
     provider: String,
     operation: String,
     allowPreparing: Boolean,
+    allowRanksCleaned: Boolean = true,
   ) {
     if (
-      requireAcceptedDeletion && !hasActiveImpressionDeletion(provider, operation, allowPreparing)
+      requireAcceptedDeletion &&
+        !hasActiveImpressionDeletion(provider, operation, allowPreparing, allowRanksCleaned)
     ) {
       throw PublicationFailure(Failure.DELETION_NOT_ACTIVE)
     }
@@ -569,7 +590,7 @@ class ImpressionScrubPublicationJournal(
 
 private const val TABLE = "ImpressionScrubPublication"
 
-/** Used while releasing the shared DataProvider fence to prevent orphaned publications. */
+/** Checks for unfinished publications before releasing the fence or preparing a rank map. */
 suspend fun AsyncDatabaseClient.ReadContext.hasPendingImpressionScrubPublication(
   provider: String,
   operation: String,
@@ -586,5 +607,22 @@ suspend fun AsyncDatabaseClient.ReadContext.hasPendingImpressionScrubPublication
         bind("provider").to(provider)
         bind("operation").to(operation)
       }
+    )
+    .firstOrNull() != null
+
+/** Checks two index keys so prepares for different raw objects do not lock the same rows. */
+private suspend fun AsyncDatabaseClient.ReadContext.hasPendingPublicationForRawUri(
+  provider: String,
+  operation: String,
+  rawUri: String,
+): Boolean =
+  readUsingIndex(
+      TABLE,
+      "ImpressionScrubPublicationByPendingPublicationKey",
+      KeySet.newBuilder()
+        .addKey(Key.of(provider, operation, "rank"))
+        .addKey(Key.of(provider, operation, "raw:$rawUri"))
+        .build(),
+      listOf("PublicationId"),
     )
     .firstOrNull() != null

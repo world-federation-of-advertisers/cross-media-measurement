@@ -78,6 +78,8 @@ class DataAvailabilityMonitor(
   private val impressionMetadataStub: ImpressionMetadataServiceCoroutineStub?,
   private val dataProviderName: String?,
   private val clock: () -> Instant = { Instant.now() },
+  private val storageRoot: String? = null,
+  private val spuriousDeletionScopes: Map<ModelLineKey, SpuriousDeletionScope> = emptyMap(),
 ) {
   init {
     require(!edpImpressionPath.startsWith("/")) { "edpImpressionPath cannot start with a slash" }
@@ -88,6 +90,18 @@ class DataAvailabilityMonitor(
     require(monitoringWindows.keys.all { it in activeModelLineNames }) {
       "Every monitored cutover model line must be present in activeModelLines"
     }
+  }
+
+  /** Configured impression paths in this bucket and a single owner for unrecognized paths. */
+  data class SpuriousDeletionScope(val impressionPaths: Set<String>, val fallbackPath: String) {
+    fun owner(blobKey: String, modelLineId: String): String =
+      impressionPaths
+        .asSequence()
+        .filter { path ->
+          if (path.isEmpty()) blobKey.startsWith("model-line/$modelLineId/")
+          else blobKey.startsWith("$path/")
+        }
+        .maxByOrNull(String::length) ?: fallbackPath
   }
 
   /** Inclusive storage-date boundaries over which a model line is required. */
@@ -218,11 +232,31 @@ class DataAvailabilityMonitor(
 
     val statuses =
       activeModelLines.map { modelLineKey ->
-        val window = monitoringWindows[modelLineKey.toName()]
-        val dateInfo =
-          getDateInfoForModelLine(modelLineKey, spuriousDeletionInterval, unprocessedDoneThreshold)
-            .within(window)
-        buildFullStatus(modelLineKey, dateInfo, today, maxStaleDays, window)
+        val modelLine = modelLineKey.toName()
+        val window = monitoringWindows[modelLine]
+        var completed = false
+        try {
+          val dateInfo =
+            getDateInfoForModelLine(
+                modelLineKey,
+                spuriousDeletionInterval,
+                unprocessedDoneThreshold,
+              )
+              .within(window)
+          val status = buildFullStatus(modelLineKey, dateInfo, today, maxStaleDays, window)
+          recordProviderMetrics(status, window, today, maxStaleDays)
+          completed = true
+          status
+        } finally {
+          DataAvailabilityMonitorMetrics.recordCheck(
+            edpImpressionPath,
+            dataProviderName,
+            modelLine,
+            storageRoot,
+            completed,
+            this.clock(),
+          )
+        }
       }
     statuses.forEach { recordMetrics(it) }
     return MonitorResult(statuses = statuses)
@@ -454,7 +488,7 @@ class DataAvailabilityMonitor(
         unprocessedDoneDates = unprocessedDoneDates.filter(window::contains),
         unpublishedAvailabilityDates = unpublishedAvailabilityDates.filter(window::contains),
         healthyDates = healthyDates.filter(window::contains),
-        spuriousDeletionCountsByDate = spuriousDeletionCountsByDate?.filterKeys(window::contains),
+        // Spurious deletions use the separate deletion lookback, not the delivery window.
       )
     }
   }
@@ -525,7 +559,17 @@ class DataAvailabilityMonitor(
       check(entry.state == V1AlphaImpressionMetadata.State.DELETED) {
         "ListImpressionMetadata returned ${entry.state} for a DELETED state filter"
       }
-      val blobKey = SelectedStorageClient.parseBlobUri(entry.blobUri).key
+      val blobUri = SelectedStorageClient.parseBlobUri(entry.blobUri)
+      if (
+        storageRoot != null && (blobUri.scheme != "gs" || "gs://${blobUri.bucket}" != storageRoot)
+      ) {
+        return@collect
+      }
+      val blobKey = blobUri.key
+      val scope = spuriousDeletionScopes[modelLineKey]
+      if (scope != null && scope.owner(blobKey, modelLineId) != edpImpressionPath) {
+        return@collect
+      }
       val blob = storageClient.getBlob(blobKey)
       blob?.let {
         spuriousCount++
@@ -669,6 +713,47 @@ class DataAvailabilityMonitor(
     return runCatching { LocalDate.parse(dateFolder) }.getOrNull()
   }
 
+  private fun recordProviderMetrics(
+    status: ModelLineStatus,
+    window: MonitoringWindow?,
+    today: LocalDate,
+    maxStaleDays: Int,
+  ) {
+    val labels =
+      DataAvailabilityMonitorMetrics.attributes(
+        edpImpressionPath,
+        dataProviderName,
+        status.modelLineKey.toName(),
+        storageRoot,
+      )
+    status.spuriousDeletionCount?.let {
+      DataAvailabilityMonitorMetrics.spuriousDeletionCount.set(it.toLong(), labels)
+      DataAvailabilityMonitorMetrics.spuriousDeletionCheckTime.set(
+        clock().toEpochMilli(),
+        labels.toBuilder().put("check_result", if (it > 0) "findings" else "clean").build(),
+      )
+    }
+    status.staleDays?.let {
+      DataAvailabilityMonitorMetrics.providerStaleDays.set(it.toLong(), labels)
+    }
+    status.gapDates?.let { gapDates ->
+      DataAvailabilityMonitorMetrics.providerGapDates.set(gapDates.size.toLong(), labels)
+      val overdueGapCount = gapDates.count { today.isAfter(it.plusDays(maxStaleDays.toLong())) }
+      DataAvailabilityMonitorMetrics.providerOverdueGapDates.set(overdueGapCount.toLong(), labels)
+    }
+    status.isStale?.let { isStale ->
+      val overdue = isStale && (window == null || window.contains(today))
+      DataAvailabilityMonitorMetrics.providerOverdue.set(if (overdue) 1 else 0, labels)
+    }
+    // A closed or future model line cannot be late. When cutover supplies a known first
+    // expected date, allow the same delivery grace as the configured stale-days threshold.
+    val noCompletedUpload =
+      status.staleDays == null &&
+        (window == null || window.contains(today)) &&
+        (window?.startDate?.let { today.isAfter(it.plusDays(maxStaleDays.toLong())) } ?: true)
+    DataAvailabilityMonitorMetrics.noCompletedUpload.set(if (noCompletedUpload) 1 else 0, labels)
+  }
+
   private fun recordMetrics(status: ModelLineStatus) {
     val modelLineName = status.modelLineKey.toName()
     val baseAttrs =
@@ -737,6 +822,33 @@ class DataAvailabilityMonitor(
     val noncanonicalSpuriousDeletionCount =
       (status.spuriousDeletionCount ?: 0) - datedSpuriousDeletionCount
     if (status.spuriousDeletionCount != null) {
+      val deletionAttrs =
+        DataAvailabilityMonitorMetrics.attributes(
+            edpImpressionPath,
+            dataProviderName,
+            modelLineName,
+            storageRoot,
+          )
+          .toBuilder()
+          .put(
+            DataAvailabilityMonitorMetrics.SOURCE_ATTR,
+            DataAvailabilityMonitorMetrics.SOURCE_MONITOR,
+          )
+          .build()
+      status.spuriousDeletionCountsByDate?.forEach { (date, count) ->
+        DataAvailabilityMonitorMetrics.spuriousDeletionCountByDate.add(
+          count.toLong(),
+          deletionAttrs
+            .toBuilder()
+            .put(DataAvailabilityMonitorMetrics.DATA_DATE_ATTR, date.toString())
+            .build(),
+        )
+      }
+      DataAvailabilityMonitorMetrics.spuriousDeletionCountWithoutDate.set(
+        noncanonicalSpuriousDeletionCount.toLong(),
+        deletionAttrs,
+      )
+
       DataAvailabilityMonitorMetrics.noncanonicalSpuriousDeletionCountGauge.set(
         noncanonicalSpuriousDeletionCount.toLong(),
         baseAttrs,
