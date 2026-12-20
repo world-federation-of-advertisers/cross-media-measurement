@@ -498,13 +498,13 @@ class BasicReportsMeasurementsJobTest {
         }
     }
 
-    private val MULTIMEASUREMENT: Measurement.MultiMeasurement =
-      MeasurementKt.multiMeasurement {
+    private val MULTIMEASUREMENT: Measurement.Multimeasurement =
+      MeasurementKt.multimeasurement {
         dataProviderVectors +=
-          MeasurementKt.MultiMeasurementKt.dataProviderVectors {
+          MeasurementKt.MultimeasurementKt.dataProviderVectors {
             dataProvider = "dataProviders/dp1"
             vectors +=
-              MeasurementKt.MultiMeasurementKt.vector {
+              MeasurementKt.MultimeasurementKt.vector {
                 index = 0
                 requisitionSpec = requisitionSpec {}
               }
@@ -550,7 +550,7 @@ class BasicReportsMeasurementsJobTest {
               basicReport = BASIC_REPORT_NAME
             }
         }
-        multiMeasurement =
+        multimeasurement =
           MULTIMEASUREMENT.copy {
             dataProviderVectors[0] =
               dataProviderVectors[0].copy {
