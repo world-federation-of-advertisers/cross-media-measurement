@@ -1540,6 +1540,476 @@ class BasicReportReportingSetBackfillerTest {
     }
 
   @Test
+  fun `run blocks inferred provider with incomplete stacked reach`() =
+    runBlocking<Unit> {
+      insertStackedProviderInferenceReport(listOf(100L))
+      assertStackedReachConflict()
+    }
+
+  @Test
+  fun `run blocks inferred provider with excess stacked reach`() =
+    runBlocking<Unit> {
+      insertStackedProviderInferenceReport(listOf(100L, 20L, 5L))
+      assertStackedReachConflict()
+    }
+
+  @Test
+  fun `run blocks inferred provider when stacked component order conflicts with request`() =
+    runBlocking<Unit> {
+      insertStackedProviderInferenceReport(listOf(100L, 20L), reverseComponents = true)
+      assertStackedReachConflict()
+    }
+
+  @Test
+  fun `run blocks inferred provider with incomplete stacked reach under valid Campaign Group`() =
+    runBlocking<Unit> {
+      insertStackedProviderInferenceReport(
+        listOf(100L),
+        externalCampaignGroupId = CAMPAIGN_GROUP_ID,
+      )
+      assertStackedReachConflict()
+    }
+
+  @Test
+  fun `run blocks inferred provider with populated ReportingSet and incomplete stacked reach`() =
+    runBlocking<Unit> {
+      insertStackedProviderInferenceReport(
+        listOf(100L),
+        externalCampaignGroupId = CAMPAIGN_GROUP_ID,
+      )
+      val childId = createChildReportingSet(listOf(EVENT_GROUP_ID_1, EVENT_GROUP_ID_2))
+      val details = readInternalBasicReport().resultDetails.toBuilder()
+      details
+        .getResultGroupsBuilder(0)
+        .getResultsBuilder(0)
+        .metadataBuilder
+        .reportingUnitSummaryBuilder
+        .getReportingUnitComponentSummaryBuilder(0)
+        .externalReportingSetId = childId
+      replaceTestResultDetails(details.build())
+      assertStackedReachConflict()
+    }
+
+  @Test
+  fun `run blocks identical results with inferred providers and incomplete stacked reach`() =
+    runBlocking<Unit> {
+      insertStackedProviderInferenceReport(listOf(100L))
+      val details = readInternalBasicReport().resultDetails.toBuilder()
+      details.getResultGroupsBuilder(0).addResults(details.getResultGroups(0).getResults(0))
+      replaceTestResultDetails(details.build())
+      assertStackedReachConflict(expectedConflicts = 2)
+    }
+
+  @Test
+  fun `run preserves complete request ordered stacked reach when inferring provider`() =
+    runBlocking<Unit> {
+      insertStackedProviderInferenceReport(listOf(100L, 20L))
+      val before = readInternalBasicReport()
+      val reportingSetsBefore = readAllReportingSets()
+      val dryRun = newBackfiller(dryRun = true).run()
+      assertThat(dryRun.updated).isEqualTo(1)
+      assertThat(dryRun.dataProviderIdsFilled).isEqualTo(1)
+      assertThat(readInternalBasicReport()).isEqualTo(before)
+      assertThat(readAllReportingSets()).containsExactlyElementsIn(reportingSetsBefore)
+
+      val applied = newBackfiller(dryRun = false).run()
+      assertThat(applied.updated).isEqualTo(1)
+      assertThat(applied.skipped).isEqualTo(0)
+      assertThat(applied.dataProviderIdsFilled).isEqualTo(1)
+      val after = readInternalBasicReport()
+      assertThat(after.details).isEqualTo(before.details)
+      val beforeResult = before.resultDetails.resultGroupsList.single().resultsList.single()
+      val afterResult = after.resultDetails.resultGroupsList.single().resultsList.single()
+      assertThat(afterResult.metricSet).isEqualTo(beforeResult.metricSet)
+      assertThat(
+          afterResult.metadata.reportingUnitSummary.reportingUnitComponentSummaryList.map {
+            it.cmmsDataProviderId
+          }
+        )
+        .containsExactly(CMMS_DATA_PROVIDER_ID, OTHER_CMMS_DATA_PROVIDER_ID)
+        .inOrder()
+      for (component in
+        afterResult.metadata.reportingUnitSummary.reportingUnitComponentSummaryList) {
+        assertThat(component.externalReportingSetId).isNotEmpty()
+      }
+      val rerun = newBackfiller(dryRun = false).run()
+      assertThat(rerun.updated).isEqualTo(0)
+      assertThat(rerun.alreadyValid).isEqualTo(1)
+    }
+
+  @Test
+  fun `run preserves populated ReportingSet with complete stacked reach when inferring provider`() =
+    runBlocking<Unit> {
+      insertStackedProviderInferenceReport(
+        listOf(100L, 20L),
+        externalCampaignGroupId = CAMPAIGN_GROUP_ID,
+      )
+      val childId = createChildReportingSet(listOf(EVENT_GROUP_ID_1, EVENT_GROUP_ID_2))
+      val details = readInternalBasicReport().resultDetails.toBuilder()
+      details
+        .getResultGroupsBuilder(0)
+        .getResultsBuilder(0)
+        .metadataBuilder
+        .reportingUnitSummaryBuilder
+        .getReportingUnitComponentSummaryBuilder(0)
+        .externalReportingSetId = childId
+      replaceTestResultDetails(details.build())
+      val before = readInternalBasicReport()
+      val applied = newBackfiller(dryRun = false).run()
+      assertThat(applied.updated).isEqualTo(1)
+      assertThat(applied.dataProviderIdsFilled).isEqualTo(1)
+      assertThat(readComponentSummaryReportingSetIds().first()).isEqualTo(childId)
+      assertThat(
+          readInternalBasicReport()
+            .resultDetails
+            .resultGroupsList
+            .single()
+            .resultsList
+            .single()
+            .metricSet
+        )
+        .isEqualTo(before.resultDetails.resultGroupsList.single().resultsList.single().metricSet)
+    }
+
+  @Test
+  fun `run allows inferred provider order changes without stacked reach`() =
+    runBlocking<Unit> {
+      insertStackedProviderInferenceReport(emptyList(), reverseComponents = true)
+      val before = readInternalBasicReport()
+      val applied = newBackfiller(dryRun = false).run()
+      assertThat(applied.updated).isEqualTo(1)
+      assertThat(applied.dataProviderIdsFilled).isEqualTo(1)
+      val after =
+        readInternalBasicReport().resultDetails.resultGroupsList.single().resultsList.single()
+      assertThat(after.metricSet)
+        .isEqualTo(before.resultDetails.resultGroupsList.single().resultsList.single().metricSet)
+      assertThat(
+          after.metadata.reportingUnitSummary.reportingUnitComponentSummaryList.map {
+            it.cmmsDataProviderId
+          }
+        )
+        .containsExactly(OTHER_CMMS_DATA_PROVIDER_ID, CMMS_DATA_PROVIDER_ID)
+        .inOrder()
+    }
+
+  @Test
+  fun `run preserves inconsistent stacked reach when all provider identities are recorded`() =
+    runBlocking<Unit> {
+      insertStackedProviderInferenceReport(listOf(100L), reverseComponents = true)
+      val details = readInternalBasicReport().resultDetails.toBuilder()
+      details
+        .getResultGroupsBuilder(0)
+        .getResultsBuilder(0)
+        .metadataBuilder
+        .reportingUnitSummaryBuilder
+        .getReportingUnitComponentSummaryBuilder(0)
+        .cmmsDataProviderId = OTHER_CMMS_DATA_PROVIDER_ID
+      replaceTestResultDetails(details.build())
+      val before = readInternalBasicReport()
+      val applied = newBackfiller(dryRun = false).run()
+      assertThat(applied.updated).isEqualTo(1)
+      assertThat(applied.dataProviderIdsFilled).isEqualTo(0)
+      val after =
+        readInternalBasicReport().resultDetails.resultGroupsList.single().resultsList.single()
+      assertThat(after.metricSet)
+        .isEqualTo(before.resultDetails.resultGroupsList.single().resultsList.single().metricSet)
+      assertThat(
+          after.metadata.reportingUnitSummary.reportingUnitComponentSummaryList.map {
+            it.cmmsDataProviderId
+          }
+        )
+        .containsExactly(OTHER_CMMS_DATA_PROVIDER_ID, CMMS_DATA_PROVIDER_ID)
+        .inOrder()
+    }
+
+  @Test
+  fun `run checks stacked reach only in results receiving inferred provider labels`() =
+    runBlocking<Unit> {
+      insertStackedProviderInferenceReport(listOf(100L, 20L))
+      val details = readInternalBasicReport().resultDetails.toBuilder()
+      val knownResult = details.getResultGroups(0).getResults(0).toBuilder()
+      knownResult.metadataBuilder.reportingUnitSummaryBuilder
+        .getReportingUnitComponentSummaryBuilder(0)
+        .cmmsDataProviderId = CMMS_DATA_PROVIDER_ID
+      knownResult.metricSetBuilder.reportingUnitBuilder
+        .clearStackedIncrementalReach()
+        .addStackedIncrementalReach(100L)
+      details.getResultGroupsBuilder(0).addResults(knownResult)
+      replaceTestResultDetails(details.build())
+      val before = readInternalBasicReport()
+      val applied = newBackfiller(dryRun = false).run()
+      assertThat(applied.updated).isEqualTo(1)
+      assertThat(applied.dataProviderIdsFilled).isEqualTo(1)
+      val after = readInternalBasicReport()
+      assertThat(after.resultDetails.resultGroupsList.single().resultsList.map { it.metricSet })
+        .containsExactlyElementsIn(
+          before.resultDetails.resultGroupsList.single().resultsList.map { it.metricSet }
+        )
+        .inOrder()
+    }
+
+  @Test
+  fun `run preserves repeated provider positions when inferring stacked reach labels`() =
+    runBlocking<Unit> {
+      insertStackedProviderInferenceReport(listOf(100L, 0L, 20L))
+      val amended = readInternalBasicReport().toBuilder()
+      amended.detailsBuilder.getResultGroupSpecsBuilder(0).reportingUnit =
+        dataProviderReportingUnit(
+          listOf(CMMS_DATA_PROVIDER_ID, CMMS_DATA_PROVIDER_ID, OTHER_CMMS_DATA_PROVIDER_ID)
+        )
+      val summaries =
+        amended.resultDetailsBuilder
+          .getResultGroupsBuilder(0)
+          .getResultsBuilder(0)
+          .metadataBuilder
+          .reportingUnitSummaryBuilder
+      summaries.addReportingUnitComponentSummary(1, summaries.getReportingUnitComponentSummary(0))
+      writeTestReport(amended.build())
+      val before = readInternalBasicReport()
+      val applied = newBackfiller(dryRun = false).run()
+      assertThat(applied.updated).isEqualTo(1)
+      assertThat(applied.dataProviderIdsFilled).isEqualTo(2)
+      val after =
+        readInternalBasicReport().resultDetails.resultGroupsList.single().resultsList.single()
+      assertThat(after.metricSet)
+        .isEqualTo(before.resultDetails.resultGroupsList.single().resultsList.single().metricSet)
+      assertThat(
+          after.metadata.reportingUnitSummary.reportingUnitComponentSummaryList.map {
+            it.cmmsDataProviderId
+          }
+        )
+        .containsExactly(CMMS_DATA_PROVIDER_ID, CMMS_DATA_PROVIDER_ID, OTHER_CMMS_DATA_PROVIDER_ID)
+        .inOrder()
+      val ids = readComponentSummaryReportingSetIds()
+      assertThat(ids[0]).isNotEmpty()
+      assertThat(ids[0]).isEqualTo(ids[1])
+    }
+
+  @Test
+  @Suppress("DEPRECATION") // Validate recorded legacy component scopes.
+  fun `run blocks inferred stacked labels for repeated providers with different memberships`() =
+    runBlocking<Unit> {
+      insertStackedProviderInferenceReport(listOf(100L, 10L, 20L))
+      val amended = readInternalBasicReport().toBuilder()
+      amended.detailsBuilder.getResultGroupSpecsBuilder(0).reportingUnit =
+        dataProviderReportingUnit(
+          listOf(CMMS_DATA_PROVIDER_ID, CMMS_DATA_PROVIDER_ID, OTHER_CMMS_DATA_PROVIDER_ID)
+        )
+      val summaries =
+        amended.resultDetailsBuilder
+          .getResultGroupsBuilder(0)
+          .getResultsBuilder(0)
+          .metadataBuilder
+          .reportingUnitSummaryBuilder
+      val differentScope = summaries.getReportingUnitComponentSummary(0).toBuilder()
+      differentScope.removeEventGroupSummaries(1)
+      summaries.addReportingUnitComponentSummary(1, differentScope.build())
+      writeTestReport(amended.build())
+      assertStackedReachConflict()
+    }
+
+  @Test
+  @Suppress("DEPRECATION") // Equal-sized legacy scopes can contain different EventGroups.
+  fun `run blocks equal sized disjoint scopes for repeated providers with stacked reach`() =
+    runBlocking<Unit> {
+      insertStackedProviderInferenceReport(
+        listOf(100L, 10L, 20L),
+        externalCampaignGroupId = CAMPAIGN_GROUP_ID,
+      )
+      val amended = readInternalBasicReport().toBuilder()
+      amended.detailsBuilder.getResultGroupSpecsBuilder(0).reportingUnit =
+        dataProviderReportingUnit(
+          listOf(CMMS_DATA_PROVIDER_ID, CMMS_DATA_PROVIDER_ID, OTHER_CMMS_DATA_PROVIDER_ID)
+        )
+      val summaries =
+        amended.resultDetailsBuilder
+          .getResultGroupsBuilder(0)
+          .getResultsBuilder(0)
+          .metadataBuilder
+          .reportingUnitSummaryBuilder
+      val secondScope = summaries.getReportingUnitComponentSummary(0).toBuilder()
+      secondScope.removeEventGroupSummaries(0)
+      summaries.getReportingUnitComponentSummaryBuilder(0).removeEventGroupSummaries(1)
+      summaries.addReportingUnitComponentSummary(1, secondScope.build())
+      writeTestReport(amended.build())
+      assertStackedReachConflict()
+    }
+
+  @Test
+  @Suppress("DEPRECATION") // Validate recorded legacy component scopes.
+  fun `run blocks inferred stacked labels when provider membership differs across results`() =
+    runBlocking<Unit> {
+      insertStackedProviderInferenceReport(listOf(100L, 20L))
+      val details = readInternalBasicReport().resultDetails.toBuilder()
+      val differentScope = details.getResultGroups(0).getResults(0).toBuilder()
+      differentScope.metadataBuilder.reportingUnitSummaryBuilder
+        .getReportingUnitComponentSummaryBuilder(0)
+        .removeEventGroupSummaries(1)
+      details.getResultGroupsBuilder(0).addResults(differentScope)
+      replaceTestResultDetails(details.build())
+      assertStackedReachConflict(expectedConflicts = 2)
+    }
+
+  @Test
+  @Suppress("DEPRECATION") // Validate recorded legacy component scopes.
+  fun `run blocks inferred stacked labels when a known peer has a different scope`() =
+    runBlocking<Unit> {
+      insertStackedProviderInferenceReport(listOf(100L, 20L))
+      val details = readInternalBasicReport().resultDetails.toBuilder()
+      val knownPeer = details.getResultGroups(0).getResults(0).toBuilder()
+      knownPeer.metadataBuilder.reportingUnitSummaryBuilder
+        .getReportingUnitComponentSummaryBuilder(0)
+        .apply {
+          cmmsDataProviderId = CMMS_DATA_PROVIDER_ID
+          removeEventGroupSummaries(1)
+        }
+      knownPeer.metricSetBuilder.reportingUnitBuilder.clearStackedIncrementalReach()
+      details.getResultGroupsBuilder(0).addResults(knownPeer)
+      replaceTestResultDetails(details.build())
+      assertStackedReachConflict()
+    }
+
+  @Test
+  fun `run blocks inferred stacked labels when request and result group counts differ`() =
+    runBlocking<Unit> {
+      insertStackedProviderInferenceReport(
+        listOf(100L, 20L),
+        externalCampaignGroupId = CAMPAIGN_GROUP_ID,
+      )
+      val amended = readInternalBasicReport().toBuilder()
+      amended.detailsBuilder.addResultGroupSpecs(amended.details.getResultGroupSpecs(0))
+      writeTestReport(amended.build())
+      assertStackedReachConflict()
+    }
+
+  @Test
+  @Suppress("DEPRECATION") // Validate recorded legacy component scopes.
+  fun `run blocks differing repeated provider scopes with populated ReportingSet IDs`() =
+    runBlocking<Unit> {
+      insertStackedProviderInferenceReport(
+        listOf(100L, 10L, 20L),
+        externalCampaignGroupId = CAMPAIGN_GROUP_ID,
+      )
+      val fullScopeId = createChildReportingSet(listOf(EVENT_GROUP_ID_1, EVENT_GROUP_ID_2))
+      val partialScopeId = createChildReportingSet(listOf(EVENT_GROUP_ID_1))
+      val amended = readInternalBasicReport().toBuilder()
+      amended.detailsBuilder.getResultGroupSpecsBuilder(0).reportingUnit =
+        dataProviderReportingUnit(
+          listOf(CMMS_DATA_PROVIDER_ID, CMMS_DATA_PROVIDER_ID, OTHER_CMMS_DATA_PROVIDER_ID)
+        )
+      val summaries =
+        amended.resultDetailsBuilder
+          .getResultGroupsBuilder(0)
+          .getResultsBuilder(0)
+          .metadataBuilder
+          .reportingUnitSummaryBuilder
+      summaries.getReportingUnitComponentSummaryBuilder(0).externalReportingSetId = fullScopeId
+      val differentScope = summaries.getReportingUnitComponentSummary(0).toBuilder()
+      differentScope.removeEventGroupSummaries(1)
+      differentScope.externalReportingSetId = partialScopeId
+      summaries.addReportingUnitComponentSummary(1, differentScope.build())
+      writeTestReport(amended.build())
+      assertStackedReachConflict()
+    }
+
+  @Test
+  fun `run counts conflicting stacked results separately and leaves valid peers unchanged`() =
+    runBlocking<Unit> {
+      insertStackedProviderInferenceReport(listOf(100L))
+      val details = readInternalBasicReport().resultDetails.toBuilder()
+      val group = details.getResultGroupsBuilder(0)
+      group.addResults(group.getResults(0))
+      val validPeer = group.getResults(0).toBuilder()
+      validPeer.metricSetBuilder.reportingUnitBuilder.addStackedIncrementalReach(20L)
+      group.addResults(validPeer)
+      replaceTestResultDetails(details.build())
+      assertStackedReachConflict(expectedConflicts = 2)
+    }
+
+  @Test
+  @Suppress("DEPRECATION") // EventGroup order and duplicate IDs do not change legacy scope.
+  fun `run allows repeated provider memberships with reordered and duplicate EventGroup IDs`() =
+    runBlocking<Unit> {
+      insertStackedProviderInferenceReport(listOf(100L, 0L, 20L))
+      val amended = readInternalBasicReport().toBuilder()
+      amended.detailsBuilder.getResultGroupSpecsBuilder(0).reportingUnit =
+        dataProviderReportingUnit(
+          listOf(CMMS_DATA_PROVIDER_ID, CMMS_DATA_PROVIDER_ID, OTHER_CMMS_DATA_PROVIDER_ID)
+        )
+      val summaries =
+        amended.resultDetailsBuilder
+          .getResultGroupsBuilder(0)
+          .getResultsBuilder(0)
+          .metadataBuilder
+          .reportingUnitSummaryBuilder
+      val repeatedScope = summaries.getReportingUnitComponentSummary(0).toBuilder()
+      val eventGroups = repeatedScope.eventGroupSummariesList.toList()
+      repeatedScope.clearEventGroupSummaries()
+      repeatedScope.addAllEventGroupSummaries(eventGroups.reversed() + eventGroups.first())
+      summaries.addReportingUnitComponentSummary(1, repeatedScope.build())
+      writeTestReport(amended.build())
+      val before = readInternalBasicReport()
+      val reportingSetsBefore = readAllReportingSets()
+      val dryRun = newBackfiller(dryRun = true).run()
+      assertThat(dryRun.updated).isEqualTo(1)
+      assertThat(dryRun.stackedReachConflicts).isEqualTo(0)
+      assertThat(readInternalBasicReport()).isEqualTo(before)
+      assertThat(readAllReportingSets()).containsExactlyElementsIn(reportingSetsBefore)
+      val applied = newBackfiller(dryRun = false).run()
+      assertThat(applied.updated).isEqualTo(1)
+      assertThat(applied.dataProviderIdsFilled).isEqualTo(2)
+      assertThat(applied.stackedReachConflicts).isEqualTo(0)
+      val after =
+        readInternalBasicReport().resultDetails.resultGroupsList.single().resultsList.single()
+      val beforeResult = before.resultDetails.resultGroupsList.single().resultsList.single()
+      assertThat(after.metricSet).isEqualTo(beforeResult.metricSet)
+      assertThat(
+          after.metadata.reportingUnitSummary.reportingUnitComponentSummaryList.map {
+            it.eventGroupSummariesList
+          }
+        )
+        .containsExactlyElementsIn(
+          beforeResult.metadata.reportingUnitSummary.reportingUnitComponentSummaryList.map {
+            it.eventGroupSummariesList
+          }
+        )
+        .inOrder()
+      val ids = readComponentSummaryReportingSetIds()
+      assertThat(ids[0]).isNotEmpty()
+      assertThat(ids[0]).isEqualTo(ids[1])
+      assertThat(newBackfiller(dryRun = false).run().alreadyValid).isEqualTo(1)
+    }
+
+  @Test
+  @Suppress("DEPRECATION") // Validate the scope check's stacked-reach boundary.
+  fun `run preserves provider scope changes across results without stacked reach`() =
+    runBlocking<Unit> {
+      insertStackedProviderInferenceReport(emptyList())
+      val details = readInternalBasicReport().resultDetails.toBuilder()
+      val differentScope = details.getResultGroups(0).getResults(0).toBuilder()
+      differentScope.metadataBuilder.reportingUnitSummaryBuilder
+        .getReportingUnitComponentSummaryBuilder(0)
+        .removeEventGroupSummaries(1)
+      details.getResultGroupsBuilder(0).addResults(differentScope)
+      replaceTestResultDetails(details.build())
+      val before = readInternalBasicReport()
+      val reportingSetsBefore = readAllReportingSets()
+      assertThat(newBackfiller(dryRun = true).run().updated).isEqualTo(1)
+      assertThat(readInternalBasicReport()).isEqualTo(before)
+      assertThat(readAllReportingSets()).containsExactlyElementsIn(reportingSetsBefore)
+      val applied = newBackfiller(dryRun = false).run()
+      assertThat(applied.updated).isEqualTo(1)
+      assertThat(applied.stackedReachConflicts).isEqualTo(0)
+      val afterResults =
+        readInternalBasicReport().resultDetails.resultGroupsList.single().resultsList
+      assertThat(afterResults.map { it.metricSet })
+        .containsExactlyElementsIn(
+          before.resultDetails.resultGroupsList.single().resultsList.map { it.metricSet }
+        )
+        .inOrder()
+    }
+
+  @Test
   fun `run fills proven blank DataProvider identity and preserves public metric identity`() =
     runBlocking<Unit> {
       createNonCampaignGroup(INVALID_CAMPAIGN_GROUP_ID, listOf(EVENT_GROUP_ID_1))
@@ -6180,6 +6650,35 @@ class BasicReportReportingSetBackfillerTest {
     }
   }
 
+  private suspend fun assertStackedReachConflict(expectedConflicts: Int = 1) {
+    val before = readInternalBasicReport()
+    val reportingSetsBefore = readAllReportingSets()
+    for (allowPartialLegacyResults in listOf(false, true)) {
+      for (dryRun in listOf(true, false)) {
+        val result = newBackfiller(dryRun, allowPartialLegacyResults).run()
+        assertThat(result.updated).isEqualTo(0)
+        assertThat(result.alreadyValid).isEqualTo(0)
+        assertThat(result.skipped).isEqualTo(1)
+        assertThat(result.stackedReachConflicts).isEqualTo(expectedConflicts)
+        assertThat(result.unresolvedComponents).isEqualTo(0)
+        assertThat(result.otherReportsSkipped).isEqualTo(1)
+        assertThat(result.partialLegacyReports).isEqualTo(0)
+        assertThat(result.partialLegacyReportsBackfilled).isEqualTo(0)
+        assertThat(result.partialLegacyReportsSkipped).isEqualTo(0)
+        assertThat(result.reportingSetsCreated).isEqualTo(0)
+        assertThat(result.reportingSetsReused).isEqualTo(0)
+        assertThat(result.componentSummariesFilled).isEqualTo(0)
+        assertThat(result.dataProviderIdsFilled).isEqualTo(0)
+        assertThat(result.primitiveCampaignGroupsMigrated).isEqualTo(0)
+        assertThat(result.compositeCampaignGroupsMigrated).isEqualTo(0)
+        assertThat(result.readyToRemoveReadPathFallback).isFalse()
+        assertThat(result.toString()).contains("stackedReachConflicts=$expectedConflicts")
+        assertThat(readInternalBasicReport()).isEqualTo(before)
+        assertThat(readAllReportingSets()).containsExactlyElementsIn(reportingSetsBefore)
+      }
+    }
+  }
+
   private suspend fun assertLegacyMembershipConflict() {
     assertBlockingIdentityRuns(allowPartialLegacyResults = true)
     assertBlockingIdentityRuns()
@@ -6394,6 +6893,45 @@ class BasicReportReportingSetBackfillerTest {
     assertThat(verification.skipped).isEqualTo(0)
     assertThat(verification.alreadyValid).isEqualTo(1)
     assertThat(verification.readyToRemoveReadPathFallback).isTrue()
+  }
+
+  private suspend fun insertStackedProviderInferenceReport(
+    stackedReach: List<Long>,
+    reverseComponents: Boolean = false,
+    externalCampaignGroupId: String = INVALID_CAMPAIGN_GROUP_ID,
+  ) {
+    createNonCampaignGroup()
+    createCampaignGroup()
+    val components =
+      if (reverseComponents) {
+        listOf(
+          ComponentSpec(cmmsDataProviderId = "", cmmsEventGroupIds = listOf(OTHER_EVENT_GROUP_ID)),
+          ComponentSpec(),
+        )
+      } else {
+        listOf(
+          ComponentSpec(cmmsDataProviderId = ""),
+          ComponentSpec(
+            cmmsDataProviderId = OTHER_CMMS_DATA_PROVIDER_ID,
+            cmmsEventGroupIds = listOf(OTHER_EVENT_GROUP_ID),
+          ),
+        )
+      }
+    insertIdentityBasicReport(
+      dataProviderReportingUnit(listOf(CMMS_DATA_PROVIDER_ID, OTHER_CMMS_DATA_PROVIDER_ID)),
+      components,
+      emptyList(),
+      listOf(CMMS_DATA_PROVIDER_ID, OTHER_CMMS_DATA_PROVIDER_ID),
+      externalCampaignGroupId,
+    )
+    val details = readInternalBasicReport().resultDetails.toBuilder()
+    details
+      .getResultGroupsBuilder(0)
+      .getResultsBuilder(0)
+      .metricSetBuilder
+      .reportingUnitBuilder
+      .addAllStackedIncrementalReach(stackedReach)
+    replaceTestResultDetails(details.build())
   }
 
   private fun dataProviderReportingUnit(ids: List<String>): ReportingUnit = reportingUnit {
