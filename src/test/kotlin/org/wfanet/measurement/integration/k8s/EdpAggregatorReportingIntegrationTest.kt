@@ -35,6 +35,7 @@ import java.time.Duration
 import java.time.LocalDate
 import java.time.ZoneId
 import java.util.UUID
+import java.util.concurrent.TimeUnit
 import java.util.logging.Logger
 import kotlin.math.ceil
 import kotlin.time.Duration.Companion.seconds
@@ -56,9 +57,13 @@ import org.junit.runners.model.Statement
 import org.measurement.integration.k8s.testing.EdpaReportingIntegrationTestConfig
 import org.measurement.integration.k8s.testing.HighOverlapDatasetManifest
 import org.measurement.integration.k8s.testing.ImpressionTestDataConfig
+import org.wfanet.measurement.api.v2alpha.ListMeasurementsRequestKt
+import org.wfanet.measurement.api.v2alpha.MeasurementsGrpcKt.MeasurementsCoroutineStub
 import org.wfanet.measurement.api.v2alpha.ModelLineKey
 import org.wfanet.measurement.api.v2alpha.PopulationSpec
 import org.wfanet.measurement.api.v2alpha.event_templates.testing.v1.Common
+import org.wfanet.measurement.api.v2alpha.listMeasurementsRequest
+import org.wfanet.measurement.api.withAuthenticationKey
 import org.wfanet.measurement.common.crypto.SigningCerts
 import org.wfanet.measurement.common.crypto.readPrivateKey
 import org.wfanet.measurement.common.flatten
@@ -190,9 +195,14 @@ class EdpAggregatorReportingIntegrationTest {
   private class ReportingSystem : TestRule {
 
     private lateinit var _harness: ReportingUserSimulator
+    private lateinit var _measurementsClient: MeasurementsCoroutineStub
 
     val harness: ReportingUserSimulator
       get() = _harness
+
+    /** Kingdom Measurements client of the MeasurementConsumer that owns the reports. */
+    val measurementsClient: MeasurementsCoroutineStub
+      get() = _measurementsClient
 
     override fun apply(base: Statement, description: Description): Statement {
       return object : Statement() {
@@ -200,6 +210,11 @@ class EdpAggregatorReportingIntegrationTest {
           try {
             if (MODEL_LINE.isNotEmpty()) {
               _harness = createReportingTestHarness()
+              _measurementsClient =
+                MeasurementsCoroutineStub(
+                    buildChannel(TEST_CONFIG.kingdomPublicApiTarget, MEASUREMENT_CONSUMER_CERTS)
+                  )
+                  .withAuthenticationKey(TEST_CONFIG.apiAuthenticationKey)
             }
             base.evaluate()
           } finally {
@@ -354,14 +369,53 @@ class EdpAggregatorReportingIntegrationTest {
       )
 
     assertThat(report.state).isEqualTo(BasicReport.State.SUCCEEDED)
+    val pairTolerance: Long = noisedPairReachTolerance(samplingWidthOf(report))
     val weeklyComparisons = compareWeeklyMetricsToSpecs(report)
     val wholeIntervalComparisons = compareWholeIntervalMetricsToSpecs(report)
     assertInRange("weekly", weeklyComparisons)
     assertInRange("whole-interval", wholeIntervalComparisons)
-    assertWeeklyShape(report)
-    assertCumulativeReachIsMonotonic(report)
-    assertStackedIncrementalReach(report)
+    assertWeeklyShape(report, pairTolerance)
+    assertCumulativeReachIsMonotonic(report, pairTolerance)
+    assertStackedIncrementalReach(report, pairTolerance)
     assertPopulationSizeMatchesSpec(report)
+  }
+
+  /**
+   * Returns the VID sampling interval width shared by the Kingdom measurements computing [report],
+   * or [FULL_SAMPLING_WIDTH] if the Kingdom lists none for it.
+   */
+  private suspend fun samplingWidthOf(report: BasicReport): Double {
+    val widths = mutableSetOf<Float>()
+    var pageToken = ""
+    do {
+      val response =
+        reportingSystem.measurementsClient
+          .withDeadlineAfter(60, TimeUnit.SECONDS)
+          .listMeasurements(
+            listMeasurementsRequest {
+              parent = TEST_CONFIG.measurementConsumer
+              // A multimeasurement may be several megabytes.
+              pageSize = 1
+              this.pageToken = pageToken
+              filter = ListMeasurementsRequestKt.filter { createdAfter = report.createTime }
+            }
+          )
+      for (measurement in response.measurementsList) {
+        val spec = measurement.unsignedMeasurementSpec
+        if (spec.reportingMetadata.basicReport == report.name) {
+          widths += spec.vidSamplingInterval.width
+        }
+      }
+      pageToken = response.nextPageToken
+    } while (pageToken.isNotEmpty())
+
+    if (widths.isEmpty()) {
+      logger.info("No multimeasurements listed for ${report.name}; assuming full VID sampling")
+      return FULL_SAMPLING_WIDTH
+    }
+    assertWithMessage("VID sampling widths of ${report.name}").that(widths).hasSize(1)
+    logger.info("${report.name} was computed at VID sampling width ${widths.single()}")
+    return widths.single().toDouble()
   }
 
   /** Component EDPs of the weekly reporting unit, in the order the request lists them. */
@@ -552,7 +606,7 @@ class EdpAggregatorReportingIntegrationTest {
    * Non-cumulative reach is only required to be non-negative: the `e7-meta-video` flight ends
    * inside the interval, so a later week legitimately reaches nobody.
    */
-  private fun assertWeeklyShape(report: BasicReport) {
+  private fun assertWeeklyShape(report: BasicReport, pairTolerance: Long) {
     assertThat(report.resultGroupsList.map { it.title })
       .containsExactly(WEEKLY_GROUP_TITLE, TOTAL_GROUP_TITLE)
     val resultGroup = resultGroupOf(report, WEEKLY_GROUP_TITLE)
@@ -610,7 +664,7 @@ class EdpAggregatorReportingIntegrationTest {
           expect
             .withMessage("$series week $week $component vs union")
             .that(componentMetricSet.nonCumulative.reach)
-            .isAtMost(metricSet.nonCumulative.reach + NOISED_PAIR_REACH_TOLERANCE)
+            .isAtMost(metricSet.nonCumulative.reach + pairTolerance)
         }
       }
     }
@@ -620,7 +674,7 @@ class EdpAggregatorReportingIntegrationTest {
    * Checks that cumulative reach never decreases as the interval extends, up to the noise on two
    * separately noised weeks.
    */
-  private fun assertCumulativeReachIsMonotonic(report: BasicReport) {
+  private fun assertCumulativeReachIsMonotonic(report: BasicReport, pairTolerance: Long) {
     for ((series, results) in weeklySeries(resultGroupOf(report, WEEKLY_GROUP_TITLE))) {
       val reachByWeek: List<Long> =
         results
@@ -630,7 +684,7 @@ class EdpAggregatorReportingIntegrationTest {
         expect
           .withMessage("$series cumulative reach of week $week, by week: $reachByWeek")
           .that(reach)
-          .isAtLeast(reachByWeek[week - 1] - NOISED_PAIR_REACH_TOLERANCE)
+          .isAtLeast(reachByWeek[week - 1] - pairTolerance)
       }
     }
   }
@@ -670,7 +724,7 @@ class EdpAggregatorReportingIntegrationTest {
    * reach it adds to those before it, so the contributions sum to the union's reach. The sum is
    * compared within a tolerance because it and the union reach are separately noised measurements.
    */
-  private fun assertStackedIncrementalReach(report: BasicReport) {
+  private fun assertStackedIncrementalReach(report: BasicReport, pairTolerance: Long) {
     val resultGroup = resultGroupOf(report, TOTAL_GROUP_TITLE)
     for (result in resultGroup.resultsList) {
       val metricSet = result.metricSet.reportingUnit
@@ -680,7 +734,7 @@ class EdpAggregatorReportingIntegrationTest {
       expect.withMessage(message).that(contributions).hasSize(EDP_DISPLAY_NAMES.size)
       for (contribution in contributions) {
         // Each contribution is the difference of two separately noised reach values.
-        expect.withMessage(message).that(contribution).isAtLeast(-NOISED_PAIR_REACH_TOLERANCE)
+        expect.withMessage(message).that(contribution).isAtLeast(-pairTolerance)
       }
 
       val unionReach = metricSet.cumulative.reach
@@ -1197,15 +1251,27 @@ class EdpAggregatorReportingIntegrationTest {
      */
     private const val STACKED_REACH_TOLERANCE = 0.15
 
+    /** VID sampling interval width of a report computed over every VID. */
+    private const val FULL_SAMPLING_WIDTH = 1.0
+
     /**
-     * How far apart the noise can move two separately noised reach values.
+     * How far apart the noise can move two separately noised reach values of a report computed at
+     * VID sampling interval width [samplingWidth].
      *
      * Deterministic truncated-Laplace noise on a reach is rounded from a draw within the truncation
-     * bound, so each value moves by at most that bound rounded up. Reports whose noise is corrected
-     * afterwards already satisfy the relations this tolerance relaxes.
+     * bound, and a sampled reach is scaled up by 1 / [samplingWidth] together with its noise, so
+     * each value moves by at most that bound over [samplingWidth], rounded up. The values compared
+     * share one sampling interval, so sampling alone cannot break the relations this tolerance
+     * relaxes. Reports whose noise is corrected afterwards already satisfy them.
      */
-    private val NOISED_PAIR_REACH_TOLERANCE: Long =
-      2 * ceil(DeterministicTruncatedLaplaceParams.truncationBound(sensitivity = 1.0)).toLong()
+    private fun noisedPairReachTolerance(samplingWidth: Double): Long {
+      require(samplingWidth > 0.0 && samplingWidth <= FULL_SAMPLING_WIDTH) {
+        "VID sampling width $samplingWidth is not in (0, 1]"
+      }
+      return 2 *
+        ceil(DeterministicTruncatedLaplaceParams.truncationBound(sensitivity = 1.0) / samplingWidth)
+          .toLong()
+    }
 
     /** Dimension the weekly report groups on. */
     private const val GENDER_FIELD_PATH = "common.gender"
