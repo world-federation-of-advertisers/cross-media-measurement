@@ -31,6 +31,7 @@ import com.google.protobuf.Timestamp
 import com.google.protobuf.kotlin.toByteString
 import com.google.protobuf.timestamp
 import com.google.type.interval
+import com.sun.net.httpserver.HttpServer
 import io.grpc.Status
 import io.grpc.StatusException
 import io.opentelemetry.api.GlobalOpenTelemetry
@@ -50,12 +51,20 @@ import io.opentelemetry.sdk.trace.data.SpanData
 import io.opentelemetry.sdk.trace.export.SimpleSpanProcessor
 import java.io.File
 import java.io.IOException
+import java.net.InetSocketAddress
+import java.net.URI
+import java.net.http.HttpClient
+import java.net.http.HttpRequest
+import java.net.http.HttpResponse
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.Paths
 import java.security.SecureRandom
 import java.time.*
 import java.util.UUID
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.logging.Handler
 import java.util.logging.Level
@@ -89,6 +98,7 @@ import org.mockito.kotlin.verifyBlocking
 import org.mockito.kotlin.whenever
 import org.wfanet.measurement.api.v2alpha.DataProviderCertificateKey
 import org.wfanet.measurement.api.v2alpha.DataProviderImpressionQueryRequest
+import org.wfanet.measurement.api.v2alpha.DataProviderImpressionQueryResponse
 import org.wfanet.measurement.api.v2alpha.DuchyCertificateKey
 import org.wfanet.measurement.api.v2alpha.DuchyKey
 import org.wfanet.measurement.api.v2alpha.EncryptionPublicKey
@@ -5760,10 +5770,161 @@ class ResultsFulfillerTest {
       verifyBlocking(requisitionMetadataServiceMock, times(1)) { fulfillRequisitionMetadata(any()) }
     }
 
+  @Test
+  fun `impression validation with Meta's function passes and echoes the request ID`() =
+    runBlocking {
+      FakeMetaGraphApi(impressions = VALIDATION_IMPRESSION_COUNT).use { graphApi ->
+        val run = fulfillWithMetaImpressionQueryFunction(graphApi)
+
+        assertThat(run.reportResult()).isEqualTo("PASSED")
+        assertThat(
+            run.counterAttributeValues("edp_validation.queries_total", "edp_validation.verdict")
+          )
+          .containsExactly("PASS")
+        val sentRequest = checkNotNull(run.sentRequest)
+        assertThat(sentRequest.dataProvider).isEqualTo(EDP_NAME)
+        val sentEntity = sentRequest.query.entitiesList.single()
+        assertThat(sentEntity.entityKey.entityType).isEqualTo(VALIDATION_ENTITY_TYPE)
+        assertThat(sentEntity.entityKey.entityId).isEqualTo(VALIDATION_ENTITY_ID)
+        assertThat(sentEntity.eventGroup).isEqualTo(EVENT_GROUP_NAME)
+        assertThat(sentRequest.query.timeInterval.startTime)
+          .isEqualTo(TIME_RANGE.start.toProtoTime())
+        assertThat(sentRequest.query.timeInterval.endTime)
+          .isEqualTo(TIME_RANGE.endExclusive.toProtoTime())
+        assertThat(sentRequest.query.filter.expression).isEqualTo("true")
+        assertThat(UUID.fromString(sentRequest.requestId).version()).isEqualTo(4)
+        val response = checkNotNull(run.response)
+        assertThat(response.requestId).isEqualTo(sentRequest.requestId)
+        assertThat(response.result.value).isEqualTo(VALIDATION_IMPRESSION_COUNT)
+        // Meta's `time_range.until` is inclusive, and the campaign's ad account is in UTC.
+        val insightsQuery = graphApi.insightsQueries.single()
+        assertThat(insightsQuery.path).endsWith("/$VALIDATION_ENTITY_ID/insights")
+        assertThat(insightsQuery.query).contains("level=campaign")
+        assertThat(insightsQuery.query)
+          .contains("""time_range={"since":"$FIRST_EVENT_DATE","until":"$LAST_EVENT_DATE"}""")
+        verifyBlocking(requisitionsServiceMock, times(1)) { fulfillDirectRequisition(any()) }
+      }
+    }
+
+  @Test
+  fun `impression validation with Meta's function does not scale its count by the VID sampling width`() =
+    runBlocking {
+      val sampledRequisition =
+        ALL_MEDIA_DIRECT_IMPRESSION_REQUISITION.copy {
+          measurementSpec =
+            signMeasurementSpec(
+              IMPRESSION_MEASUREMENT_SPEC.copy {
+                vidSamplingInterval = vidSamplingInterval {
+                  start = 0.0f
+                  width = 0.5f
+                }
+              },
+              MC_SIGNING_KEY,
+            )
+        }
+
+      FakeMetaGraphApi(impressions = VALIDATION_IMPRESSION_COUNT).use { graphApi ->
+        val run = fulfillWithMetaImpressionQueryFunction(graphApi, sampledRequisition)
+
+        assertThat(run.reportResult()).isEqualTo("PASSED")
+        // The query covers the whole population, and the function's count is compared unscaled.
+        val sentRequest = checkNotNull(run.sentRequest)
+        assertThat(sentRequest.query.entitiesList.single().entityKey.entityId)
+          .isEqualTo(VALIDATION_ENTITY_ID)
+        assertThat(sentRequest.query.timeInterval.startTime)
+          .isEqualTo(TIME_RANGE.start.toProtoTime())
+        assertThat(sentRequest.query.timeInterval.endTime)
+          .isEqualTo(TIME_RANGE.endExclusive.toProtoTime())
+        assertThat(checkNotNull(run.response).result.value).isEqualTo(VALIDATION_IMPRESSION_COUNT)
+        verifyBlocking(requisitionsServiceMock, times(1)) { fulfillDirectRequisition(any()) }
+      }
+    }
+
+  @Test
+  fun `impression validation with Meta's function refuses the requisition in the failure band`() =
+    runBlocking {
+      FakeMetaGraphApi(impressions = VALIDATION_IMPRESSION_COUNT * 2).use { graphApi ->
+        val run = fulfillWithMetaImpressionQueryFunction(graphApi)
+
+        assertThat(run.reportResult()).isEqualTo("FAILED")
+        assertThat(
+            run.counterAttributeValues("edp_validation.queries_total", "edp_validation.verdict")
+          )
+          .containsExactly("FAIL")
+        verifyBlocking(requisitionsServiceMock, never()) { fulfillDirectRequisition(any()) }
+        verifyBlocking(requisitionsServiceMock, times(1)) { refuseRequisition(any()) }
+      }
+    }
+
+  @Test
+  fun `impression validation with Meta's function records a skip for an entity Meta hides`() =
+    runBlocking {
+      FakeMetaGraphApi(impressions = 0, insightsError = HIDDEN_ENTITY_ERROR_BODY).use { graphApi ->
+        val run = fulfillWithMetaImpressionQueryFunction(graphApi)
+
+        assertThat(run.reportResult()).isEqualTo("SKIPPED")
+        assertThat(run.skipReasons()).containsExactly("ENTITY_NOT_FOUND")
+        assertThat(
+            run.counterAttributeValues("edp_validation.cf_errors", "edp_validation.error_type")
+          )
+          .isEmpty()
+        verifyBlocking(requisitionsServiceMock, times(1)) { fulfillDirectRequisition(any()) }
+        verifyBlocking(requisitionsServiceMock, never()) { refuseRequisition(any()) }
+      }
+    }
+
+  @Test
+  fun `impression validation with Meta's function records a rejected token as a function error`() =
+    runBlocking {
+      FakeMetaGraphApi(impressions = 0, insightsError = AUTH_ERROR_BODY).use { graphApi ->
+        val run = fulfillWithMetaImpressionQueryFunction(graphApi)
+
+        assertThat(run.reportResult()).isEqualTo("SKIPPED")
+        assertThat(
+            run.counterAttributeValues("edp_validation.cf_errors", "edp_validation.error_type")
+          )
+          .containsExactly("http_502")
+        assertThat(run.skipReasons()).containsExactly("cf_error")
+        verifyBlocking(requisitionsServiceMock, times(1)) { fulfillDirectRequisition(any()) }
+        verifyBlocking(requisitionsServiceMock, never()) { refuseRequisition(any()) }
+      }
+    }
+
+  /**
+   * Fulfills [requisition], whose filter accepts every media type of its EventGroup, validating its
+   * count against Meta's impression-query function backed by [graphApi].
+   */
+  private suspend fun fulfillWithMetaImpressionQueryFunction(
+    graphApi: FakeMetaGraphApi,
+    requisition: Requisition = ALL_MEDIA_DIRECT_IMPRESSION_REQUISITION,
+  ): ImpressionValidationRun =
+    fulfillWithImpressionValidation(
+      functionEnv =
+        mapOf(
+          "META_ACCESS_TOKEN" to "fake-access-token",
+          "META_APP_SECRET" to "fake-app-secret",
+          "META_GRAPH_API_BASE" to graphApi.baseUri,
+          "DATA_PROVIDER_NAME" to EDP_NAME,
+        ),
+      selector =
+        eventGroupDetails {
+          entityKey =
+            GroupedRequisitionsKt.EventGroupDetailsKt.entityKey {
+              entityType = VALIDATION_ENTITY_TYPE
+              entityId = VALIDATION_ENTITY_ID
+            }
+          mediaTypes += MediaType.VIDEO
+          mediaTypes += MediaType.DISPLAY
+        },
+      requisition = requisition,
+      function = META_IMPRESSION_QUERY_FUNCTION,
+    )
+
   /** Outcome of fulfilling a direct impression requisition with impression validation enabled. */
   private class ImpressionValidationRun(
     val metricReader: InMemoryMetricReader,
     val sentRequest: DataProviderImpressionQueryRequest?,
+    val response: DataProviderImpressionQueryResponse?,
   ) {
     private val metrics = metricReader.collectAllMetrics()
 
@@ -5784,13 +5945,13 @@ class ResultsFulfillerTest {
 
   /**
    * Fulfills [requisition] over [VALIDATION_IMPRESSION_COUNT] impressions of one campaign,
-   * validating its count against a [FakeImpressionQueryFunction] process configured by
-   * [functionEnv].
+   * validating its count against a [function] process configured by [functionEnv].
    *
    * @param selector how the requisition's EventGroup selects impressions
    * @param entityKeyMapping reference-ID mapping for [selector], if any
    * @param configuredDataProvider the DataProvider the validation config is for
    * @param idTokenProvider ID tokens for calls to the function
+   * @param function the impression-query function to call
    */
   private suspend fun fulfillWithImpressionValidation(
     functionEnv: Map<String, String>,
@@ -5805,10 +5966,10 @@ class ResultsFulfillerTest {
     entityKeyMapping: EventGroupReferenceIdEntityKeyMapping? = null,
     configuredDataProvider: String = EDP_NAME,
     idTokenProvider: IdTokenProvider = FakeIdTokenProvider(),
+    function: ImpressionQueryFunctionBinary = FAKE_IMPRESSION_QUERY_FUNCTION,
   ): ImpressionValidationRun {
     val impressionsTmpPath = Files.createTempDirectory(null).toFile()
     val metadataTmpPath = Files.createTempDirectory(null).toFile()
-    val requestFile = Files.createTempFile(null, null).also { Files.delete(it) }
     val sourceId = "validation-campaign"
 
     whenever(impressionMetadataServiceMock.listImpressionMetadata(any()))
@@ -5918,76 +6079,211 @@ class ResultsFulfillerTest {
         SdkMeterProvider.builder().registerMetricReader(validationMetricReader).build().get("test")
       )
 
-    FunctionsFrameworkInvokerProcess(
-        javaBinaryPath = FAKE_IMPRESSION_QUERY_FUNCTION_PATH,
-        classTarget = FakeImpressionQueryFunction::class.java.name,
-      )
-      .use { functionProcess ->
-        val port =
-          functionProcess.start(
-            functionEnv + (FakeImpressionQueryFunction.REQUEST_FILE_ENV to requestFile.toString())
-          )
-        val params = resultsFulfillerParams {
-          dataProvider = configuredDataProvider
-          impressionValidation = impressionValidationParams {
-            endpointUri = "http://localhost:$port"
-            warning = toleranceBand {
-              thresholdFraction = 0.02
-              minimumAbsoluteDeviation = 1
+    return RecordingHttpProxy().use { proxy ->
+      FunctionsFrameworkInvokerProcess(
+          javaBinaryPath = function.javaBinaryPath,
+          classTarget = function.classTarget,
+        )
+        .use { functionProcess ->
+          proxy.targetPort = functionProcess.start(functionEnv)
+          val params = resultsFulfillerParams {
+            dataProvider = configuredDataProvider
+            impressionValidation = impressionValidationParams {
+              endpointUri = proxy.uri
+              warning = toleranceBand {
+                thresholdFraction = 0.02
+                minimumAbsoluteDeviation = 1
+              }
+              failure = toleranceBand {
+                thresholdFraction = 0.10
+                minimumAbsoluteDeviation = 1
+              }
+              minimumImpressionCount = 0
             }
-            failure = toleranceBand {
-              thresholdFraction = 0.10
-              minimumAbsoluteDeviation = 1
-            }
-            minimumImpressionCount = 0
           }
+          val validator =
+            RequisitionImpressionValidator.fromParams(
+              dataProvider = params.dataProvider,
+              impressionValidation =
+                checkNotNull(
+                  ResultsFulfillerParamsValidator.impressionValidationWithDefaults(params)
+                ),
+              client = ValidationCloudFunctionClient(idTokenProvider = idTokenProvider),
+              metrics = validationMetrics,
+              logMeasurementValues = false,
+            )
+
+          ResultsFulfiller(
+              dataProvider = EDP_NAME,
+              privateEncryptionKey = PRIVATE_ENCRYPTION_KEY,
+              requisitionMetadataStub = requisitionMetadataStub,
+              requisitionsStub = requisitionsStub,
+              requisitionsThrottler = FakeThrottler(),
+              kingdomThrottler = FakeThrottler(),
+              groupedRequisitions = groupedReqs,
+              modelLineInfoMap = mapOf("some-model-line" to MODEL_LINE_INFO),
+              pipelineConfiguration = DEFAULT_PIPELINE_CONFIGURATION,
+              impressionDataSourceProvider =
+                ImpressionDataSourceProvider(
+                  impressionMetadataStub = impressionMetadataStub,
+                  dataProvider = "dataProviders/123",
+                  impressionsMetadataStorageConfig = StorageConfig(rootDirectory = metadataTmpPath),
+                ),
+              impressionsStorageConfig = StorageConfig(rootDirectory = impressionsTmpPath),
+              kmsClient = kmsClient,
+              fulfillerSelector = fulfillerSelector,
+              wholeBlobEntityTypes = setOf(VALIDATION_ENTITY_TYPE),
+              eventGroupReferenceIdEntityKeyMapping = entityKeyMapping,
+              metrics = metrics,
+              impressionValidator = validator,
+            )
+            .fulfillRequisitions()
         }
-        val validator =
-          RequisitionImpressionValidator.fromParams(
-            dataProvider = params.dataProvider,
-            impressionValidation =
-              checkNotNull(
-                ResultsFulfillerParamsValidator.impressionValidationWithDefaults(params)
-              ),
-            client = ValidationCloudFunctionClient(idTokenProvider = idTokenProvider),
-            metrics = validationMetrics,
-            logMeasurementValues = false,
-          )
+      proxy.failure?.let { throw it }
+      check(proxy.requests.size <= 1) { "Expected at most one query, got ${proxy.requests.size}" }
+      ImpressionValidationRun(
+        validationMetricReader,
+        proxy.requests.singleOrNull(),
+        proxy.responses.singleOrNull(),
+      )
+    }
+  }
 
-        ResultsFulfiller(
-            dataProvider = EDP_NAME,
-            privateEncryptionKey = PRIVATE_ENCRYPTION_KEY,
-            requisitionMetadataStub = requisitionMetadataStub,
-            requisitionsStub = requisitionsStub,
-            requisitionsThrottler = FakeThrottler(),
-            kingdomThrottler = FakeThrottler(),
-            groupedRequisitions = groupedReqs,
-            modelLineInfoMap = mapOf("some-model-line" to MODEL_LINE_INFO),
-            pipelineConfiguration = DEFAULT_PIPELINE_CONFIGURATION,
-            impressionDataSourceProvider =
-              ImpressionDataSourceProvider(
-                impressionMetadataStub = impressionMetadataStub,
-                dataProvider = "dataProviders/123",
-                impressionsMetadataStorageConfig = StorageConfig(rootDirectory = metadataTmpPath),
-              ),
-            impressionsStorageConfig = StorageConfig(rootDirectory = impressionsTmpPath),
-            kmsClient = kmsClient,
-            fulfillerSelector = fulfillerSelector,
-            wholeBlobEntityTypes = setOf(VALIDATION_ENTITY_TYPE),
-            eventGroupReferenceIdEntityKeyMapping = entityKeyMapping,
-            metrics = metrics,
-            impressionValidator = validator,
-          )
-          .fulfillRequisitions()
-      }
+  /** A Functions Framework impression-query function binary and its target class. */
+  private data class ImpressionQueryFunctionBinary(
+    val javaBinaryPath: Path,
+    val classTarget: String,
+  )
 
-    val sentRequest =
-      if (Files.exists(requestFile)) {
-        DataProviderImpressionQueryRequest.parseFrom(Files.readAllBytes(requestFile))
-      } else {
-        null
+  /**
+   * HTTP proxy in front of an impression-query function on [targetPort] that records each request
+   * it forwards and each successful response.
+   */
+  private class RecordingHttpProxy : AutoCloseable {
+    /** Port of the impression-query function to forward requests to. */
+    @Volatile var targetPort: Int = 0
+
+    // HttpClient.close needs Java 21, so the client's executor is shut down instead.
+    private val clientExecutor: ExecutorService = Executors.newCachedThreadPool()
+    private val client = HttpClient.newBuilder().executor(clientExecutor).build()
+    private val server: HttpServer = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+
+    /** Requests forwarded, in order. */
+    val requests: MutableList<DataProviderImpressionQueryRequest> = CopyOnWriteArrayList()
+
+    /** Successful responses, in order. */
+    val responses: MutableList<DataProviderImpressionQueryResponse> = CopyOnWriteArrayList()
+
+    /** The first exception thrown while proxying, which the test rethrows. */
+    @Volatile
+    var failure: Throwable? = null
+      private set
+
+    val uri: String
+      get() = "http://127.0.0.1:${server.address.port}"
+
+    init {
+      server.createContext("/") { exchange ->
+        try {
+          val body = exchange.requestBody.readAllBytes()
+          requests += DataProviderImpressionQueryRequest.parseFrom(body)
+          val forwarded =
+            HttpRequest.newBuilder(URI.create("http://localhost:$targetPort${exchange.requestURI}"))
+              .apply {
+                for (name in FORWARDED_HEADERS) {
+                  exchange.requestHeaders[name]?.forEach { header(name, it) }
+                }
+              }
+              .POST(HttpRequest.BodyPublishers.ofByteArray(body))
+              .build()
+          val reply = client.send(forwarded, HttpResponse.BodyHandlers.ofByteArray())
+          val replyBody: ByteArray = reply.body()
+          if (reply.statusCode() == 200) {
+            responses += DataProviderImpressionQueryResponse.parseFrom(replyBody)
+          }
+          reply.headers().firstValue("Content-Type").ifPresent {
+            exchange.responseHeaders.add("Content-Type", it)
+          }
+          exchange.sendResponseHeaders(
+            reply.statusCode(),
+            if (replyBody.isEmpty()) -1 else replyBody.size.toLong(),
+          )
+          exchange.responseBody.write(replyBody)
+        } catch (e: Throwable) {
+          if (failure == null) {
+            failure = e
+          }
+          // The response may already have started.
+          runCatching { exchange.sendResponseHeaders(500, -1) }
+        } finally {
+          exchange.close()
+        }
       }
-    return ImpressionValidationRun(validationMetricReader, sentRequest)
+      server.start()
+    }
+
+    override fun close() {
+      server.stop(0)
+      clientExecutor.shutdownNow()
+    }
+
+    companion object {
+      private val FORWARDED_HEADERS = listOf("Authorization", "Content-Type")
+    }
+  }
+
+  /**
+   * Fake Graph API for Meta's impression-query function. The campaign's ad account is in UTC, and
+   * each Insights query returns [impressions] in one demographic bucket, or fails with
+   * [insightsError] if it is set.
+   */
+  private class FakeMetaGraphApi(
+    private val impressions: Long,
+    private val insightsError: String? = null,
+  ) : AutoCloseable {
+    private val server: HttpServer = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+
+    /** Insights queries received, in order. */
+    val insightsQueries: MutableList<URI> = CopyOnWriteArrayList()
+
+    val baseUri: String
+      get() = "http://127.0.0.1:${server.address.port}"
+
+    init {
+      server.createContext("/") { exchange ->
+        exchange.use {
+          val uri = exchange.requestURI
+          val query = uri.query.orEmpty()
+          val (status, body) =
+            when {
+              uri.path.endsWith("/insights") -> {
+                insightsQueries += uri
+                if (insightsError != null) {
+                  400 to insightsError
+                } else {
+                  200 to
+                    """{"data":[{"impressions":"$impressions","age":"25-34","gender":"female"}]}"""
+                }
+              }
+              "fields=account_id" in query -> 200 to """{"account_id":"$AD_ACCOUNT_ID"}"""
+              "fields=timezone_name" in query -> 200 to """{"timezone_name":"Etc/UTC"}"""
+              else -> 404 to """{"error":{"message":"Unexpected request","code":100}}"""
+            }
+          val bytes = body.toByteArray()
+          exchange.sendResponseHeaders(status, bytes.size.toLong())
+          exchange.responseBody.write(bytes)
+        }
+      }
+      server.start()
+    }
+
+    override fun close() {
+      server.stop(0)
+    }
+
+    companion object {
+      private const val AD_ACCOUNT_ID = "1234"
+    }
   }
 
   /** [IdTokenProvider] that fails, standing in for an unavailable metadata server. */
@@ -6951,6 +7247,23 @@ class ResultsFulfillerTest {
         "testing",
         "InvokeFakeImpressionQueryFunction",
       )
+    private val FAKE_IMPRESSION_QUERY_FUNCTION =
+      ImpressionQueryFunctionBinary(
+        FAKE_IMPRESSION_QUERY_FUNCTION_PATH,
+        FakeImpressionQueryFunction::class.java.name,
+      )
+    private val META_IMPRESSION_QUERY_FUNCTION =
+      ImpressionQueryFunctionBinary(
+        Paths.get("wfa_edp_components", "InvokeMetaImpressionQueryFunction"),
+        "org.wfanet.measurement.edpcomponents.meta.MetaImpressionQueryFunction",
+      )
+    // Graph API errors for an entity hidden from the token and for a rejected token.
+    private const val HIDDEN_ENTITY_ERROR_BODY =
+      """{"error":{"message":"Unsupported get request","type":"GraphMethodException",""" +
+        """"code":100,"error_subcode":33}}"""
+    private const val AUTH_ERROR_BODY =
+      """{"error":{"message":"Error validating access token","type":"OAuthException",""" +
+        """"code":190,"error_subcode":463}}"""
     private const val EVENT_GROUP_NAME = "$EDP_NAME/eventGroups/name"
     private const val EDP_DISPLAY_NAME = "edp1"
     private val PRIVATE_ENCRYPTION_KEY =

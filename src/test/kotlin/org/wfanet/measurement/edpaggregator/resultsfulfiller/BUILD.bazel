@@ -14,6 +14,7 @@ kt_jvm_test(
         "//src/main/k8s/testing/secretfiles:all_tink_keysets",
         "//src/main/k8s/testing/secretfiles:edp_trusted_certs.pem",
         "//src/main/kotlin/org/wfanet/measurement/edpaggregator/validation/testing:InvokeFakeImpressionQueryFunction",
+        "@wfa_edp_components//:InvokeMetaImpressionQueryFunction",
     ],
     test_class = "org.wfanet.measurement.edpaggregator.resultsfulfiller.ResultsFulfillerTest",
     deps = [
