@@ -22,7 +22,10 @@ import com.google.crypto.tink.TinkProtoKeysetFormat
 import com.google.crypto.tink.aead.AeadConfig
 import com.google.crypto.tink.streamingaead.StreamingAeadConfig
 import com.google.devtools.build.runfiles.Runfiles
+import com.google.protobuf.ListValue
+import com.google.protobuf.Struct
 import com.google.protobuf.TypeRegistry
+import com.google.protobuf.Value
 import com.google.protobuf.util.JsonFormat
 import com.google.type.Interval
 import com.google.type.date
@@ -65,6 +68,7 @@ import org.wfanet.measurement.api.v2alpha.MeasurementsGrpcKt.MeasurementsCorouti
 import org.wfanet.measurement.api.v2alpha.MediaType
 import org.wfanet.measurement.api.v2alpha.ModelLineKey
 import org.wfanet.measurement.api.v2alpha.PopulationSpec
+import org.wfanet.measurement.api.v2alpha.RequisitionsGrpcKt.RequisitionsCoroutineStub
 import org.wfanet.measurement.api.v2alpha.copy
 import org.wfanet.measurement.api.v2alpha.createEventGroupRequest
 import org.wfanet.measurement.api.v2alpha.event_templates.testing.v1.Common
@@ -73,6 +77,7 @@ import org.wfanet.measurement.api.v2alpha.event_templates.testing.v1.Video
 import org.wfanet.measurement.api.v2alpha.event_templates.testing.v1.testEvent
 import org.wfanet.measurement.api.v2alpha.listEventGroupsRequest
 import org.wfanet.measurement.api.v2alpha.listMeasurementsRequest
+import org.wfanet.measurement.api.v2alpha.listRequisitionsRequest
 import org.wfanet.measurement.api.v2alpha.unpack
 import org.wfanet.measurement.api.v2alpha.updateEventGroupRequest
 import org.wfanet.measurement.api.withAuthenticationKey
@@ -206,19 +211,30 @@ class ImpressionValidationCloudTest {
           }
 
           val reporting = Reporting()
+          val kingdom = channel(CONFIG.kingdomPublicApiTarget, "mc_tls", "kingdom_root")
           val measurements =
-            MeasurementsCoroutineStub(
-                channel(CONFIG.kingdomPublicApiTarget, "mc_tls", "kingdom_root")
-              )
-              .withAuthenticationKey(CONFIG.apiAuthenticationKey)
+            MeasurementsCoroutineStub(kingdom).withAuthenticationKey(CONFIG.apiAuthenticationKey)
+          val requisitions =
+            RequisitionsCoroutineStub(kingdom).withAuthenticationKey(CONFIG.apiAuthenticationKey)
+          val expectations = ListValue.newBuilder()
           val runId = UUID.randomUUID().toString().take(8)
           val startTime = Instant.now()
           val campaignGroup = reporting.createCampaignGroup(eventGroup.name, runId)
           for (verdict in Verdict.entries) {
             activateOnly(metadata, leases, fixtures.getValue(verdict))
             val basicReport = reporting.runBasicReport(campaignGroup, "$runId-${verdict.slug}")
-            val amiMeasurement =
-              amiMeasurement(measurements, reporting, basicReport.name, startTime)
+            val (amiMeasurement, mrcMeasurement) =
+              impressionMeasurements(measurements, reporting, basicReport.name, startTime)
+            expectations.addValues(
+              expectedOutcome(metaRequisition(requisitions, amiMeasurement), verdict.name)
+            )
+            expectations.addValues(
+              expectedOutcome(
+                metaRequisition(requisitions, mrcMeasurement),
+                "SKIPPED",
+                skipReason = "FILTER_NOT_SUPPORTED",
+              )
+            )
             // A failure band refusal refuses the AMI requisition, which fails the BasicReport.
             if (verdict == Verdict.FAIL) {
               check(
@@ -244,6 +260,12 @@ class ImpressionValidationCloudTest {
                 "${amiMeasurement.state}"
             )
           }
+          val expected =
+            Struct.newBuilder()
+              .putFields("outcomes", Value.newBuilder().setListValue(expectations).build())
+              .build()
+          File(environment("IMPRESSION_VALIDATION_EXPECTATIONS_FILE"))
+            .writeText(JsonFormat.printer().omittingInsignificantWhitespace().print(expected))
         }
       } catch (e: Throwable) {
         failure = e
@@ -580,12 +602,12 @@ class ImpressionValidationCloudTest {
    * The MRC Measurement's filter also checks viewability, while the AMI filter only checks media
    * types.
    */
-  private suspend fun amiMeasurement(
+  private suspend fun impressionMeasurements(
     measurements: MeasurementsCoroutineStub,
     reporting: Reporting,
     basicReport: String,
     startTime: Instant,
-  ): Measurement {
+  ): Pair<Measurement, Measurement> {
     val impressionMeasurements = mutableListOf<Measurement>()
     var pageToken = ""
     do {
@@ -610,15 +632,60 @@ class ImpressionValidationCloudTest {
       if (pageToken.isNotEmpty()) delay(KINGDOM_PAGE_INTERVAL)
     } while (pageToken.isNotEmpty())
 
-    val ami =
-      impressionMeasurements.filter { measurement ->
+    val (ami, mrc) =
+      impressionMeasurements.partition { measurement ->
         val metric = measurement.measurementSpec.unpack<MeasurementSpec>().reportingMetadata.metric
         reporting.getMetric(metric).filtersList.all { MEDIA_PRESENCE_ONLY.matches(it) }
       }
-    return checkNotNull(ami.singleOrNull()) {
-      "Expected one AMI impression Measurement, found ${ami.size} of " +
-        "${impressionMeasurements.size} impression Measurements"
+    check(ami.size == 1 && mrc.size == 1) {
+      "Expected one AMI and one MRC impression Measurement, found ${ami.size} and ${mrc.size}"
     }
+    return ami.single() to mrc.single()
+  }
+
+  private suspend fun metaRequisition(
+    requisitions: RequisitionsCoroutineStub,
+    measurement: Measurement,
+  ): String {
+    val matches = mutableListOf<String>()
+    var pageToken = ""
+    do {
+      val page = retryKingdom {
+        requisitions
+          .withDeadlineAfter(RPC_DEADLINE_SECONDS, TimeUnit.SECONDS)
+          .listRequisitions(
+            listRequisitionsRequest {
+              parent = measurement.name
+              pageSize = 50
+              this.pageToken = pageToken
+            }
+          )
+      }
+      matches +=
+        page.requisitionsList
+          .filter {
+            it.measurement == measurement.name && it.name.startsWith("$dataProvider/requisitions/")
+          }
+          .map { it.name }
+      pageToken = page.nextPageToken
+    } while (pageToken.isNotEmpty())
+    check(matches.size == 1) { "Expected one Meta Requisition, found ${matches.size}" }
+    return matches.single()
+  }
+
+  private fun expectedOutcome(
+    requisition: String,
+    verdict: String,
+    skipReason: String? = null,
+  ): Value {
+    val expectation =
+      Struct.newBuilder()
+        .putFields("requisition", Value.newBuilder().setStringValue(requisition).build())
+        .putFields("verdict", Value.newBuilder().setStringValue(verdict).build())
+    if (skipReason != null) {
+      expectation.putFields("skip_reason", Value.newBuilder().setStringValue(skipReason).build())
+    }
+    return Value.newBuilder().setStructValue(expectation).build()
   }
 
   /** Reporting API calls as the MeasurementConsumer user the reporting suites use. */

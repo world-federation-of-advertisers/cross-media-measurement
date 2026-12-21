@@ -151,6 +151,33 @@ class EdpValidationPostProcessorTest {
     assertThat(logs).contains("ENTITY_NOT_FOUND - diagnostic value=938475629")
   }
 
+  @Test
+  fun `records the original verdict before returning the aggregate result`() {
+    fakeCloudFunction.responseBody = resultResponse(10_000_000L)
+    val outcomes = mutableListOf<EdpValidationPostProcessor.QueryOutcome>()
+    val processor = postProcessor(logMeasurementValues = false)
+
+    val results =
+      listOf(10_000_000L, 9_500_000L, 1_000_000L).map { impressions ->
+        processor.validate(listOf(row(reportedImpressions = impressions))) { outcomes.add(it) }
+      }
+
+    assertThat(results)
+      .containsExactly(
+        EdpValidationPostProcessor.ReportValidationResult.PASSED,
+        EdpValidationPostProcessor.ReportValidationResult.PASSED,
+        EdpValidationPostProcessor.ReportValidationResult.FAILED,
+      )
+      .inOrder()
+    assertThat(outcomes)
+      .containsExactly(
+        EdpValidationPostProcessor.QueryOutcome("PASS"),
+        EdpValidationPostProcessor.QueryOutcome("WARNING"),
+        EdpValidationPostProcessor.QueryOutcome("FAIL"),
+      )
+      .inOrder()
+  }
+
   private fun captureValidationLogs(block: () -> Unit): String {
     val logs = StringBuffer()
     val formatter = SimpleFormatter()

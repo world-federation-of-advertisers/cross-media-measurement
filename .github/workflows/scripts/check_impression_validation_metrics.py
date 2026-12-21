@@ -22,11 +22,14 @@ and fails unless they show exactly the expected outcomes.
 """
 
 import argparse
+from collections import Counter
 import json
 import subprocess
 import sys
 import time
 from datetime import datetime, timezone
+from pathlib import Path
+from typing import NamedTuple
 from urllib.error import HTTPError
 from urllib.parse import quote, urlencode
 from urllib.request import Request, urlopen
@@ -38,10 +41,28 @@ RESULT_LABEL = "edp_validation_result"
 VERDICT_LABEL = "edp_validation_verdict"
 SKIP_REASON_LABEL = "edp_validation_skip_reason"
 ERROR_TYPE_LABEL = "edp_validation_error_type"
+OUTCOME_MARKER = "EDPA_IMPRESSION_VALIDATION_OUTCOME "
+METRIC_LABELS = {
+    "report_results": RESULT_LABEL,
+    "queries_total": VERDICT_LABEL,
+    "deviation_fraction": VERDICT_LABEL,
+    "skipped_queries": SKIP_REASON_LABEL,
+    "cf_errors": ERROR_TYPE_LABEL,
+}
+BASELINE_LOOKBACK_SECONDS = 900
 # Allow at least one export period before checking the outcome metrics.
 MIN_WINDOW_SECONDS = 60
 # Retried responses: quota and transient server errors.
 RETRIED_STATUS_CODES = frozenset({429, 500, 502, 503, 504})
+
+
+class MetricExport(NamedTuple):
+    label: str
+    worker: str | None
+    epoch: tuple[str, str]
+    end: tuple[str, str]
+    count: int | None
+    mean: float | str | None
 
 
 class Monitoring:
@@ -49,6 +70,7 @@ class Monitoring:
 
     def __init__(self, project, *, attempts=4, retry_delay=10, sleep=time.sleep):
         self.project = project
+        self.baseline = {}
         self.attempts = attempts
         self.retry_delay = retry_delay
         self.sleep = sleep
@@ -58,61 +80,88 @@ class Monitoring:
         if not self.token:
             raise ValueError("No access token from the deployment identity")
 
-    def counts(self, metric, group_by, start, end, data_provider=None):
+    def counts(self, metric, group_by, start, end, data_provider=None, *, exports=None):
         """Returns the increase of `metric` from `start` to `end` by `group_by` label.
 
         `start` and `end` are whole epoch seconds at least a minute apart. A distribution
         metric counts its observations.
         """
         counts = {}
-        for label, count, _ in self._changes(metric, group_by, start, end, data_provider):
-            counts[label] = counts.get(label, 0) + count
+        for sample in self._changes(metric, group_by, start, end, data_provider):
+            if exports is not None:
+                exports.setdefault(metric, []).append(sample)
+            if sample.count is not None:
+                counts[sample.label] = counts.get(sample.label, 0) + sample.count
         return counts
 
-    def deviation_summary(self, start, end, data_provider):
+    def deviation_summary(self, start, end, data_provider, *, exports=None):
         """Returns observation counts and nonzero diagnostics from the same histogram read."""
         counts = {}
         nonzero = {}
-        for verdict, count, mean in self._changes(
-            "deviation_fraction", VERDICT_LABEL, start, end, data_provider
-        ):
-            counts[verdict] = counts.get(verdict, 0) + count
-            if mean is not None:
-                nonzero.setdefault(verdict, []).append(mean)
+        for sample in self._changes("deviation_fraction", VERDICT_LABEL, start, end, data_provider):
+            if exports is not None:
+                exports.setdefault("deviation_fraction", []).append(sample)
+            if sample.count is None:
+                continue
+            counts[sample.label] = counts.get(sample.label, 0) + sample.count
+            if sample.mean is not None:
+                nonzero.setdefault(sample.label, []).append(sample.mean)
         return counts, nonzero
 
-    def _changes(self, metric, group_by, start, end, data_provider=None):
-        """Yields the count and mean added to each cumulative series during the test."""
-        if end - start < MIN_WINDOW_SECONDS:
-            raise ValueError(f"The window must be at least {MIN_WINDOW_SECONDS} seconds")
+    def capture_baseline(self, data_provider, start):
+        """Reads a bounded pre-test snapshot once, before the reports are created."""
+        return {
+            metric: {
+                series_key(series): baseline_value(value)
+                for series, (_, value, _) in self._latest_snapshots(
+                    self._filter(metric, data_provider if metric != "report_results" else None),
+                    rfc3339(start - BASELINE_LOOKBACK_SECONDS),
+                    rfc3339(start),
+                ).items()
+            }
+            for metric in METRIC_LABELS
+        }
+
+    @staticmethod
+    def _filter(metric, data_provider):
         metric_filter = f'metric.type="{METRIC_PREFIX}{metric}"'
         if data_provider is not None:
-            metric_filter += f' AND metric.labels.{DATA_PROVIDER_LABEL}="{data_provider}"'
-        start = rfc3339(start)
-        end = rfc3339(end)
-        latest = self._latest_snapshots(metric_filter, start, end)
-        # The exporter uses the worker's initialization time even for labels first used
-        # during the test. ALIGN_DELTA can treat their first nonzero point as a baseline.
-        # Look for an actual pre-test value only for worker lifetimes seen in the window.
-        first = timestamp_key(start)
-        earlier = {series for series in latest if timestamp_key(series[-1]) < first}
-        baseline = {}
-        if earlier:
-            oldest = min((series[-1] for series in earlier), key=timestamp_key)
-            baseline = self._latest_snapshots(metric_filter, oldest, start, only=earlier)
+            metric_filter += f" AND metric.labels.{DATA_PROVIDER_LABEL}={json.dumps(data_provider)}"
+        return metric_filter
 
-        for series, (_, value, label) in latest.items():
-            # TODO(world-federation-of-advertisers/cross-media-measurement#5377):
-            # Attribute outcomes to this test's requisitions when there is no baseline.
-            previous = baseline[series][1] if series in baseline else {}
+    def _changes(self, metric, group_by, start, end, data_provider=None):
+        """Yields proven deltas or an unknown count for positive, unanchored readings."""
+        if end - start < MIN_WINDOW_SECONDS:
+            raise ValueError("The window must be at least 60 seconds")
+        start = rfc3339(start)
+        latest = self._latest_snapshots(self._filter(metric, data_provider), start, rfc3339(end))
+        first = timestamp_key(start)
+        baseline = self.baseline.get(metric, {})
+        for series, (at, value, labels) in latest.items():
+            label = labels.get(group_by, "")
+            instance = dict(series[2]).get("instance_id")
+            previous = baseline.get(series_key(series))
+            epoch = timestamp_key(series[-1])
+            if previous is None and epoch < first:
+                # A pre-existing worker can first export either old or new observations.
+                # Do not infer a delta. An export after the verdict can corroborate the
+                # event, and an all-zero cumulative histogram also proves exact zero.
+                if point_count(value) > 0:
+                    distribution = value.get("distributionValue")
+                    has_positive = distribution and zero_count(distribution) != point_count(value)
+                    evidence = "positive cumulative observation" if has_positive else None
+                    yield MetricExport(label, instance, epoch, at, None, evidence)
+                continue
+            previous = previous or {}
             count = point_count(value) - point_count(previous)
             if count < 0:
                 raise RuntimeError(f"Cumulative metric {metric} decreased within one series")
             if count > 0:
-                mean = added_nonzero_mean(value, previous, count)
-                yield label.get(group_by, ""), count, mean
+                yield MetricExport(
+                    label, instance, epoch, at, count, added_nonzero_mean(value, previous, count)
+                )
 
-    def _latest_snapshots(self, metric_filter, start, end, only=None):
+    def _latest_snapshots(self, metric_filter, start, end):
         """Keeps the newest point per metric, resource, and cumulative start time."""
         params = {
             "filter": metric_filter,
@@ -143,8 +192,6 @@ class Monitoring:
                     if not first < time_key <= last:
                         continue
                     key = (*identity, interval["startTime"])
-                    if only is not None and key not in only:
-                        continue
                     if key not in snapshots or snapshots[key][0] < time_key:
                         snapshots[key] = (time_key, point["value"], labels)
             page_token = response.get("nextPageToken")
@@ -159,6 +206,65 @@ class Monitoring:
             f"/timeSeries?{urlencode(params)}",
             headers={"Authorization": f"Bearer {self.token}"},
         )
+        return self._request(request, allow_missing_metric=True)
+
+    def _list_outcome_entries(self, start, end, page_size, page_token=None):
+        view = (
+            f"projects/{self.project}/locations/global/buckets/_Default"
+            "/views/impression-validation-test"
+        )
+        params = {
+            "resourceNames": [view],
+            "filter": f'timestamp >= "{start}" AND timestamp <= "{end}" '
+            f"AND textPayload:{json.dumps(OUTCOME_MARKER.rstrip())}",
+            "pageSize": page_size,
+        }
+        if page_token:
+            params["pageToken"] = page_token
+        request = Request(
+            "https://logging.googleapis.com/v2/entries:list",
+            data=json.dumps(params).encode(),
+            headers={
+                "Authorization": f"Bearer {self.token}",
+                "Content-Type": "application/json",
+            },
+        )
+        return self._request(request)
+
+    def verify_outcome_view(self, start):
+        """Probes the deployed log view before starting tests that require telemetry."""
+        try:
+            self._list_outcome_entries(rfc3339(start - 1), rfc3339(start), 1)
+        except RuntimeError as exc:
+            raise RuntimeError(
+                f"Cannot read the Results Fulfiller outcome log view. Apply CMMS Terraform "
+                f"and roll out Results Fulfiller before running impression validation: {exc}"
+            ) from exc
+
+    def outcome_events(self, data_provider, start, end):
+        """Reads actual Results Fulfiller outcomes from the workflow's restricted log view."""
+        start, end = rfc3339(start), rfc3339(end)
+        page_token = None
+        while True:
+            page = self._list_outcome_entries(start, end, 200, page_token)
+            for entry in page.get("entries", []):
+                if (
+                    not timestamp_key(start)
+                    <= timestamp_key(entry["timestamp"])
+                    <= timestamp_key(end)
+                ):
+                    continue
+                _, marker, payload = entry.get("textPayload", "").partition(OUTCOME_MARKER)
+                if marker:
+                    event = json.loads(payload.splitlines()[0])
+                    if event.get("data_provider") == data_provider:
+                        instance = entry["resource"]["labels"]["instance_id"]
+                        yield event, instance, timestamp_key(entry["timestamp"])
+            page_token = page.get("nextPageToken")
+            if not page_token:
+                return
+
+    def _request(self, request, *, allow_missing_metric=False):
         for attempt in range(1, self.attempts + 1):
             try:
                 with urlopen(request, timeout=60) as response:
@@ -166,11 +272,15 @@ class Monitoring:
             except HTTPError as error:
                 message = error_message(error)
                 # A metric with no point yet returns NOT_FOUND until Cloud Monitoring registers it.
-                if error.code == 404 and message.startswith("Cannot find metric(s)"):
+                if (
+                    allow_missing_metric
+                    and error.code == 404
+                    and message.startswith("Cannot find metric(s)")
+                ):
                     return None
                 if error.code not in RETRIED_STATUS_CODES or attempt == self.attempts:
                     raise RuntimeError(
-                        f"Cloud Monitoring returned HTTP {error.code}: {message}"
+                        f"Cloud telemetry returned HTTP {error.code}: {message}"
                     ) from error
             self.sleep(self.retry_delay * attempt)
 
@@ -192,6 +302,24 @@ def timestamp_key(value):
     """Orders UTC RFC 3339 timestamps, including the API's optional fractional seconds."""
     seconds, _, fraction = value.removesuffix("Z").partition(".")
     return seconds, fraction.ljust(9, "0")
+
+
+def series_key(series):
+    return json.dumps(series, separators=(",", ":"))
+
+
+def baseline_value(value):
+    """Keeps the cumulative fields used for subtraction, without exporting exemplars."""
+    if "distributionValue" in value:
+        distribution = value["distributionValue"]
+        return {
+            "distributionValue": {
+                key: distribution[key]
+                for key in ("count", "mean", "bucketCounts", "bucketOptions")
+                if key in distribution
+            }
+        }
+    return value
 
 
 def added_nonzero_mean(value, previous, count):
@@ -233,23 +361,172 @@ def point_count(value):
     return round(value.get("doubleValue", 0))
 
 
-def collect(monitoring, data_provider, start, end):
-    """Returns the observed counts and deviation diagnostics for the test window."""
-    # report_results has no DataProvider label. Only the checked DataProvider has impression
-    # validation configured in the CMMS environments, so every result is one of its own.
-    report_results = monitoring.counts("report_results", RESULT_LABEL, start, end)
-    queries_total = monitoring.counts("queries_total", VERDICT_LABEL, start, end, data_provider)
-    deviation_counts, nonzero_deviation = monitoring.deviation_summary(start, end, data_provider)
+def collect(monitoring, data_provider, start, end, *, exports=None):
+    """Returns proven metric changes, optionally retaining the associated export times."""
+    # report_results has no DataProvider label. Only Meta has validation configured.
+    report_results = monitoring.counts("report_results", RESULT_LABEL, start, end, exports=exports)
+    queries_total = monitoring.counts(
+        "queries_total", VERDICT_LABEL, start, end, data_provider, exports=exports
+    )
+    deviation_counts, nonzero_deviation = monitoring.deviation_summary(
+        start, end, data_provider, exports=exports
+    )
     return {
         "report_results": report_results,
         "queries_total": queries_total,
         "deviation_fraction": deviation_counts,
         "skipped_queries": monitoring.counts(
-            "skipped_queries", SKIP_REASON_LABEL, start, end, data_provider
+            "skipped_queries", SKIP_REASON_LABEL, start, end, data_provider, exports=exports
         ),
-        "cf_errors": monitoring.counts("cf_errors", ERROR_TYPE_LABEL, start, end, data_provider),
+        "cf_errors": monitoring.counts(
+            "cf_errors", ERROR_TYPE_LABEL, start, end, data_provider, exports=exports
+        ),
         "nonzero_deviation": nonzero_deviation,
     }
+
+
+def expected_outcomes(path, data_provider, verdicts, skip_reasons):
+    """Loads the current test's complete requisition expectations."""
+    document = json.loads(path.read_text())
+    outcomes = {}
+    prefix = f"{data_provider}/requisitions/"
+    for row in document["outcomes"]:
+        requisition = row["requisition"]
+        suffix = requisition.removeprefix(prefix)
+        if not requisition.startswith(prefix) or not suffix or "/" in suffix:
+            raise ValueError("Expected a requisition for the configured DataProvider")
+        if requisition in outcomes or row["verdict"] not in {"PASS", "WARNING", "FAIL", "SKIPPED"}:
+            raise ValueError("Duplicate requisition or invalid expected verdict")
+        if row["verdict"] == "SKIPPED" and not row.get("skip_reason"):
+            raise ValueError("Expected a skip reason")
+        outcomes[requisition] = row
+    # Each report creates one compared requisition and one MRC requisition with the
+    # configured skip reason. A partial manifest must not reduce coverage.
+    required = Counter((verdict, None) for verdict in verdicts)
+    required.update({("SKIPPED", reason): len(verdicts) for reason in skip_reasons})
+    actual = Counter((row["verdict"], row.get("skip_reason")) for row in outcomes.values())
+    if not outcomes or actual != required:
+        raise ValueError("Incomplete or inconsistent impression validation requisition manifest")
+    return outcomes
+
+
+def event_outcomes(events, expected):
+    """Checks requisition verdicts and tracks when each metric should be visible."""
+    by_requisition = {}
+    for event, instance, at in events:
+        requisition = event["requisition"]
+        if expected is not None and requisition not in expected:
+            continue
+        verdict = event["verdict"]
+        reason = event.get("skip_reason")
+        if verdict == "SKIPPED":
+            if not isinstance(reason, str) or not reason:
+                raise ValueError("Invalid impression validation skip event")
+        elif verdict not in {"PASS", "WARNING", "FAIL"} or reason is not None:
+            raise ValueError("Invalid impression validation comparison event")
+        outcome = verdict, reason
+        outcomes = by_requisition.setdefault(requisition, {})
+        # A retry can happen on a different worker if the first did not finish exporting.
+        attempts = outcomes.setdefault(outcome, {})
+        attempts.setdefault(instance, set()).add(at)
+
+    summary = {metric: {} for metric in (*METRIC_LABELS, "nonzero_deviation")}
+    sources = {}
+    missing = []
+    unexpected = []
+
+    def record(metric, label, attempts):
+        summary[metric][label] = summary[metric].get(label, 0) + 1
+        sources.setdefault(metric, {}).setdefault(label, []).append(attempts)
+
+    if expected is not None:
+        for requisition, row in expected.items():
+            outcomes = by_requisition.get(requisition, {})
+            if not outcomes:
+                missing.append(f"No validation event for {requisition} ({row['verdict']})")
+            for verdict, reason in outcomes:
+                if (verdict, reason) != (row["verdict"], row.get("skip_reason")):
+                    unexpected.append(
+                        f"Unexpected validation event for {requisition}: "
+                        f"verdict={verdict}, skip_reason={reason}"
+                    )
+
+    for outcomes in by_requisition.values():
+        if len(outcomes) > 1:
+            unexpected.append("Conflicting validation outcomes for one requisition")
+        for (verdict, reason), attempts in outcomes.items():
+            result = {"PASS": "PASSED", "WARNING": "PASSED", "FAIL": "FAILED", "SKIPPED": "SKIPPED"}
+            record("report_results", result[verdict], attempts)
+            if verdict == "SKIPPED":
+                record("skipped_queries", reason, attempts)
+                if reason == "cf_error":
+                    record("cf_errors", reason, attempts)
+            else:
+                record("queries_total", verdict, attempts)
+                record("deviation_fraction", verdict, attempts)
+    return summary, sources, missing, unexpected
+
+
+def export_problems(sources, exports, metrics, exact_zero_verdicts):
+    """Requires a positive export from the event's worker after the recorded verdict."""
+    missing = set()
+    unknown = {}
+    for metric, expected in metrics.items():
+        for label in sorted(set(expected)):
+            for attempts in sources.get(metric, {}).get(label, ()):
+                samples = [
+                    sample
+                    for sample in exports.get(metric, ())
+                    if sample.label == label
+                    and any(
+                        sample.epoch <= at <= sample.end for at in attempts.get(sample.worker, ())
+                    )
+                ]
+                if not samples:
+                    missing.add(f"{metric} has no {label} export after the validation event")
+                    continue
+                if all(sample.count is None for sample in samples):
+                    unknown.setdefault(metric, set()).add(label)
+                    if (
+                        metric == "deviation_fraction"
+                        and label in exact_zero_verdicts
+                        and not any(sample.mean is None for sample in samples)
+                    ):
+                        missing.add(
+                            f"{metric} cannot prove exact zero for {label} without a baseline"
+                        )
+    return sorted(missing), unknown
+
+
+def deviation_export_problems(exports):
+    """Compares proven deltas wherever both sides have a known baseline."""
+
+    def count_by_worker(metric):
+        counts = Counter()
+        unanchored = set()
+        for sample in exports.get(metric, ()):
+            series = sample.label, sample.worker, sample.epoch
+            if sample.count is None:
+                unanchored.add(series)
+            else:
+                counts[series] += sample.count
+        return counts, unanchored
+
+    queries, unanchored_queries = count_by_worker("queries_total")
+    deviations, unanchored_deviations = count_by_worker("deviation_fraction")
+    comparable = (queries.keys() | deviations.keys()) - unanchored_queries - unanchored_deviations
+    mismatches = sorted(
+        {
+            label
+            for label, worker, epoch in comparable
+            if queries[label, worker, epoch] != deviations[label, worker, epoch]
+        }
+    )
+    if mismatches:
+        return [
+            f"deviation_fraction export count does not match queries_total for {', '.join(mismatches)}"
+        ]
+    return []
 
 
 def problems(
@@ -259,6 +536,8 @@ def problems(
     expected_skip_reasons,
     zero_deviation_verdicts=(),
     allowed_skip_reasons=(),
+    *,
+    corroborated_exports=None,
 ):
     """Returns why `observed` differs from the expected outcomes.
 
@@ -274,13 +553,17 @@ def problems(
     """
     missing = []
     unexpected = []
+
+    def corroborated(metric):
+        return set((corroborated_exports or {}).get(metric, ()))
+
     for metric, expected, allowed in (
         ("report_results", expected_results, ()),
         ("queries_total", expected_verdicts, ()),
         ("skipped_queries", expected_skip_reasons, allowed_skip_reasons),
     ):
         actual = set(observed[metric])
-        if absent := sorted(set(expected) - actual):
+        if absent := sorted(set(expected) - (actual | corroborated(metric))):
             missing.append(f"{metric} has no {', '.join(absent)}")
         if extra := sorted(actual - set(expected) - set(allowed)):
             unexpected.append(
@@ -289,12 +572,19 @@ def problems(
             )
     if extra := sorted(set(observed["deviation_fraction"]) - set(expected_verdicts)):
         unexpected.append(f"deviation_fraction has unexpected {', '.join(extra)}")
-    if observed["deviation_fraction"] != observed["queries_total"]:
-        # Recorded together, but each metric's latest point may not be queryable yet.
-        missing.append(
-            f"deviation_fraction {observed['deviation_fraction']} does not match "
-            f"queries_total {observed['queries_total']}"
-        )
+    deviations = observed["deviation_fraction"]
+    queries = observed["queries_total"]
+    if corroborated_exports is None:
+        if deviations != queries:
+            # Recorded together, but each metric's latest point may not be queryable yet.
+            missing.append(
+                f"deviation_fraction {deviations} does not match queries_total {queries}"
+            )
+    elif absent := sorted(
+        set(expected_verdicts) - (set(deviations) | corroborated("deviation_fraction"))
+    ):
+        missing.append(f"deviation_fraction has no {', '.join(absent)}")
+
     for verdict in zero_deviation_verdicts:
         if means := observed["nonzero_deviation"].get(verdict):
             unexpected.append(f"deviation_fraction for {verdict} is not 0: means {means}")
@@ -316,6 +606,8 @@ def wait_for_outcomes(
     timeout,
     poll_interval,
     settle,
+    require_outcome_events=False,
+    expected_requisitions=None,
     clock=time.time,
     sleep=time.sleep,
 ):
@@ -332,15 +624,53 @@ def wait_for_outcomes(
     deadline = clock() + timeout
     settled = False
     while True:
-        observed = collect(monitoring, data_provider, start, int(clock()))
-        missing, unexpected = problems(
-            observed,
+        end = int(clock())
+        exports = {} if require_outcome_events else None
+        observed = collect(monitoring, data_provider, start, end, exports=exports)
+        expectations = (
             expected_results,
             expected_verdicts,
             expected_skip_reasons,
             zero_deviation_verdicts,
             allowed_skip_reasons,
         )
+        corroborated_exports = None
+        event_missing, event_unexpected = [], []
+        if require_outcome_events:
+            event_proof, sources, event_missing, event_unexpected = event_outcomes(
+                monitoring.outcome_events(data_provider, start, end), expected_requisitions
+            )
+            missing_outcomes, unexpected_outcomes = problems(
+                event_proof,
+                expected_results,
+                expected_verdicts,
+                expected_skip_reasons,
+                allowed_skip_reasons=allowed_skip_reasons,
+            )
+            event_missing.extend(
+                f"Results Fulfiller events: {problem}" for problem in missing_outcomes
+            )
+            event_unexpected.extend(
+                f"Results Fulfiller events: {problem}" for problem in unexpected_outcomes
+            )
+            export_missing, corroborated_exports = export_problems(
+                sources,
+                exports,
+                {
+                    "report_results": expected_results,
+                    "queries_total": expected_verdicts,
+                    "deviation_fraction": expected_verdicts,
+                    "skipped_queries": expected_skip_reasons,
+                },
+                zero_deviation_verdicts,
+            )
+            event_missing.extend(export_missing)
+            event_missing.extend(deviation_export_problems(exports))
+        missing, unexpected = problems(
+            observed, *expectations, corroborated_exports=corroborated_exports
+        )
+        missing.extend(event_missing)
+        unexpected.extend(event_unexpected)
         if unexpected or (settled and not missing):
             return observed, missing + unexpected
         if not missing:
@@ -393,19 +723,59 @@ def main(argv=None):
         default=[],
         help="Verdict whose deviation_fraction must be exactly 0; repeat for each verdict",
     )
+    parser.add_argument("--capture-baseline", action="store_true")
+    parser.add_argument("--baseline", type=Path)
+    parser.add_argument("--expected-outcomes", type=Path)
     parser.add_argument("--timeout", type=int, default=900, help="Seconds to wait")
     parser.add_argument("--poll-interval", type=int, default=30, help="Seconds between reads")
     parser.add_argument(
         "--settle", type=int, default=120, help="Seconds to wait after the outcomes appear"
     )
     args = parser.parse_args(argv)
+    if args.capture_baseline:
+        monitoring = Monitoring(args.project)
+        monitoring.verify_outcome_view(args.start)
+        print(
+            json.dumps(
+                {
+                    "project": args.project,
+                    "data_provider": args.data_provider,
+                    "start": args.start,
+                    "metrics": monitoring.capture_baseline(args.data_provider, args.start),
+                },
+                separators=(",", ":"),
+            )
+        )
+        return 0
+    if args.baseline is None:
+        parser.error("--baseline is required unless capturing a baseline")
+    if args.expect_verdict and args.expected_outcomes is None:
+        parser.error("--expected-outcomes is required when expecting verdicts")
     if not args.expect_result:
         parser.error("at least one --expect-result is required")
     if extra := sorted(set(args.expect_zero_deviation) - set(args.expect_verdict)):
         parser.error(f"--expect-zero-deviation needs a matching --expect-verdict: {extra}")
 
+    snapshot = json.loads(args.baseline.read_text())
+    if (
+        snapshot.get("project") != args.project
+        or snapshot.get("data_provider") != args.data_provider
+        or snapshot.get("start") != args.start
+        or set(snapshot.get("metrics", {})) != METRIC_LABELS.keys()
+        or not all(isinstance(metric, dict) for metric in snapshot["metrics"].values())
+    ):
+        parser.error("Baseline does not match the workflow's configured test window and metrics")
+    expectations = (
+        expected_outcomes(
+            args.expected_outcomes, args.data_provider, args.expect_verdict, args.expect_skip_reason
+        )
+        if args.expected_outcomes
+        else None
+    )
+    monitoring = Monitoring(args.project)
+    monitoring.baseline = snapshot["metrics"]
     observed, found = wait_for_outcomes(
-        Monitoring(args.project),
+        monitoring,
         args.data_provider,
         args.start,
         args.expect_result,
@@ -416,6 +786,8 @@ def main(argv=None):
         timeout=args.timeout,
         poll_interval=args.poll_interval,
         settle=args.settle,
+        require_outcome_events=True,
+        expected_requisitions=expectations,
     )
     print(f"Impression validation outcomes for {args.data_provider}: {json.dumps(observed)}")
     for problem in found:
