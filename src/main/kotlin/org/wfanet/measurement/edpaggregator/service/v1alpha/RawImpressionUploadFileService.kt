@@ -23,6 +23,7 @@ import kotlin.coroutines.EmptyCoroutineContext
 import org.wfanet.measurement.common.api.ResourceKey
 import org.wfanet.measurement.common.base64UrlDecode
 import org.wfanet.measurement.common.base64UrlEncode
+import org.wfanet.measurement.edpaggregator.service.Errors
 import org.wfanet.measurement.edpaggregator.service.InvalidFieldValueException
 import org.wfanet.measurement.edpaggregator.service.RawImpressionUploadFileKey
 import org.wfanet.measurement.edpaggregator.service.RawImpressionUploadFileNotFoundException
@@ -127,6 +128,9 @@ class RawImpressionUploadFileService(
               rawImpressionUploadResourceId = uploadKey.rawImpressionUploadId
               blobUri = request.rawImpressionUploadFile.blobUri
               blobGeneration = request.rawImpressionUploadFile.blobGeneration
+              if (request.rawImpressionUploadFile.hasSourceBlobCreateTime()) {
+                sourceBlobCreateTime = request.rawImpressionUploadFile.sourceBlobCreateTime
+              }
               sizeBytes = request.rawImpressionUploadFile.sizeBytes
               eventDate = request.rawImpressionUploadFile.eventDate
             }
@@ -134,6 +138,7 @@ class RawImpressionUploadFileService(
           }
         )
       } catch (e: StatusException) {
+        Errors.translateImpressionDeletionInProgress(e)?.let { throw it }
         throw when (InternalErrors.getReason(e)) {
           InternalErrors.Reason.RAW_IMPRESSION_UPLOAD_NOT_FOUND ->
             RawImpressionUploadNotFoundException(request.parent, e)
@@ -170,6 +175,7 @@ class RawImpressionUploadFileService(
           InternalErrors.Reason.POOL_ASSIGNMENT_JOB_STATE_INVALID,
           InternalErrors.Reason.POOL_ASSIGNMENT_JOB_ALREADY_EXISTS,
           InternalErrors.Reason.RAW_IMPRESSION_UPLOAD_ALREADY_EXISTS,
+          InternalErrors.Reason.POOL_ASSIGNMENT_NOT_READY,
           null -> Status.INTERNAL.withCause(e).asRuntimeException()
         }
       }
@@ -272,6 +278,9 @@ class RawImpressionUploadFileService(
             rawImpressionUploadResourceId = uploadKey.rawImpressionUploadId
             this.blobUri = blobUri
             blobGeneration = childRequest.rawImpressionUploadFile.blobGeneration
+            if (childRequest.rawImpressionUploadFile.hasSourceBlobCreateTime()) {
+              sourceBlobCreateTime = childRequest.rawImpressionUploadFile.sourceBlobCreateTime
+            }
             this.sizeBytes = sizeBytes
             this.eventDate = eventDate
           }
@@ -289,6 +298,7 @@ class RawImpressionUploadFileService(
           }
         )
       } catch (e: StatusException) {
+        Errors.translateImpressionDeletionInProgress(e)?.let { throw it }
         throw when (InternalErrors.getReason(e)) {
           InternalErrors.Reason.RAW_IMPRESSION_UPLOAD_NOT_FOUND ->
             RawImpressionUploadNotFoundException(request.parent, e)
@@ -325,6 +335,7 @@ class RawImpressionUploadFileService(
           InternalErrors.Reason.POOL_ASSIGNMENT_JOB_STATE_INVALID,
           InternalErrors.Reason.POOL_ASSIGNMENT_JOB_ALREADY_EXISTS,
           InternalErrors.Reason.RAW_IMPRESSION_UPLOAD_ALREADY_EXISTS,
+          InternalErrors.Reason.POOL_ASSIGNMENT_NOT_READY,
           null -> Status.INTERNAL.withCause(e).asRuntimeException()
         }
       }
@@ -394,6 +405,7 @@ class RawImpressionUploadFileService(
           InternalErrors.Reason.POOL_ASSIGNMENT_JOB_STATE_INVALID,
           InternalErrors.Reason.POOL_ASSIGNMENT_JOB_ALREADY_EXISTS,
           InternalErrors.Reason.RAW_IMPRESSION_UPLOAD_ALREADY_EXISTS,
+          InternalErrors.Reason.POOL_ASSIGNMENT_NOT_READY,
           null -> Status.INTERNAL.withCause(e).asRuntimeException()
         }
       }
@@ -503,6 +515,7 @@ class RawImpressionUploadFileService(
           InternalErrors.Reason.POOL_ASSIGNMENT_JOB_STATE_INVALID,
           InternalErrors.Reason.POOL_ASSIGNMENT_JOB_ALREADY_EXISTS,
           InternalErrors.Reason.RAW_IMPRESSION_UPLOAD_ALREADY_EXISTS,
+          InternalErrors.Reason.POOL_ASSIGNMENT_NOT_READY,
           null -> Status.INTERNAL.withCause(e).asRuntimeException()
         }
       }
@@ -575,6 +588,7 @@ class RawImpressionUploadFileService(
           InternalErrors.Reason.POOL_ASSIGNMENT_JOB_STATE_INVALID,
           InternalErrors.Reason.POOL_ASSIGNMENT_JOB_ALREADY_EXISTS,
           InternalErrors.Reason.RAW_IMPRESSION_UPLOAD_ALREADY_EXISTS,
+          InternalErrors.Reason.POOL_ASSIGNMENT_NOT_READY,
           null -> Status.INTERNAL.withCause(e).asRuntimeException()
         }
       }
@@ -692,6 +706,7 @@ class RawImpressionUploadFileService(
           InternalErrors.Reason.POOL_ASSIGNMENT_JOB_STATE_INVALID,
           InternalErrors.Reason.POOL_ASSIGNMENT_JOB_ALREADY_EXISTS,
           InternalErrors.Reason.RAW_IMPRESSION_UPLOAD_ALREADY_EXISTS,
+          InternalErrors.Reason.POOL_ASSIGNMENT_NOT_READY,
           null -> Status.INTERNAL.withCause(e).asRuntimeException()
         }
       }
@@ -732,6 +747,14 @@ fun InternalRawImpressionUploadFile.toPublic(): RawImpressionUploadFile {
         .toName()
     blobUri = source.blobUri
     blobGeneration = source.blobGeneration
+    if (source.hasSourceBlobCreateTime()) sourceBlobCreateTime = source.sourceBlobCreateTime
+    if (source.hasReplacementSource()) {
+      replacementSource =
+        RawImpressionUploadFile.ReplacementSource.newBuilder()
+          .setBlobUri(source.replacementSource.blobUri)
+          .setBlobGeneration(source.replacementSource.blobGeneration)
+          .build()
+    }
     sizeBytes = source.sizeBytes
     eventDate = source.eventDate
     createTime = source.createTime

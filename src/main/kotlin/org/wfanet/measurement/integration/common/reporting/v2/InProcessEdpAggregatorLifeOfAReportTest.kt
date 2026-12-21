@@ -229,6 +229,14 @@ abstract class InProcessEdpAggregatorLifeOfAReportTest(
   protected open val metricSpecConfigOverride: MetricSpecConfig
     get() = NO_SAMPLING_METRIC_SPEC_CONFIG
 
+  /**
+   * Returns the Results Fulfiller's impression validation, or `null` to fulfill without validation.
+   *
+   * Called after construction, when the daemons start.
+   */
+  protected open fun impressionValidationSetup():
+    InProcessEdpAggregatorComponents.ImpressionValidationSetup? = null
+
   protected val expectedProtocol: PublicProtocolConfig.Protocol.ProtocolCase =
     when {
       hmssEnabled && trusTeeEnabled ->
@@ -485,6 +493,7 @@ abstract class InProcessEdpAggregatorLifeOfAReportTest(
           emptyMap()
         },
       wholeBlobEntityTypes = wholeBlobEntityTypes,
+      impressionValidationSetup = ::impressionValidationSetup,
     )
 
   private val daemonsStartup = TestRule { base, _ ->

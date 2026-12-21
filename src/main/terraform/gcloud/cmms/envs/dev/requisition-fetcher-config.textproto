@@ -102,6 +102,17 @@ configs {
       noise_params {
         noise_type: CONTINUOUS_GAUSSIAN
       }
+      impression_validation {
+        endpoint_uri: "https://us-central1-halo-cmm-dev.cloudfunctions.net/meta-impression-query"
+        warning {
+          threshold_fraction: 0.02
+          minimum_absolute_deviation: 100
+        }
+        failure {
+          threshold_fraction: 0.1
+          minimum_absolute_deviation: 100
+        }
+      }
     }
   }
 }

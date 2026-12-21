@@ -28,8 +28,10 @@ import java.util.logging.Logger
 import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.EmptyCoroutineContext
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.withContext
 import org.wfanet.measurement.api.v2alpha.Measurement
 import org.wfanet.measurement.common.IdGenerator
 import org.wfanet.measurement.common.Instrumentation
@@ -386,14 +388,18 @@ class SpannerBasicReportsService(
           if (existingBasicReportResult != null) {
             // TODO(world-federation-of-advertisers/cross-media-measurement#5115): Also reject a
             //  replay whose BasicReport differs, and return the original create response.
-            // A replay must carry the ReportComputations the original request created.
+            // A replay that carries ReportComputations must carry the ones the original request
+            // created. A replay planned on the other path, after a rollout change, carries none or
+            // the original created none, and it returns the existing BasicReport.
             val storedComputations: List<ReportComputation> =
               txn.readReportComputations(existingBasicReportResult).toList().map {
                 it.reportComputation.withoutStoredFields()
               }
             if (
-              storedComputations.groupingBy { it }.eachCount() !=
-                request.reportComputationsList.groupingBy { it.withoutStoredFields() }.eachCount()
+              storedComputations.isNotEmpty() &&
+                request.reportComputationsList.isNotEmpty() &&
+                storedComputations.groupingBy { it }.eachCount() !=
+                  request.reportComputationsList.groupingBy { it.withoutStoredFields() }.eachCount()
             ) {
               throw BasicReportAlreadyExistsException(
                 request.basicReport.cmmsMeasurementConsumerId,
@@ -741,9 +747,9 @@ class SpannerBasicReportsService(
       if (reportComputation.multimeasurement.isEmpty) {
         throw InvalidFieldValueException("$fieldPath.multimeasurement") { "$it is not set" }
       }
-      val multimeasurement: Measurement.Multimeasurement =
+      val multimeasurement: Measurement.MultiMeasurement =
         try {
-          Measurement.Multimeasurement.parseFrom(reportComputation.multimeasurement)
+          Measurement.MultiMeasurement.parseFrom(reportComputation.multimeasurement)
         } catch (e: InvalidProtocolBufferException) {
           throw InvalidFieldValueException("$fieldPath.multimeasurement", e) {
             "$it is not a valid Multimeasurement"
@@ -787,7 +793,7 @@ class SpannerBasicReportsService(
   private fun validateMappedQueries(
     fieldPath: String,
     reportComputation: ReportComputation,
-    multimeasurement: Measurement.Multimeasurement,
+    multimeasurement: Measurement.MultiMeasurement,
   ) {
     val queryIds: Set<String> = multimeasurement.queriesList.map { it.id }.toSet()
     val mappedQueryIds: Set<String> = reportComputation.mappingsList.map { it.queryId }.toSet()
@@ -1219,7 +1225,7 @@ class SpannerBasicReportsService(
         return emptyList()
       }
 
-      postgresReadContext = postgresClient.singleUse()
+      postgresReadContext = postgresClient.readTransaction()
 
       ReportingSetReader(postgresReadContext)
         .batchGetReportingSets(
@@ -1231,7 +1237,8 @@ class SpannerBasicReportsService(
         .withSerializableErrorRetries()
         .toList()
     } finally {
-      postgresReadContext?.close()
+      // Returning the borrowed connection must finish even when the lookup was cancelled.
+      withContext(NonCancellable) { postgresReadContext?.close() }
     }
   }
 
@@ -1241,7 +1248,7 @@ class SpannerBasicReportsService(
   ): List<ReportingSet> {
     var postgresReadContext: ReadContext? = null
     return try {
-      postgresReadContext = postgresClient.singleUse()
+      postgresReadContext = postgresClient.readTransaction()
 
       ReportingSetReader(postgresReadContext)
         .readReportingSets(
@@ -1257,9 +1264,9 @@ class SpannerBasicReportsService(
         .withSerializableErrorRetries()
         .map { it.reportingSet }
         .toList()
-    } catch (e: Exception) {
-      postgresReadContext?.close()
-      throw e
+    } finally {
+      // Returning the borrowed connection must finish even when the lookup was cancelled.
+      withContext(NonCancellable) { postgresReadContext?.close() }
     }
   }
 

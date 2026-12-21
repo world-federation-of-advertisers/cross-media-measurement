@@ -207,15 +207,16 @@ values measurably shrank.
 ### Tune large-report creation and polling
 
 The Reporting public API, ReportScheduling, and BasicReportsReports accept
-the following flags. Their defaults are also wired through the shared
-[Reporting configuration](../../src/main/k8s/reporting_v2.cue).
+these flags. The table shows the values supplied by the shared
+[Reporting configuration](../../src/main/k8s/reporting_v2.cue); deployment-specific
+overrides can differ.
 
-| Flag | Default | Purpose |
+| Flag | Shared deployment value | Purpose |
 | --- | --- | --- |
 | `--reporting-metric-batch-size` | `8` | Maximum Metrics in a Reporting create/get batch, from 1 to 1,000. |
-| `--kingdom-measurement-create-batch-size` | `1` | Maximum Measurements in a Kingdom create batch, from 1 to 50. |
+| `--kingdom-measurement-create-batch-size` | `2` | Maximum Measurements in a Kingdom create batch, from 1 to 50. |
 | `--kingdom-measurement-get-batch-size` | `50` | Maximum Measurements in a Kingdom get batch, from 1 to 50. |
-| `--kingdom-measurement-batch-concurrency` | `16` | Maximum concurrent Kingdom batch calls within a create/sync operation. |
+| `--kingdom-measurement-batch-concurrency` | `32` | Maximum concurrent Kingdom batch calls within a create/sync operation. |
 
 Report creation remains synchronous. Smaller metric batches bound the work
 inside each RPC; concurrent Kingdom calls reduce the number of sequential
@@ -223,7 +224,8 @@ creation rounds. Increasing concurrency also increases server load and the
 memory held by decoded get responses. Simultaneous report requests can multiply
 this concurrency, so size and tune both clients and servers for the workload.
 
-Create batches default to one because encrypted requisitions can be large.
+The shared deployment starts create batches at two; encrypted requisitions
+can be large, so operators can lower this to one.
 Get requests contain names only, but their responses can still exceed a gRPC
 receiver's limit. Adaptive retries shrink oversized batches while preserving
 the requested resources; they cannot split an individual resource.
@@ -233,11 +235,62 @@ BasicReportsReports also accepts `--max-created-basic-report-age` (default
 the threshold above the longest expected synchronous CreateBasicReport call;
 this flag does not extend the caller's request deadline.
 
+### Compute BasicReports with TrusTEE v2 multimeasurements
+
+By default, the Reporting public API server computes each BasicReport through a
+Report. Two flags on that server move BasicReports to TrusTEE v2
+multimeasurements instead:
+
+| Flag | Default | Purpose |
+| --- | --- | --- |
+| `--multimeasurement-basic-reports-enabled` | `false` | Computes every BasicReport with multimeasurements. |
+| `--multimeasurement-basic-reports-measurement-consumer` | none | Resource name of a MeasurementConsumer whose BasicReports are computed with multimeasurements. Can be repeated. |
+
+Roll out per MeasurementConsumer first, by listing it in
+`--multimeasurement-basic-reports-measurement-consumer`, then set
+`--multimeasurement-basic-reports-enabled` to cover every MeasurementConsumer.
+Each listed name must have an entry in `--measurement-consumer-config-file`;
+otherwise the server fails to start. The path is chosen when a BasicReport is
+created, and a BasicReport keeps that path after a flag change.
+
+Before enabling either flag, deploy:
+
+*   the Kingdom at a release that supports multimeasurements;
+*   TrusTEE in the Kingdom and an aggregator Duchy, with its Mill at a release
+    that evaluates multimeasurements. See
+    [Enabling TrusTEE in Kingdom and Duchy](../operations/enabling-trustee-in-kingdom-and-duchy.md);
+*   every DataProvider in the reports, at a release that fulfills
+    multimeasurement requisitions;
+*   the Reporting jobs at a release that creates and collects the
+    multimeasurements of BasicReports.
+
+When a BasicReport requests a breakdown by age, gender, or another demographic,
+also request a result group with the same dates, DataProviders, filters, and
+metrics but no grouping. For example, request both impressions by age and total
+impressions. Use the ungrouped result for the total, because adding up the age
+rows can give a different number.
+
+Thresholding can make some counts slightly higher or lower than they would be
+without it. For example, if a DataProvider is dropped from only one of the two
+totals used to calculate unique reach, the estimate can shift by up to that
+DataProvider's reach threshold, before noise.
+
 The shared CMMS Terraform configuration defaults `postgres_instance_tier`
-to `db-g1-small`. Existing explicit overrides remain effective. Large reports
+to `db-custom-2-8192` (2 vCPUs and 8 GiB RAM). Existing explicit overrides
+remain effective. Large reports
 need enough database cache capacity to avoid read-I/O stalls during creation.
 Apply the Terraform configuration to change the tier, allowing for the database
 restart. Operators should choose capacity for their own workload.
+
+The GCloud internal Reporting server uses a 32-connection pool per replica.
+The GKE configuration runs two internal-server replicas, permitting up to 64
+pooled connections in steady state and 96 with one rollout surge replica.
+Terminating replicas can retain connections while draining; allow additional
+headroom for those replicas, schema updates, other applications, and operator
+sessions. Check the database's configured connection limit against that total
+before increasing replicas or pool size. A disruption budget keeps a serving
+replica available during voluntary drains but does not remove this capacity
+requirement.
 
 ## Customize the K8s secrets
 

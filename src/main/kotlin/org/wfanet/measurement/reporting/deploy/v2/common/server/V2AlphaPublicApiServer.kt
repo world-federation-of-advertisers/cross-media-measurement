@@ -181,6 +181,10 @@ private object V2AlphaPublicApiServer {
             "--multimeasurement-basic-reports-measurement-consumer $it is not a MeasurementConsumer " +
               "resource name"
           }
+          require(it in measurementConsumerConfigs.configsMap) {
+            "--multimeasurement-basic-reports-measurement-consumer $it has no config in " +
+              "--measurement-consumer-config-file"
+          }
         }
         .toSet()
 
@@ -311,8 +315,9 @@ private object V2AlphaPublicApiServer {
         authorization,
         SecureRandom().asKotlinRandom(),
         metricBatchSize = reportingApiServerFlags.reportingMetricBatchSize,
-        reportingApiServerFlags.allowSamplingIntervalWrapping,
-        serviceDispatcher,
+        metricBatchConcurrency = reportingApiServerFlags.reportingMetricBatchConcurrency,
+        allowSamplingIntervalWrapping = reportingApiServerFlags.allowSamplingIntervalWrapping,
+        coroutineContext = serviceDispatcher,
       )
 
     startInProcessServerWithService(

@@ -259,6 +259,20 @@ abstract class RequisitionsServiceTest<T : RequisitionsCoroutineService> {
           state = Requisition.State.UNFULFILLED
         },
       )
+
+    val unfulfilledRequisitions =
+      service
+        .streamRequisitions(
+          streamRequisitionsRequest {
+            filter = filter {
+              externalDataProviderId = dataProvider.externalDataProviderId
+              states += Requisition.State.UNFULFILLED
+            }
+          }
+        )
+        .toList()
+    assertThat(unfulfilledRequisitions)
+      .containsExactly(requisitions.single { it.state == Requisition.State.UNFULFILLED })
   }
 
   @Test
@@ -451,6 +465,89 @@ abstract class RequisitionsServiceTest<T : RequisitionsCoroutineService> {
         .toList()
 
     assertThat(requisitions2).containsExactly(requisitions[1])
+  }
+
+  @Test
+  fun `streamRequisitions preserves MPC details on filtered later pages`(): Unit = runBlocking {
+    val dataProvider = population.createDataProvider(dataServices.dataProvidersService)
+    val otherDataProvider = population.createDataProvider(dataServices.dataProvidersService)
+    val measurements =
+      (1..2).map { index ->
+        val measurementConsumer =
+          population.createMeasurementConsumer(
+            dataServices.measurementConsumersService,
+            dataServices.accountsService,
+          )
+        population.createLlv2Measurement(
+          dataServices.measurementsService,
+          measurementConsumer,
+          "measurement $index",
+          dataProvider,
+          otherDataProvider,
+        )
+      }
+    population.createDirectMeasurement(
+      dataServices.measurementsService,
+      population.createMeasurementConsumer(
+        dataServices.measurementConsumersService,
+        dataServices.accountsService,
+      ),
+      "other state",
+      dataProvider,
+    )
+    population.createLlv2Measurement(
+      dataServices.measurementsService,
+      population.createMeasurementConsumer(
+        dataServices.measurementConsumersService,
+        dataServices.accountsService,
+      ),
+      "other provider",
+      otherDataProvider,
+    )
+
+    // The measurement-parent read uses a different query from the DataProvider-parent read.
+    val expectedRequisitions =
+      measurements.map { measurement ->
+        service
+          .streamRequisitions(
+            streamRequisitionsRequest {
+              filter = filter {
+                externalMeasurementConsumerId = measurement.externalMeasurementConsumerId
+                externalMeasurementId = measurement.externalMeasurementId
+              }
+            }
+          )
+          .toList()
+          .single { it.externalDataProviderId == dataProvider.externalDataProviderId }
+      }
+    var previousRequisition: Requisition? = null
+    for (expected in expectedRequisitions) {
+      assertThat(expected.duchiesCount).isEqualTo(DUCHIES.size)
+      assertThat(expected.parentMeasurement.dataProvidersCount).isEqualTo(2)
+      val previous = previousRequisition
+      val page =
+        service
+          .streamRequisitions(
+            streamRequisitionsRequest {
+              filter = filter {
+                externalDataProviderId = dataProvider.externalDataProviderId
+                states += Requisition.State.PENDING_PARAMS
+                if (previous != null) {
+                  after = after {
+                    updateTime = previous.updateTime
+                    externalDataProviderId = previous.externalDataProviderId
+                    externalRequisitionId = previous.externalRequisitionId
+                  }
+                }
+              }
+              limit = 1
+            }
+          )
+          .toList()
+
+      assertThat(page).containsExactly(expected)
+      previousRequisition = page.single()
+    }
   }
 
   @Test

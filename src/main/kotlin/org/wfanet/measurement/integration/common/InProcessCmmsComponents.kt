@@ -18,6 +18,8 @@ package org.wfanet.measurement.integration.common
 
 import com.google.crypto.tink.KmsClient
 import com.google.protobuf.ByteString
+import com.google.protobuf.Descriptors
+import com.google.protobuf.Message
 import java.security.cert.X509Certificate
 import java.time.ZoneOffset
 import java.util.concurrent.TimeUnit
@@ -71,6 +73,7 @@ import org.wfanet.measurement.kingdom.deploy.common.Llv2ProtocolConfig
 import org.wfanet.measurement.kingdom.deploy.common.RoLlv2ProtocolConfig
 import org.wfanet.measurement.kingdom.deploy.common.TrusTeeProtocolConfig
 import org.wfanet.measurement.kingdom.deploy.common.service.DataServices
+import org.wfanet.measurement.loadtest.dataprovider.EventQuery as MeasurementEventQuery
 import org.wfanet.measurement.loadtest.measurementconsumer.MeasurementConsumerData
 import org.wfanet.measurement.loadtest.measurementconsumer.PopulationData
 import org.wfanet.measurement.loadtest.resourcesetup.DuchyCert
@@ -94,6 +97,8 @@ class InProcessCmmsComponents(
   private val modelLinePopulationSpec: PopulationSpec = DEFAULT_MODEL_LINE_POPULATION_SPEC,
   private val trusTeeV2PrivacyParams: CellPrivacyParams =
     InProcessDuchy.EXACT_TRUS_TEE_V2_PRIVACY_PARAMS,
+  private val eventMessageDescriptor: Descriptors.Descriptor = TestEvent.getDescriptor(),
+  private val eventQueryForModelLine: ((String) -> MeasurementEventQuery<Message>)? = null,
 ) : TestRule {
   private val kingdomDataServices: DataServices
     get() = kingdomDataServicesRule.value
@@ -112,6 +117,7 @@ class InProcessCmmsComponents(
       populationSpec,
       syntheticEventGroupSpecs,
       edpDisplayNameToResourceMap.values.map { it.name },
+      eventMessageDescriptor,
     )
   }
 
@@ -161,6 +167,8 @@ class InProcessCmmsComponents(
         trustedCertificates = TRUSTED_CERTIFICATES,
         eventGroupOptions = eventGroupOptions,
         eventQuery = eventQuery,
+        eventQueryForModelLine = eventQueryForModelLine,
+        eventMessageDescriptor = eventMessageDescriptor,
         trusTeeSupported = trusTeeEnabled,
       )
     }
@@ -180,6 +188,7 @@ class InProcessCmmsComponents(
       populationDataProviderResource.name,
       kingdom.publicApiChannel,
       TRUSTED_CERTIFICATES,
+      eventMessageDescriptor = eventMessageDescriptor,
     )
   }
 

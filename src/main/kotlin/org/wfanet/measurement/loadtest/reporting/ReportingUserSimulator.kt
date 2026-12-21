@@ -99,9 +99,7 @@ class ReportingUserSimulator(
 ) {
   private val dataProviderByName: MutableMap<String, DataProvider> = mutableMapOf()
   private val basicReportCreateHttpClient =
-    basicReportCreateTimeout?.let { timeout ->
-      okHttpReportingClient.newBuilder().callTimeout(timeout).readTimeout(timeout).build()
-    } ?: okHttpReportingClient
+    basicReportCreateTimeout?.let(::createClientWithTimeout) ?: okHttpReportingClient
   private val basicReportHttpClient =
     BasicReportHttpClient(
       httpClient = okHttpReportingClient,
@@ -217,6 +215,7 @@ class ReportingUserSimulator(
    * @param qualificationFilters the filters results are broken down by
    * @param excludeDeprecatedEventGroupSummaries omit repeated legacy membership summaries when
    *   polling; callers can retrieve component membership using ReportingSets.Get
+   * @param createTimeoutOverride override the HTTP create deadline for this report only
    * @param buildResultGroupSpecs builds the result group specs from the resolved EventGroups, each
    *   of which carries the DataProvider it belongs to
    */
@@ -230,6 +229,7 @@ class ReportingUserSimulator(
     reportEnd: LocalDate,
     qualificationFilters: Iterable<ReportingImpressionQualificationFilter>,
     excludeDeprecatedEventGroupSummaries: Boolean = false,
+    createTimeoutOverride: Duration? = null,
     buildResultGroupSpecs: (eventGroups: List<EventGroup>) -> List<ResultGroupSpec>,
   ): BasicReport {
     val measurementConsumerKey =
@@ -267,7 +267,7 @@ class ReportingUserSimulator(
       resultGroupSpecs += buildResultGroupSpecs(eventGroups)
     }
 
-    createBasicReport(basicReportKey, basicReport)
+    createBasicReport(basicReportKey, basicReport, createTimeoutOverride)
     logger.info { "Created BasicReport ${basicReportKey.toName()}. Polling for completion." }
 
     return pollForCompletedBasicReport(
@@ -279,6 +279,7 @@ class ReportingUserSimulator(
   private fun createBasicReport(
     basicReportKey: BasicReportKey,
     requestMessage: BasicReport,
+    createTimeoutOverride: Duration? = null,
   ): BasicReport {
     val url =
       HttpUrl.Builder()
@@ -296,7 +297,9 @@ class ReportingUserSimulator(
         .header("Authorization", "Bearer ${getReportingAccessToken()}")
         .build()
 
-    return basicReportCreateHttpClient.newCall(request).execute().use { response ->
+    val client =
+      createTimeoutOverride?.let(::createClientWithTimeout) ?: basicReportCreateHttpClient
+    return client.newCall(request).execute().use { response ->
       val responseBody = response.body!!.string()
       if (!response.isSuccessful) {
         throw Exception(
@@ -308,6 +311,9 @@ class ReportingUserSimulator(
         .build()
     }
   }
+
+  private fun createClientWithTimeout(timeout: Duration): OkHttpClient =
+    okHttpReportingClient.newBuilder().callTimeout(timeout).readTimeout(timeout).build()
 
   /** Builds a request reading the [BasicReport] named by [basicReportKey]. */
   private fun buildGetBasicReportRequest(

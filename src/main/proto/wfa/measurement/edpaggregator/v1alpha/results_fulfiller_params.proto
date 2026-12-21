@@ -24,6 +24,7 @@ package wfa.measurement.edpaggregator.v1alpha;
 
 import "google/api/field_behavior.proto";
 import "google/api/resource.proto";
+import "google/protobuf/duration.proto";
 import "google/type/date.proto";
 import "wfa/measurement/edpaggregator/v1alpha/transport_layer_security_params.proto";
 
@@ -304,4 +305,51 @@ message ResultsFulfillerParams {
 
   // Internal model line resource name to its cutover data source.
   map<string, ModelLineDataSource> model_line_data_sources = 15;
+
+  // Comparison of each fulfilled impression count with the `DataProvider`'s
+  // own count, which its `DataProviderImpressionQuery` endpoint reports.
+  message ImpressionValidationParams {
+    // Threshold for one tolerance band.
+    //
+    // The band triggers only when the deviation between the fulfilled and the
+    // `DataProvider`'s counts is strictly greater than both
+    // `threshold_fraction` and `minimum_absolute_deviation`, so a small
+    // absolute difference on a mid-sized count does not trigger it.
+    message ToleranceBand {
+      // Fractional deviation, e.g. 0.10 for 10%. Finite and non-negative.
+      double threshold_fraction = 1 [(google.api.field_behavior) = REQUIRED];
+
+      // Deviation in impressions. Non-negative.
+      int64 minimum_absolute_deviation = 2
+          [(google.api.field_behavior) = REQUIRED];
+    }
+
+    // URI of the `DataProvider`'s `DataProviderImpressionQuery` endpoint. Must
+    // use HTTPS, or plain HTTP to a loopback host.
+    string endpoint_uri = 1 [(google.api.field_behavior) = REQUIRED];
+
+    // Band that records a warning. Fulfillment continues.
+    ToleranceBand warning = 2 [(google.api.field_behavior) = REQUIRED];
+
+    // Band that refuses the requisition. If unset, validation never refuses.
+    // When set, each threshold must be at least the corresponding `warning`
+    // threshold.
+    ToleranceBand failure = 3 [(google.api.field_behavior) = OPTIONAL];
+
+    // `DataProvider` count below which the counts are not compared and
+    // validation is skipped. Non-negative. If unset, 1000. Set to 0 to always
+    // compare.
+    optional int64 minimum_impression_count = 4
+        [(google.api.field_behavior) = OPTIONAL];
+
+    // Timeout of a call to `endpoint_uri`. Positive. If unset, a built-in
+    // default applies.
+    google.protobuf.Duration request_timeout = 5
+        [(google.api.field_behavior) = OPTIONAL];
+  }
+
+  // Impression validation for this `DataProvider`. If unset, fulfilled
+  // impression counts are not validated.
+  ImpressionValidationParams impression_validation = 16
+      [(google.api.field_behavior) = OPTIONAL];
 }

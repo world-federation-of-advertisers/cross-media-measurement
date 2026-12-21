@@ -65,3 +65,22 @@ proto_descriptor_set(
     name = "test_event_descriptor_set",
     deps = [":test_event_proto"],
 )
+
+proto_library(
+    name = "versioned_report_event_proto",
+    testonly = True,
+    srcs = ["versioned_report_event.proto"],
+    strip_import_prefix = IMPORT_PREFIX,
+    deps = [
+        ":display_proto",
+        ":other_proto",
+        ":video_proto",
+        "@wfa_measurement_proto//src/main/proto/wfa/measurement/api/v2alpha:event_annotations_proto",
+    ],
+)
+
+kt_jvm_proto_library(
+    name = "versioned_report_event_kt_jvm_proto",
+    testonly = True,
+    deps = [":versioned_report_event_proto"],
+)

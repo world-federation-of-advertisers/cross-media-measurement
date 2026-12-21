@@ -35,8 +35,8 @@ import org.wfanet.measurement.api.v2alpha.populationSpec
 import org.wfanet.measurement.common.getRuntimePath
 import org.wfanet.measurement.common.parseTextProto
 import org.wfanet.measurement.edpaggregator.rawimpressions.DigestedEvent
-import org.wfanet.measurement.edpaggregator.rawimpressions.EventIdDigest
 import org.wfanet.measurement.edpaggregator.rawimpressions.ParquetDigestedEvent
+import org.wfanet.measurement.edpaggregator.rawimpressions.UserIdDigest
 import org.wfanet.measurement.edpaggregator.v1alpha.LabelerInputFieldMapping
 import org.wfanet.measurement.edpaggregator.v1alpha.ScalarColumn
 import org.wfanet.measurement.edpaggregator.v1alpha.VidLabelerParams
@@ -71,7 +71,7 @@ class ParquetImpressionConverterTest {
     }
 
   private fun digestedEvent(row: Map<String, ParquetValue>): ParquetDigestedEvent =
-    DigestedEvent(row, EventIdDigest(0L, 0))
+    DigestedEvent(row, UserIdDigest(0L, 0))
 
   private companion object {
     private val RUNFILES = Runfiles.preload().withSourceRepository("")
@@ -101,12 +101,6 @@ class ParquetImpressionConverterTest {
             }
         },
       )
-    private val VERSION_ONE_POPULATION_ATTRIBUTE_WRITER =
-      PopulationAttributeWriter(
-        VersionedEvent.getDescriptor(),
-        loadVersionedPopulationSpec(VERSION_ONE_SPEC_FILE),
-        1,
-      )
 
     private fun loadVersionedPopulationSpec(fileName: String): PopulationSpec {
       val path =
@@ -134,8 +128,6 @@ class ParquetImpressionConverterTest {
         TypeRegistry.newBuilder().add(VersionedCommon.getDescriptor()).build(),
       )
     }
-
-    private const val VERSION_ONE_SPEC_FILE = "versioned_population_spec_v1.textproto"
   }
 
   @Test
@@ -225,41 +217,37 @@ class ParquetImpressionConverterTest {
   }
 
   @Test
-  fun `convert maps a field before it becomes a population attribute`() {
-    val versionOneConfig =
-      VidLabelerParamsKt.modelLineConfig {
-        eventTemplateVersion = 1
-        labelerInputFieldMapping +=
-          LabelerInputFieldMapping.newBuilder()
-            .setFieldPath("event_id.id")
-            .setScalar(ScalarColumn.newBuilder().setColumn("eid"))
-            .build()
-        labelerInputFieldMapping +=
-          LabelerInputFieldMapping.newBuilder()
-            .setFieldPath("timestamp_usec")
-            .setScalar(ScalarColumn.newBuilder().setColumn("ts"))
-            .build()
-        eventTemplateFieldMapping.put("versioned_common.later", "later")
-        optionalEntityKeyFieldMapping.put("creative", "cr_col")
+  fun `convert rejects a raw mapping to a population attribute added after the selected version`() {
+    assertRejectsVersionedPopulationMapping(1, "versioned_common.later")
+  }
+
+  @Test
+  fun `convert rejects a raw mapping to a retired population attribute`() {
+    assertRejectsVersionedPopulationMapping(3, "versioned_common.retired")
+  }
+
+  private fun assertRejectsVersionedPopulationMapping(version: Int, fieldPath: String) {
+    val badConfig =
+      config.copy {
+        eventTemplateVersion = version
+        eventTemplateFieldMapping.clear()
+        eventTemplateFieldMapping.put(fieldPath, "raw_value")
       }
     val converter =
       ParquetImpressionConverter(
         VersionedEvent.getDescriptor(),
-        VERSION_ONE_POPULATION_ATTRIBUTE_WRITER,
-      )
-    val row =
-      mapOf(
-        "eid" to parquetValue { stringValue = "event-1" },
-        "ts" to parquetValue { int64Value = 1_700_000_000_000_000L },
-        "later" to parquetValue { stringValue = "SEGMENT_B" },
-        "cr_col" to parquetValue { stringValue = "c-1" },
+        PopulationAttributeWriter(
+          VersionedEvent.getDescriptor(),
+          loadVersionedPopulationSpec("versioned_population_spec_v$version.textproto"),
+          version,
+        ),
       )
 
-    val converted = converter.convert(digestedEvent(row), versionOneConfig)
-
-    assertThat(converted).isNotNull()
-    val event = VersionedEvent.parseFrom(converted!!.buildEvent().toByteString())
-    assertThat(event.versionedCommon.later).isEqualTo(VersionedCommon.Segment.SEGMENT_B)
+    val exception =
+      assertFailsWith<IllegalArgumentException> {
+        converter.convert(digestedEvent(emptyMap()), badConfig)
+      }
+    assertThat(exception).hasMessageThat().contains(fieldPath)
   }
 
   @Test

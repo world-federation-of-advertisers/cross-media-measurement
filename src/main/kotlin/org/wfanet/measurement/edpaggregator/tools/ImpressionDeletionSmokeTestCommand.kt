@@ -1,0 +1,689 @@
+// Copyright 2026 The Cross-Media Measurement Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package org.wfanet.measurement.edpaggregator.tools
+
+import com.google.cloud.storage.Blob
+import com.google.cloud.storage.BlobId
+import com.google.cloud.storage.BlobInfo
+import com.google.cloud.storage.Storage
+import com.google.cloud.storage.StorageOptions
+import com.google.crypto.tink.KmsClient
+import com.google.crypto.tink.aead.AeadConfig
+import com.google.crypto.tink.integration.gcpkms.GcpKmsClient
+import com.google.crypto.tink.streamingaead.StreamingAeadConfig
+import com.google.protobuf.ByteString
+import io.grpc.Channel
+import java.io.PrintWriter
+import java.nio.file.Files
+import java.nio.file.Path
+import java.nio.file.StandardOpenOption
+import java.security.MessageDigest
+import java.time.Duration
+import java.time.LocalDate
+import java.time.ZoneOffset
+import java.util.HexFormat
+import java.util.UUID
+import java.util.concurrent.Callable
+import java.util.concurrent.TimeUnit
+import kotlin.system.exitProcess
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import org.wfanet.measurement.common.crypto.SigningCerts
+import org.wfanet.measurement.common.grpc.TlsFlags
+import org.wfanet.measurement.common.grpc.buildMutualTlsChannel
+import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubConfiguration
+import org.wfanet.measurement.edpaggregator.rawimpressions.RankIndexStore
+import org.wfanet.measurement.edpaggregator.rawimpressions.UserIdDigest
+import org.wfanet.measurement.edpaggregator.rawimpressions.UserIdDigestExtractor
+import org.wfanet.measurement.edpaggregator.v1alpha.EncryptedDek
+import org.wfanet.measurement.edpaggregator.v1alpha.GetImpressionDeletionRequest
+import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionDeletion
+import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionDeletionServiceGrpcKt.ImpressionDeletionServiceCoroutineStub
+import org.wfanet.measurement.edpaggregator.v1alpha.ListRawImpressionUploadsRequestKt.filter as uploadFilter
+import org.wfanet.measurement.edpaggregator.v1alpha.RankIndexBlob
+import org.wfanet.measurement.edpaggregator.v1alpha.RankIndexBlobServiceGrpcKt.RankIndexBlobServiceCoroutineStub
+import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUpload
+import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadFile
+import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadFileServiceGrpcKt.RawImpressionUploadFileServiceCoroutineStub
+import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadServiceGrpcKt.RawImpressionUploadServiceCoroutineStub
+import org.wfanet.measurement.edpaggregator.v1alpha.getRawImpressionUploadFileRequest
+import org.wfanet.measurement.edpaggregator.v1alpha.listRankIndexBlobsRequest
+import org.wfanet.measurement.edpaggregator.v1alpha.listRawImpressionUploadFilesRequest
+import org.wfanet.measurement.edpaggregator.v1alpha.listRawImpressionUploadsRequest
+import org.wfanet.measurement.gcloud.gcs.GcsStorageClient
+import org.wfanet.measurement.storage.SelectedStorageClient
+import picocli.CommandLine
+import picocli.CommandLine.Command
+import picocli.CommandLine.Mixin
+import picocli.CommandLine.Model.CommandSpec
+import picocli.CommandLine.Option
+import picocli.CommandLine.Spec
+
+private const val FIXTURE_LABEL = "edpa-deletion-fixture"
+private const val FILE_SIZE_LIMIT = 16L * 1024 * 1024
+private const val PAGE_SIZE = 25
+
+@Command(
+  name = "impression-deletion-smoke-test",
+  description = ["Tests a market's deployed deletion lane with an isolated synthetic EDP."],
+  mixinStandardHelpOptions = true,
+)
+internal class ImpressionDeletionSmokeTestCommand(
+  private val storageClient: () -> Storage = { StorageOptions.getDefaultInstance().service }
+) : Callable<Int> {
+  @Mixin private lateinit var tls: TlsFlags
+  @Spec private lateinit var spec: CommandSpec
+  @Option(names = ["--metadata-storage-public-api-target"], required = true)
+  private lateinit var metadataTarget: String
+  @Option(names = ["--metadata-storage-public-api-cert-host"])
+  private var metadataHost: String? = null
+  @Option(names = ["--secure-computation-public-api-target"], required = true)
+  private lateinit var workItemsTarget: String
+  @Option(names = ["--secure-computation-public-api-cert-host"])
+  private var workItemsHost: String? = null
+  @Option(names = ["--data-provider"], required = true) private lateinit var provider: String
+  @Option(names = ["--scrub-storage-config"], required = true)
+  private lateinit var configUri: String
+  @Option(names = ["--kek-uri"], required = true) private lateinit var kekUri: String
+  @Option(names = ["--first-event-date"], required = true) private lateinit var firstDate: LocalDate
+  @Option(names = ["--artifacts-directory"], required = true) private lateinit var artifacts: Path
+  @Option(names = ["--purge-rank-maps"]) private var purgeRanks = false
+
+  @Option(
+    names = ["--operation-timeout"],
+    defaultValue = "PT30M",
+    description =
+      [
+        "Maximum wait for both uploads, and separately for deletion (ISO-8601, default: \${DEFAULT-VALUE})."
+      ],
+  )
+  private lateinit var operationTimeout: Duration
+
+  override fun call(): Int {
+    val providerId = provider.removePrefix("dataProviders/")
+    require(
+      provider == "dataProviders/$providerId" && providerId.matches(Regex("[A-Za-z0-9_-]{1,63}"))
+    ) {
+      "Expected the resource name of the synthetic DataProvider"
+    }
+    require(configUri.startsWith("gs://") && kekUri.startsWith("gcp-kms://")) {
+      "Use the deployed GCS storage configuration and a Cloud KMS key"
+    }
+    require(!firstDate.plusDays(1).isAfter(LocalDate.now(ZoneOffset.UTC))) {
+      "Both synthetic event dates must be today or earlier (UTC)"
+    }
+    require(Files.isDirectory(artifacts)) { "Create a private artifacts directory first" }
+    require(operationTimeout.toMillis() > 0L) {
+      "--operation-timeout must be at least one millisecond"
+    }
+    val storage = storageClient()
+    val config = ImpressionScrubConfiguration.load(storage, configUri)
+    val paths = FixturePaths.load(config, providerId, purgeRanks)
+    val versioned = paths.checkBucket(storage)
+    val ranksByLine = config.rankUserIdColumns[provider].orEmpty()
+    if (purgeRanks) {
+      require(ImpressionDeletionSmokeFixture.USER_ID in ranksByLine.values) {
+        "The fixture must use secondary_user_id as the memoized model's rank key"
+      }
+    }
+    AeadConfig.register()
+    StreamingAeadConfig.register()
+    val kms = GcpKmsClient().withDefaultCredentials()
+    val runId = UUID.randomUUID()
+    val request = artifacts.resolve("$runId.csv.enc")
+    val fixture = ImpressionDeletionSmokeFixture(runId)
+    val filterColumn =
+      if (purgeRanks) ImpressionDeletionSmokeFixture.USER_ID
+      else ImpressionDeletionSmokeFixture.REFERENCE_BUCKET
+    val idCsv =
+      if (purgeRanks) "reference_bucket\n" + fixture.targetUserId + "\n"
+      else fixture.referenceBucketsCsv
+    val output = spec.commandLine().out
+    val certs = SigningCerts.fromPemFiles(tls.certFile, tls.privateKeyFile, tls.certCollectionFile)
+    val channel = buildMutualTlsChannel(metadataTarget, certs, metadataHost)
+    try {
+      runBlocking {
+        val smoke = MarketSmoke(storage, kms, channel, paths, fixture, output, versioned)
+        val days = listOf(firstDate, firstDate.plusDays(1))
+        smoke.checkEmptyDates(days)
+        Files.write(
+          request,
+          kms.getAead(kekUri).encrypt(idCsv.encodeToByteArray(), byteArrayOf()),
+          StandardOpenOption.CREATE_NEW,
+        )
+        val files = days.map { smoke.upload(runId, it, kekUri) }
+        val uploads =
+          withTimeout(operationTimeout.toMillis()) {
+            files.map { smoke.waitForUpload(provider, it) }
+          }
+        val beforeRanks = if (purgeRanks) smoke.readRanks(uploads.map { it.upload }) else emptyMap()
+        if (purgeRanks) {
+          require(beforeRanks.values.any { smoke.target in it.entries }) {
+            "Labeling produced no rank entry for the synthetic target"
+          }
+          require(beforeRanks.values.any { smoke.control in it.entries }) {
+            "Labeling produced no rank entry for the synthetic control"
+          }
+          require(
+            beforeRanks.keys
+              .filter { smoke.target in beforeRanks.getValue(it).entries }
+              .all { ranksByLine[it.modelLine] == ImpressionDeletionSmokeFixture.USER_ID }
+          ) {
+            "A synthetic rank used a different user ID column"
+          }
+        }
+        val name = "$provider/impressionDeletions/impression-scrub-$runId"
+        output.println("Submitting $name with encrypted request $request")
+        val args =
+          mutableListOf(
+            "--metadata-storage-public-api-target=$metadataTarget",
+            "--secure-computation-public-api-target=$workItemsTarget",
+            "--tls-cert-file=${tls.certFile}",
+            "--tls-key-file=${tls.privateKeyFile}",
+            "--cert-collection-file=${tls.certCollectionFile}",
+            "--data-provider=$provider",
+            "--staging-prefix=${paths.request.uri}",
+            "--request-id=$runId",
+            "--scrub-storage-config=$configUri",
+            "--reference-bucket-column=$filterColumn",
+            "--input-format=edp-kms",
+            "--input-file=$request",
+          )
+        metadataHost?.let { args += "--metadata-storage-public-api-cert-host=$it" }
+        workItemsHost?.let { args += "--secure-computation-public-api-cert-host=$it" }
+        if (purgeRanks) args += "--purge-rank-maps"
+        val submit = CommandLine(ImpressionScrubCommand())
+        submit.out = output
+        submit.err = spec.commandLine().err
+        check(submit.execute(*args.toTypedArray()) == 0) {
+          "Submission did not finish. Retry with the same request UUID, file, and options."
+        }
+        withTimeout(operationTimeout.toMillis()) { smoke.waitForDeletion(name) }
+        for ((file, registration) in files.zip(uploads)) {
+          smoke.verifyRaw(file, registration.file)
+        }
+        if (purgeRanks) smoke.verifyRanks(uploads.map { it.upload }, beforeRanks)
+        smoke.verifyStoragePolicy()
+        smoke.verifyPrivateStaging()
+        output.println(
+          "PASS: $name; verified two encrypted Parquet files" +
+            if (purgeRanks) ", including rank maps." else "."
+        )
+      }
+    } finally {
+      channel.shutdownNow()
+    }
+    return 0
+  }
+}
+
+private data class Location(val bucket: String, val key: String) {
+  val uri: String
+    get() = "gs://$bucket/$key"
+
+  fun objectId() = BlobId.of(bucket, key)
+
+  fun child(part: String) = Location(bucket, "$key/$part")
+
+  fun contains(id: BlobId) = id.bucket == bucket && id.name.startsWith("$key/")
+
+  companion object {
+    fun parse(uri: String): Location {
+      val parsed = SelectedStorageClient.parseBlobUri(uri)
+      require(
+        parsed.scheme == "gs" && parsed.bucket.isNotBlank() && parsed.key.trim('/').isNotEmpty()
+      ) {
+        "Expected a named GCS prefix or object"
+      }
+      return Location(parsed.bucket, parsed.key.trim('/'))
+    }
+  }
+}
+
+private data class FixturePaths(
+  val providerId: String,
+  val request: Location,
+  val raw: Location,
+  val managed: Location,
+  val stage: Location,
+  val ranks: Location?,
+) {
+  fun checkBucket(storage: Storage): Boolean {
+    val bucket = requireNotNull(storage.get(raw.bucket)) { "Synthetic bucket not found" }
+    val binding =
+      HexFormat.of()
+        .formatHex(
+          MessageDigest.getInstance("SHA-256")
+            .digest("dataProviders/$providerId".encodeToByteArray())
+        )
+        .take(32)
+    require(bucket.labels?.get(FIXTURE_LABEL) == binding) {
+      "The storage bucket must be dedicated to the selected synthetic DataProvider"
+    }
+    require(bucket.retentionPeriod == null) { "The synthetic bucket must disable retention locks" }
+    return bucket.versioningEnabled() == true
+  }
+
+  companion object {
+    fun load(config: ImpressionScrubConfiguration, id: String, ranks: Boolean): FixturePaths {
+      val provider = "dataProviders/$id"
+      require(
+        config.referenceBucketColumns[provider] ==
+          setOf(
+            ImpressionDeletionSmokeFixture.REFERENCE_BUCKET,
+            ImpressionDeletionSmokeFixture.USER_ID,
+          ) && config.protectedIdentityColumns[provider].orEmpty().isEmpty()
+      ) {
+        "The dedicated provider must map exactly the two fixture identity columns"
+      }
+      val names =
+        listOf("raw-prefix", "managed-raw-prefix", "private-stage", "archive-prefix", "rank-prefix")
+      fun required(key: String) =
+        Location.parse(
+          requireNotNull(config.properties.getProperty(key)) {
+            "Missing $key in deployed configuration"
+          }
+        )
+      val paths =
+        FixturePaths(
+          id,
+          required("input-prefix"),
+          required("$id.raw-prefix"),
+          required("$id.managed-raw-prefix"),
+          required("$id.private-stage"),
+          config.properties.getProperty("$id.rank-prefix")?.let { Location.parse(it) },
+        )
+      require(!ranks || paths.ranks != null) { "Configure rank-prefix before testing rank cleanup" }
+      val fixtureScopes = listOfNotNull(paths.raw, paths.managed, paths.stage, paths.ranks)
+      require(fixtureScopes.all { it.bucket == paths.raw.bucket }) {
+        "All fixture data prefixes must be in the dedicated synthetic bucket"
+      }
+      for (other in config.eventIdColumnsByProvider.keys - provider) {
+        val otherId = other.substringAfterLast('/')
+        require(
+          names
+            .mapNotNull { config.properties.getProperty("$otherId.$it") }
+            .none { Location.parse(it).bucket == paths.raw.bucket }
+        ) {
+          "Another DataProvider uses the synthetic bucket"
+        }
+      }
+      val scopes = fixtureScopes + paths.request
+      require(
+        scopes.indices.all { first ->
+          (first + 1 until scopes.size).all { second ->
+            val left = scopes[first]
+            val right = scopes[second]
+            left.bucket != right.bucket ||
+              (left.key != right.key &&
+                !left.contains(right.objectId()) &&
+                !right.contains(left.objectId()))
+          }
+        }
+      ) {
+        "Fixture and request prefixes must not overlap"
+      }
+      return paths
+    }
+  }
+}
+
+private data class Seed(val date: LocalDate, val original: Blob?, val live: Blob, val done: Blob)
+
+private data class Registration(val upload: String, val file: String)
+
+private data class RankSlot(
+  val upload: String,
+  val modelLine: String,
+  val poolOffset: Long,
+  val type: RankIndexBlob.BlobType,
+)
+
+private data class RankEntry(val rank: Int, val lastSeenEpochDay: Int?)
+
+private data class RankAssignments(val rankedSize: Int, val entries: Map<UserIdDigest, RankEntry>)
+
+private data class RankContents(val version: Blob, val assignments: RankAssignments) {
+  val entries
+    get() = assignments.entries
+}
+
+private class MarketSmoke(
+  private val storage: Storage,
+  private val kms: KmsClient,
+  channel: Channel,
+  private val paths: FixturePaths,
+  private val fixture: ImpressionDeletionSmokeFixture,
+  private val output: PrintWriter,
+  private val versioned: Boolean,
+) {
+  private val uploads = RawImpressionUploadServiceCoroutineStub(channel)
+  private val files = RawImpressionUploadFileServiceCoroutineStub(channel)
+  private val deletions = ImpressionDeletionServiceCoroutineStub(channel)
+  private val rankApi = RankIndexBlobServiceCoroutineStub(channel)
+  val target = UserIdDigestExtractor().extract(ByteString.copyFromUtf8(fixture.targetUserId))
+  val control = UserIdDigestExtractor().extract(ByteString.copyFromUtf8(fixture.controlUserId))
+
+  fun checkEmptyDates(dates: List<LocalDate>) {
+    for (date in dates) {
+      val prefix = paths.raw.child(date.toString())
+      require(
+        storage
+          .list(
+            prefix.bucket,
+            Storage.BlobListOption.prefix(prefix.key + "/"),
+            Storage.BlobListOption.versions(true),
+            Storage.BlobListOption.pageSize(1),
+          )
+          .values
+          .none()
+      ) {
+        "Choose unused dates for this synthetic run: $date already has objects"
+      }
+    }
+  }
+
+  fun upload(runId: UUID, date: LocalDate, key: String): Seed {
+    val directory = paths.raw.child(date.toString())
+    val parquet = directory.child("smoke-$runId.parquet").objectId()
+    val temp = Files.createTempDirectory("impression-deletion-seed")
+    val local = temp.resolve("synthetic.parquet")
+    val archive = temp.resolve("synthetic-archive.parquet")
+    try {
+      fixture.write(local, date, key, kms)
+      val info = BlobInfo.newBuilder(parquet).build()
+      val first =
+        if (versioned) {
+          fixture.write(archive, date, key, kms, archived = true)
+          storage.create(info, Files.readAllBytes(archive), Storage.BlobTargetOption.doesNotExist())
+        } else {
+          null
+        }
+      val precondition =
+        first?.let { Storage.BlobTargetOption.generationMatch(it.generation) }
+          ?: Storage.BlobTargetOption.doesNotExist()
+      val live = storage.create(info, Files.readAllBytes(local), precondition)
+      val done =
+        storage.create(
+          BlobInfo.newBuilder(directory.child("done").objectId()).build(),
+          byteArrayOf(),
+          Storage.BlobTargetOption.doesNotExist(),
+        )
+      output.println("Uploaded synthetic date $date; waiting for the normal intake path")
+      return Seed(date, first, live, done)
+    } finally {
+      Files.deleteIfExists(local)
+      Files.deleteIfExists(archive)
+      Files.deleteIfExists(temp)
+    }
+  }
+
+  suspend fun waitForUpload(provider: String, seed: Seed): Registration {
+    val uri = uri(seed.done)
+    while (true) {
+      var token = ""
+      do {
+        val page =
+          uploads
+            .withDeadlineAfter(30, TimeUnit.SECONDS)
+            .listRawImpressionUploads(
+              listRawImpressionUploadsRequest {
+                parent = provider
+                filter = uploadFilter { doneBlobUri = uri }
+                pageSize = PAGE_SIZE
+                pageToken = token
+              }
+            )
+        for (row in
+          page.rawImpressionUploadsList.filter { it.doneBlobGeneration == seed.done.generation }) {
+          when (row.state) {
+            RawImpressionUpload.State.COMPLETED -> {
+              check(row.registrationComplete) { "Synthetic upload did not finish registration" }
+              return Registration(row.name, findFile(row.name, seed.live).name)
+            }
+            RawImpressionUpload.State.FAILED,
+            RawImpressionUpload.State.CORRECTION_REQUIRED,
+            RawImpressionUpload.State.REMOVED_WITHOUT_REPLACEMENT ->
+              error("Synthetic upload ${row.name} reached ${row.state}")
+            else -> {}
+          }
+        }
+        token = page.nextPageToken
+      } while (token.isNotEmpty())
+      delay(3_000)
+    }
+  }
+
+  private suspend fun findFile(parent: String, live: Blob): RawImpressionUploadFile {
+    val page =
+      files
+        .withDeadlineAfter(30, TimeUnit.SECONDS)
+        .listRawImpressionUploadFiles(
+          listRawImpressionUploadFilesRequest {
+            this.parent = parent
+            pageSize = 2
+          }
+        )
+    val file = page.rawImpressionUploadFilesList.singleOrNull()
+    check(
+      file != null &&
+        page.nextPageToken.isEmpty() &&
+        file.blobUri == uri(live) &&
+        file.blobGeneration == live.generation
+    ) {
+      "Expected one registration for the exact synthetic upload generation"
+    }
+    return file
+  }
+
+  suspend fun waitForDeletion(name: String) {
+    var last: ImpressionDeletion.State? = null
+    while (true) {
+      val result =
+        deletions
+          .withDeadlineAfter(30, TimeUnit.SECONDS)
+          .getImpressionDeletion(GetImpressionDeletionRequest.newBuilder().setName(name).build())
+      if (result.state != last) output.println("$name ${result.state}")
+      last = result.state
+      when (result.state) {
+        ImpressionDeletion.State.SUCCEEDED -> return
+        ImpressionDeletion.State.PREPARING,
+        ImpressionDeletion.State.APPLYING,
+        ImpressionDeletion.State.RANKS_CLEANED -> delay(3_000)
+        else -> error("Synthetic deletion did not succeed: ${result.state}")
+      }
+    }
+  }
+
+  suspend fun verifyRaw(seed: Seed, fileName: String) {
+    val registered =
+      files
+        .withDeadlineAfter(30, TimeUnit.SECONDS)
+        .getRawImpressionUploadFile(getRawImpressionUploadFileRequest { name = fileName })
+    val location = Location.parse(registered.blobUri)
+    check(
+      location.bucket == seed.live.bucket &&
+        location.key == seed.live.name &&
+        registered.blobGeneration != seed.live.generation
+    ) {
+      "Metadata Storage did not move the fixture registration to a replacement generation"
+    }
+    val exact =
+      checkNotNull(
+        storage.get(BlobId.of(location.bucket, location.key, registered.blobGeneration))
+      ) {
+        "The registered replacement generation is missing"
+      }
+    check(
+      exact.size == registered.sizeBytes &&
+        storage.get(location.objectId())?.generation == exact.generation
+    ) {
+      "Metadata Storage does not match the live replacement"
+    }
+    verifyParquet(exact, seed.date)
+    seed.original?.let { original ->
+      check(versions(exact.blobId).any { it.generation == original.generation }) {
+        "The unregistered archive fixture disappeared"
+      }
+    }
+  }
+
+  private fun verifyParquet(blob: Blob, date: LocalDate, archived: Boolean = false) {
+    val local = Files.createTempFile("verify-impression-deletion", ".parquet")
+    try {
+      ImpressionDeletionFileVerification.downloadParquet(storage, blob, local)
+      fixture.verify(local, date, kms, archived)
+    } finally {
+      Files.deleteIfExists(local)
+    }
+  }
+
+  suspend fun readRanks(parents: List<String>): Map<RankSlot, RankContents> = buildMap {
+    val scope = checkNotNull(paths.ranks)
+    for (parent in parents) {
+      var token = ""
+      do {
+        val page =
+          rankApi
+            .withDeadlineAfter(30, TimeUnit.SECONDS)
+            .listRankIndexBlobs(
+              listRankIndexBlobsRequest {
+                this.parent = parent
+                pageToken = token
+                pageSize = PAGE_SIZE
+              }
+            )
+        for (row in page.rankIndexBlobsList) {
+          val id =
+            if (row.blobUri.startsWith("gs://")) Location.parse(row.blobUri).objectId()
+            else BlobId.of(scope.bucket, row.blobUri)
+          check(scope.contains(id)) { "Rank registration points outside the fixture" }
+          val blob = checkNotNull(storage.get(id)) { "Registered rank map is missing" }
+          val slot = RankSlot(parent, row.cmmsModelLine, row.poolOffset, row.blobType)
+          check(
+            put(
+              slot,
+              RankContents(
+                blob,
+                readRankAssignments(blob, row.encryptedDek, row.blobChecksum, row.poolOffset),
+              ),
+            ) == null
+          ) {
+            "More than one active synthetic rank registration in a slot"
+          }
+        }
+        token = page.nextPageToken
+      } while (token.isNotEmpty())
+    }
+  }
+
+  suspend fun verifyRanks(parents: List<String>, before: Map<RankSlot, RankContents>) {
+    val after = readRanks(parents)
+    check(after.keys == before.keys) { "The registered rank map slots changed" }
+    for ((slot, old) in before) {
+      val replacement = after.getValue(slot)
+      check(replacement.assignments == old.assignments.copy(entries = old.entries - target)) {
+        "The target rank is still present, or a retained rank, last-seen date or rank bound changed"
+      }
+      if (target in old.entries) {
+        check(replacement.version.name != old.version.name) {
+          "The cleaned rank map did not get a new name"
+        }
+      }
+    }
+  }
+
+  private suspend fun readRankAssignments(
+    blob: Blob,
+    dek: EncryptedDek,
+    checksum: ByteString,
+    expectedPoolOffset: Long,
+  ): RankAssignments {
+    check(blob.size in 1..FILE_SIZE_LIMIT) { "Unexpected synthetic rank map size" }
+    val store = RankIndexStore(GcsStorageClient(storage, blob.bucket), kms)
+    val entries = mutableMapOf<UserIdDigest, RankEntry>()
+    var rankedSize: Int? = null
+    store.readBlob(blob.name, dek, checksum).collect { record ->
+      check(record.poolOffset == expectedPoolOffset && record.rankedSize >= 0) {
+        "Unexpected synthetic rank map pool or rank bound"
+      }
+      check(rankedSize == null || rankedSize == record.rankedSize) {
+        "Rank bound differs between records for the same pool"
+      }
+      rankedSize = record.rankedSize
+      check(record.fingerprints.size().toLong() == record.ranksCount * 12L) {
+        "Invalid synthetic rank record"
+      }
+      check(
+        record.lastSeenDays.isEmpty || record.lastSeenDays.size().toLong() == record.ranksCount * 2L
+      ) {
+        "Invalid synthetic rank retention dates"
+      }
+      val bytes = record.fingerprints.asReadOnlyByteBuffer()
+      val days = record.lastSeenDays.takeUnless { it.isEmpty }?.asReadOnlyByteBuffer()
+      for (rank in record.ranksList) {
+        check(rank in 0 until record.rankedSize) { "Synthetic rank is outside the ranked range" }
+        val fingerprint = UserIdDigest(bytes.long, bytes.int)
+        check(entries.put(fingerprint, RankEntry(rank, days?.short?.toUShort()?.toInt())) == null) {
+          "Duplicate fingerprint in a synthetic rank map"
+        }
+      }
+    }
+    check(storage.get(BlobId.of(blob.bucket, blob.name))?.generation == blob.generation) {
+      "The synthetic rank map changed while it was being verified"
+    }
+    return RankAssignments(
+      checkNotNull(rankedSize) { "Missing synthetic rank map records" },
+      entries,
+    )
+  }
+
+  private fun versions(id: BlobId): List<Blob> =
+    ImpressionDeletionFileVerification.objectVersions(storage, id)
+
+  fun verifyPrivateStaging() {
+    val path = paths.stage
+    val manifestPrefix = path.child("deletion-manifests")
+    check(!hasVersionInPrefix(storage, path) { !manifestPrefix.contains(it.blobId) }) {
+      "A fixture temporary payload is still present"
+    }
+  }
+
+  fun verifyStoragePolicy() = paths.checkBucket(storage)
+
+  private fun uri(blob: Blob) = "gs://${blob.bucket}/${blob.name}"
+}
+
+private fun hasVersionInPrefix(
+  storage: Storage,
+  path: Location,
+  include: (Blob) -> Boolean = { true },
+): Boolean =
+  storage
+    .list(
+      path.bucket,
+      Storage.BlobListOption.prefix(path.key + "/"),
+      Storage.BlobListOption.versions(true),
+    )
+    .iterateAll()
+    .any(include)
+
+fun main(args: Array<String>) {
+  val status = main(args, ImpressionDeletionSmokeTestCommand())
+  if (status != 0) exitProcess(status)
+}
+
+internal fun main(
+  args: Array<String>,
+  command: ImpressionDeletionSmokeTestCommand,
+  out: PrintWriter? = null,
+  err: PrintWriter? = null,
+): Int =
+  CommandLine(command)
+    .apply {
+      if (out != null) this.out = out
+      if (err != null) this.err = err
+    }
+    .execute(*args)
