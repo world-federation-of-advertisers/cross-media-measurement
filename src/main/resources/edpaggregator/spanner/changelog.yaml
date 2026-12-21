@@ -169,3 +169,15 @@ databaseChangeLog:
   - include:
       file: add-raw-impression-source-create-times.sql
       relativeToChangeLogFile: true
+  - include:
+      file: add-impression-scrub-raw-relocation.sql
+      relativeToChangeLogFile: true
+  - include:
+      file: bound-upload-healing-read-payloads.sql
+      relativeToChangeLogFile: true
+  - include:
+      file: index-impression-scrub-pending-object-keys.sql
+      relativeToChangeLogFile: true
+  - include:
+      file: create-rank-index-publication-attempt.sql
+      relativeToChangeLogFile: true

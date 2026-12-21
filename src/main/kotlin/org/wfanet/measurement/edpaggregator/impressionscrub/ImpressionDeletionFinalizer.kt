@@ -14,220 +14,98 @@
 
 package org.wfanet.measurement.edpaggregator.impressionscrub
 
-import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.emitAll
-import kotlinx.coroutines.flow.filter
-import kotlinx.coroutines.flow.flow
-import kotlinx.coroutines.flow.map
+import java.util.logging.Logger
+import kotlin.time.TimeSource
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionDeletionBatchStager.Context
-import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionDeletionManifests.IndexedFamily
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionDeletionManifests.SealedPlan
-import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubRequestParams.ArchivedFilesAction.DELETE_ARCHIVED_FILES
-import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubRequestParams.ArchivedFilesAction.PURGE_ARCHIVED_FILES
 
-/** Keeps archive and rank cleanup inside the same publication fence as the live cutover. */
+/** Publishes rank and raw replacements under their respective publication fences. */
 class ImpressionDeletionFinalizer(
   private val catalog: ImpressionScrubCatalog,
   private val files: ImpressionScrubFiles,
   private val live: ImpressionDeletionLivePublisher,
-  private val rankEventIdColumnsByProvider: Map<String, Map<String, String>>,
+  private val rankUserIdColumnsByProvider: Map<String, Map<String, String>>,
   private val maxFilesInParallel: Int,
 ) : ImpressionDeletionBatchStager.Publisher {
+  override suspend fun cleanRanks(
+    request: ImpressionScrubRequest,
+    context: Context,
+    buckets: Set<String>,
+    attempt: ImpressionScrubAttempt,
+    progress: ImpressionDeletionCoordinator.RankCleanupProgress,
+  ) {
+    val scope = request.scope
+    catalog.withScope(request, attempt, onVerified = progress::markRanksCleaned) { session ->
+      validate(request, context, session)
+      if (!context.manifests.rankCleanupComplete()) {
+        session.clearRankAssignments(
+          scope,
+          buckets,
+          attempt,
+          files,
+          rankUserIdColumnsByProvider[scope.dataProvider].orEmpty(),
+          maxFilesInParallel,
+          beforeWriting = progress::beginApplying,
+        )
+        check(attempt.stagingUploads?.isSettled != false) {
+          "Deletion pending: rank staging writes are not settled"
+        }
+        // A retry can reuse verified rank writes if recording the phase failed.
+        context.manifests.recordRankCleanupComplete()
+      } else {
+        progress.beginApplying()
+      }
+    }
+  }
+
+  private fun validate(
+    request: ImpressionScrubRequest,
+    context: Context,
+    session: ImpressionScrubCatalog.Session,
+  ) {
+    val scope = request.scope
+    require(
+      scope.column in context.eligibleColumns &&
+        scope.column !in context.protectedEventIdColumns &&
+        scope.column !in session.eventIdColumns &&
+        context.protectedIdentityColumns.isEmpty()
+    ) {
+      "The selected Parquet column is no longer eligible for deletion"
+    }
+  }
+
   override suspend fun apply(
     request: ImpressionScrubRequest,
     plan: SealedPlan,
     context: Context,
     attempt: ImpressionScrubAttempt,
-    beginApplying: suspend () -> Unit,
+    progress: ImpressionDeletionCoordinator.PublicationProgress,
   ) {
     val scope = request.scope
     catalog.withScope(request, attempt) { session ->
-      require(
-        scope.column in context.eligibleColumns &&
-          scope.column !in context.protectedEventIdColumns &&
-          scope.column !in session.eventIdColumns
-      ) {
-        "The selected Parquet column is no longer eligible for deletion"
-      }
-      var cachedBuckets: Set<String>? = null
-      suspend fun buckets(): Set<String> =
-        cachedBuckets
-          ?: ImpressionScrubIdList.read(files.readIdFile(request), "reference_bucket").also {
-            cachedBuckets = it
-          }
-
-      val receipts = BatchReceipts(plan, context.manifests)
-      beginApplying()
-      if (scope.purgeRankMaps) {
-        session.clearRankAssignments(
-          scope,
-          buckets(),
-          attempt,
-          files,
-          rankEventIdColumnsByProvider[scope.dataProvider].orEmpty(),
-          maxFilesInParallel,
-          rankFingerprintSources(
-            plan,
-            context,
-            receipts,
-            checkedArchived = scope.archiveAction == PURGE_ARCHIVED_FILES,
-          ),
-        )
-      }
-      live.publish(request, attempt, plan, context.manifests, context.inventory, session)
-      val remaining =
-        when (scope.archiveAction) {
-          PURGE_ARCHIVED_FILES -> {
-            val archiveBuckets = buckets()
-            session.clearArchivedRawFilesFrom(archivesWithReceipts(plan, context, receipts)) {
-              version ->
-              files.stageArchivedParquet(version, scope, archiveBuckets, attempt)
-            }
-          }
-          DELETE_ARCHIVED_FILES ->
-            session.purgeRetiredVersionsFrom(
-              context.inventory.filter { it.archived.isNotEmpty() }.map { it.toArchiveFamily() }
-            )
-          else -> error("Unexpected archived files action")
-        }
-      check(remaining == 0L) { "Deletion pending: affected raw archives remain recoverable" }
+      validate(request, context, session)
+      progress.beginApplying()
+      live.publish(
+        request,
+        attempt,
+        plan,
+        context.manifests,
+        context.lateRegistrations,
+        context.stillRegistered,
+        session,
+      )
       check(attempt.stagingUploads?.isSettled != false) {
         "Deletion pending: finalizer staging writes are not settled"
       }
     }
+    val cleanupStart = TimeSource.Monotonic.markNow()
     context.cleanupStaging()
-  }
-
-  /**
-   * A receipt proves that an exact generation without a replacement did not match. Keep looking at
-   * unchecked generations, including private archives and versions that arrived during staging.
-   */
-  private fun rankFingerprintSources(
-    plan: SealedPlan,
-    context: Context,
-    receipts: BatchReceipts,
-    checkedArchived: Boolean,
-  ): Flow<RawFingerprintSource> = flow {
-    joinDeletionInventory(context.manifests.indexedBaseline(plan), context.inventory) {
-        it.family.uri
-      }
-      .collect { (baseline, family) ->
-        check(family.archived.none { it.isSoftDeleted }) {
-          "Cannot identify rank entries while raw Parquet generations are soft-deleted"
-        }
-        val checked =
-          baseline
-            ?.family
-            ?.let {
-              buildSet {
-                it.live?.let { live -> add(live.number) }
-                if (checkedArchived) {
-                  it.archived
-                    .filterNot { version -> version.isSoftDeleted }
-                    .mapTo(this) { version -> version.number }
-                }
-              }
-            }
-            .orEmpty()
-        val replacements =
-          if (baseline != null && checked.isNotEmpty()) receipts.forFamily(baseline) else emptyMap()
-
-        suspend fun emitCandidate(generation: Long, archived: Boolean) {
-          val version = ScrubObjectVersion(family.uri, generation)
-          // A historical file may have lacked the column. Revalidate it if it becomes live.
-          val previouslyChecked =
-            if (archived) generation in checked else generation == baseline?.family?.live?.number
-          if (!previouslyChecked || version in replacements) {
-            emit(RawFingerprintSource(version, archived))
-          }
-        }
-        family.live?.let { emitCandidate(it.number, archived = false) }
-        for (version in family.archived) {
-          emitCandidate(version.number, archived = true)
-        }
-      }
-    emitAll(context.savedRawFingerprintSources)
-  }
-
-  /** Archived generations already checked by a batch can reuse its exact result. */
-  private fun archivesWithReceipts(
-    plan: SealedPlan,
-    context: Context,
-    receipts: BatchReceipts,
-  ): Flow<RawScrubArchiveFamily> = flow {
-    joinDeletionInventory(context.manifests.indexedBaseline(plan), context.inventory) {
-        it.family.uri
-      }
-      .collect { (baseline, family) ->
-        if (family.archived.isEmpty()) return@collect
-        val checked = mutableMapOf<Long, ScrubObjectVersion?>()
-        if (baseline != null) {
-          val prior = baseline.family
-          val originalReadable =
-            prior.archived.filterNot { it.isSoftDeleted }.map { it.number }.toMutableSet()
-          prior.live?.let { originalReadable += it.number }
-          val reusable =
-            family.archived.filter { !it.isSoftDeleted && it.number in originalReadable }
-          if (reusable.isNotEmpty()) {
-            val replacements = receipts.forFamily(baseline)
-            for (generation in reusable) {
-              checked[generation.number] =
-                replacements[ScrubObjectVersion(family.uri, generation.number)]
-            }
-          }
-        }
-        emit(family.toArchiveFamily(checked))
-      }
-  }
-
-  private class BatchReceipts(
-    private val plan: SealedPlan,
-    private val manifests: ImpressionDeletionManifests,
-  ) {
-    // GCS name order can interleave days and their corresponding batches.
-    private val recent = LinkedHashMap<Int, BatchReceipt>(16, 0.75f, true)
-
-    suspend fun forFamily(baseline: IndexedFamily): Map<ScrubObjectVersion, ScrubObjectVersion> {
-      val receipt =
-        recent[baseline.batchIndex]
-          ?: run {
-            val batch = manifests.loadBatch(plan, baseline.batchIndex)
-            val staged =
-              checkNotNull(manifests.loadReceipt(plan, batch)) {
-                "A required batch receipt is missing"
-              }
-            BatchReceipt(
-                batch.families.associateBy { it.uri },
-                staged.associate { it.original to it.staged },
-              )
-              .also {
-                recent[baseline.batchIndex] = it
-                if (recent.size > BATCH_RECEIPT_CACHE_SIZE) recent.remove(recent.keys.first())
-              }
-          }
-      check(receipt.families[baseline.family.uri] == baseline.family) {
-        "The inventory does not match its batch"
-      }
-      return receipt.replacements
+    logger.info {
+      "Verified staging cleanup for deletion operation ${attempt.operationId} in ${cleanupStart.elapsedNow()}"
     }
   }
 
-  private fun ImpressionScrubFileFamily.toArchiveFamily(
-    staged: Map<Long, ScrubObjectVersion?> = emptyMap()
-  ) =
-    RawScrubArchiveFamily(
-      uri,
-      live?.let { ScrubObjectVersion(uri, it.number) },
-      pinnedArchivedGenerations,
-      staged,
-    )
-
-  private data class BatchReceipt(
-    val families: Map<String, ImpressionScrubFileFamily>,
-    val replacements: Map<ScrubObjectVersion, ScrubObjectVersion>,
-  )
-
-  private companion object {
-    private const val BATCH_RECEIPT_CACHE_SIZE = 32
+  companion object {
+    private val logger = Logger.getLogger(ImpressionDeletionFinalizer::class.java.name)
   }
 }

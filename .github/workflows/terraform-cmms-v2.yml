@@ -45,8 +45,16 @@ on:
         description: Whether the RequisitionFetcher scheduler may start new invocations
         type: boolean
         default: true
+      fetcher-freshness-snooze:
+        description: Existing bounded Fetcher freshness snooze for a coordinated resume
+        type: string
+        default: ""
       kingdom-prerequisites-only:
         description: Prepare Kingdom node capacity and schema-read permission before API rollout
+        type: boolean
+        default: false
+      impression-deletion-scale-test:
+        description: Use the bounded dev impression deletion benchmark worker profile
         type: boolean
         default: false
     outputs:
@@ -81,11 +89,38 @@ jobs:
       if: ${{ fromJSON(github.run_attempt) > 1 }}
       run: bash .github/workflows/scripts/check-cmms-deployment-revision.sh
 
+    - name: Validate and mask private report-trace operators
+      env:
+        REPORT_TRACE_OPERATOR_MEMBERS_JSON: ${{ secrets.REPORT_TRACE_OPERATOR_MEMBERS_JSON }}
+      run: |
+        if [[ -z "$REPORT_TRACE_OPERATOR_MEMBERS_JSON" ]]; then
+          echo "::error::Set REPORT_TRACE_OPERATOR_MEMBERS_JSON. Use {} for no private report-trace operators."
+          exit 1
+        fi
+
+        if ! jq -es '
+          length == 1 and (.[0] | type == "object" and all(to_entries[];
+            (.key | test("^operator-[1-9][0-9]*$")) and
+            (.value | type == "string" and length > 0)))
+        ' \
+          <<< "$REPORT_TRACE_OPERATOR_MEMBERS_JSON" >/dev/null 2>&1; then
+          echo "::error::REPORT_TRACE_OPERATOR_MEMBERS_JSON must map opaque aliases such as operator-1 to IAM principals."
+          exit 1
+        fi
+
+        jq -r '.[] | "::add-mask::" + .' <<< "$REPORT_TRACE_OPERATOR_MEMBERS_JSON"
+
     - name: Load CMMS environment configuration
       id: cmms-config
       uses: ./.github/actions/load-cmms-environment
       with:
         environment: ${{ inputs.environment }}
+
+    - name: Validate the benchmark profile
+      if: inputs.impression-deletion-scale-test && inputs.environment != 'dev'
+      run: |
+        echo "::error::The impression deletion benchmark is supported only in dev."
+        exit 1
 
     - name: Write auth.bazelrc
       env:
@@ -262,7 +297,10 @@ jobs:
           -- \
           --requisition-fetcher-config="$CONFIG_DIR/requisition-fetcher-config.textproto" \
           --data-watcher-config="$CONFIG_DIR/data-watcher-config.textproto" \
-          --control-plane-target="$SECURE_COMPUTATION_PUBLIC_API_TARGET"
+          --control-plane-target="$SECURE_COMPUTATION_PUBLIC_API_TARGET" \
+          --data-providers-output="$RUNNER_TEMP/fetcher-data-providers"
+        jq -Rn '{edpa_fetcher_data_providers: [inputs]}' \
+          < "$RUNNER_TEMP/fetcher-data-providers" > "$RUNNER_TEMP/fetcher-monitoring.tfvars.json"
 
     - name: terraform init
       working-directory: ${{ env.GCLOUD_MODULE_PATH }}
@@ -321,12 +359,45 @@ jobs:
         reporting_spanner_instance      = "${SPANNER_INSTANCE}"
         EOF
 
+    - name: Check whether Terraform will resume Fetcher Scheduler
+      id: fetcher-resume
+      if: ${{ inputs.apply && inputs.requisition-fetcher-enabled && !inputs.kingdom-prerequisites-only }}
+      run: |
+        set -euo pipefail
+        if ! state=$(gcloud scheduler jobs describe "$REQUISITION_FETCHER_SCHEDULER_JOB_NAME" \
+            --location="$GCLOUD_REGION" --project="$GCLOUD_PROJECT" --format='value(state)' 2>"$RUNNER_TEMP/fetcher-scheduler-error"); then
+          if grep -q 'NOT_FOUND:' "$RUNNER_TEMP/fetcher-scheduler-error"; then
+            # Terraform creates both Scheduler and its freshness clock on first deployment.
+            exit 0
+          fi
+          cat "$RUNNER_TEMP/fetcher-scheduler-error" >&2
+          exit 1
+        fi
+        case "$state" in
+          PAUSED)
+            replace_args=$(jq -er '
+              .edpa_fetcher_data_providers |
+              if type != "array" or any(.[]; type != "string" or (test("^dataProviders/[A-Za-z0-9_-]+$") | not))
+              then error("Invalid Fetcher provider inventory") else . end |
+              map("-replace='\''module.edp_aggregator.time_static.edpa_fetcher_provider_enabled[" + tojson + "]'\''") |
+              join(" ")' "$RUNNER_TEMP/fetcher-monitoring.tfvars.json")
+            if [[ -n "$replace_args" ]]; then
+              echo "replace-clocks=$replace_args" >> "$GITHUB_OUTPUT"
+            fi
+            echo "resuming=true" >> "$GITHUB_OUTPUT"
+            ;;
+          ENABLED) ;;
+          *) echo "::error::Unexpected Fetcher Scheduler state: $state"; exit 1 ;;
+        esac
+
     - name: terraform plan
       env:
+        TF_VAR_report_trace_operator_members: ${{ secrets.REPORT_TRACE_OPERATOR_MEMBERS_JSON }}
         TF_CLI_ARGS_plan: >-
           ${{ inputs.kingdom-prerequisites-only
           && '-target=module.kingdom_default_node_pool -target=module.kingdom.google_spanner_database_iam_member.kingdom_schema_reader'
           || '' }}
+          ${{ steps.fetcher-resume.outputs.replace-clocks }}
         TERRAFORM_SERVICE_ACCOUNT: ${{ fromJSON(steps.cmms-config.outputs.config).TF_SERVICE_ACCOUNT }}
         KINGDOM_SCHEMA_READER_SERVICE_ACCOUNT: ${{ fromJSON(steps.cmms-config.outputs.config).GKE_CONFIG_SERVICE_ACCOUNT }}
         POSTGRES_PASSWORD: ${{ secrets.POSTGRES_PASSWORD }}
@@ -341,6 +412,8 @@ jobs:
         terraform plan
         -input=false
         -var-file=envs/${{ inputs.environment }}.tfvars
+        -var-file="$RUNNER_TEMP/fetcher-monitoring.tfvars.json"
+        -var="requisition_fetcher_config_file_path=envs/${{ inputs.environment }}/requisition-fetcher-config.textproto"
         -var="spanner_instance_name=$SPANNER_INSTANCE"
         -var="storage_bucket_name=$STORAGE_BUCKET"
         -var="terraform_service_account=$TERRAFORM_SERVICE_ACCOUNT"
@@ -362,7 +435,8 @@ jobs:
         -var="dashboard_compliance_uber_jar_path=${{ steps.download-uber-jars.outputs.dashboard_compliance_check_source_path }}"
         -var="meta_impression_query_uber_jar_path=${{ steps.download-meta-impression-query.outputs.jar_path }}"
         -var="image_tag=$IMAGE_TAG"
-        -var="impression_scrub_dev_fixture_enabled=$IMPRESSION_SCRUB_DEV_FIXTURE_ENABLED"
+        -var="impression_deletion_fixture_enabled=$IMPRESSION_DELETION_FIXTURE_ENABLED"
+        -var="impression_deletion_scale_test=${{ inputs.impression-deletion-scale-test }}"
         -var="tee_consumers_enabled=${{ inputs.tee-consumers-enabled }}"
         -var="requisition_fetcher_enabled=${{ inputs.requisition-fetcher-enabled }}"
         -var="requisition_fetcher_scheduler_job_name=$REQUISITION_FETCHER_SCHEDULER_JOB_NAME"
@@ -381,7 +455,37 @@ jobs:
     - name: terraform apply
       if: ${{ inputs.apply }}
       working-directory: ${{ env.GCLOUD_MODULE_PATH }}
-      run: terraform apply -input=false tfplan
+      env:
+        FETCHER_SNOOZE: ${{ inputs.fetcher-freshness-snooze }}
+        FETCHER_RESUMING: ${{ steps.fetcher-resume.outputs.resuming }}
+      run: |
+        set -euo pipefail
+        if [[ -n "$FETCHER_SNOOZE" ]]; then
+          snooze=$(gcloud monitoring snoozes describe "$FETCHER_SNOOZE" --project="$GCLOUD_PROJECT" --format=json)
+          start=$(date -u -d "$(jq -er '.interval.startTime' <<< "$snooze")" +%s)
+          deadline=$(date -u -d "$(jq -er '.interval.endTime' <<< "$snooze")" +%s)
+          now=$(date -u +%s)
+          if (( start > now || deadline - now < 1800 )); then
+            echo "::error::Fetcher freshness snooze must be active with 30 minutes left before activation. Start a new coordinated rollout after expiry."
+            exit 1
+          fi
+        fi
+        terraform apply -input=false tfplan
+        if [[ -n "$FETCHER_SNOOZE" && "$FETCHER_RESUMING" == true ]]; then
+          state=$(gcloud scheduler jobs describe "$REQUISITION_FETCHER_SCHEDULER_JOB_NAME" \
+            --location="$GCLOUD_REGION" --project="$GCLOUD_PROJECT" --format='value(state)')
+          if [[ "$state" != ENABLED ]]; then
+            echo "::error::Fetcher Scheduler did not resume; its snooze will expire at the original deadline."
+            exit 1
+          fi
+          # The successful apply has published the new clock in Alert and Overview.
+          # Failure above leaves the original deadline intact; no cleanup is required.
+          if (( $(date -u +%s) >= deadline )); then
+            echo "::error::Fetcher activation exceeded the freshness snooze deadline. Coverage has already returned."
+            exit 1
+          fi
+          gcloud monitoring snoozes cancel "$FETCHER_SNOOZE" --project="$GCLOUD_PROJECT" --quiet
+        fi
 
     - name: Show recent GKE operations after Terraform failure
       if: ${{ failure() }}

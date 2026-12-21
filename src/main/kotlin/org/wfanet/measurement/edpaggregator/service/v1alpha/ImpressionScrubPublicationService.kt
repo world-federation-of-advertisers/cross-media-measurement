@@ -65,6 +65,7 @@ class ImpressionScrubPublicationService(
     }
     return PrepareImpressionScrubPublicationResponse.newBuilder()
       .setPublicationToken(response.publicationToken)
+      .setReplacementBlobUri(response.replacementBlobUri)
       .build()
   }
 
@@ -139,6 +140,8 @@ class ImpressionScrubPublicationService(
     when (targetCase) {
       ImpressionScrubPublication.TargetCase.RAW ->
         builder.setRaw(InternalPublication.Raw.getDefaultInstance())
+      ImpressionScrubPublication.TargetCase.RELOCATED_RAW ->
+        builder.setRelocatedRaw(InternalPublication.RelocatedRaw.getDefaultInstance())
       ImpressionScrubPublication.TargetCase.RANK -> {
         val key = RankIndexBlobKey.fromName(rank.rankIndexBlob)
         if (key == null || key.dataProviderId != providerId) {
@@ -194,6 +197,7 @@ class ImpressionScrubPublicationService(
     val target =
       when (targetCase) {
         InternalPublication.TargetCase.RAW -> Target.RAW_IMPRESSION_FILE
+        InternalPublication.TargetCase.RELOCATED_RAW -> Target.RELOCATED_RAW_IMPRESSION_FILE
         InternalPublication.TargetCase.RANK -> Target.RANK_INDEX_MAP
         else ->
           throw Status.INTERNAL.withDescription("Invalid stored publication").asRuntimeException()
@@ -203,7 +207,14 @@ class ImpressionScrubPublicationService(
       .setOriginal(original.toPublic())
       .setStaged(staged.toPublic())
       .setTarget(target)
-      .apply { if (target == Target.RANK_INDEX_MAP) replacementBlobUri = rank.replacementBlobUri }
+      .apply {
+        when (target) {
+          Target.RANK_INDEX_MAP -> replacementBlobUri = rank.replacementBlobUri
+          Target.RELOCATED_RAW_IMPRESSION_FILE ->
+            replacementBlobUri = relocatedRaw.replacementBlobUri
+          else -> {}
+        }
+      }
       .build()
   }
 

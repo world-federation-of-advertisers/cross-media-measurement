@@ -18,16 +18,29 @@ package org.wfanet.measurement.edpaggregator.resultsfulfiller
 
 import com.google.type.Interval
 import org.wfanet.measurement.api.v2alpha.EventGroupKey
+import org.wfanet.measurement.api.v2alpha.MediaType
 import org.wfanet.measurement.edpaggregator.EventGroupReferenceIdEntityKeyMapping
 import org.wfanet.measurement.edpaggregator.v1alpha.GroupedRequisitions
 import org.wfanet.measurement.edpaggregator.v1alpha.LabeledImpression
 import org.wfanet.measurement.edpaggregator.v1alpha.LabeledImpressionKt
 
-/** A requisition event group normalized for both storage lookup and event filtering. */
+/**
+ * A requisition event group normalized for both storage lookup and event filtering.
+ *
+ * @param collectionIntervals intervals during which the event group's impressions are collected.
+ * @param eventGroupReferenceId the event group's reference ID, if any.
+ * @param entityKey the entity key whose impressions the event group selects, if any.
+ * @param entityKeyFromEventGroup whether [entityKey] is the event group's own entity key, rather
+ *   than one mapped from [eventGroupReferenceId].
+ * @param mediaTypes media types the event group declares; empty if it declares none or they are
+ *   unknown.
+ */
 data class ResolvedEventGroup(
   val collectionIntervals: List<Interval>,
   val eventGroupReferenceId: String?,
   val entityKey: LabeledImpression.EntityKey?,
+  val entityKeyFromEventGroup: Boolean = false,
+  val mediaTypes: Set<MediaType> = emptySet(),
 ) {
   init {
     require(
@@ -97,6 +110,8 @@ data class ResolvedEventGroups(
           eventGroupReferenceId =
             mapping?.toEventGroupReferenceId(entityKey.entityType, entityKey.entityId),
           entityKey = entityKey,
+          entityKeyFromEventGroup = true,
+          mediaTypes = details.mediaTypesList.toSet(),
         )
       }
 
@@ -116,6 +131,7 @@ data class ResolvedEventGroups(
         collectionIntervals = details.collectionIntervalsList,
         eventGroupReferenceId = referenceId,
         entityKey = entityKey,
+        mediaTypes = details.mediaTypesList.toSet(),
       )
     }
 

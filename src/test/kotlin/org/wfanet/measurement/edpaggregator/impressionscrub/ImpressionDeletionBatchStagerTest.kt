@@ -26,28 +26,27 @@ import com.google.crypto.tink.KmsClient
 import com.google.protobuf.Timestamp
 import java.nio.ByteBuffer
 import java.security.GeneralSecurityException
-import java.time.LocalDate
 import kotlin.test.assertFailsWith
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 import org.mockito.kotlin.any
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.whenever
 import org.wfanet.measurement.edpaggregator.impressionscrub.GcsImpressionScrubFiles.ObjectPrefix
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionDeletionCoordinator.InvalidInput
-import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubFileFamily.Generation
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionDeletion
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubParams.InputFormat
-import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubRequestParams.ArchivedFilesAction
-import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubRequestParams.ArchivedFilesAction.DELETE_ARCHIVED_FILES
-import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubRequestParams.ArchivedFilesAction.PURGE_ARCHIVED_FILES
 
 class ImpressionDeletionBatchStagerTest {
+  @get:Rule val temp = TemporaryFolder()
+
   @Test
   fun `plans a request from staged plaintext beyond the sizing guidance`() =
     runBlocking<Unit> {
-      val fixture = Fixture(DELETE_ARCHIVED_FILES)
+      val fixture = Fixture()
       val storage: Storage = mock()
       val channel: ReadChannel = mock()
       val id = BlobId.of("input", "requests/sample/ids.csv", 1L)
@@ -75,32 +74,20 @@ class ImpressionDeletionBatchStagerTest {
     }
 
   @Test
-  fun `matching live and readable archived generations stage once for a retried batch`() =
+  fun `staging covers all registered generations and retries reuse the receipt`() =
     runBlocking<Unit> {
-      val fixture = Fixture(PURGE_ARCHIVED_FILES)
-      val stager = fixture.stager
-      val plan = stager.plan(fixture.deletion, 1)
-
-      assertThat(stager.stage(fixture.deletion, plan, 0, 1)).isTrue()
-      assertThat(stager.stage(fixture.deletion, plan, 0, 2)).isTrue()
-
-      assertThat(fixture.checked).containsExactly(3L to false, 2L to true)
-    }
-
-  @Test
-  fun `delete archives mode does not read retired impression data`() =
-    runBlocking<Unit> {
-      val fixture = Fixture(DELETE_ARCHIVED_FILES)
+      val fixture = Fixture()
       val plan = fixture.stager.plan(fixture.deletion, 1)
-      assertThat(fixture.stager.stage(fixture.deletion, plan, 0, 1)).isTrue()
+      assertThat(fixture.stager.stage(fixture.deletion, plan, 0, 1).readyToApply).isTrue()
+      assertThat(fixture.stager.stage(fixture.deletion, plan, 0, 2).readyToApply).isTrue()
 
-      assertThat(fixture.checked).containsExactly(3L to false)
+      assertThat(fixture.checked).containsExactly(2L, 3L)
     }
 
   @Test
   fun `a transient input read retries but a missing exact generation rejects before planning`() =
     runBlocking<Unit> {
-      val fixture = Fixture(DELETE_ARCHIVED_FILES)
+      val fixture = Fixture()
       val storage: Storage = mock()
       val id = BlobId.of("input", "requests/sample/ids.csv", 1L)
       whenever(storage.reader(id, Storage.BlobSourceOption.generationMatch()))
@@ -139,20 +126,9 @@ class ImpressionDeletionBatchStagerTest {
     }
 
   @Test
-  fun `an archive-only deletion batch does not reread the ID list`() =
-    runBlocking<Unit> {
-      val fixture = Fixture(DELETE_ARCHIVED_FILES, hasLive = false)
-      val plan = fixture.stager.plan(fixture.deletion, 1)
-      fixture.readOverride = { error("There are no readable generations in this batch") }
-
-      assertThat(fixture.stager.stage(fixture.deletion, plan, 0, 1)).isTrue()
-      assertThat(fixture.checked).isEmpty()
-    }
-
-  @Test
   fun `permanent preflight errors do not seal a plan`() =
     runBlocking<Unit> {
-      val fixture = Fixture(PURGE_ARCHIVED_FILES)
+      val fixture = Fixture()
       fixture.input = "wrong_header\nvalue\n"
       assertFailsWith<InvalidInput> { fixture.stager.plan(fixture.deletion, 1) }
       assertThat(fixture.manifests.getPlan()).isNull()
@@ -160,11 +136,44 @@ class ImpressionDeletionBatchStagerTest {
     }
 
   @Test
+  fun `a match column cannot indirectly clear a protected identity column`() =
+    runBlocking<Unit> {
+      val fixture = Fixture()
+      fixture.scrubConfiguration = overlappingIdentityConfig()
+      val error = assertFailsWith<InvalidInput> { fixture.stager.plan(fixture.deletion, 1) }
+      assertThat(error).hasMessageThat().contains("also used for protected impression data")
+      assertThat(fixture.manifests.getPlan()).isNull()
+      assertThat(fixture.checked).isEmpty()
+    }
+
+  @Test
+  fun `a sealed plan rechecks the identity policy on both planning retry and staging`() =
+    runBlocking<Unit> {
+      val fixture = Fixture()
+      val stager = fixture.stager
+      val plan = stager.plan(fixture.deletion, 1)
+      fixture.scrubConfiguration = overlappingIdentityConfig()
+
+      val planningError =
+        assertFailsWith<IllegalStateException> { stager.plan(fixture.deletion, 2) }
+      assertThat(planningError).hasMessageThat().contains("also used for protected impression data")
+      val stagingError =
+        assertFailsWith<IllegalStateException> { stager.stage(fixture.deletion, plan, 0, 1) }
+      assertThat(stagingError).hasMessageThat().contains("also used for protected impression data")
+      assertThat(fixture.manifests.getPlan()?.dispatch).isEqualTo(plan)
+      assertThat(fixture.checked).isEmpty()
+
+      fixture.scrubConfiguration = null
+      assertThat(stager.stage(fixture.deletion, plan, 0, 2).readyToApply).isTrue()
+      assertThat(fixture.checked).containsExactly(2L, 3L)
+    }
+
+  @Test
   fun `rank cleanup without provider rank storage is rejected before staging`() =
     runBlocking<Unit> {
-      val fixture = Fixture(DELETE_ARCHIVED_FILES, useInventoryWithoutRankStorage = true)
+      val fixture = Fixture(useInventoryWithoutRankStorage = true)
       val request = fixture.deletion.toBuilder().setPurgeRankMaps(true).build()
-      val error = assertFailsWith<InvalidInput> { fixture.stager.plan(request, 1) }
+      val error = assertFailsWith<InvalidInput> { fixture.stager.cleanRanks(request, 1, mock()) }
 
       assertThat(error).hasMessageThat().contains("no rank map storage configured")
       assertThat(fixture.manifests.getPlan()).isNull()
@@ -181,7 +190,7 @@ class ImpressionDeletionBatchStagerTest {
           Triple(400, "INVALID_ARGUMENT", "The ciphertext failed the CRC32C checksum"),
         )
       for ((code, status, message) in failures) {
-        val fixture = Fixture(DELETE_ARCHIVED_FILES)
+        val fixture = Fixture()
         fixture.kmsFailure(code, status, message)
 
         val error =
@@ -200,7 +209,7 @@ class ImpressionDeletionBatchStagerTest {
   @Test
   fun `invalid KMS ciphertext rejects the request before any files are staged`() =
     runBlocking<Unit> {
-      val fixture = Fixture(DELETE_ARCHIVED_FILES)
+      val fixture = Fixture()
       fixture.kmsFailure(400, "INVALID_ARGUMENT", "Decryption failed: the ciphertext is invalid.")
 
       assertFailsWith<InvalidInput> { fixture.stager.plan(fixture.encryptedRequest, 1) }
@@ -208,11 +217,53 @@ class ImpressionDeletionBatchStagerTest {
       assertThat(fixture.checked).isEmpty()
     }
 
-  private class Fixture(
-    action: ArchivedFilesAction,
-    hasLive: Boolean = true,
-    useInventoryWithoutRankStorage: Boolean = false,
-  ) {
+  private fun overlappingIdentityConfig(): ImpressionScrubConfiguration {
+    val labelerConfig = temp.newFile()
+    labelerConfig.writeText(
+      """
+      configs {
+        data_provider: "dataProviders/sample"
+        model_line_configs {
+          key: "labeling"
+          value {
+            labeler_input_field_mapping {
+              field_path: "event_id.id"
+              scalar { column: "event_id" }
+            }
+            labeler_input_field_mapping {
+              field_path: "profile_info.email_user_info.user_id"
+              scalar { column: "bucket" }
+            }
+            labeler_input_field_mapping {
+              field_path: "profile_info.phone_user_info.user_id"
+              scalar { column: "shared" }
+            }
+          }
+        }
+        model_line_configs {
+          key: "reporting"
+          value {
+            labeler_input_field_mapping {
+              field_path: "event_id.id"
+              scalar { column: "event_id" }
+            }
+            required_entity_key_field_mapping { key: "campaign" value: "shared" }
+          }
+        }
+      }
+      """
+        .trimIndent()
+    )
+    val config = temp.newFile()
+    config.writeText(
+      "providers=sample\n" +
+        "sample.event-id-columns=event_id\n" +
+        "vid-labeling-config=${labelerConfig.path}\n"
+    )
+    return ImpressionScrubConfiguration.load(mock<Storage>(), config.path)
+  }
+
+  private class Fixture(useInventoryWithoutRankStorage: Boolean = false) {
     val deletion =
       ImpressionDeletion.newBuilder()
         .setCreateTime(Timestamp.newBuilder().setSeconds(100).build())
@@ -224,7 +275,6 @@ class ImpressionDeletionBatchStagerTest {
             .setGeneration(1L)
             .setFormat(InputFormat.PLAINTEXT)
         )
-        .setArchivedFilesAction(action)
         .build()
 
     var input = "reference_bucket\nvalue\n"
@@ -267,7 +317,8 @@ class ImpressionDeletionBatchStagerTest {
       inputReader = StagedImpressionScrubIdFile(storage, "input", "requests", kms, key)::read
     }
 
-    val checked = mutableListOf<Pair<Long, Boolean>>()
+    var scrubConfiguration: ImpressionScrubConfiguration? = null
+    val checked = mutableListOf<Long>()
     val manifests = ImpressionDeletionManifests(MemoryImpressionDeletionManifestObjects())
     val stager =
       ImpressionDeletionBatchStager(
@@ -284,18 +335,8 @@ class ImpressionDeletionBatchStagerTest {
             ): ScrubObjectVersion {
               assertThat(buckets).containsExactly("value")
               assertThat(attempt.rawStagingPath.first()).isEqualTo("batched")
-              checked += original.generation to false
+              checked += original.generation
               return ScrubObjectVersion("gs://private/staged/live.parquet", 4)
-            }
-
-            override suspend fun stageArchivedParquet(
-              original: ScrubObjectVersion,
-              scope: ImpressionScrubScope.ReferenceBuckets,
-              buckets: Set<String>,
-              attempt: ImpressionScrubAttempt,
-            ): ScrubObjectVersion? {
-              checked += original.generation to true
-              return null
             }
           },
         config = ImpressionDeletionBatchConfiguration(),
@@ -308,30 +349,29 @@ class ImpressionDeletionBatchStagerTest {
                   source = ObjectPrefix("raw", "impressions"),
                   staging = ObjectPrefix("private", "staging"),
                   storage = mock(),
-                  uploads = mock(),
                   files = mock(),
                   ranks = mock(),
                   rankSource = null,
                   eventIdColumns = setOf("event_id"),
-                  verifiedNoSoftDeletedCopies = emptySet(),
                 )
-                .streamRawFileFamilies()
+                .registeredBefore(checkNotNull(request.rawVersionCutoff))
             } else {
               flowOf(
-                ImpressionScrubFileFamily(
-                  "gs://data/raw/d1.parquet",
-                  LocalDate.of(2026, 12, 2),
-                  if (hasLive) Generation(3, 10) else null,
-                  listOf(Generation(2, 9), Generation(1, 8, isSoftDeleted = true)),
-                )
+                RegisteredImpressionFile(ScrubObjectVersion("gs://data/raw/d1.parquet", 2), 9),
+                RegisteredImpressionFile(ScrubObjectVersion("gs://data/raw/d1.parquet", 3), 10),
               )
             }
+          val provider = request.scope.dataProvider
           ImpressionDeletionBatchStager.Context(
             manifests = manifests,
             inventory = inventory,
-            eligibleColumns = setOf("bucket"),
-            protectedEventIdColumns = setOf("event_id"),
-            canPreserveArchives = true,
+            stillRegistered = { it.toSet() },
+            eligibleColumns =
+              scrubConfiguration?.referenceBucketColumns?.getValue(provider) ?: setOf("bucket"),
+            protectedEventIdColumns =
+              scrubConfiguration?.eventIdColumnsByProvider?.getValue(provider) ?: setOf("event_id"),
+            protectedIdentityColumns =
+              scrubConfiguration?.protectedIdentityColumns?.getValue(provider).orEmpty(),
             canPurgeRankMaps = false,
             cleanupStaging = { error("Staging should not clean up") },
           )

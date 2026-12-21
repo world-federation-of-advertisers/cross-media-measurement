@@ -345,6 +345,8 @@ module "secrets" {
 module "data_watcher_cloud_function" {
   source = "../gcs-bucket-cloud-function"
 
+  alert_notification_channels = var.operator_alert_notification_channels == null ? [] : var.operator_alert_notification_channels
+
   depends_on = [module.secrets]
 
   cloud_function_service_account_name         = var.data_watcher_service_account_name
@@ -367,6 +369,8 @@ module "data_watcher_cloud_function" {
 
 module "data_watcher_delete_cloud_function" {
   source = "../gcs-bucket-cloud-function"
+
+  alert_notification_channels = var.operator_alert_notification_channels == null ? [] : var.operator_alert_notification_channels
 
   depends_on = [module.secrets]
 
@@ -456,6 +460,7 @@ module "event_group_sync_cloud_function" {
 
 module "data_availability_sync_cloud_function" {
   source = "../http-cloud-function"
+  memory = "1GiB"
 
   depends_on = [
     module.secrets,
@@ -894,7 +899,7 @@ resource "google_cloud_run_service_iam_member" "data_availability_cleanup_work_i
 resource "google_monitoring_alert_policy" "data_availability_cleanup_queue" {
   display_name          = "Metadata cleanup is delayed or has failed deliveries"
   combiner              = "OR"
-  notification_channels = var.data_availability_cleanup_alert_notification_channels
+  notification_channels = var.operator_alert_notification_channels == null ? var.data_availability_cleanup_alert_notification_channels : var.operator_alert_notification_channels
 
   conditions {
     display_name = "Oldest cleanup delivery exceeds the configured age"
@@ -967,7 +972,7 @@ resource "google_monitoring_alert_policy" "data_availability_cleanup_failed_work
 
   display_name          = "Metadata cleanup WorkItem requires operator retry"
   combiner              = "OR"
-  notification_channels = var.data_availability_cleanup_alert_notification_channels
+  notification_channels = var.operator_alert_notification_channels == null ? var.data_availability_cleanup_alert_notification_channels : var.operator_alert_notification_channels
   conditions {
     display_name = "Cleanup worker records a failed WorkItem"
     condition_matched_log {
@@ -1373,11 +1378,20 @@ module "vid_labeling_monitor_cloud_function" {
   terraform_service_account                = var.terraform_service_account
   function_name                            = var.cloud_function_configs.vid_labeling_monitor.function_name
   entry_point                              = var.cloud_function_configs.vid_labeling_monitor.entry_point
-  extra_env_vars                           = join(",", compact([var.cloud_function_configs.vid_labeling_monitor.extra_env_vars, "VID_LABELING_READER_RELEASE=${local.vid_labeling_reader_releases.vid_labeling_monitor}"]))
-  secret_mappings                          = var.cloud_function_configs.vid_labeling_monitor.secret_mappings
-  uber_jar_path                            = var.cloud_function_configs.vid_labeling_monitor.uber_jar_path
-  config_path                              = var.vid_labeling_monitor_config.local_path
-  secrets_to_access                        = [for key in local.vid_labeling_function_secrets_access : local.all_secrets[key].secret_id]
+  extra_env_vars = join(",", compact(concat([
+    var.cloud_function_configs.vid_labeling_monitor.extra_env_vars,
+    "VID_LABELING_READER_RELEASE=${local.vid_labeling_reader_releases.vid_labeling_monitor}",
+    ], var.vid_intermediate_cleanup == null ? ["VID_INTERMEDIATE_CLEANUP_MODE=disabled"] : [
+    "VID_INTERMEDIATE_CLEANUP_MODE=${var.vid_intermediate_cleanup.mode}",
+    "VID_INTERMEDIATE_CLEANUP_GRACE_DAYS=${var.vid_intermediate_cleanup.grace_days}",
+    "VID_INTERMEDIATE_CLEANUP_PAGE_SIZE=${var.vid_intermediate_cleanup.page_size}",
+    "VID_INTERMEDIATE_CLEANUP_MAX_PAGES=${var.vid_intermediate_cleanup.max_pages}",
+    "VID_INTERMEDIATE_CLEANUP_SECONDS=${var.vid_intermediate_cleanup.seconds}",
+  ])))
+  secret_mappings   = var.cloud_function_configs.vid_labeling_monitor.secret_mappings
+  uber_jar_path     = var.cloud_function_configs.vid_labeling_monitor.uber_jar_path
+  config_path       = var.vid_labeling_monitor_config.local_path
+  secrets_to_access = [for key in local.vid_labeling_function_secrets_access : local.all_secrets[key].secret_id]
 
   # Storage-first health scans may enumerate the complete retained raw-input history. Keep one
   # minute of response headroom under Cloud Scheduler's 30-minute HTTP deadline. Two GiB gives the
@@ -1416,6 +1430,76 @@ module "vid_labeling_dispatch_cloud_scheduler" {
     { attempt_deadline = "660s" },
   )
   depends_on = [module.vid_labeling_monitor_cloud_function]
+}
+
+module "vid_intermediate_cleanup_cloud_scheduler" {
+  source                    = "../cloud-scheduler"
+  count                     = var.vid_intermediate_cleanup == null ? 0 : 1
+  terraform_service_account = var.terraform_service_account
+
+  scheduler_config = {
+    schedule                  = var.vid_intermediate_cleanup.schedule
+    time_zone                 = var.vid_labeling_monitor_scheduler_config.time_zone
+    name                      = "vid-intermediate-cleanup-sched"
+    function_url              = "${split("?", var.vid_labeling_monitor_scheduler_config.function_url)[0]}?mode=cleanup"
+    scheduler_sa_display_name = "VID Intermediate Cleanup Scheduler"
+    scheduler_sa_description  = "Invokes the VID labeling monitor cleanup cadence"
+    scheduler_job_description = "Reconcile intermediate files left by VID labeling workers"
+    scheduler_job_name        = "vid-intermediate-cleanup"
+    # The scan deadline only bounds new work; allow time for in-flight GCS requests and checkpoints.
+    attempt_deadline = "300s"
+  }
+
+  depends_on = [
+    module.vid_labeling_monitor_cloud_function,
+    google_storage_bucket_iam_member.vid_intermediate_cleanup_cursor_writer,
+    google_storage_bucket_iam_member.vid_intermediate_cleanup_deleter,
+  ]
+}
+
+resource "google_storage_bucket_iam_member" "vid_intermediate_cleanup_cursor_writer" {
+  count  = var.vid_intermediate_cleanup == null ? 0 : 1
+  bucket = module.config_files_bucket.storage_bucket.name
+  role   = "roles/storage.objectUser"
+  member = "serviceAccount:${module.vid_labeling_monitor_cloud_function.cloud_function_service_account.email}"
+
+  condition {
+    title      = "write_vid_intermediate_cleanup_checkpoints"
+    expression = "resource.name.startsWith('projects/_/buckets/${module.config_files_bucket.storage_bucket.name}/objects/vid-intermediate-cleanup/')"
+  }
+}
+
+resource "google_project_iam_custom_role" "vid_intermediate_cleanup_deleter" {
+  count       = try(var.vid_intermediate_cleanup.mode == "delete", false) ? 1 : 0
+  role_id     = "edpaVidIntermediateCleanupDeleter"
+  title       = "EDPA VID Intermediate Cleanup Deleter"
+  description = "Deletes derived VID intermediate objects after the cleanup ownership check."
+  permissions = ["storage.objects.delete"]
+}
+
+resource "google_storage_bucket_iam_member" "vid_intermediate_cleanup_deleter" {
+  count  = try(var.vid_intermediate_cleanup.mode == "delete", false) ? 1 : 0
+  bucket = module.edp_aggregator_bucket.storage_bucket.name
+  role   = google_project_iam_custom_role.vid_intermediate_cleanup_deleter[0].name
+  member = "serviceAccount:${module.vid_labeling_monitor_cloud_function.cloud_function_service_account.email}"
+
+  condition {
+    title = "delete_vid_intermediate_objects"
+    expression = join(" && ", [
+      "(${join(" || ", [
+        for prefix in [
+          "upload/",
+          "/upload/",
+          "gs://${module.edp_aggregator_bucket.storage_bucket.name}/upload/",
+        ] :
+        "resource.name.startsWith('projects/_/buckets/${module.edp_aggregator_bucket.storage_bucket.name}/objects/${prefix}')"
+      ])})",
+      "(${join(" || ", [
+        for kind in ["shard/", "merged/", "merged-complete/", "snapshot/subpoolOffset/", "dayOnly/subpoolOffset/"] :
+        "resource.name.extract('/modelLine/{modelLine}/${kind}') != ''"
+      ])})",
+    ])
+  }
 }
 
 # ---- VidLabelingHealingController (scheduled HTTP Cloud Function) ----
@@ -1538,7 +1622,7 @@ resource "google_monitoring_alert_policy" "vid_labeling_healing" {
   depends_on            = [google_monitoring_metric_descriptor.vid_labeling_healing]
   display_name          = "EDPA VID-labeling healing ${replace(each.value, "_", " ")}"
   combiner              = "OR"
-  notification_channels = var.vid_labeling_healing_alert_notification_channels
+  notification_channels = var.operator_alert_notification_channels == null ? var.vid_labeling_healing_alert_notification_channels : var.operator_alert_notification_channels
 
   conditions {
     display_name = each.value
@@ -1635,7 +1719,7 @@ resource "google_cloud_run_service_iam_member" "event_group_sync_work_item_invok
 module "vid_labeling_availability_monitoring" {
   source                = "../edp-aggregator-availability-monitoring"
   thresholds            = var.vid_labeling_availability_alert_thresholds
-  notification_channels = var.vid_labeling_healing_alert_notification_channels
+  notification_channels = var.operator_alert_notification_channels == null ? var.vid_labeling_healing_alert_notification_channels : var.operator_alert_notification_channels
 
   publication_status_storage_roots = var.data_availability_publication_status_storage_roots
   publication_status_writer_member = "serviceAccount:${module.data_availability_sync_cloud_function.cloud_function_service_account.email}"
@@ -1798,5 +1882,5 @@ module "vid_labeling_dispatch_monitoring" {
   for_each                    = module.vid_labeling_dispatch_work_item_queue
   project_id                  = local.google_project_id
   dead_letter_subscription_id = each.value.dead_letter_subscription.name
-  notification_channels       = var.vid_labeling_healing_alert_notification_channels
+  notification_channels       = var.operator_alert_notification_channels == null ? var.vid_labeling_healing_alert_notification_channels : var.operator_alert_notification_channels
 }

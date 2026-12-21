@@ -18,23 +18,22 @@ import com.google.cloud.storage.BlobId
 import com.google.cloud.storage.BlobInfo
 import com.google.cloud.storage.Storage
 import com.google.cloud.storage.StorageException
-import java.time.LocalDate
+import java.security.MessageDigest
 import java.util.Properties
+import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.flow
-import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.withContext
 import org.wfanet.measurement.edpaggregator.impressionscrub.GcsImpressionScrubFiles.ObjectPrefix
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubAttempt.StagingUploads
-import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubFileFamily.Generation
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionDeletionBatchManifest
-import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionDeletionBatchManifest.FileFamily
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionDeletionBatchReceipt
-import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionDeletionInventoryChunk
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionDeletionPlanManifest
 
 data class ImpressionDeletionBatchConfiguration(
@@ -63,7 +62,10 @@ data class ImpressionDeletionBatchConfiguration(
 }
 
 /** Stores a bounded batch plan and its completion receipts in an EDP-private namespace. */
-class ImpressionDeletionManifests(private val storage: Objects) {
+class ImpressionDeletionManifests(
+  private val storage: Objects,
+  private val settleSession: (suspend (StagingUploadSession) -> Unit)? = null,
+) {
   interface Objects {
     suspend fun read(key: String): ByteArray?
 
@@ -73,6 +75,12 @@ class ImpressionDeletionManifests(private val storage: Objects) {
     /** Writes only if absent. If already present, returns the existing contents. */
     suspend fun create(key: String, value: ByteArray): ByteArray
 
+    /** Lists keys with a strongly consistent view of all writes committed before listing starts. */
+    fun listKeys(keyPrefix: String): Flow<String>
+
+    /** Reads the current writer gate without updating it. */
+    suspend fun readStagingState(key: String): StagingState?
+
     /** Applies [update] atomically, retrying it if another attempt updates the same key. */
     suspend fun updateStagingState(
       key: String,
@@ -80,14 +88,16 @@ class ImpressionDeletionManifests(private val storage: Objects) {
     ): StagingState
   }
 
-  /** A durable registration is retained until this attempt's writes are acknowledged. */
+  /** Tracks writer attempts. Individual uploads are tracked in separate immutable objects. */
   data class StagingState(
     val latestAttempt: Int = 0,
     val outstandingAttempts: Set<Int> = emptySet(),
     val closed: Boolean = false,
+    val recoverableAttempts: Set<Int> = emptySet(),
   ) {
     init {
       require(latestAttempt >= 0 && outstandingAttempts.all { it in 1..latestAttempt })
+      require(outstandingAttempts.containsAll(recoverableAttempts))
     }
   }
 
@@ -95,54 +105,146 @@ class ImpressionDeletionManifests(private val storage: Objects) {
     plan: SealedPlan,
     batchIndex: Int?,
     attempt: Int,
+    allowUnsettledResult: (T) -> Boolean = { false },
+    block: suspend (StagingUploads) -> T,
+  ): T =
+    withWriterAttempt(
+      stagingKey(plan, batchIndex),
+      attempt,
+      batchIndex == null,
+      allowUnsettledResult,
+      block,
+    )
+
+  suspend fun <T> withRankStagingAttempt(attempt: Int, block: suspend (StagingUploads) -> T): T =
+    withWriterAttempt("writers/clean-ranks", attempt, true, { false }, block)
+
+  private suspend fun <T> withWriterAttempt(
+    key: String,
+    attempt: Int,
+    requireRecoverablePriorWrites: Boolean,
+    allowUnsettledResult: (T) -> Boolean,
     block: suspend (StagingUploads) -> T,
   ): T {
-    val key = stagingKey(plan, batchIndex)
-    val uploads = StagingUploads()
-    withContext(NonCancellable) {
-      storage.updateStagingState(key) { current ->
-        check(!current.closed && attempt > current.latestAttempt) {
-          "Deletion staging has already moved past attempt $attempt at $key"
+    val uploads =
+      if (settleSession == null) StagingUploads()
+      else StagingUploads { session -> registerSession(key, attempt, session) }
+    val enrolled =
+      withContext(NonCancellable) {
+        storage.updateStagingState(key) { current ->
+          check(!current.closed && attempt > current.latestAttempt) {
+            "Deletion staging has already moved past attempt $attempt at $key"
+          }
+          check(
+            !requireRecoverablePriorWrites ||
+              current.outstandingAttempts == current.recoverableAttempts
+          ) {
+            "Deletion pending: finalizer writes at $key have no recoverable upload session"
+          }
+          current.copy(
+            latestAttempt = attempt,
+            outstandingAttempts = current.outstandingAttempts + attempt,
+            recoverableAttempts =
+              if (settleSession == null) current.recoverableAttempts
+              else current.recoverableAttempts + attempt,
+          )
         }
-        // Batch attempts may prepare in parallel; only one finalizer may write at a time.
-        check(batchIndex != null || current.outstandingAttempts.isEmpty()) {
-          "Deletion pending: finalizer writes at $key are not settled: ${current.outstandingAttempts}"
-        }
-        current.copy(
-          latestAttempt = attempt,
-          outstandingAttempts = current.outstandingAttempts + attempt,
-        )
       }
-    }
     try {
       currentCoroutineContext().ensureActive()
+      // Advancing the gate prevents an older attempt from authorizing any more writes.
+      val previousAttempts = enrolled.recoverableAttempts - attempt
+      if (settleSession != null && previousAttempts.isNotEmpty()) {
+        settleAttempts(key, previousAttempts)
+      }
       val result = block(uploads)
-      check(uploads.isSettled) { "Deletion pending: staging writes at $key are not settled" }
+      check(uploads.isSettled || allowUnsettledResult(result)) {
+        "Deletion pending: staging writes at $key are not settled"
+      }
       return result
     } finally {
-      // Cleanup of a cancelled attempt must itself survive local cancellation. An unknown
-      // storage outcome is never converted to a settled attempt by cancellation or timeout.
+      // Never treat a stopped process as proof that a storage request has finished.
       if (uploads.isSettled) {
         withContext(NonCancellable) {
-          storage.updateStagingState(key) { current ->
-            current.copy(outstandingAttempts = current.outstandingAttempts - attempt)
-          }
+          storage.updateStagingState(key) { current -> current.withoutAttempt(attempt) }
         }
       }
     }
   }
 
-  /** Prevents any new batch writers; every previously registered writer must have settled. */
+  /** Prevents further batch sessions and verifies terminal outcomes before staging cleanup. */
   suspend fun closeBatchStaging(plan: SealedPlan, batchIndex: Int) {
     val key = stagingKey(plan, batchIndex)
-    val state =
+    val closed =
       storage.updateStagingState(key) {
         check(it.latestAttempt > 0) { "Deletion pending: staging writer record at $key is missing" }
         it.copy(closed = true)
       }
+    val state =
+      if (settleSession == null || closed.recoverableAttempts.isEmpty()) closed
+      else settleAttempts(key, closed.recoverableAttempts)
     check(state.outstandingAttempts.isEmpty()) {
       "Deletion pending: staging writes at $key are not settled: ${state.outstandingAttempts}"
     }
+  }
+
+  private suspend fun registerSession(
+    key: String,
+    attempt: Int,
+    session: StagingUploadSession,
+  ): suspend () -> Unit {
+    val id = UUID.randomUUID().toString()
+    val recordKey = sessionPrefix(key, attempt) + id
+    val value = "${session.destinationUri}\n${session.sessionUri}".encodeToByteArray()
+    check(storage.create(recordKey, value).contentEquals(value))
+    // Cleanup closes or advances the gate before listing. Any upload this read permits was
+    // recorded before that list; later records cannot authorize an upload.
+    val state = storage.readStagingState(key)
+    check(
+      state != null &&
+        !state.closed &&
+        state.latestAttempt == attempt &&
+        attempt in state.recoverableAttempts
+    ) {
+      "Deletion staging no longer belongs to this attempt"
+    }
+    return { recordSettlement(key, attempt, id) }
+  }
+
+  private suspend fun settleAttempts(key: String, attempts: Set<Int>): StagingState {
+    val settle = checkNotNull(settleSession)
+    for (attempt in attempts) {
+      val prefix = sessionPrefix(key, attempt)
+      storage.listKeys(prefix).collect { recordKey ->
+        val id = recordKey.removePrefix(prefix)
+        check(SESSION_RECORD_ID.matches(id)) { "Invalid deletion staging session record ID" }
+        if (storage.exists(settlementKey(key, attempt, id))) return@collect
+        val stored =
+          checkNotNull(storage.read(recordKey)) { "Deletion staging session record is missing" }
+            .decodeToString()
+            .split('\n')
+        check(stored.size == 2) { "Invalid deletion staging session record" }
+        settle(StagingUploadSession(stored[0], stored[1]))
+        recordSettlement(key, attempt, id)
+      }
+    }
+    return storage.updateStagingState(key) { state ->
+      attempts.fold(state) { current, attempt -> current.withoutAttempt(attempt) }
+    }
+  }
+
+  private fun StagingState.withoutAttempt(attempt: Int) =
+    copy(
+      outstandingAttempts = outstandingAttempts - attempt,
+      recoverableAttempts = recoverableAttempts - attempt,
+    )
+
+  private fun sessionPrefix(key: String, attempt: Int) = "$key-sessions/$attempt/"
+
+  private fun settlementKey(key: String, attempt: Int, id: String) = "$key-settled/$attempt/$id"
+
+  private suspend fun recordSettlement(key: String, attempt: Int, id: String) {
+    check(storage.create(settlementKey(key, attempt, id), byteArrayOf()).isEmpty())
   }
 
   private fun stagingKey(plan: SealedPlan, batchIndex: Int?): String {
@@ -156,74 +258,39 @@ class ImpressionDeletionManifests(private val storage: Objects) {
     }
   }
 
-  data class SealedPlan(
-    val attempt: Int,
-    val dispatch: ImpressionDeletionCoordinator.Plan,
-    val inventoryChunkCount: Int,
-  ) {
+  data class SealedPlan(val attempt: Int, val dispatch: ImpressionDeletionCoordinator.Plan) {
     init {
-      require(attempt > 0 && inventoryChunkCount >= 0)
-      require((dispatch.batchCount == 0) == (inventoryChunkCount == 0))
+      require(attempt > 0)
     }
   }
 
-  data class IndexedFamily(val family: ImpressionScrubFileFamily, val batchIndex: Int)
-
-  /** Lists and validates the complete inventory before publishing the sealed plan. */
+  /** Publishes the plan only after all exact batches have been saved. */
   suspend fun seal(
     attempt: Int,
     config: ImpressionDeletionBatchConfiguration,
-    inventory: Flow<ImpressionScrubFileFamily>,
-    keepArchives: Boolean = true,
+    inventory: Flow<RegisteredImpressionFile>,
   ): SealedPlan {
     getPlan()?.let {
       return it
     }
     require(attempt > 0)
     var batchCount = 0
-    var chunkCount = 0
-    val chunk = ArrayList<IndexedFamily>(INVENTORY_CHUNK_SIZE)
-    suspend fun writeChunk() {
-      val encoded =
-        ImpressionDeletionInventoryChunk.newBuilder()
-          .setIndex(chunkCount)
-          .addAllFamilies(
-            chunk.map {
-              ImpressionDeletionInventoryChunk.IndexedFamily.newBuilder()
-                .setFamily(it.family.toManifest())
-                .setBatchIndex(it.batchIndex)
-                .build()
-            }
-          )
-          .build()
-          .toByteArray()
-      val previous = storage.create(inventoryChunkKey(attempt, chunkCount), encoded)
-      check(previous.contentEquals(encoded)) {
+    ImpressionScrubBatchPlanner(config.limits).plan(inventory).collect { batch ->
+      val encoded = batch.toManifest().toByteArray()
+      val recorded = storage.create(batchKey(attempt, Math.toIntExact(batch.index)), encoded)
+      check(recorded.contentEquals(encoded)) {
         "Inventory changed during the same planning attempt"
       }
-      chunkCount = Math.incrementExact(chunkCount)
-      chunk.clear()
+      batchCount = Math.incrementExact(batchCount)
     }
-    ImpressionScrubBatchPlanner(config.limits, keepArchives)
-      .plan(inventory) { family, index ->
-        chunk += IndexedFamily(family, Math.toIntExact(index))
-        if (chunk.size == INVENTORY_CHUNK_SIZE) writeChunk()
-      }
-      .collect { batch ->
-        val encoded = batch.toManifest().toByteArray()
-        val recorded = storage.create(batchKey(attempt, Math.toIntExact(batch.index)), encoded)
-        check(recorded.contentEquals(encoded)) {
-          "Inventory changed during the same planning attempt"
-        }
-        batchCount = Math.incrementExact(batchCount)
-      }
-    if (chunk.isNotEmpty()) writeChunk()
     val plan =
       ImpressionDeletionPlanManifest.newBuilder()
         .setPlannerAttempt(attempt)
         .setBatchCount(batchCount)
         .setMaxConcurrentBatches(config.maxConcurrentBatches)
-        .setInventoryChunkCount(chunkCount)
+        .setRegisteredInventory(
+          ImpressionDeletionPlanManifest.RegisteredInventory.getDefaultInstance()
+        )
         .build()
     return storage.create(PLAN, plan.toByteArray()).toPlan()
   }
@@ -237,36 +304,53 @@ class ImpressionDeletionManifests(private val storage: Objects) {
         checkNotNull(storage.read(batchKey(plan.attempt, index))) { "A batch manifest is missing" }
       )
     check(manifest.index == index)
-    val date =
-      if (manifest.hasEventEpochDay()) LocalDate.ofEpochDay(manifest.eventEpochDay) else null
-    val families = manifest.familiesList.map { it.toFileFamily() }
-    check(families.isNotEmpty() && families.all { it.eventDate == date }) {
-      "A batch manifest must contain files from one day"
-    }
-    return ImpressionScrubBatch(index.toLong(), date, families)
+    val files = manifest.filesList.map { ScrubObjectVersion(it.uri, it.generation) }
+    check(files.isNotEmpty()) { "A batch manifest must contain at least one registered file" }
+    return ImpressionScrubBatch(index.toLong(), files)
   }
 
-  /** Replays the original inventory without building a provider-wide in-memory map. */
-  fun baseline(plan: SealedPlan): Flow<ImpressionScrubFileFamily> =
-    indexedBaseline(plan).map { it.family }
+  data class BatchProgress(
+    val replacements: List<StagedReplacement>,
+    val failedFiles: Set<ScrubObjectVersion>,
+  )
 
-  fun indexedBaseline(plan: SealedPlan): Flow<IndexedFamily> = flow {
-    for (index in 0 until plan.inventoryChunkCount) {
-      val chunk =
-        ImpressionDeletionInventoryChunk.parseFrom(
-          checkNotNull(storage.read(inventoryChunkKey(plan.attempt, index))) {
-            "A deletion inventory chunk is missing"
-          }
-        )
-      check(chunk.index == index && chunk.familiesCount in 1..INVENTORY_CHUNK_SIZE)
-      for (family in chunk.familiesList) {
-        check(family.hasFamily() && family.batchIndex in 0 until plan.dispatch.batchCount)
-        emit(IndexedFamily(family.family.toFileFamily(), family.batchIndex))
-      }
+  suspend fun loadProgress(
+    plan: SealedPlan,
+    batch: ImpressionScrubBatch,
+    throughAttempt: Int,
+  ): BatchProgress? {
+    if (throughAttempt <= 0) return null
+    val prefix = progressPrefix(plan.attempt, batch.index)
+    var latest = 0
+    storage.listKeys(prefix).collect { key ->
+      val attempt = key.removePrefix(prefix).removeSuffix(".pb").toInt()
+      if (attempt > latest && attempt <= throughAttempt) latest = attempt
+    }
+    if (latest == 0) return null
+    val bytes = checkNotNull(storage.read("$prefix$latest.pb"))
+    val progress = ImpressionDeletionBatchReceipt.parseFrom(bytes).toProgress(batch)
+    check(progress.failedFiles.isNotEmpty()) { "A partial receipt must identify outstanding files" }
+    return progress
+  }
+
+  suspend fun recordProgress(
+    plan: SealedPlan,
+    batch: ImpressionScrubBatch,
+    attempt: Int,
+    replacements: List<StagedReplacement>,
+    failedFiles: Set<ScrubObjectVersion>,
+  ) {
+    check(failedFiles.isNotEmpty())
+    val receipt = batchReceipt(batch, replacements, failedFiles)
+    receipt.toProgress(batch)
+    val key = progressPrefix(plan.attempt, batch.index) + "$attempt.pb"
+    val previous = storage.create(key, receipt.toByteArray())
+    check(ImpressionDeletionBatchReceipt.parseFrom(previous) == receipt) {
+      "A deletion attempt already recorded different progress"
     }
   }
 
-  /** Returns null when the batch has not been checked, or an empty list when no rows matched. */
+  /** A receipt exists only after all exact generations in the batch have been checked. */
   suspend fun loadReceipt(plan: SealedPlan, batch: ImpressionScrubBatch): List<StagedReplacement>? =
     storage.read(receiptKey(plan.attempt, batch.index))?.toReplacements(batch)
 
@@ -277,9 +361,27 @@ class ImpressionDeletionManifests(private val storage: Objects) {
   ): List<StagedReplacement> {
     val index = Math.toIntExact(batch.index)
     check(loadBatch(plan, index) == batch) { "Receipt does not match the sealed batch" }
-    checkPredecessor(plan, index) { hasValidReceipt(plan, it) }
+    checkPredecessor(plan, index) {
+      hasValidReceipt(plan, it) || loadProgress(plan, loadBatch(plan, it), Int.MAX_VALUE) != null
+    }
     validateReceipt(batch, replacements)
-    val receipt = ImpressionDeletionBatchReceipt.newBuilder().setIndex(Math.toIntExact(batch.index))
+    return storage
+      .create(
+        receiptKey(plan.attempt, batch.index),
+        batchReceipt(batch, replacements).toByteArray(),
+      )
+      .toReplacements(batch)
+  }
+
+  private fun batchReceipt(
+    batch: ImpressionScrubBatch,
+    replacements: List<StagedReplacement>,
+    failedFiles: Set<ScrubObjectVersion> = emptySet(),
+  ): ImpressionDeletionBatchReceipt {
+    val receipt =
+      ImpressionDeletionBatchReceipt.newBuilder()
+        .setIndex(Math.toIntExact(batch.index))
+        .setClearsAllIdentities(true)
     for ((original, staged) in replacements) {
       receipt.addReplacements(
         ImpressionDeletionBatchReceipt.StagedReplacement.newBuilder()
@@ -289,14 +391,22 @@ class ImpressionDeletionManifests(private val storage: Objects) {
           .setStagedGeneration(staged.generation)
       )
     }
-    return storage
-      .create(receiptKey(plan.attempt, batch.index), receipt.build().toByteArray())
-      .toReplacements(batch)
+    for (failed in failedFiles) {
+      receipt.addFailedFiles(
+        ImpressionDeletionBatchManifest.RegisteredFile.newBuilder()
+          .setUri(failed.uri)
+          .setGeneration(failed.generation)
+      )
+    }
+    return receipt.build()
   }
 
-  /** Checks for a predecessor before opening any files. Receipt creation validates its contents. */
-  suspend fun assertPredecessorStaged(plan: SealedPlan, index: Int) {
-    checkPredecessor(plan, index) { storage.exists(receiptKey(plan.attempt, it.toLong())) }
+  /** A predecessor can hand off to the next batch after recording partial progress. */
+  suspend fun assertPredecessorRecorded(plan: SealedPlan, index: Int) {
+    checkPredecessor(plan, index) {
+      storage.exists(receiptKey(plan.attempt, it.toLong())) ||
+        storage.listKeys(progressPrefix(plan.attempt, it.toLong())).firstOrNull() != null
+    }
   }
 
   private suspend fun checkPredecessor(
@@ -307,19 +417,39 @@ class ImpressionDeletionManifests(private val storage: Objects) {
     require(index in 0 until plan.dispatch.batchCount)
     val predecessor = index - plan.dispatch.maxConcurrentBatches
     if (predecessor >= 0) {
-      check(hasReceipt(predecessor)) { "Previous batch in this lane has not staged" }
+      check(hasReceipt(predecessor)) { "Previous batch in this lane is incomplete" }
     }
   }
 
-  /**
-   * Only the last batch in each lane needs to be checked; receipts require a completed predecessor.
-   */
+  suspend fun rankCleanupComplete(): Boolean = storage.exists(RANKS_COMPLETE)
+
+  /** Persists verified rank cleanup before its Metadata Storage checkpoint is advanced. */
+  suspend fun recordRankCleanupComplete() {
+    storage.create(RANKS_COMPLETE, byteArrayOf())
+  }
+
+  /** A lane can finish even if an earlier batch still has outstanding files. */
   suspend fun allStaged(plan: SealedPlan): Boolean {
     val count = plan.dispatch.batchCount
     for (index in (count - minOf(plan.dispatch.maxConcurrentBatches, count)) until count) {
       if (!hasValidReceipt(plan, index)) return false
     }
-    return true
+    if (count <= plan.dispatch.maxConcurrentBatches) return true
+    val prefix = receiptPrefix(plan.attempt)
+    var completed = 0
+    storage.listKeys(prefix).collect { key ->
+      val index = key.removePrefix(prefix).removeSuffix(".pb").toLong()
+      check(key == receiptKey(plan.attempt, index) && index in 0 until count.toLong())
+      completed++
+    }
+    return completed == count
+  }
+
+  suspend fun checkedLateFile(version: ScrubObjectVersion): Boolean =
+    storage.exists(lateNoMatchKey(version))
+
+  suspend fun recordLateNoMatch(version: ScrubObjectVersion) {
+    storage.create(lateNoMatchKey(version), byteArrayOf())
   }
 
   private suspend fun hasValidReceipt(plan: SealedPlan, index: Int): Boolean {
@@ -329,85 +459,85 @@ class ImpressionDeletionManifests(private val storage: Objects) {
   }
 
   private fun ByteArray.toReplacements(batch: ImpressionScrubBatch): List<StagedReplacement> {
-    val receipt = ImpressionDeletionBatchReceipt.parseFrom(this)
-    check(receipt.index.toLong() == batch.index)
+    val progress = ImpressionDeletionBatchReceipt.parseFrom(this).toProgress(batch)
+    check(progress.failedFiles.isEmpty()) { "A completion receipt has outstanding files" }
+    return progress.replacements
+  }
+
+  private fun ImpressionDeletionBatchReceipt.toProgress(
+    batch: ImpressionScrubBatch
+  ): BatchProgress {
+    check(index.toLong() == batch.index)
+    check(clearsAllIdentities) {
+      "Deletion batch receipt was written without clearing all configured identities"
+    }
     val replacements =
-      receipt.replacementsList.map {
+      replacementsList.map {
         StagedReplacement(
           ScrubObjectVersion(it.originalUri, it.originalGeneration),
           ScrubObjectVersion(it.stagedUri, it.stagedGeneration),
         )
       }
     validateReceipt(batch, replacements)
-    return replacements
+    val failed = failedFilesList.map { ScrubObjectVersion(it.uri, it.generation) }.toSet()
+    val sources = replacements.map { it.original }.toSet()
+    check(failed.size == failedFilesCount && batch.files.toSet().containsAll(failed))
+    check(failed.none { it in sources }) { "An outstanding file has a completed replacement" }
+    return BatchProgress(replacements, failed)
   }
 
   private fun validateReceipt(batch: ImpressionScrubBatch, replacements: List<StagedReplacement>) {
-    val families = batch.families.associateBy { it.uri }
+    val files = batch.files.toHashSet()
     val originals = HashSet<ScrubObjectVersion>()
     for ((original, _) in replacements) {
-      val family = checkNotNull(families[original.uri]) { "Replacement is outside the batch" }
-      check(
-        family.live?.number == original.generation ||
-          family.archived.any { it.number == original.generation && !it.isSoftDeleted }
-      ) {
-        "Replacement does not match a readable source generation"
-      }
+      check(original in files) { "Replacement is outside the batch" }
       check(originals.add(original)) { "Duplicate replacement in the batch" }
     }
   }
 
   private fun ByteArray.toPlan(): SealedPlan {
     val plan = ImpressionDeletionPlanManifest.parseFrom(this)
+    check(plan.hasRegisteredInventory()) {
+      "Deletion plan was written before registered-file planning"
+    }
     return SealedPlan(
       plan.plannerAttempt,
       ImpressionDeletionCoordinator.Plan(plan.batchCount, plan.maxConcurrentBatches),
-      plan.inventoryChunkCount,
     )
   }
 
-  private fun ImpressionScrubBatch.toManifest(): ImpressionDeletionBatchManifest {
-    val manifest = ImpressionDeletionBatchManifest.newBuilder().setIndex(Math.toIntExact(index))
-    eventDate?.let { manifest.eventEpochDay = it.toEpochDay() }
-    return manifest.addAllFamilies(families.map { it.toManifest() }).build()
-  }
-
-  private fun ImpressionScrubFileFamily.toManifest(): FileFamily {
-    val file = FileFamily.newBuilder().setUri(uri)
-    eventDate?.let { file.eventEpochDay = it.toEpochDay() }
-    live?.let { file.setLive(it.toManifest()) }
-    file.addAllArchived(archived.map { it.toManifest() })
-    file.addAllPinnedArchivedGenerations(pinnedArchivedGenerations.sorted())
-    return file.build()
-  }
-
-  private fun FileFamily.toFileFamily() =
-    ImpressionScrubFileFamily(
-      uri,
-      if (hasEventEpochDay()) LocalDate.ofEpochDay(eventEpochDay) else null,
-      if (hasLive()) live.toGeneration() else null,
-      archivedList.map { it.toGeneration() },
-      pinnedArchivedGenerationsList.toSet(),
-    )
-
-  private fun Generation.toManifest(): ImpressionDeletionBatchManifest.Generation =
-    ImpressionDeletionBatchManifest.Generation.newBuilder()
-      .setNumber(number)
-      .setSoftDeleted(isSoftDeleted)
+  private fun ImpressionScrubBatch.toManifest(): ImpressionDeletionBatchManifest =
+    ImpressionDeletionBatchManifest.newBuilder()
+      .setIndex(Math.toIntExact(index))
+      .addAllFiles(
+        files.map {
+          ImpressionDeletionBatchManifest.RegisteredFile.newBuilder()
+            .setUri(it.uri)
+            .setGeneration(it.generation)
+            .build()
+        }
+      )
       .build()
 
-  private fun ImpressionDeletionBatchManifest.Generation.toGeneration() =
-    Generation(number, sizeBytes = null, isSoftDeleted = softDeleted)
-
   private companion object {
-    private const val PLAN = "plan.pb"
-    private const val INVENTORY_CHUNK_SIZE = 500
+    val SESSION_RECORD_ID = Regex("[a-f0-9-]{36}")
 
-    private fun inventoryChunkKey(attempt: Int, index: Int) = "attempt-$attempt/inventory/$index.pb"
+    private const val RANKS_COMPLETE = "rank-cleanup-complete.pb"
+    private const val PLAN = "plan.pb"
 
     private fun batchKey(attempt: Int, index: Int) = "attempt-$attempt/batches/$index.pb"
 
-    private fun receiptKey(attempt: Int, index: Long) = "attempt-$attempt/receipts/$index.pb"
+    private fun receiptPrefix(attempt: Int) = "attempt-$attempt/receipts/"
+
+    private fun receiptKey(attempt: Int, index: Long) = receiptPrefix(attempt) + "$index.pb"
+
+    private fun progressPrefix(attempt: Int, index: Long) = "attempt-$attempt/progress/$index/"
+
+    private fun lateNoMatchKey(version: ScrubObjectVersion): String {
+      val digest = MessageDigest.getInstance("SHA-256")
+      val key = "${version.uri}\u0000${version.generation}"
+      return "late-no-matches/" + digest.digest(key.encodeToByteArray()).toHexString()
+    }
   }
 }
 
@@ -422,6 +552,19 @@ class GcsImpressionDeletionManifestObjects(
   override suspend fun exists(key: String): Boolean =
     withContext(Dispatchers.IO) { storage.get(id(key)) != null }
 
+  override fun listKeys(keyPrefix: String): Flow<String> =
+    flow {
+        val root = "${prefix.key}/"
+        // Cloud Storage object listings include all successfully created objects before this call.
+        for (blob in
+          storage
+            .list(prefix.bucket, Storage.BlobListOption.prefix(root + keyPrefix))
+            .iterateAll()) {
+          emit(blob.name.removePrefix(root))
+        }
+      }
+      .flowOn(Dispatchers.IO)
+
   override suspend fun create(key: String, value: ByteArray): ByteArray =
     withContext(Dispatchers.IO) {
       try {
@@ -434,6 +577,13 @@ class GcsImpressionDeletionManifestObjects(
       } catch (e: StorageException) {
         if (e.code != 412) throw e
         checkNotNull(read(key)) { "An existing manifest disappeared" }
+      }
+    }
+
+  override suspend fun readStagingState(key: String): ImpressionDeletionManifests.StagingState? =
+    withContext(Dispatchers.IO) {
+      storage.get(id(key))?.let {
+        checkNotNull(it.metadata) { "Staging writer metadata is missing" }.toStagingState()
       }
     }
 
@@ -456,11 +606,15 @@ class GcsImpressionDeletionManifestObjects(
             "latest-attempt" to next.latestAttempt.toString(),
             "outstanding-attempts" to next.outstandingAttempts.sorted().joinToString(","),
             "closed" to next.closed.toString(),
+            "session-record-format" to SESSION_RECORD_FORMAT,
+            // Cloud Storage removes a custom metadata key only when the patch sets it to null.
+            "recoverable-attempts" to
+              next.recoverableAttempts.sorted().joinToString(",").ifEmpty { null },
           )
         try {
           if (blob == null) {
             storage.create(
-              BlobInfo.newBuilder(id).setMetadata(metadata).build(),
+              BlobInfo.newBuilder(id).setMetadata(metadata.filterValues { it != null }).build(),
               byteArrayOf(),
               Storage.BlobTargetOption.doesNotExist(),
             )
@@ -480,15 +634,35 @@ class GcsImpressionDeletionManifestObjects(
       error("Unreachable")
     }
 
-  private fun Map<String, String?>.toStagingState() =
-    ImpressionDeletionManifests.StagingState(
-      latestAttempt = checkNotNull(getValue("latest-attempt")).toInt(),
-      outstandingAttempts =
-        checkNotNull(getValue("outstanding-attempts")).let { attempts ->
-          if (attempts.isEmpty()) emptySet() else attempts.split(',').map { it.toInt() }.toSet()
-        },
+  private fun Map<String, String?>.toStagingState(): ImpressionDeletionManifests.StagingState {
+    val recoverableAttempts = parseAttempts(get("recoverable-attempts").orEmpty())
+    val format = get("session-record-format")
+    check(
+      get("upload-session-ids") == null &&
+        (format == SESSION_RECORD_FORMAT || (format == null && recoverableAttempts.isEmpty()))
+    ) {
+      "Deletion pending: staging uploads use an unsupported record format"
+    }
+    val latestAttempt = checkNotNull(getValue("latest-attempt")).toInt()
+    require(recoverableAttempts.all { it in 1..latestAttempt })
+    val outstandingAttempts = parseAttempts(checkNotNull(getValue("outstanding-attempts")))
+    return ImpressionDeletionManifests.StagingState(
+      latestAttempt = latestAttempt,
+      outstandingAttempts = outstandingAttempts,
       closed = checkNotNull(getValue("closed")).toBooleanStrict(),
+      // An update that omitted the recovery key can leave a stale entry in Cloud Storage.
+      // An attempt leaves the outstanding set only after every upload has a durable settlement
+      // record.
+      recoverableAttempts = recoverableAttempts intersect outstandingAttempts,
     )
+  }
+
+  private fun parseAttempts(value: String): Set<Int> =
+    if (value.isEmpty()) emptySet() else value.split(',').map { it.toInt() }.toSet()
 
   private fun id(key: String) = BlobId.of(prefix.bucket, prefix.key + "/" + key)
+
+  private companion object {
+    const val SESSION_RECORD_FORMAT = "per-upload"
+  }
 }

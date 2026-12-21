@@ -99,14 +99,37 @@ LEFT JOIN (
       CAST(JSON_VALUE(TO_JSON(br.BasicReportDetails), '$.reportingInterval.reportEnd.year') AS STRING) AS ReportEndYear,
       CAST(JSON_VALUE(TO_JSON(br.BasicReportDetails), '$.reportingInterval.reportEnd.month') AS STRING) AS ReportEndMonth,
       CAST(JSON_VALUE(TO_JSON(br.BasicReportDetails), '$.reportingInterval.reportEnd.day') AS STRING) AS ReportEndDay,
-      TO_JSON_STRING(TO_JSON(br.BasicReportDetails).impressionQualificationFilters) AS ImpressionQualificationFilters,
+      -- effectiveImpressionQualificationFilters holds the filters applied to the report,
+      -- including defaults the client did not supply. BasicReports created before that
+      -- field existed only have impressionQualificationFilters. NULLIF keeps a report
+      -- with neither as NULL rather than the string 'null'.
+      NULLIF(TO_JSON_STRING(COALESCE(
+        TO_JSON(br.BasicReportDetails).effectiveImpressionQualificationFilters,
+        TO_JSON(br.BasicReportDetails).impressionQualificationFilters
+      )), 'null') AS ImpressionQualificationFilters,
       JSON_VALUE(TO_JSON(br.BasicReportDetails), '$.title') AS ReportTitle,
-      (SELECT STRING_AGG(JSON_VALUE(rgs, '$.title'), ',') FROM UNNEST(JSON_QUERY_ARRAY(
-        TO_JSON_STRING(TO_JSON(br.BasicReportDetails).resultGroupSpecs)
-      )) AS rgs) AS ResultGroupTitles,
-      (SELECT STRING_AGG(JSON_VALUE(rgs, '$.metricFrequency'), ',') FROM UNNEST(JSON_QUERY_ARRAY(
-        TO_JSON_STRING(TO_JSON(br.BasicReportDetails).resultGroupSpecs)
-      )) AS rgs) AS ResultGroupMetricFrequencies
+      -- Titles and metric frequencies list result groups in the same order, with an
+      -- empty entry for a missing title. Titles are free text and can contain commas.
+      NULLIF(ARRAY_TO_STRING(ARRAY(
+        SELECT COALESCE(JSON_VALUE(rgs, '$.title'), '')
+        FROM UNNEST(JSON_QUERY_ARRAY(
+          TO_JSON_STRING(TO_JSON(br.BasicReportDetails).resultGroupSpecs)
+        )) AS rgs WITH OFFSET AS rgs_offset
+        ORDER BY rgs_offset
+      ), ','), '') AS ResultGroupTitles,
+      -- metricFrequency is a MetricFrequencySpec message whose selector oneof is
+      -- either weekly or total, so report which member each result group sets.
+      NULLIF(ARRAY_TO_STRING(ARRAY(
+        SELECT CASE
+          WHEN JSON_QUERY(rgs, '$.metricFrequency.weekly') IS NOT NULL THEN 'weekly'
+          WHEN JSON_QUERY(rgs, '$.metricFrequency.total') IS NOT NULL THEN 'total'
+          ELSE ''
+        END
+        FROM UNNEST(JSON_QUERY_ARRAY(
+          TO_JSON_STRING(TO_JSON(br.BasicReportDetails).resultGroupSpecs)
+        )) AS rgs WITH OFFSET AS rgs_offset
+        ORDER BY rgs_offset
+      ), ','), '') AS ResultGroupMetricFrequencies
     FROM BasicReports br''')
 ) br
   ON REGEXP_EXTRACT(r.Report, r'reports/([^/]+)$') = br.ExternalReportId

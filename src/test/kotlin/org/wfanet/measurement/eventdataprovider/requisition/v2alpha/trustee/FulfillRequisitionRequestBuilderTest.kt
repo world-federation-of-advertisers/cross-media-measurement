@@ -300,6 +300,34 @@ class FulfillRequisitionRequestBuilderTest {
   }
 
   @Test
+  fun `buildUnencrypted leaves fingerprint and nonce unset for TrusTeeV2 Requisition`() {
+    val requests =
+      FulfillRequisitionRequestBuilder.buildUnencrypted(V2_REQUISITION, NONCE, FREQUENCY_VECTOR)
+        .toList()
+
+    val header = requests.first { it.hasHeader() }.header
+    assertThat(header.requisitionFingerprint.isEmpty).isTrue()
+    assertThat(header.nonce).isEqualTo(0L)
+  }
+
+  @Test
+  fun `buildEncrypted leaves fingerprint and nonce unset for TrusTeeV2 Requisition`() {
+    val requests =
+      FulfillRequisitionRequestBuilder.buildEncrypted(
+          V2_REQUISITION,
+          NONCE,
+          FREQUENCY_VECTOR,
+          ENCRYPTED_PARAMS,
+        )
+        .toList()
+
+    val header = requests.first { it.hasHeader() }.header
+    assertThat(header.hasTrusTeeV2()).isTrue()
+    assertThat(header.requisitionFingerprint.isEmpty).isTrue()
+    assertThat(header.nonce).isEqualTo(0L)
+  }
+
+  @Test
   fun `buildUnencrypted produces same payload for TrusTee and TrusTeeV2`() {
     val inputFrequencyVector = frequencyVector { data += listOf(1, 8, 27) }
 

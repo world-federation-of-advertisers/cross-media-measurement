@@ -71,12 +71,16 @@ import org.wfanet.measurement.edpaggregator.v1alpha.VidLabelerParams
 import org.wfanet.measurement.edpaggregator.v1alpha.VidLabelingEvictionFenceState
 import org.wfanet.measurement.edpaggregator.v1alpha.acquireDataAvailabilitySyncLeaseRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.acquireRawImpressionUploadEvictionFenceRequest
+import org.wfanet.measurement.edpaggregator.v1alpha.admitRankIndexPublicationAttemptRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.advanceRawImpressionUploadEvictionFenceRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.approveUploadHealingOperationRequest
+import org.wfanet.measurement.edpaggregator.v1alpha.batchCreateRankIndexBlobsRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.batchUndeleteImpressionMetadataRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.blobDetails
+import org.wfanet.measurement.edpaggregator.v1alpha.copy
 import org.wfanet.measurement.edpaggregator.v1alpha.createImpressionMetadataRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.createRankIndexBlobRequest
+import org.wfanet.measurement.edpaggregator.v1alpha.createRankIndexPublicationAttemptRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.createRawImpressionUploadFileRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.createRawImpressionUploadModelLineRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.createRawImpressionUploadRequest
@@ -97,6 +101,7 @@ import org.wfanet.measurement.edpaggregator.v1alpha.markRawImpressionUploadModel
 import org.wfanet.measurement.edpaggregator.v1alpha.markRawImpressionUploadModelLineRankingRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.markRawImpressionUploadRegistrationCompleteRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.rankIndexBlob
+import org.wfanet.measurement.edpaggregator.v1alpha.rankIndexPublicationAttempt
 import org.wfanet.measurement.edpaggregator.v1alpha.rawImpressionUpload
 import org.wfanet.measurement.edpaggregator.v1alpha.rawImpressionUploadFile
 import org.wfanet.measurement.edpaggregator.v1alpha.rawImpressionUploadModelLine
@@ -106,6 +111,7 @@ import org.wfanet.measurement.edpaggregator.vidlabeling.RawImpressionBlobMetadat
 import org.wfanet.measurement.edpaggregator.vidlabeling.RawImpressionUploadManifestClassifier
 import org.wfanet.measurement.edpaggregator.vidlabeling.VidLabelingDispatchSequencer
 import org.wfanet.measurement.edpaggregator.vidlabeling.VidLabelingDispatcher
+import org.wfanet.measurement.edpaggregator.vidlabeling.VidLabelingMetadataReader
 import org.wfanet.measurement.edpaggregator.vidlabeling.healing.AdvanceUploadHealingOperationCommand
 import org.wfanet.measurement.edpaggregator.vidlabeling.healing.AdvanceUploadHealingStepCommand
 import org.wfanet.measurement.edpaggregator.vidlabeling.healing.CorrectionCandidateCleaner
@@ -782,11 +788,7 @@ class VidLabelingHealingChronologyIntegrationTest {
   }
 
   private suspend fun getOperation(name: String): UploadHealingOperation =
-    operationsStub.getUploadHealingOperation(
-      org.wfanet.measurement.edpaggregator.v1alpha.getUploadHealingOperationRequest {
-        this.name = name
-      }
-    )
+    VidLabelingMetadataReader.getHealingOperationWithSteps(operationsStub, name)
 
   private suspend fun beginCorrection(operationName: String, source: UploadFixture) {
     val generation =
@@ -939,28 +941,61 @@ class VidLabelingHealingChronologyIntegrationTest {
   }
 
   private suspend fun createSnapshot(uploadName: String): RankIndexBlob {
-    return rankIndexBlobsStub.createRankIndexBlob(
-      createRankIndexBlobRequest {
-        parent = uploadName
-        rankIndexBlob = rankIndexBlob {
-          blobType = RankIndexBlob.BlobType.SNAPSHOT
-          cmmsModelLine = MODEL_LINE
-          poolOffset = 0L
-          blobUri = "gs://rank-index/${uploadName.substringAfterLast('/')}"
-          blobChecksum = ByteString.copyFromUtf8("checksum")
-          encryptedDek = encryptedDek {
-            kekUri = "kms://kek"
-            ciphertext = ByteString.copyFromUtf8("ciphertext")
-          }
-          maxEventDate = date {
-            year = BASE_EVENT_DATE.year
-            month = BASE_EVENT_DATE.monthValue
-            day = BASE_EVENT_DATE.dayOfMonth
+    val attempt =
+      rankIndexBlobsStub.createRankIndexPublicationAttempt(
+        createRankIndexPublicationAttemptRequest {
+          parent = uploadName
+          requestId = UUID.randomUUID().toString()
+          rankIndexPublicationAttempt = rankIndexPublicationAttempt {
+            cmmsModelLine = MODEL_LINE
+            poolOffset = 0L
+            storageRoot = "gs://rank-index"
           }
         }
+      )
+    rankIndexBlobsStub.admitRankIndexPublicationAttempt(
+      admitRankIndexPublicationAttemptRequest {
+        name = attempt.name
         requestId = UUID.randomUUID().toString()
       }
     )
+    val snapshot = rankIndexBlob {
+      blobType = RankIndexBlob.BlobType.SNAPSHOT
+      cmmsModelLine = MODEL_LINE
+      poolOffset = 0L
+      blobUri = attempt.snapshotUri.removePrefix("gs://rank-index/")
+      blobChecksum = ByteString.copyFromUtf8("checksum")
+      encryptedDek = encryptedDek {
+        kekUri = "kms://kek"
+        ciphertext = ByteString.copyFromUtf8("ciphertext")
+      }
+      maxEventDate = date {
+        year = BASE_EVENT_DATE.year
+        month = BASE_EVENT_DATE.monthValue
+        day = BASE_EVENT_DATE.dayOfMonth
+      }
+    }
+    return rankIndexBlobsStub
+      .batchCreateRankIndexBlobs(
+        batchCreateRankIndexBlobsRequest {
+          parent = uploadName
+          publicationAttempt = attempt.name
+          requests += createRankIndexBlobRequest {
+            requestId = UUID.randomUUID().toString()
+            rankIndexBlob = snapshot
+          }
+          requests += createRankIndexBlobRequest {
+            requestId = UUID.randomUUID().toString()
+            rankIndexBlob =
+              snapshot.copy {
+                blobType = RankIndexBlob.BlobType.DAY_ONLY
+                blobUri = attempt.dayOnlyUri.removePrefix("gs://rank-index/")
+              }
+          }
+        }
+      )
+      .rankIndexBlobsList
+      .single { it.blobType == RankIndexBlob.BlobType.SNAPSHOT }
   }
 
   private suspend fun rewriteDoneBlob(

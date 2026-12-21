@@ -36,6 +36,10 @@ service ImpressionDeletionService {
   // Admits a deletion. Replaying the same ID and inputs returns that deletion.
   // A different deletion can be admitted only after the current one succeeds
   // or is rejected before any publication or cleanup begins.
+  // If the provider already has a pending correction, an unfinished healing
+  // plan, or an eviction reservation, creation fails with FAILED_PRECONDITION
+  // and reason UPLOAD_HEALING_IN_PROGRESS. Retry after the earlier work
+  // finishes.
   rpc CreateImpressionDeletion(CreateImpressionDeletionRequest)
       returns (ImpressionDeletion) {
     option (google.api.method_signature) =
@@ -95,14 +99,8 @@ message ImpressionDeletion {
     (google.api.field_behavior) = IMMUTABLE
   ];
 
-  // How the request treats older Cloud Storage generations.
-  ImpressionScrubRequestParams.ArchivedFilesAction archived_files_action = 4 [
-    (google.api.field_behavior) = REQUIRED,
-    (google.api.field_behavior) = IMMUTABLE
-  ];
-
   // Whether the request also removes associated rank map entries.
-  bool purge_rank_maps = 5 [
+  bool purge_rank_maps = 4 [
     (google.api.field_behavior) = OPTIONAL,
     (google.api.field_behavior) = IMMUTABLE
   ];
@@ -125,21 +123,25 @@ message ImpressionDeletion {
 
     // The request failed validation before any file changes began.
     REJECTED = 4;
+
+    // Rank maps have been verified. Clean uploads may start rank work while
+    // raw staging and publication finish.
+    RANKS_CLEANED = 5;
   }
 
   // Current phase.
-  State state = 6 [(google.api.field_behavior) = OUTPUT_ONLY];
+  State state = 5 [(google.api.field_behavior) = OUTPUT_ONLY];
 
   // Time at which the request was admitted.
-  google.protobuf.Timestamp create_time = 7
+  google.protobuf.Timestamp create_time = 6
       [(google.api.field_behavior) = OUTPUT_ONLY];
 
   // Time of the latest phase change.
-  google.protobuf.Timestamp update_time = 8
+  google.protobuf.Timestamp update_time = 7
       [(google.api.field_behavior) = OUTPUT_ONLY];
 
   // Concurrency token to use when advancing the state.
-  string etag = 9 [(google.api.field_behavior) = OUTPUT_ONLY];
+  string etag = 8 [(google.api.field_behavior) = OUTPUT_ONLY];
 }
 
 // Admits a deletion for one DataProvider.
@@ -179,8 +181,10 @@ message AdvanceImpressionDeletionRequest {
         "edpaggregator.halo-cmm.org/ImpressionDeletion"
   ];
 
-  // The new phase. PREPARING may advance to APPLYING or REJECTED; APPLYING
-  // may advance to SUCCEEDED after all cleanup finishes.
+  // PREPARING may advance to APPLYING or REJECTED. If rank cleanup was
+  // requested, APPLYING advances to RANKS_CLEANED after rank verification.
+  // After raw publication and staging cleanup, APPLYING (without rank cleanup)
+  // or RANKS_CLEANED may advance to SUCCEEDED.
   //
   // (-- api-linter: core::0216::state-field-output-only=disabled
   //     aip.dev/not-precedent: This field is the requested destination.
@@ -192,10 +196,12 @@ message AdvanceImpressionDeletionRequest {
   string etag = 3 [(google.api.field_behavior) = REQUIRED];
 
   // The finalizer's WorkItem attempt number used to acquire the provider fence.
-  // Required for `APPLYING` and `SUCCEEDED`; omitted for `REJECTED`.
-  // Entering `APPLYING` requires the attempt to own the drained fence.
-  // Report `SUCCEEDED` after cleanup. The service verifies that the current
-  // attempt has released its fence.
+  // Required for `APPLYING`, `RANKS_CLEANED` and `SUCCEEDED`; omitted for
+  // `REJECTED`. Entering `APPLYING` requires the attempt to own its drained
+  // fence. Reporting `RANKS_CLEANED` after verification requires the rank
+  // cleanup attempt to own its drained fence. This transition releases that
+  // fence. Reporting `SUCCEEDED` requires the raw finalization
+  // attempt to have released its fence after cleanup.
   optional int32 work_item_attempt_number = 4
       [(google.api.field_behavior) = OPTIONAL];
 }

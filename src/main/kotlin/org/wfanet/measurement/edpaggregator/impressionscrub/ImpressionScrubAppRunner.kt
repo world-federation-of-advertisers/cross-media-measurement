@@ -19,6 +19,7 @@ import com.google.crypto.tink.aead.AeadConfig
 import com.google.crypto.tink.integration.gcpkms.GcpKmsClient
 import com.google.crypto.tink.streamingaead.StreamingAeadConfig
 import java.util.Properties
+import kotlinx.coroutines.Dispatchers
 import org.wfanet.measurement.common.commandLineMain
 import org.wfanet.measurement.common.throttler.MaximumRateThrottler
 import org.wfanet.measurement.edpaggregator.BaseTeeAppRunner
@@ -50,10 +51,11 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
     StreamingAeadConfig.register()
     val storage = StorageOptions.newBuilder().setProjectId(googleProjectId).build().service
     val config = ImpressionScrubConfiguration.load(storage, configuration)
+    // Share one bounded dispatcher across providers for blocking Parquet staging.
+    val parquetStagingDispatcher = Dispatchers.IO.limitedParallelism(config.maxFilesInParallel)
     val properties = config.properties
     val providers = config.eventIdColumnsByProvider.keys.map { it.substringAfterLast('/') }.toSet()
     val input = config.inputPrefix.let { ObjectPrefix(it.bucket, it.key) }
-    val verifiedBuckets = properties.tokens("verified-no-soft-delete-buckets")
     saveCommonEdpaCerts()
     val metadataApi = buildMetadataStoragePublicChannel()
     val uploads = RawImpressionUploadServiceCoroutineStub(metadataApi)
@@ -65,23 +67,16 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
     val inventoryFor =
       mutableMapOf<String, (ImpressionScrubScope.ReferenceBuckets) -> GcsImpressionScrubInventory>()
     val namespaces = mutableListOf(input)
-    val syntheticKek = properties.getProperty("synthetic-fixture-kms-key")
-    if (syntheticKek != null) {
-      require(googleProjectId == "halo-cmm-dev" && providers == setOf("edpa-scrub-cloud-fixture"))
-      require(
-        syntheticKek ==
-          "gcp-kms://projects/halo-cmm-dev/locations/global/keyRings/edpa-impression-deletion-fixture/cryptoKeys/impressions"
-      )
-    }
     val byProvider =
       providers.associate { providerId ->
         val name = "dataProviders/" + providerId
+        val syntheticKek = properties.getProperty("$providerId.synthetic-fixture-kms-key")
         val (kms, kekUri) =
           if (syntheticKek == null) {
             val edp = edpsConfig.eventDataProviderConfigList.single { it.dataProvider == name }
             buildKmsClient(edp) to edp.kmsConfig.kekUri
           } else {
-            // The dev fixture VM service account can use only the synthetic key.
+            // The synthetic fixture VM service account can use only the synthetic key.
             GcpKmsClient().withDefaultCredentials() to syntheticKek
           }
         require(kekUri.startsWith("gcp-kms://") && kms.doesSupport(kekUri)) {
@@ -94,15 +89,11 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
         val columns = config.eventIdColumnsByProvider.getValue(name)
         val rankSource =
           properties.getProperty("$providerId.rank-prefix")?.let {
-            // This worker still reads event IDs. Only the isolated fixture uses that key.
-            require(syntheticKek != null) {
-              "Production rank deletion requires the account-key rollout (#5089)"
-            }
             properties.prefix("$providerId.rank-prefix").also { namespaces += it }
           }
-        val archives =
-          properties.getProperty("$providerId.archive-prefix")?.let {
-            properties.prefix("$providerId.archive-prefix").also { namespaces += it }
+        val managedRaw =
+          properties.getProperty("$providerId.managed-raw-prefix")?.let {
+            properties.prefix("$providerId.managed-raw-prefix").also { namespaces += it }
           }
         inventoryFor[name] = { scope ->
           GcsImpressionScrubInventory(
@@ -110,17 +101,23 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
             rawSource,
             staging,
             storage,
-            uploads,
             files,
             ranks,
             rankSource,
             columns,
-            verifiedBuckets,
-            archives,
-            metadataReadThrottler = metadataReadThrottler,
+            managedRaw,
+            metadataReadThrottler,
+            configuredRankModelLines = config.rankUserIdColumns[name].orEmpty().keys,
           )
         }
-        val raw = GcsImpressionScrubFiles.RawStorage(rawSource, googleProjectId, kms, kekUri)
+        val raw =
+          GcsImpressionScrubFiles.RawStorage(
+            rawSource,
+            googleProjectId,
+            kms,
+            kekUri,
+            parquetStagingDispatcher,
+          )
         val rankStorage = rankSource?.let { GcsImpressionScrubFiles.RankStorage(it, kms, kekUri) }
         name to
           GcsImpressionScrubFiles.ProviderStorage(
@@ -128,7 +125,8 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
             staging,
             raw,
             rankStorage,
-            archives,
+            managedRaw = managedRaw,
+            identityColumns = config.referenceBucketColumns.getValue(name),
           )
       }
     for ((index, first) in namespaces.withIndex()) {
@@ -160,24 +158,26 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
     val workItems = WorkItemsCoroutineStub(workApi)
     val workItemAttempts = WorkItemAttemptsCoroutineStub(workApi)
     val subscriber = createQueueSubscriber(DefaultGooglePubSubClient())
-    val versions =
-      GcsImpressionScrubVersions(storage, verifiedNoSoftDeletedCopies = verifiedBuckets)
+    val versions = GcsImpressionScrubVersions(storage)
     val catalog =
       GcsImpressionScrubCatalog(
         store,
         versions,
         stagingPrefixFor = { name -> byProvider.getValue(name).privateStagingPrefix.toUri() },
-        archivePrefixFor = { name -> byProvider[name]?.archives?.toUri() },
-        maxFilesInParallel = config.maxFilesInParallel,
       )
-    val impressionFiles = GcsImpressionScrubFiles(storage, byProvider)
+    val stagingUploads = GcsStagingUploads(storage)
+    val impressionFiles = GcsImpressionScrubFiles(storage, byProvider, stagingUploads)
     val batchConfig = ImpressionDeletionBatchConfiguration.fromProperties(properties)
     val publisher =
       ImpressionDeletionFinalizer(
         catalog,
         impressionFiles,
-        ImpressionDeletionLivePublisher(impressionFiles, config.maxFilesInParallel),
-        config.rankEventIdColumns,
+        ImpressionDeletionLivePublisher(
+          impressionFiles,
+          config.maxFilesInParallel,
+          config.maxFinalizationFilesInParallel,
+        ),
+        config.rankUserIdColumns,
         config.maxFilesInParallel,
       )
     val stager =
@@ -196,16 +196,24 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
             manifests =
               ImpressionDeletionManifests(
                 GcsImpressionDeletionManifestObjects(storage, manifestPrefix)
-              ),
-            inventory = inventory.streamRawFileFamilies(request.rawVersionCutoff),
+              ) { session ->
+                stagingUploads.settle(session, staging)
+              },
+            inventory = inventory.registeredBefore(checkNotNull(request.rawVersionCutoff)),
+            lateRegistrations =
+              inventory.registeredDuringDeletion(checkNotNull(request.rawVersionCutoff)),
+            stillRegistered = inventory::stillRegistered,
             eligibleColumns = config.referenceBucketColumns.getValue(provider),
+            protectedIdentityColumns = config.protectedIdentityColumns.getValue(provider),
             protectedEventIdColumns = config.eventIdColumnsByProvider.getValue(provider),
-            canPreserveArchives = providerStorage.archives != null,
             canPurgeRankMaps = providerStorage.ranks != null,
+            rankKeyColumns = config.rankUserIdColumns[provider].orEmpty().values.toSet(),
             cleanupStaging = {
-              versions.purgeBatchedStaging(staging.child("batched").child(planId).toUri())
+              versions.purgeBatchedStaging(
+                staging.child("batched").child(planId).toUri(),
+                config.maxFinalizationFilesInParallel,
+              )
             },
-            savedRawFingerprintSources = inventory.streamSavedRawFingerprintSources(),
           )
         },
         publisher = publisher,
@@ -226,9 +234,6 @@ class ImpressionScrubAppRunner : BaseTeeAppRunner() {
       )
     runBlockingWithTelemetry { app.run() }
   }
-
-  private fun Properties.tokens(key: String): Set<String> =
-    getProperty(key, "").split(Regex("[,\\s]+")).filter { it.isNotBlank() }.toSet()
 
   private fun Properties.setting(key: String): String =
     requireNotNull(getProperty(key)?.takeIf { it.isNotBlank() }) {

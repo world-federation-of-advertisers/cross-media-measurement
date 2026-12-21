@@ -23,7 +23,7 @@ import java.net.URI
 import java.util.Properties
 import org.wfanet.measurement.config.edpaggregator.VidLabelingConfigs
 import org.wfanet.measurement.edpaggregator.rawimpressions.LabelerInputMapper
-import org.wfanet.measurement.edpaggregator.v1alpha.LabelerInputFieldMapping
+import org.wfanet.measurement.edpaggregator.rawimpressions.RankUserIdColumn
 import org.wfanet.measurement.storage.BlobUri
 import org.wfanet.measurement.storage.SelectedStorageClient
 
@@ -32,12 +32,23 @@ private val identityFieldPath = Regex("""profile_info\.[^.]+\.(user_id|user_id_f
 /**
  * Derives eligible raw Parquet columns from the trusted dispatcher config. Protects columns used
  * for any other labeler field, event template, or entity key in any of the provider's model lines,
- * and historical event ID columns needed for rank-map cleanup.
+ * and event ID columns that identify individual impressions.
  */
 fun referenceBucketColumnsByProvider(
   config: VidLabelingConfigs,
   eventIdColumnsByProvider: Map<String, Set<String>>,
-): Map<String, Set<String>> {
+): Map<String, Set<String>> =
+  identityColumnPoliciesByProvider(config, eventIdColumnsByProvider).mapValues { it.value.eligible }
+
+private data class IdentityColumnPolicy(
+  val eligible: Set<String>,
+  val protectedIdentities: Set<String>,
+)
+
+private fun identityColumnPoliciesByProvider(
+  config: VidLabelingConfigs,
+  eventIdColumnsByProvider: Map<String, Set<String>>,
+): Map<String, IdentityColumnPolicy> {
   val configsByProvider = config.configsList.groupBy { it.dataProvider }
   return eventIdColumnsByProvider.mapValues { (provider, eventIdColumns) ->
     val edpConfig =
@@ -60,30 +71,22 @@ fun referenceBucketColumnsByProvider(
       protectedColumns += model.requiredEntityKeyFieldMappingMap.values
       protectedColumns += model.optionalEntityKeyFieldMappingMap.values
     }
-    identityColumns.filterTo(mutableSetOf()) { it.isNotBlank() && it !in protectedColumns }
+    IdentityColumnPolicy(
+      identityColumns.filterTo(mutableSetOf()) { it.isNotBlank() && it !in protectedColumns },
+      identityColumns.intersect(protectedColumns),
+    )
   }
 }
 
 /**
- * Scalar columns used by the ranker, keyed by provider and model line.
- *
- * TODO(world-federation-of-advertisers/cross-media-measurement#5089): Replace this preview lookup
- *   with the model line's configured account identity before any production rank maps are built.
- *   All retained maps in a rollout use the fixed mapping for their provider and model line.
+ * Rank keys use the model line's configured scalar user ID, as in pool assignment and VID labeling.
  */
-fun rankEventIdColumnsByProvider(config: VidLabelingConfigs): Map<String, Map<String, String>> =
+fun rankUserIdColumnsByProvider(config: VidLabelingConfigs): Map<String, Map<String, String>> =
   config.configsList.associate { provider ->
     val columnsByModelLine =
       provider.modelLineConfigsMap
         .mapNotNull { (modelLine, model) ->
-          val mapping =
-            model.labelerInputFieldMappingList.singleOrNull { it.fieldPath == "event_id.id" }
-          val column =
-            mapping
-              ?.takeIf { it.sourceCase == LabelerInputFieldMapping.SourceCase.SCALAR }
-              ?.scalar
-              ?.column
-          if (column.isNullOrBlank()) null else modelLine to column
+          RankUserIdColumn.find(model.labelerInputFieldMappingList)?.let { modelLine to it }
         }
         .toMap()
     provider.dataProvider to columnsByModelLine
@@ -95,8 +98,10 @@ private constructor(
   val properties: Properties,
   val eventIdColumnsByProvider: Map<String, Set<String>>,
   val referenceBucketColumns: Map<String, Set<String>>,
-  val rankEventIdColumns: Map<String, Map<String, String>>,
+  val protectedIdentityColumns: Map<String, Set<String>>,
+  val rankUserIdColumns: Map<String, Map<String, String>>,
   val maxFilesInParallel: Int,
+  val maxFinalizationFilesInParallel: Int,
   val metadataInventoryRequestsPerSecond: Int,
 ) {
   val inputPrefix: BlobUri
@@ -143,12 +148,15 @@ private constructor(
         TextFormat.getParser().merge(it, labelerConfig)
       }
       val config = labelerConfig.build()
+      val policy = identityColumnPoliciesByProvider(config, eventIdColumnsByProvider)
       return ImpressionScrubConfiguration(
         properties,
         eventIdColumnsByProvider,
-        referenceBucketColumnsByProvider(config, eventIdColumnsByProvider),
-        rankEventIdColumnsByProvider(config),
+        policy.mapValues { it.value.eligible },
+        policy.mapValues { it.value.protectedIdentities },
+        rankUserIdColumnsByProvider(config),
         properties.positiveInt("max-files-in-parallel", 10),
+        properties.positiveInt("max-finalization-files-in-parallel", 8),
         properties.positiveInt(
           "metadata-inventory-requests-per-second",
           DEFAULT_METADATA_INVENTORY_REQUESTS_PER_SECOND,

@@ -32,12 +32,17 @@ import com.google.type.date
 import io.grpc.ManagedChannel
 import io.grpc.Status
 import io.grpc.netty.NettyServerBuilder
+import io.opentelemetry.api.common.AttributeKey
+import io.opentelemetry.sdk.metrics.SdkMeterProvider
+import io.opentelemetry.sdk.testing.exporter.InMemoryMetricReader
+import java.io.IOException
 import java.nio.file.Paths
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneOffset
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.test.assertFailsWith
@@ -107,7 +112,9 @@ import org.wfanet.measurement.edpaggregator.v1alpha.vidLabelingDispatcherParams
 import org.wfanet.measurement.edpaggregator.vidlabeler.LabeledImpressionsBlobKeys
 import org.wfanet.measurement.edpaggregator.vidlabeling.DataAvailabilitySyncWorkItems
 import org.wfanet.measurement.edpaggregator.vidlabeling.RawImpressionUploadManifestClassifier
+import org.wfanet.measurement.edpaggregator.vidlabeling.VidLabelingScheduledRunMetrics
 import org.wfanet.measurement.edpaggregator.vidlabeling.healing.DoneBlobReplayer
+import org.wfanet.measurement.edpaggregator.vidlabeling.healing.VidLabelingHealingController
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.CreateWorkItemRequest
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.EnsureWorkItemRequest
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.GetWorkItemRequest
@@ -122,11 +129,65 @@ import org.wfanet.measurement.securecomputation.datawatcher.WatchedBlobs
 
 @RunWith(JUnit4::class)
 class VidLabelingHealingControllerFunctionTest {
+
+  @Test
+  fun `scheduled healing records no-op success and propagated failure separately`() {
+    val reader = InMemoryMetricReader.create()
+    SdkMeterProvider.builder().registerMetricReader(reader).build().use { provider ->
+      var now = Instant.parse("2026-12-09T09:00:00Z")
+      val successTime = now.epochSecond
+      val metrics = VidLabelingScheduledRunMetrics(provider.get("vid-healing-test")) { now }
+      val successResponse = mock<com.google.cloud.functions.HttpResponse>()
+      val failedResponse = mock<com.google.cloud.functions.HttpResponse>()
+      VidLabelingHealingControllerFunction(metrics) {
+          VidLabelingHealingController.RunResult(
+            processedDataProviders = 0,
+            failedDataProviders = 0,
+          )
+        }
+        .service(httpRequest(), successResponse)
+      verify(successResponse).setStatusCode(204)
+      now = now.plusSeconds(60)
+      val partialResponse = mock<com.google.cloud.functions.HttpResponse>()
+      VidLabelingHealingControllerFunction(metrics) {
+          VidLabelingHealingController.RunResult(
+            processedDataProviders = 1,
+            failedDataProviders = 1,
+          )
+        }
+        .service(httpRequest(), partialResponse)
+      verify(partialResponse).setStatusCode(204)
+      val failure = IOException("controller failed")
+      val function = VidLabelingHealingControllerFunction(metrics) { throw failure }
+      assertThat(assertFailsWith<IOException> { function.service(httpRequest(), failedResponse) })
+        .hasMessageThat()
+        .isEqualTo(failure.message)
+      verify(failedResponse, never()).setStatusCode(204)
+      val samples = reader.collectAllMetrics().associateBy { it.name }
+      val result = AttributeKey.stringKey("result")
+      assertThat(
+          samples.getValue("edpa.vid_labeling.scheduled_runs").longSumData.points.map {
+            it.attributes.get(result) to it.value
+          }
+        )
+        .containsExactly("success" to 1L, "error" to 2L)
+      val lastSuccess =
+        samples.getValue("edpa.vid_labeling.scheduled_last_success").longGaugeData.points.single()
+      assertThat(lastSuccess.value).isEqualTo(successTime)
+      assertThat(lastSuccess.attributes.get(AttributeKey.stringKey("task"))).isEqualTo("healing")
+      assertThat(lastSuccess.attributes.get(AttributeKey.stringKey("data_provider_name")))
+        .isEqualTo("")
+    }
+  }
+
   @Test
   fun `service runs controller and returns no content`() {
     val invoked = CompletableDeferred<Unit>()
     val response = mock<com.google.cloud.functions.HttpResponse>()
-    val function = VidLabelingHealingControllerFunction { invoked.complete(Unit) }
+    val function = VidLabelingHealingControllerFunction {
+      invoked.complete(Unit)
+      VidLabelingHealingController.RunResult(processedDataProviders = 0, failedDataProviders = 0)
+    }
 
     function.service(httpRequest(), response)
 
@@ -233,9 +294,11 @@ class VidLabelingHealingControllerFunctionTest {
             }
           }
       }
+      val candidateUnavailable = AtomicBoolean(true)
       val candidates: RawImpressionUploadCorrectionCandidateServiceCoroutineImplBase = mockService {
         onBlocking { getRawImpressionUploadCorrectionCandidate(any()) }
-          .thenReturn(
+          .thenAnswer {
+            if (candidateUnavailable.get()) throw Status.UNAVAILABLE.asRuntimeException()
             rawImpressionUploadCorrectionCandidate {
               name = candidateName
               rawImpressionUpload = "$provider/rawImpressionUploads/candidate"
@@ -244,7 +307,7 @@ class VidLabelingHealingControllerFunctionTest {
               decision = RawImpressionUploadCorrectionCandidate.Decision.DECISION_APPLY_CANDIDATE
               uploadHealingOperation = operationName
             }
-          )
+          }
         onBlocking { purgeRawImpressionUploadCorrectionCandidates(any()) }
           .thenReturn(purgeRawImpressionUploadCorrectionCandidatesResponse {})
       }
@@ -393,9 +456,49 @@ class VidLabelingHealingControllerFunctionTest {
           defaults
             .`when`<GoogleCredentials> { GoogleCredentials.getApplicationDefault() }
             .thenReturn(credentials)
-          val response = mock<com.google.cloud.functions.HttpResponse>()
-          VidLabelingHealingControllerFunction().service(httpRequest(), response)
-          verify(response).setStatusCode(204)
+          val reader = InMemoryMetricReader.create()
+          SdkMeterProvider.builder().registerMetricReader(reader).build().use { meterProvider ->
+            var now = Instant.parse("2026-12-09T09:00:00Z")
+            val previousSuccess = now.epochSecond
+            val metrics =
+              VidLabelingScheduledRunMetrics(meterProvider.get("vid-healing-test")) { now }
+            metrics.record(VidLabelingScheduledRunMetrics.Task.HEALING, null, true)
+            val function = VidLabelingHealingControllerFunction(metrics)
+            fun lastSuccess() =
+              reader
+                .collectAllMetrics()
+                .single { it.name == "edpa.vid_labeling.scheduled_last_success" }
+                .longGaugeData
+                .points
+                .single()
+                .value
+
+            now = now.plusSeconds(60)
+            val failedResponse = mock<com.google.cloud.functions.HttpResponse>()
+            function.service(httpRequest(), failedResponse)
+            verify(failedResponse).setStatusCode(204)
+            assertThat(operation.get().state)
+              .isEqualTo(UploadHealingOperation.State.AVAILABILITY_HANDOFF_PENDING)
+            assertThat(retries).isEmpty()
+            assertThat(lastSuccess()).isEqualTo(previousSuccess)
+            candidateUnavailable.set(false)
+
+            now = now.plusSeconds(60)
+            val response = mock<com.google.cloud.functions.HttpResponse>()
+            function.service(httpRequest(), response)
+            verify(response).setStatusCode(204)
+            assertThat(lastSuccess()).isEqualTo(now.epochSecond)
+            val result = AttributeKey.stringKey("result")
+            assertThat(
+                reader
+                  .collectAllMetrics()
+                  .single { it.name == "edpa.vid_labeling.scheduled_runs" }
+                  .longSumData
+                  .points
+                  .map { it.attributes.get(result) to it.value }
+              )
+              .containsExactly("success" to 2L, "error" to 1L)
+          }
         }
         assertThat(operation.get().state).isEqualTo(UploadHealingOperation.State.COMPLETE)
         assertThat(retries.single().name).isEqualTo(original.name)
@@ -427,6 +530,7 @@ class VidLabelingHealingControllerFunctionTest {
         yield()
         afterSuspension = Tracing.currentW3CTraceContext()
       }
+      VidLabelingHealingController.RunResult(processedDataProviders = 0, failedDataProviders = 0)
     }
 
     function.service(httpRequest(), response)
@@ -451,6 +555,7 @@ class VidLabelingHealingControllerFunctionTest {
         yield()
         afterSuspension = Tracing.currentW3CTraceContext()
       }
+      VidLabelingHealingController.RunResult(processedDataProviders = 0, failedDataProviders = 0)
     }
 
     function.service(
