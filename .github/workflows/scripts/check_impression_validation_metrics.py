@@ -62,6 +62,7 @@ class MetricExport(NamedTuple):
     epoch: tuple[str, str]
     end: tuple[str, str]
     count: int | None
+    total: int
     mean: float | str | None
     baseline: tuple[tuple[str, str], int] | None
 
@@ -143,29 +144,32 @@ class Monitoring:
             instance = dict(series[2]).get("instance_id")
             snapshot = baseline.get(series_key(series))
             epoch = timestamp_key(series[-1])
+            total = point_count(value)
+            paired = metric in {"queries_total", "deviation_fraction"}
             if snapshot is None and epoch < first:
                 # A pre-existing worker can first export either old or new observations.
                 # Do not infer a delta. An export after the verdict can corroborate the
                 # event, and an all-zero cumulative histogram also proves exact zero.
-                if point_count(value) > 0:
+                if total > 0 or paired:
                     distribution = value.get("distributionValue")
-                    has_positive = distribution and zero_count(distribution) != point_count(value)
+                    has_positive = distribution and total > 0 and zero_count(distribution) != total
                     evidence = "positive cumulative observation" if has_positive else None
-                    yield MetricExport(label, instance, epoch, at, None, evidence, None)
+                    yield MetricExport(label, instance, epoch, at, None, total, evidence, None)
                 continue
             previous = snapshot["value"] if snapshot else {}
             previous_end = tuple(snapshot["end"]) if snapshot else epoch
             previous_count = point_count(previous)
-            count = point_count(value) - previous_count
+            count = total - previous_count
             if count < 0:
                 raise RuntimeError(f"Cumulative metric {metric} decreased within one series")
-            if count > 0 or metric in {"queries_total", "deviation_fraction"}:
+            if count > 0 or paired:
                 yield MetricExport(
                     label,
                     instance,
                     epoch,
                     at,
                     count,
+                    total,
                     added_nonzero_mean(value, previous, count) if count else None,
                     (previous_end, previous_count),
                 )
@@ -487,6 +491,7 @@ def export_problems(sources, exports, metrics, exact_zero_verdicts):
                     sample
                     for sample in exports.get(metric, ())
                     if sample.label == label
+                    and sample.total > 0
                     and sample.count != 0
                     and any(
                         sample.epoch <= at <= sample.end for at in attempts.get(sample.worker, ())
@@ -554,14 +559,15 @@ def deviation_export_problems(exports, zero_deviation_verdicts):
                 unexpected.add(
                     f"deviation_fraction for {series[0]} is not 0: mean {deviation.mean}"
                 )
-        if not comparable:
-            continue
-        if staggered:
-            # With different pre-run anchors, equal deltas could hide an observation
-            # missing from one current export. Compare cumulative counts in this epoch.
-            totals_match = query.count + query_count == deviation.count + deviation_count
-        else:
+        if query is not None and deviation is not None and (not comparable or staggered):
+            # Without matching anchors, compare raw totals without fabricating a delta.
+            # The exporter records one counter increment per histogram observation.
+            totals_match = query.total == deviation.total
+        elif comparable:
             totals_match = (query.count if query else 0) == (deviation.count if deviation else 0)
+        else:
+            # No pair to compare; each required metric still needs its own export.
+            continue
         if not totals_match:
             mismatches.add(series[0])
     if mismatches:
@@ -587,7 +593,9 @@ def unanchored_metric_problems(
             f"{metric} cannot rule out unexpected {sample.label}: no pre-run baseline"
             for metric, samples in exports.items()
             for sample in samples
-            if sample.count is None and sample.label not in allowed.get(metric, ())
+            if sample.count is None
+            and sample.total > 0
+            and sample.label not in allowed.get(metric, ())
         }
     )
 
