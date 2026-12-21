@@ -196,7 +196,7 @@ class MultimeasurementCompilerTest {
         overlappingComponents,
       )
 
-    val multimeasurement: Measurement.MultiMeasurement =
+    val multimeasurement: Measurement.Multimeasurement =
       Compiled(
           plan
             .compile(
@@ -747,8 +747,8 @@ class MultimeasurementCompilerTest {
 
   /** A compiled [ReportComputation] with its multimeasurement parsed. */
   private class Compiled(val reportComputation: ReportComputation) {
-    val multimeasurement: Measurement.MultiMeasurement =
-      Measurement.MultiMeasurement.parseFrom(reportComputation.multimeasurement)
+    val multimeasurement: Measurement.Multimeasurement =
+      Measurement.Multimeasurement.parseFrom(reportComputation.multimeasurement)
   }
 
   companion object {
@@ -931,7 +931,7 @@ class MultimeasurementCompilerTest {
       fill()
     }
 
-    private fun Measurement.MultiMeasurement.requisitionSpecs(): List<RequisitionSpec> =
+    private fun Measurement.Multimeasurement.requisitionSpecs(): List<RequisitionSpec> =
       dataProviderVectorsList
         .flatMap { it.vectorsList }
         .sortedBy { it.index }
