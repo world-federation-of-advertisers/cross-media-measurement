@@ -35,6 +35,7 @@ def reading(**overrides):
         "deviation_fraction": {},
         "skipped_queries": {"FILTER_NOT_SUPPORTED": 3},
         "cf_errors": {},
+        "nonzero_deviation": {},
     }
     observed.update(overrides)
     return observed
@@ -48,9 +49,15 @@ class FakeMonitoring:
         self.calls = 0
 
     def counts(self, metric, group_by, start, end, data_provider=None):
-        index = min(self.calls // 5, len(self.readings) - 1)
+        return self.read(metric)
+
+    def nonzero_means(self, metric, group_by, start, end, data_provider=None):
+        return self.read("nonzero_deviation")
+
+    def read(self, key):
+        index = min(self.calls // len(reading()), len(self.readings) - 1)
         self.calls += 1
-        return self.readings[index][metric]
+        return self.readings[index][key]
 
 
 class Clock:
@@ -72,6 +79,8 @@ def wait(monitoring, clock, **expected):
         expected.get("results", ["SKIPPED"]),
         expected.get("verdicts", []),
         expected.get("skip_reasons", ["FILTER_NOT_SUPPORTED"]),
+        zero_deviation_verdicts=expected.get("zero_deviation_verdicts", []),
+        allowed_skip_reasons=expected.get("allowed_skip_reasons", []),
         timeout=600,
         poll_interval=30,
         settle=120,
@@ -150,6 +159,65 @@ class ProblemsTest(unittest.TestCase):
         )
         self.assertEqual(unexpected, ["skipped_queries has unexpected validation_error=1"])
 
+    def test_allowed_skip_reason_may_be_observed(self):
+        self.assertEqual(
+            check.problems(
+                reading(skipped_queries={"FILTER_NOT_SUPPORTED": 2, "ENTITY_NOT_FOUND": 1}),
+                ["SKIPPED"],
+                [],
+                ["FILTER_NOT_SUPPORTED"],
+                allowed_skip_reasons=["ENTITY_NOT_FOUND"],
+            ),
+            ([], []),
+        )
+
+    def test_allowed_skip_reason_is_not_required(self):
+        self.assertEqual(
+            check.problems(
+                reading(),
+                ["SKIPPED"],
+                [],
+                ["FILTER_NOT_SUPPORTED"],
+                allowed_skip_reasons=["ENTITY_NOT_FOUND"],
+            ),
+            ([], []),
+        )
+
+    def test_allowed_skip_reason_does_not_allow_other_reasons(self):
+        _, unexpected = check.problems(
+            reading(skipped_queries={"FILTER_NOT_SUPPORTED": 2, "API_ERROR": 1}),
+            ["SKIPPED"],
+            [],
+            ["FILTER_NOT_SUPPORTED"],
+            allowed_skip_reasons=["ENTITY_NOT_FOUND"],
+        )
+        self.assertEqual(unexpected, ["skipped_queries has unexpected API_ERROR=1"])
+
+    def test_zero_deviation_verdict_with_zero_deviation_has_no_problems(self):
+        observed = reading(
+            report_results={"PASSED": 1},
+            queries_total={"PASS": 1, "WARNING": 1},
+            deviation_fraction={"PASS": 1, "WARNING": 1},
+            skipped_queries={},
+            nonzero_deviation={"WARNING": [0.05]},
+        )
+        self.assertEqual(
+            check.problems(observed, ["PASSED"], ["PASS", "WARNING"], [], ["PASS"]), ([], [])
+        )
+
+    def test_nonzero_deviation_for_a_zero_deviation_verdict_is_unexpected(self):
+        observed = reading(
+            report_results={"PASSED": 1},
+            queries_total={"PASS": 1},
+            deviation_fraction={"PASS": 1},
+            skipped_queries={},
+            nonzero_deviation={"PASS": [0.001]},
+        )
+        self.assertEqual(
+            check.problems(observed, ["PASSED"], ["PASS"], [], ["PASS"]),
+            ([], ["deviation_fraction for PASS is not 0: means [0.001]"]),
+        )
+
     def test_lagging_deviation_is_missing(self):
         missing, unexpected = check.problems(
             reading(
@@ -205,6 +273,35 @@ class WaitForOutcomesTest(unittest.TestCase):
             ["report_results has no SKIPPED", "skipped_queries has no FILTER_NOT_SUPPORTED"],
         )
         self.assertGreaterEqual(clock.now, START + 60 + 600)
+
+    def test_allowed_skip_reason_passes_after_settling(self):
+        clock = Clock()
+        observed = reading(skipped_queries={"FILTER_NOT_SUPPORTED": 2, "ENTITY_NOT_FOUND": 1})
+        _, found = wait(
+            FakeMonitoring([observed]), clock, allowed_skip_reasons=["ENTITY_NOT_FOUND"]
+        )
+        self.assertEqual(found, [])
+
+    def test_late_nonzero_pass_deviation_fails_after_settling(self):
+        passed = reading(
+            report_results={"PASSED": 1},
+            queries_total={"PASS": 1},
+            deviation_fraction={"PASS": 1},
+            skipped_queries={},
+        )
+        late = dict(passed, nonzero_deviation={"PASS": [0.2]})
+        clock = Clock()
+
+        _, found = wait(
+            FakeMonitoring([passed, late]),
+            clock,
+            results=["PASSED"],
+            verdicts=["PASS"],
+            skip_reasons=[],
+            zero_deviation_verdicts=["PASS"],
+        )
+
+        self.assertEqual(found, ["deviation_fraction for PASS is not 0: means [0.2]"])
 
     def test_outcome_missing_after_settling_needs_a_new_settle_period(self):
         lagging = reading(report_results={})
@@ -294,6 +391,29 @@ class MonitoringTest(unittest.TestCase):
             )
 
         self.assertEqual(counts, {"WARNING": 1})
+
+    def test_nonzero_means_returns_only_nonzero_distribution_means(self):
+        page = {
+            "timeSeries": [
+                {
+                    "metric": {"labels": {"edp_validation_verdict": "PASS"}},
+                    "points": [{"value": {"distributionValue": {"count": "2"}}}],
+                },
+                {
+                    "metric": {"labels": {"edp_validation_verdict": "WARNING"}},
+                    "points": [{"value": {"distributionValue": {"count": "1", "mean": 0.05}}}],
+                },
+            ]
+        }
+        monitoring = self.monitoring()
+        with mock.patch.object(
+            check, "urlopen", lambda request, timeout: io.BytesIO(json.dumps(page).encode())
+        ):
+            means = monitoring.nonzero_means(
+                "deviation_fraction", "edp_validation_verdict", START, START + 60, DATA_PROVIDER
+            )
+
+        self.assertEqual(means, {"WARNING": [0.05]})
 
     def test_unregistered_metric_counts_nothing(self):
         def urlopen(request, timeout):
