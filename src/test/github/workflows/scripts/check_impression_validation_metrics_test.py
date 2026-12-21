@@ -652,6 +652,7 @@ class CheckerCliTest(unittest.TestCase):
         sample_time=50,
         sample_worker=1,
         pass_histogram=True,
+        histogram_count=3,
         known_baseline=False,
         mean=0,
         skip_only=False,
@@ -698,7 +699,7 @@ class CheckerCliTest(unittest.TestCase):
                     if pass_histogram:
                         metric_values["deviation_fraction"] = (
                             "PASS",
-                            (3, mean, 1 if mean else 0),
+                            (histogram_count, mean, 1 if mean else 0),
                             (2, 0, 0),
                         )
                 response = {}
@@ -894,6 +895,18 @@ class CheckerCliTest(unittest.TestCase):
         )
         self.assertEqual(status, 0, output)
 
+    def test_delayed_baseline_cannot_hide_a_missing_current_histogram_observation(self):
+        status, output, _ = self.run_check(
+            lambda _: [self.event(self.REQUISITION)],
+            known_baseline=True,
+            delayed_histogram_baseline=True,
+            histogram_count=2,
+        )
+        self.assertEqual(status, 1)
+        self.assertIn(
+            "deviation_fraction export count does not match queries_total for PASS", output
+        )
+
     def test_delayed_histogram_with_positive_value_cannot_prove_exact_zero(self):
         status, output, _ = self.run_check(
             lambda _: [self.event(self.REQUISITION)],
@@ -904,6 +917,15 @@ class CheckerCliTest(unittest.TestCase):
         self.assertEqual(status, 1)
         self.assertIn("cannot prove exact zero", output)
         self.assertNotIn("is not 0", output)
+
+    def test_dedicated_cannot_ignore_an_unlogged_cloud_function_error(self):
+        status, output, _ = self.run_check(
+            lambda _: [self.event(self.REQUISITION)],
+            known_baseline=True,
+            unlogged_warm_metric="cf_errors",
+        )
+        self.assertEqual(status, 1)
+        self.assertIn("cf_errors cannot rule out unexpected http_503", output)
 
     def test_skip_only_cannot_ignore_an_unlogged_unexpected_metric_on_a_warm_worker(self):
         skip = self.event(self.REQUISITION, verdict="SKIPPED", reason="FILTER_NOT_SUPPORTED")
