@@ -357,7 +357,9 @@ class OperationalMetricsExport(
   }
 
   private suspend fun exportComputationParticipants() {
-    val pageSize = minOf(batchSize, MAX_COMPUTATION_PAGE_SIZE)
+    // A non-positive RPC limit would leave the computation stream unbounded.
+    val pageSize =
+      if (batchSize > 0) minOf(batchSize, MAX_COMPUTATION_PAGE_SIZE) else MAX_COMPUTATION_PAGE_SIZE
     var computationsQueryResponseSize: Int
 
     val query =

@@ -1466,6 +1466,20 @@ class OperationalMetricsExportTest {
     }
 
   @Test
+  fun `job bounds computation pages when batch size is zero`() = runBlocking {
+    whenever(measurementsMock.streamMeasurements(any())).thenReturn(flowOf())
+    val runEnd = DIRECT_MEASUREMENT.updateTime.toInstant().plusSeconds(1)
+
+    measurementExportJob(checkpointOf(DIRECT_MEASUREMENT), runEnd, batchSize = 0).execute()
+
+    val requests = argumentCaptor<StreamMeasurementsRequest>()
+    verify(measurementsMock, times(2)).streamMeasurements(requests.capture())
+    val computationRequest = requests.lastValue
+    assertThat(computationRequest.measurementView).isEqualTo(Measurement.View.COMPUTATION_STATS)
+    assertThat(computationRequest.limit).isEqualTo(250)
+  }
+
+  @Test
   fun `job uses specified batch size for computations`() = runBlocking {
     val computationMeasurement = COMPUTATION_MEASUREMENT
 
