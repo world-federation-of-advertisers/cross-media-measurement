@@ -19,9 +19,13 @@ package org.wfanet.measurement.duchy.mill.trustee.v2
 import com.google.common.truth.Truth.assertThat
 import com.google.protobuf.ByteString
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.assertFailsWith
+import kotlinx.coroutines.ExecutorCoroutineDispatcher
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.asFlow
 import kotlinx.coroutines.flow.emptyFlow
@@ -121,6 +125,31 @@ class ByteStringFlowInputStreamTest {
     stream.close()
 
     assertThat(stopped.await(10, TimeUnit.SECONDS)).isTrue()
+  }
+
+  @Test
+  fun `streams make progress when there are more streams than dispatcher threads`() {
+    val ioThread: ExecutorCoroutineDispatcher =
+      Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+    val reader: ExecutorService = Executors.newSingleThreadExecutor()
+    val streams: List<ByteStringFlowInputStream> =
+      (0 until 3).map { index ->
+        val chunks: List<ByteString> =
+          (0 until 5).map { chunkOf(start = index * 10 + it, size = 1) }
+        ByteStringFlowInputStream(chunks.asFlow(), ioThread, bufferedChunks = 1)
+      }
+    try {
+      // The other streams fill their buffers first. Reading the last one needs its collector to run
+      // on the only thread while they wait.
+      val bytes: ByteArray =
+        reader.submit<ByteArray> { streams.last().readAllBytes() }.get(10, TimeUnit.SECONDS)
+
+      assertThat(bytes).isEqualTo(byteArrayOf(20, 21, 22, 23, 24))
+    } finally {
+      streams.forEach { it.close() }
+      reader.shutdownNow()
+      ioThread.close()
+    }
   }
 
   companion object {

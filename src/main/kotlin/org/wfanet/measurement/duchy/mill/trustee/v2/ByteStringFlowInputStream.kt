@@ -18,26 +18,25 @@ package org.wfanet.measurement.duchy.mill.trustee.v2
 
 import com.google.protobuf.ByteString
 import java.io.InputStream
-import java.util.concurrent.ArrayBlockingQueue
-import java.util.concurrent.BlockingQueue
-import java.util.concurrent.TimeUnit
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 
 /**
  * A blocking [InputStream] over the chunks of [content].
  *
- * [content] is collected on [dispatcher], which must allow blocking, at most [bufferedChunks]
- * chunks ahead of the reader, so the stream holds a bounded number of chunks rather than the whole
- * content. An exception from [content] is rethrown to the reader. Closing the stream stops the
- * collection.
+ * [content] is collected on [dispatcher] at most [bufferedChunks] chunks ahead of the reader, so
+ * the stream holds a bounded number of chunks rather than the whole content. While the buffer is
+ * full, the collector suspends rather than holding a thread of [dispatcher], so any number of
+ * streams can share a dispatcher with fewer threads. An exception from [content] is rethrown to the
+ * reader. Closing the stream stops the collection.
  */
 class ByteStringFlowInputStream(
   content: Flow<ByteString>,
@@ -52,7 +51,7 @@ class ByteStringFlowInputStream(
     class Failure(val cause: Throwable) : Item
   }
 
-  private val items: BlockingQueue<Item> = ArrayBlockingQueue(bufferedChunks)
+  private val items: Channel<Item>
   private val scope = CoroutineScope(dispatcher + Job())
 
   /** The unread part of the current chunk. */
@@ -61,16 +60,11 @@ class ByteStringFlowInputStream(
 
   init {
     require(bufferedChunks > 0) { "bufferedChunks must be positive" }
+    items = Channel(bufferedChunks)
     scope.launch {
-      // Blocks only on the queue, with periodic cancellation checks, on a dispatcher for blocking.
-      fun put(item: Item) {
-        while (!items.offer(item, PUT_POLL_MILLIS, TimeUnit.MILLISECONDS)) {
-          ensureActive()
-        }
-      }
       val last: Item =
         try {
-          content.collect { put(Item.Chunk(it)) }
+          content.collect { items.send(Item.Chunk(it)) }
           Item.End
         } catch (e: CancellationException) {
           throw e
@@ -78,7 +72,7 @@ class ByteStringFlowInputStream(
           // Any failure must reach the reader, which otherwise waits for an item forever.
           Item.Failure(e)
         }
-      put(last)
+      items.send(last)
     }
   }
 
@@ -99,7 +93,7 @@ class ByteStringFlowInputStream(
       if (done) {
         return -1
       }
-      when (val item: Item = items.take()) {
+      when (val item: Item = runBlocking { items.receive() }) {
         is Item.Chunk -> current = item.bytes.newInput()
         Item.End -> {
           done = true
@@ -117,10 +111,6 @@ class ByteStringFlowInputStream(
     done = true
     current = nullInputStream()
     scope.cancel()
-    items.clear()
-  }
-
-  companion object {
-    private const val PUT_POLL_MILLIS = 100L
+    items.cancel()
   }
 }
