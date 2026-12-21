@@ -63,6 +63,7 @@ class MetricExport(NamedTuple):
     end: tuple[str, str]
     count: int | None
     mean: float | str | None
+    baseline: tuple[tuple[str, str], int] | None
 
 
 class Monitoring:
@@ -90,7 +91,7 @@ class Monitoring:
         for sample in self._changes(metric, group_by, start, end, data_provider):
             if exports is not None:
                 exports.setdefault(metric, []).append(sample)
-            if sample.count is not None:
+            if sample.count:
                 counts[sample.label] = counts.get(sample.label, 0) + sample.count
         return counts
 
@@ -101,7 +102,7 @@ class Monitoring:
         for sample in self._changes("deviation_fraction", VERDICT_LABEL, start, end, data_provider):
             if exports is not None:
                 exports.setdefault("deviation_fraction", []).append(sample)
-            if sample.count is None:
+            if not sample.count:
                 continue
             counts[sample.label] = counts.get(sample.label, 0) + sample.count
             if sample.mean is not None:
@@ -112,8 +113,8 @@ class Monitoring:
         """Reads a bounded pre-test snapshot once, before the reports are created."""
         return {
             metric: {
-                series_key(series): baseline_value(value)
-                for series, (_, value, _) in self._latest_snapshots(
+                series_key(series): {"end": at, "value": baseline_value(value)}
+                for series, (at, value, _) in self._latest_snapshots(
                     self._filter(metric, data_provider if metric != "report_results" else None),
                     rfc3339(start - BASELINE_LOOKBACK_SECONDS),
                     rfc3339(start),
@@ -140,9 +141,9 @@ class Monitoring:
         for series, (at, value, labels) in latest.items():
             label = labels.get(group_by, "")
             instance = dict(series[2]).get("instance_id")
-            previous = baseline.get(series_key(series))
+            snapshot = baseline.get(series_key(series))
             epoch = timestamp_key(series[-1])
-            if previous is None and epoch < first:
+            if snapshot is None and epoch < first:
                 # A pre-existing worker can first export either old or new observations.
                 # Do not infer a delta. An export after the verdict can corroborate the
                 # event, and an all-zero cumulative histogram also proves exact zero.
@@ -150,15 +151,23 @@ class Monitoring:
                     distribution = value.get("distributionValue")
                     has_positive = distribution and zero_count(distribution) != point_count(value)
                     evidence = "positive cumulative observation" if has_positive else None
-                    yield MetricExport(label, instance, epoch, at, None, evidence)
+                    yield MetricExport(label, instance, epoch, at, None, evidence, None)
                 continue
-            previous = previous or {}
-            count = point_count(value) - point_count(previous)
+            previous = snapshot["value"] if snapshot else {}
+            previous_end = tuple(snapshot["end"]) if snapshot else epoch
+            previous_count = point_count(previous)
+            count = point_count(value) - previous_count
             if count < 0:
                 raise RuntimeError(f"Cumulative metric {metric} decreased within one series")
-            if count > 0:
+            if count > 0 or metric in {"queries_total", "deviation_fraction"}:
                 yield MetricExport(
-                    label, instance, epoch, at, count, added_nonzero_mean(value, previous, count)
+                    label,
+                    instance,
+                    epoch,
+                    at,
+                    count,
+                    added_nonzero_mean(value, previous, count) if count else None,
+                    (previous_end, previous_count),
                 )
 
     def _latest_snapshots(self, metric_filter, start, end):
@@ -478,6 +487,7 @@ def export_problems(sources, exports, metrics, exact_zero_verdicts):
                     sample
                     for sample in exports.get(metric, ())
                     if sample.label == label
+                    and sample.count != 0
                     and any(
                         sample.epoch <= at <= sample.end for at in attempts.get(sample.worker, ())
                     )
@@ -498,35 +508,81 @@ def export_problems(sources, exports, metrics, exact_zero_verdicts):
     return sorted(missing), unknown
 
 
-def deviation_export_problems(exports):
-    """Compares proven deltas wherever both sides have a known baseline."""
+def deviation_export_problems(exports, zero_deviation_verdicts):
+    """Checks counts and exact zero wherever the two baseline anchors support them."""
 
-    def count_by_worker(metric):
-        counts = Counter()
-        unanchored = set()
-        for sample in exports.get(metric, ()):
-            series = sample.label, sample.worker, sample.epoch
-            if sample.count is None:
-                unanchored.add(series)
+    def samples_by_worker(metric):
+        return {
+            (sample.label, sample.worker, sample.epoch): sample
+            for sample in exports.get(metric, ())
+        }
+
+    queries = samples_by_worker("queries_total")
+    deviations = samples_by_worker("deviation_fraction")
+    mismatches = set()
+    missing = set()
+    unexpected = set()
+    for series in queries.keys() | deviations.keys():
+        query = queries.get(series)
+        deviation = deviations.get(series)
+        comparable = not (
+            (query is not None and query.count is None)
+            or (deviation is not None and deviation.count is None)
+        )
+        staggered = False
+        histogram_may_include_older_observations = False
+        if comparable and query is not None and deviation is not None:
+            query_end, query_count = query.baseline
+            deviation_end, deviation_count = deviation.baseline
+            # Separate Monitoring reads can see different pre-run collection points.
+            staggered = query_end != deviation_end and query_count != deviation_count
+            histogram_may_include_older_observations = (
+                deviation_end < query_end and deviation_count < query_count
+            )
+        if (
+            deviation is not None
+            and deviation.count is not None
+            and deviation.mean is not None
+            and series[0] in zero_deviation_verdicts
+        ):
+            if histogram_may_include_older_observations:
+                missing.add(
+                    f"deviation_fraction cannot prove exact zero for {series[0]}: "
+                    "the pre-run histogram was older than the query count"
+                )
             else:
-                counts[series] += sample.count
-        return counts, unanchored
+                unexpected.add(
+                    f"deviation_fraction for {series[0]} is not 0: mean {deviation.mean}"
+                )
+        # Each metric still needs its own export when its delta is not comparable.
+        if (
+            comparable
+            and not staggered
+            and (query.count if query else 0) != (deviation.count if deviation else 0)
+        ):
+            mismatches.add(series[0])
+    if mismatches:
+        missing.add(
+            f"deviation_fraction export count does not match queries_total for "
+            f"{', '.join(sorted(mismatches))}"
+        )
+    return sorted(missing), sorted(unexpected)
 
-    queries, unanchored_queries = count_by_worker("queries_total")
-    deviations, unanchored_deviations = count_by_worker("deviation_fraction")
-    comparable = (queries.keys() | deviations.keys()) - unanchored_queries - unanchored_deviations
-    mismatches = sorted(
+
+def unanchored_skip_only_problems(exports, expected_results, expected_skips, allowed_skips):
+    """A warm, unexpected reading cannot be excluded just because its event is missing."""
+    allowed = {
+        "report_results": set(expected_results),
+        "skipped_queries": set(expected_skips) | set(allowed_skips),
+    }
+    return sorted(
         {
-            label
-            for label, worker, epoch in comparable
-            if queries[label, worker, epoch] != deviations[label, worker, epoch]
+            f"{metric} cannot rule out unexpected {sample.label}: no pre-run baseline"
+            for metric, samples in exports.items()
+            for sample in samples
+            if sample.count is None and sample.label not in allowed.get(metric, ())
         }
     )
-    if mismatches:
-        return [
-            f"deviation_fraction export count does not match queries_total for {', '.join(mismatches)}"
-        ]
-    return []
 
 
 def problems(
@@ -627,13 +683,6 @@ def wait_for_outcomes(
         end = int(clock())
         exports = {} if require_outcome_events else None
         observed = collect(monitoring, data_provider, start, end, exports=exports)
-        expectations = (
-            expected_results,
-            expected_verdicts,
-            expected_skip_reasons,
-            zero_deviation_verdicts,
-            allowed_skip_reasons,
-        )
         corroborated_exports = None
         event_missing, event_unexpected = [], []
         if require_outcome_events:
@@ -665,9 +714,25 @@ def wait_for_outcomes(
                 zero_deviation_verdicts,
             )
             event_missing.extend(export_missing)
-            event_missing.extend(deviation_export_problems(exports))
+            deviation_missing, deviation_unexpected = deviation_export_problems(
+                exports, zero_deviation_verdicts
+            )
+            event_missing.extend(deviation_missing)
+            event_unexpected.extend(deviation_unexpected)
+            if expected_requisitions is None:
+                event_missing.extend(
+                    unanchored_skip_only_problems(
+                        exports, expected_results, expected_skip_reasons, allowed_skip_reasons
+                    )
+                )
         missing, unexpected = problems(
-            observed, *expectations, corroborated_exports=corroborated_exports
+            observed,
+            expected_results,
+            expected_verdicts,
+            expected_skip_reasons,
+            () if require_outcome_events else zero_deviation_verdicts,
+            allowed_skip_reasons,
+            corroborated_exports=corroborated_exports,
         )
         missing.extend(event_missing)
         unexpected.extend(event_unexpected)

@@ -656,6 +656,8 @@ class CheckerCliTest(unittest.TestCase):
         mean=0,
         skip_only=False,
         extra_anchored_mismatch=False,
+        delayed_histogram_baseline=False,
+        unlogged_warm_metric=None,
     ):
         clock = Clock()
         queries = []
@@ -702,6 +704,10 @@ class CheckerCliTest(unittest.TestCase):
                 response = {}
                 if metric in metric_values:
                     value, post, prior = metric_values[metric]
+                    baseline_time = -10
+                    if delayed_histogram_baseline and metric == "deviation_fraction":
+                        # The paired histogram export at -10 has not arrived yet.
+                        baseline_time, prior = -30, (1, 0, 0)
                     is_baseline = query["interval.endTime"] == [start]
                     if not is_baseline or known_baseline:
                         response = {
@@ -711,7 +717,7 @@ class CheckerCliTest(unittest.TestCase):
                                     value,
                                     sample_worker,
                                     START - 2000,
-                                    (-10, prior) if is_baseline else (sample_time, post),
+                                    (baseline_time, prior) if is_baseline else (sample_time, post),
                                 ),
                             ]
                         }
@@ -728,6 +734,15 @@ class CheckerCliTest(unittest.TestCase):
                             START - 120,
                             (-10 if is_baseline else sample_time, value),
                         )
+                    )
+                if unlogged_warm_metric == metric and query["interval.endTime"] != [start]:
+                    value, observation = {
+                        "cf_errors": ("http_503", 1),
+                        "queries_total": ("WARNING", 1),
+                        "deviation_fraction": ("WARNING", (1, 0.04, 1)),
+                    }[metric]
+                    response.setdefault("timeSeries", []).append(
+                        series(label, value, 2, START - 2000, (sample_time, observation))
                     )
             return io.BytesIO(json.dumps(response).encode())
 
@@ -870,6 +885,42 @@ class CheckerCliTest(unittest.TestCase):
         self.assertIn(
             "deviation_fraction export count does not match queries_total for PASS", output
         )
+
+    def test_delayed_histogram_at_snapshot_does_not_create_a_permanent_parity_mismatch(self):
+        status, output, _ = self.run_check(
+            lambda _: [self.event(self.REQUISITION)],
+            known_baseline=True,
+            delayed_histogram_baseline=True,
+        )
+        self.assertEqual(status, 0, output)
+
+    def test_delayed_histogram_with_positive_value_cannot_prove_exact_zero(self):
+        status, output, _ = self.run_check(
+            lambda _: [self.event(self.REQUISITION)],
+            known_baseline=True,
+            delayed_histogram_baseline=True,
+            mean=0.01 / 3,
+        )
+        self.assertEqual(status, 1)
+        self.assertIn("cannot prove exact zero", output)
+        self.assertNotIn("is not 0", output)
+
+    def test_skip_only_cannot_ignore_an_unlogged_unexpected_metric_on_a_warm_worker(self):
+        skip = self.event(self.REQUISITION, verdict="SKIPPED", reason="FILTER_NOT_SUPPORTED")
+        for metric, label in (
+            ("cf_errors", "http_503"),
+            ("queries_total", "WARNING"),
+            ("deviation_fraction", "WARNING"),
+        ):
+            with self.subTest(metric=metric):
+                status, output, _ = self.run_check(
+                    lambda _: [skip],
+                    skip_only=True,
+                    known_baseline=True,
+                    unlogged_warm_metric=metric,
+                )
+                self.assertEqual(status, 1)
+                self.assertIn(f"{metric} cannot rule out unexpected {label}", output)
 
     def test_dedicated_cli_rejects_a_manifest_missing_an_mrc_requisition(self):
         project = "halo-cmm-dev"
