@@ -37,6 +37,7 @@ import com.google.cloud.bigquery.storage.v1.WriteStream
 import com.google.common.truth.Truth.assertThat
 import com.google.common.truth.extensions.proto.ProtoTruth.assertThat
 import com.google.protobuf.ByteString
+import com.google.protobuf.InvalidProtocolBufferException
 import com.google.protobuf.timestamp
 import com.google.protobuf.util.Timestamps
 import com.google.rpc.Code
@@ -67,6 +68,7 @@ import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import org.wfanet.measurement.api.Version
 import org.wfanet.measurement.api.v2alpha.EncryptionPublicKey
+import org.wfanet.measurement.api.v2alpha.MeasurementSpec
 import org.wfanet.measurement.api.v2alpha.MeasurementSpecKt
 import org.wfanet.measurement.api.v2alpha.differentialPrivacyParams
 import org.wfanet.measurement.api.v2alpha.encryptionPublicKey
@@ -229,7 +231,158 @@ class OperationalMetricsExportTest {
   }
 
   @Test
+  fun `requisition metrics check reads a page and resumes using the last row`() = runBlocking {
+    val nextProvider =
+      REQUISITION.copy {
+        externalDataProviderId += 1
+        externalRequisitionId -= 1
+      }
+    val nextRequisition = nextProvider.copy { externalRequisitionId += 1 }
+    whenever(requisitionsMock.streamRequisitions(any()))
+      .thenReturn(flowOf(REQUISITION, nextProvider), flowOf(nextRequisition))
+
+    checkRequisitionReads()
+
+    val request = argumentCaptor<StreamRequisitionsRequest>()
+    verify(requisitionsMock, times(2)).streamRequisitions(request.capture())
+    assertThat(request.firstValue)
+      .isEqualTo(
+        streamRequisitionsRequest {
+          requisitionView = StreamRequisitionsRequest.View.METRICS
+          limit = 2
+          filter =
+            StreamRequisitionsRequestKt.filter {
+              states += Requisition.State.FULFILLED
+              states += Requisition.State.REFUSED
+            }
+        }
+      )
+    assertThat(request.secondValue)
+      .isEqualTo(
+        request.firstValue.copy {
+          filter =
+            filter.copy {
+              after =
+                StreamRequisitionsRequestKt.FilterKt.after {
+                  updateTime = nextProvider.updateTime
+                  externalDataProviderId = nextProvider.externalDataProviderId
+                  externalRequisitionId = nextProvider.externalRequisitionId
+                }
+            }
+        }
+      )
+  }
+
+  @Test
+  fun `requisition metrics check starts from the saved checkpoint`() = runBlocking {
+    whenever(requisitionsMock.streamRequisitions(any())).thenReturn(flowOf())
+    val checkpoint = REQUISITION_2
+
+    checkRequisitionReads(checkpoint)
+
+    val request = argumentCaptor<StreamRequisitionsRequest>()
+    verify(requisitionsMock).streamRequisitions(request.capture())
+    assertThat(request.firstValue.filter.after)
+      .isEqualTo(
+        StreamRequisitionsRequestKt.FilterKt.after {
+          updateTime = checkpoint.updateTime
+          externalDataProviderId = checkpoint.externalDataProviderId
+          externalRequisitionId = checkpoint.externalRequisitionId
+        }
+      )
+  }
+
+  @Test
+  fun `requisition metrics check propagates deadline exceeded after streaming a row`() =
+    runBlocking {
+      val failure = io.grpc.Status.DEADLINE_EXCEEDED
+      whenever(requisitionsMock.streamRequisitions(any()))
+        .thenReturn(
+          flowOf(REQUISITION, REQUISITION_2),
+          flow {
+            emit(REQUISITION_2.copy { externalRequisitionId += 1 })
+            throw failure.asException()
+          },
+        )
+
+      val thrown = assertFailsWith<StatusException> { checkRequisitionReads() }
+
+      assertThat(thrown.status.code).isEqualTo(failure.code)
+    }
+
+  @Test
+  fun `requisition metrics check rejects an invalid measurement spec on the resumed page`() =
+    runBlocking<Unit> {
+      val invalidRequisition =
+        REQUISITION_2.copy {
+          externalRequisitionId += 1
+          parentMeasurement =
+            parentMeasurement.copy { measurementSpec = ByteString.copyFrom(byteArrayOf(0)) }
+        }
+      whenever(requisitionsMock.streamRequisitions(any()))
+        .thenReturn(flowOf(REQUISITION, REQUISITION_2), flowOf(invalidRequisition))
+
+      assertFailsWith<InvalidProtocolBufferException> { checkRequisitionReads() }
+    }
+
+  @Test
+  fun `requisition metrics check rejects a repeated page`() = runBlocking {
+    val firstPage = flowOf(REQUISITION, REQUISITION_2)
+    whenever(requisitionsMock.streamRequisitions(any())).thenReturn(firstPage, firstPage)
+
+    val error = assertFailsWith<IllegalStateException> { checkRequisitionReads() }
+
+    assertThat(error).hasMessageThat().contains("must advance past the previous cursor")
+  }
+
+  private suspend fun checkRequisitionReads(checkpoint: Requisition? = null) {
+    val checkpointRow =
+      checkpoint?.let {
+        FieldValueList.of(
+          listOf(
+              Timestamps.toNanos(it.updateTime),
+              it.externalDataProviderId,
+              it.externalRequisitionId,
+            )
+            .map { value -> FieldValue.of(FieldValue.Attribute.PRIMITIVE, value.toString()) },
+          LATEST_REQUISITION_FIELD_LIST,
+        )
+      }
+    val result: TableResult = mock {
+      whenever(it.iterateAll()).thenReturn(listOfNotNull(checkpointRow))
+    }
+    val bigQuery: BigQuery = mock { whenever(it.query(any())).thenReturn(result) }
+    OperationalMetricsExport.checkRequisitionReads(
+      requisitionsClient,
+      bigQuery,
+      DATASET_ID,
+      LATEST_REQUISITION_READ_TABLE_ID,
+      batchSize = 2,
+    )
+  }
+
+  @Test
   fun `job successfully creates protos for appending to streams`() = runBlocking {
+    val multiSpec =
+      measurementSpec {
+          measurementPublicKey = PUBLIC_API_ENCRYPTION_PUBLIC_KEY.pack()
+          multi = MeasurementSpec.MultiMeasurementSpec.getDefaultInstance()
+        }
+        .toByteString()
+    val multiMeasurement =
+      DIRECT_MEASUREMENT.copy { details = details.copy { measurementSpec = multiSpec } }
+    val multiRequisition =
+      REQUISITION_2.copy {
+        parentMeasurement = parentMeasurement.copy { measurementSpec = multiSpec }
+      }
+    whenever(measurementsMock.streamMeasurements(any())).thenAnswer {
+      val request: StreamMeasurementsRequest = it.getArgument(0)
+      if (request.limit == 1) flowOf(multiMeasurement)
+      else flowOf(multiMeasurement, COMPUTATION_MEASUREMENT)
+    }
+    whenever(requisitionsMock.streamRequisitions(any()))
+      .thenReturn(flowOf(REQUISITION, multiRequisition))
+
     val tableResultMock: TableResult = mock { tableResult ->
       whenever(tableResult.iterateAll()).thenReturn(emptyList())
     }
@@ -296,7 +449,7 @@ class OperationalMetricsExportTest {
               externalIdToApiId(DIRECT_MEASUREMENT.externalMeasurementConsumerId)
             measurementId = externalIdToApiId(DIRECT_MEASUREMENT.externalMeasurementId)
             isDirect = true
-            measurementType = MeasurementType.REACH_AND_FREQUENCY
+            measurementType = MeasurementType.MULTI
             state = MeasurementsTableRow.State.SUCCEEDED
             createTime = DIRECT_MEASUREMENT.createTime
             updateTime = DIRECT_MEASUREMENT.updateTime
@@ -351,7 +504,7 @@ class OperationalMetricsExportTest {
             requisitionId = externalIdToApiId(REQUISITION_2.externalRequisitionId)
             dataProviderId = externalIdToApiId(REQUISITION_2.externalDataProviderId)
             isDirect = true
-            measurementType = MeasurementType.REACH_AND_FREQUENCY
+            measurementType = MeasurementType.MULTI
             buildLabel = REQUISITION_2.details.fulfillmentContext.buildLabel
             warnings += REQUISITION_2.details.fulfillmentContext.warningsList
             state = RequisitionsTableRow.State.FULFILLED
@@ -1104,6 +1257,7 @@ class OperationalMetricsExportTest {
           .ignoringRepeatedFieldOrder()
           .isEqualTo(
             streamRequisitionsRequest {
+              requisitionView = StreamRequisitionsRequest.View.METRICS
               filter =
                 StreamRequisitionsRequestKt.filter {
                   states += Requisition.State.FULFILLED
@@ -1185,6 +1339,7 @@ class OperationalMetricsExportTest {
         .ignoringRepeatedFieldOrder()
         .isEqualTo(
           streamRequisitionsRequest {
+            requisitionView = StreamRequisitionsRequest.View.METRICS
             filter =
               StreamRequisitionsRequestKt.filter {
                 states += Requisition.State.FULFILLED
@@ -1571,6 +1726,41 @@ class OperationalMetricsExportTest {
       assertFailsWith<StatusException> { operationalMetricsExport.execute() }
     }
   }
+
+  @Test
+  fun `job leaves the last complete requisition page intact after a repeated page`() =
+    runBlocking<Unit> {
+      val tableResult: TableResult = mock { whenever(it.iterateAll()).thenReturn(emptyList()) }
+      val bigQuery: BigQuery = mock { whenever(it.query(any())).thenReturn(tableResult) }
+      whenever(measurementsMock.streamMeasurements(any())).thenReturn(flowOf())
+      val firstPage = flowOf(REQUISITION, REQUISITION_2)
+      whenever(requisitionsMock.streamRequisitions(any())).thenReturn(firstPage, firstPage)
+
+      val operationalMetricsExport =
+        OperationalMetricsExport(
+          measurementsClient = measurementsClient,
+          requisitionsClient = requisitionsClient,
+          bigQuery = bigQuery,
+          bigQueryWriteClient = bigQueryWriteClientMock,
+          projectId = PROJECT_ID,
+          datasetId = DATASET_ID,
+          latestMeasurementReadTableId = LATEST_MEASUREMENT_READ_TABLE_ID,
+          measurementsTableId = MEASUREMENTS_TABLE_ID,
+          latestRequisitionReadTableId = LATEST_REQUISITION_READ_TABLE_ID,
+          requisitionsTableId = REQUISITIONS_TABLE_ID,
+          latestComputationReadTableId = LATEST_COMPUTATION_READ_TABLE_ID,
+          computationParticipantStagesTableId = COMPUTATION_PARTICIPANT_STAGES_TABLE_ID,
+          streamWriterFactory = streamWriterFactoryTestImpl,
+          clock = MEASUREMENT_TEST_CLOCK,
+          batchSize = 2,
+        )
+
+      val error = assertFailsWith<IllegalStateException> { operationalMetricsExport.execute() }
+
+      assertThat(error).hasMessageThat().contains("must advance past the previous cursor")
+      verify(requisitionsStreamWriterMock).append(any())
+      verify(latestRequisitionReadStreamWriterMock).append(any())
+    }
 
   @Test
   fun `job fails when bigquery append fails with internal too many times`() {

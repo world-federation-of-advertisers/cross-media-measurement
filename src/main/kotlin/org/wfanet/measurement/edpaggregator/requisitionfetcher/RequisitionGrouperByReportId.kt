@@ -163,6 +163,11 @@ class RequisitionGrouperByReportId(
           "Inconsistent entity_key for $eventGroupName in report $reportId: $entityKeys"
         }
 
+        val mediaTypes = allDetails.map { it.mediaTypesList.toSet() }.distinct()
+        require(mediaTypes.size == 1) {
+          "Inconsistent media_types for $eventGroupName in report $reportId: $mediaTypes"
+        }
+
         val intervals = allDetails.flatMap { it.collectionIntervalsList }
         val merged = unionIntervals(intervals)
         eventGroupMapEntry {
@@ -173,6 +178,7 @@ class RequisitionGrouperByReportId(
             if (allDetails.first().hasEntityKey()) {
               entityKey = entityKeys.single()
             }
+            this.mediaTypes += allDetails.first().mediaTypesList
           }
         }
       }

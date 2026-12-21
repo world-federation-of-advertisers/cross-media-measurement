@@ -70,6 +70,23 @@ message StreamRequisitionsRequest {
   // The maximum number of results to return. If not specified or 0, it implies
   // unlimited.
   int32 limit = 2;
+
+  enum View {
+    // Defaults to FULL.
+    VIEW_UNSPECIFIED = 0;
+
+    // The complete Requisition.
+    FULL = 1;
+
+    // External MeasurementConsumer, Measurement, DataProvider, and
+    // Requisition IDs, state, update time, fulfillment context, and the
+    // parent Measurement's create time, API version, specification, and
+    // protocol configuration. Other fields are unset.
+    METRICS = 2;
+  }
+
+  // Controls the fields returned for each Requisition.
+  View requisition_view = 3;
 }
 
 message FulfillRequisitionRequest {

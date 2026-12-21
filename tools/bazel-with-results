@@ -75,6 +75,8 @@ def main(argv: list[str]) -> int:
         args[option_index:option_index] = [
             "--bes_upload_mode=wait_for_upload_complete",
             f"--build_event_json_file={event_file}",
+            # Keep the recovery file independent of remote artifact uploads.
+            "--build_event_json_file_path_conversion=false",
         ]
         try:
             result = subprocess.run(args, check=False)

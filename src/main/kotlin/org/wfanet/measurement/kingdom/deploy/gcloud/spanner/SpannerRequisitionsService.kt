@@ -85,9 +85,13 @@ class SpannerRequisitionsService(
         .asRuntimeException()
     }
 
-    return StreamRequisitions(requestFilter, request.limit).execute(client.singleUse()).map {
-      it.requisition
+    grpcRequire(request.requisitionView != StreamRequisitionsRequest.View.UNRECOGNIZED) {
+      "requisition_view is unrecognized"
     }
+
+    return StreamRequisitions(requestFilter, request.limit, request.requisitionView)
+      .execute(client.singleUse())
+      .map { it.requisition }
   }
 
   override suspend fun fulfillRequisition(request: FulfillRequisitionRequest): Requisition {
