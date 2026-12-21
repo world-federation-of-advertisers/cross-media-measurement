@@ -193,6 +193,9 @@ class TrusTeeV2Mill(
     require(protocol.dataProviderResourceId.isNotEmpty()) {
       "Requisition $requisitionId has no DataProvider"
     }
+    // TODO(world-federation-of-advertisers/cross-media-measurement#2624): Check the fulfillment's
+    //  population fingerprint against the Population the Kingdom pinned, since a vector over the
+    //  wrong VID ranges can still have the right length.
     val blob: Blob = getRequisitionBlob(requisition)
     return BaseVector(
       index = details.vectorIndex,
