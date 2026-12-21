@@ -69,17 +69,17 @@ class Monitoring:
             counts[label] = counts.get(label, 0) + count
         return counts
 
-    def nonzero_means(self, metric, group_by, start, end, data_provider=None):
-        """Returns diagnostics for nonzero observations in the window by label.
-
-        A label is absent when all its observations were zero. The mean is diagnostic:
-        the cumulative bucket counts distinguish zero from positive values exactly.
-        """
-        means = {}
-        for label, _, mean in self._changes(metric, group_by, start, end, data_provider):
+    def deviation_summary(self, start, end, data_provider):
+        """Returns observation counts and nonzero diagnostics from the same histogram read."""
+        counts = {}
+        nonzero = {}
+        for verdict, count, mean in self._changes(
+            "deviation_fraction", VERDICT_LABEL, start, end, data_provider
+        ):
+            counts[verdict] = counts.get(verdict, 0) + count
             if mean is not None:
-                means.setdefault(label, []).append(mean)
-        return means
+                nonzero.setdefault(verdict, []).append(mean)
+        return counts, nonzero
 
     def _changes(self, metric, group_by, start, end, data_provider=None):
         """Yields the count and mean added to each cumulative series during the test."""
@@ -232,25 +232,21 @@ def point_count(value):
 
 
 def collect(monitoring, data_provider, start, end):
-    """Returns the observed counts of each outcome metric."""
+    """Returns the observed counts and deviation diagnostics for the test window."""
+    # report_results has no DataProvider label. Only the checked DataProvider has impression
+    # validation configured in the CMMS environments, so every result is one of its own.
+    report_results = monitoring.counts("report_results", RESULT_LABEL, start, end)
+    queries_total = monitoring.counts("queries_total", VERDICT_LABEL, start, end, data_provider)
+    deviation_counts, nonzero_deviation = monitoring.deviation_summary(start, end, data_provider)
     return {
-        # report_results has no DataProvider label. Only the checked DataProvider has impression
-        # validation configured in the CMMS environments, so every result is one of its own.
-        "report_results": monitoring.counts("report_results", RESULT_LABEL, start, end),
-        "queries_total": monitoring.counts(
-            "queries_total", VERDICT_LABEL, start, end, data_provider
-        ),
-        "deviation_fraction": monitoring.counts(
-            "deviation_fraction", VERDICT_LABEL, start, end, data_provider
-        ),
+        "report_results": report_results,
+        "queries_total": queries_total,
+        "deviation_fraction": deviation_counts,
         "skipped_queries": monitoring.counts(
             "skipped_queries", SKIP_REASON_LABEL, start, end, data_provider
         ),
         "cf_errors": monitoring.counts("cf_errors", ERROR_TYPE_LABEL, start, end, data_provider),
-        # Deviations are absolute, so a mean of zero means every observation was zero.
-        "nonzero_deviation": monitoring.nonzero_means(
-            "deviation_fraction", VERDICT_LABEL, start, end, data_provider
-        ),
+        "nonzero_deviation": nonzero_deviation,
     }
 
 

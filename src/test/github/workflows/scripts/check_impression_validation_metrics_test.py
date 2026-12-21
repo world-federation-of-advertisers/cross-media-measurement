@@ -78,15 +78,16 @@ class FakeMonitoring:
         self.calls = 0
 
     def counts(self, metric, group_by, start, end, data_provider=None):
-        return self.read(metric)
+        return self.read(metric)[0]
 
-    def nonzero_means(self, metric, group_by, start, end, data_provider=None):
-        return self.read("nonzero_deviation")
+    def deviation_summary(self, start, end, data_provider):
+        return self.read("deviation_fraction", "nonzero_deviation")
 
-    def read(self, key):
-        index = min(self.calls // len(reading()), len(self.readings) - 1)
+    def read(self, *keys):
+        # Each poll makes one histogram read and four counter reads.
+        index = min(self.calls // 5, len(self.readings) - 1)
         self.calls += 1
-        return self.readings[index][key]
+        return tuple(self.readings[index][key] for key in keys)
 
 
 class Clock:
@@ -452,6 +453,59 @@ class MonitoringTest(unittest.TestCase):
             parse_qs(urlparse(self.requests[3].full_url).query)["pageToken"], ["baseline"]
         )
 
+    def test_collect_reads_the_same_deviation_snapshot_for_both_checks(self):
+        end = START + 60
+        warm = START - 120
+        verdict = check.VERDICT_LABEL
+        in_window_reads = []
+        baseline_reads = []
+
+        def list_time_series(params):
+            if 'edp_validation.deviation_fraction"' not in params["filter"]:
+                return {}
+            if params["interval.endTime"] == check.rfc3339(START):
+                baseline_reads.append(params["interval.startTime"])
+                return {}
+            in_window_reads.append(params["interval.endTime"])
+            # The next query sees a second observation which was exported late.
+            sample = (1, 0, 0) if len(in_window_reads) == 1 else (2, 0.03125, 1)
+            return {"timeSeries": [series(verdict, "PASS", 1, warm, (25, sample))]}
+
+        monitoring = self.monitoring()
+        with mock.patch.object(monitoring, "list_time_series", list_time_series):
+            first = check.collect(monitoring, DATA_PROVIDER, START, end)
+            self.assertEqual(first["deviation_fraction"], {"PASS": 1})
+            self.assertEqual(first["nonzero_deviation"], {})
+
+            second = check.collect(monitoring, DATA_PROVIDER, START, end + 30)
+            self.assertEqual(second["deviation_fraction"], {"PASS": 2})
+            self.assertEqual(second["nonzero_deviation"], {"PASS": [0.03125]})
+
+        self.assertEqual(in_window_reads, [check.rfc3339(end), check.rfc3339(end + 30)])
+        self.assertEqual(baseline_reads, [check.rfc3339(warm)] * 2)
+
+    def test_collect_catches_deviation_exported_while_waiting_for_verdict_count(self):
+        verdict = check.VERDICT_LABEL
+        epoch = START + 20
+        verdict_count_read = False
+
+        def list_time_series(params):
+            nonlocal verdict_count_read
+            if 'edp_validation.queries_total"' in params["filter"]:
+                # The latest export becomes visible while the counter request is in flight.
+                verdict_count_read = True
+                return {"timeSeries": [series(verdict, "PASS", 1, epoch, (25, 2))]}
+            if 'edp_validation.deviation_fraction"' in params["filter"]:
+                count = 2 if verdict_count_read else 1
+                return {"timeSeries": [series(verdict, "PASS", 1, epoch, (25, (count, 0, 0)))]}
+            return {}
+
+        monitoring = self.monitoring()
+        with mock.patch.object(monitoring, "list_time_series", list_time_series):
+            observed = check.collect(monitoring, DATA_PROVIDER, START, START + 60)
+
+        self.assertEqual(check.problems(observed, [], ["PASS"], [], ["PASS"]), ([], []))
+
     def test_uses_only_in_window_distribution_observations_and_their_means(self):
         end = START + 60
         old = START - 120
@@ -479,8 +533,7 @@ class MonitoringTest(unittest.TestCase):
         }
         monitoring = self.monitoring()
         with self.serve(pages):
-            counts = monitoring.counts("deviation_fraction", v, START, end, DATA_PROVIDER)
-            means = monitoring.nonzero_means("deviation_fraction", v, START, end, DATA_PROVIDER)
+            counts, means = monitoring.deviation_summary(START, end, DATA_PROVIDER)
         self.assertEqual(counts, {"PASS": 3, "WARNING": 2})
         self.assertCountEqual(means.pop("PASS"), [0.0625, "positive observation; mean unavailable"])
         self.assertEqual(means, {"WARNING": [0.125]})
