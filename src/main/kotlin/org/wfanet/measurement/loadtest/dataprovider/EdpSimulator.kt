@@ -67,6 +67,7 @@ class EdpSimulator(
   trusTeeEncryptionParams: FulfillRequisitionRequestBuilder.EncryptionParams? = null,
   kingdomRpcThrottler: Throttler,
   logMeasurementValues: Boolean,
+  eventQueryForModelLine: ((String) -> EventQuery<Message>)? = null,
 ) :
   AbstractEdpSimulator(
     edpData,
@@ -94,6 +95,7 @@ class EdpSimulator(
     trusTeeEncryptionParams,
     trusTeeSupported,
     logMeasurementValues = logMeasurementValues,
+    eventQueryForModelLine = eventQueryForModelLine,
   ) {
 
   interface EventGroupOptions : AbstractEdpSimulator.EventGroupOptions {

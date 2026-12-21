@@ -249,8 +249,7 @@ Use `kubectl` to apply the Kustomization. From the Kustomization directory run:
 kubectl apply -k src/main/k8s/dev/kingdom
 ```
 
-Now all Kingdom components should be successfully deployed to your GKE cluster.
-You can verify by running
+Check the Kingdom Deployments and Services by running
 
 ```shell
 kubectl get deployments
@@ -274,6 +273,12 @@ v2alpha-public-api-server-deployment 2/2   2          2         1m
 The default configuration uses multiple Kingdom internal and public API replicas
 with PodDisruptionBudgets. Ensure all replicas are ready before proceeding.
 
+The public API load balancer uses `externalTrafficPolicy: Local`, routing only
+through nodes with ready API pods. This avoids cross-node forwarding. Scheduling
+prefers separate nodes for the public API replicas, but if capacity is limited
+both can land on the same node, leaving one eligible backend. New connections
+can be briefly interrupted while load-balancer health checks reflect a pod move.
+
 ```
 NAME                      TYPE         CLUSTER-IP   EXTERNAL-IP  PORT(S)        AGE
 gcp-kingdom-data-server   ClusterIP    10.3.245.210 <none>       8443/TCP       14d
@@ -281,6 +286,26 @@ kubernetes                ClusterIP    10.3.240.1   <none>       443/TCP        
 system-api-server         LoadBalancer 10.3.248.13  34.67.15.39  8443:30347/TCP 14d
 v2alpha-public-api-server LoadBalancer 10.3.255.191 34.132.87.22 8443:31300/TCP 14d
 ```
+
+### Verify the public load balancer
+
+Before proceeding, wait for at least one public load-balancer backend to report
+`HEALTHY`. GKE health checks update separately from pod readiness, so ready
+Deployments and an assigned Service IP do not establish that the public API is
+reachable yet.
+
+For a Service backed by a regional backend service, run the following in the
+cluster's project, replacing `us-central1` with the cluster's region:
+
+```shell
+backend=$(kubectl get service v2alpha-public-api-server \
+  -o jsonpath='{.metadata.annotations.service\.kubernetes\.io/backend-service}')
+gcloud compute backend-services get-health "${backend##*/}" --region=us-central1
+```
+
+If the Service uses a legacy target pool instead, verify a fresh authenticated
+read-only RPC to the public API hostname on port 8443. For a first deployment,
+set up the DNS records below before trying the RPC.
 
 ## Make the Kingdom accessible outside the cluster
 

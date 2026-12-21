@@ -342,6 +342,7 @@ class EdpAggregatorReportingIntegrationTest {
                 ImpressionQualificationFilterKey(ReportingUserSimulator.AMI_FILTER_ID).toName()
             }
           ),
+        createTimeoutOverride = WEEKLY_REPORT_CREATE_TIMEOUT,
         buildResultGroupSpecs = ::buildWeeklyResultGroupSpecs,
       )
 
@@ -1158,6 +1159,9 @@ class EdpAggregatorReportingIntegrationTest {
     private val WEEKLY_METRIC_FREQUENCY: DayOfWeek = DayOfWeek.WEDNESDAY
 
     private const val WEEKLY_PERIOD_COUNT = 9
+
+    // This report creates metric batches synchronously before the HTTP response.
+    private val WEEKLY_REPORT_CREATE_TIMEOUT = Duration.ofSeconds(75)
 
     /**
      * EventGroups the weekly report covers, spanning every EDP in [EDP_DISPLAY_NAMES].

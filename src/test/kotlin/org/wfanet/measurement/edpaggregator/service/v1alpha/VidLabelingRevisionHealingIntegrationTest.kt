@@ -887,7 +887,7 @@ internal class VidLabelingRevisionHealingIntegrationTest : VidLabelingPipelineTe
   }
 
   @Test
-  fun `middle day correction rebuilds every later memoized snapshot`() = runBlocking {
+  fun `middle day correction rebuilds snapshots after original Phase 0 cleanup`() = runBlocking {
     setVisibleModelLines(MEMOIZED_MODEL_LINE)
     val originalsByDate = linkedMapOf<java.time.LocalDate, RawImpressionUpload>()
     for ((offset, uniquePerson) in listOf("day-1", "day-2", "day-3").withIndex()) {
@@ -905,6 +905,21 @@ internal class VidLabelingRevisionHealingIntegrationTest : VidLabelingPipelineTe
     }
     val originalRankRows =
       originalsByDate.mapValues { (_, upload) -> listRankIndexBlobs(upload.name) }
+
+    assertThat(listHealingOperations()).isEmpty()
+    val modelLineId = MEMOIZED_MODEL_LINE.substringAfterLast('/')
+    for (date in listOf(EVENT_DATE.plusDays(1), EVENT_DATE.plusDays(2))) {
+      val upload = originalsByDate.getValue(date)
+      assertThat(listModelLines(upload.name).single().state)
+        .isEqualTo(RawImpressionUploadModelLine.State.COMPLETED)
+      val uploadId = upload.name.substringAfterLast('/')
+      val phaseZero =
+        fileStorageRoot.resolve("$rootKey/subpool/upload/$uploadId/modelLine/$modelLineId")
+      // Simulate cleanup's storage effect before the correction creates a healing plan.
+      assertThat(phaseZero.resolve("merged-complete").walkTopDown().any { it.isFile }).isTrue()
+      assertThat(phaseZero.deleteRecursively()).isTrue()
+      assertThat(phaseZero.exists()).isFalse()
+    }
 
     setToday(EVENT_DATE.plusDays(2))
     writeRawFile(
@@ -959,13 +974,13 @@ internal class VidLabelingRevisionHealingIntegrationTest : VidLabelingPipelineTe
       .isEqualTo(RawImpressionUploadModelLine.State.AVAILABILITY_SYNCING)
     val correctedDay2Entry =
       rankEntries(correctedDay2, RankIndexBlob.BlobType.SNAPSHOT).single {
-        it.digest == digest("corrected-day-2-1")
+        it.digest == digest("corrected-day-2")
       }
     val rebuiltDay3Entries = rankEntries(rebuiltDay3, RankIndexBlob.BlobType.SNAPSHOT)
-    val correctedDay2InDay3 = rebuiltDay3Entries.single { it.digest == digest("corrected-day-2-1") }
+    val correctedDay2InDay3 = rebuiltDay3Entries.single { it.digest == digest("corrected-day-2") }
     assertThat(correctedDay2InDay3.poolOffset).isEqualTo(correctedDay2Entry.poolOffset)
     assertThat(correctedDay2InDay3.rank).isEqualTo(correctedDay2Entry.rank)
-    assertThat(rebuiltDay3Entries.map { it.digest }).doesNotContain(digest("day-2-1"))
+    assertThat(rebuiltDay3Entries.map { it.digest }).doesNotContain(digest("day-2"))
     assertThat(rebuiltDay3Entries.map { it.poolOffset to it.rank }.toSet())
       .hasSize(rebuiltDay3Entries.size)
 
@@ -1125,9 +1140,8 @@ internal class VidLabelingRevisionHealingIntegrationTest : VidLabelingPipelineTe
           .replacementRawImpressionUpload
       val d5Upload = listUploads().single { it.name == d5Replacement }
       val d5Digests = rankEntries(d5Upload, RankIndexBlob.BlobType.SNAPSHOT).map { it.digest }
-      assertThat(d5Digests)
-        .containsAtLeast(digest("corrected-day-2-1"), digest("corrected-day-4-1"))
-      assertThat(d5Digests).containsNoneOf(digest("day-2-1"), digest("day-4-1"))
+      assertThat(d5Digests).containsAtLeast(digest("corrected-day-2"), digest("corrected-day-4"))
+      assertThat(d5Digests).containsNoneOf(digest("day-2"), digest("day-4"))
       assertThat(listMetadata()).hasSize(5)
       val labeledPeople = readLabeledPeople(MEMOIZED_MODEL_LINE)
       assertThat(labeledPeople.filter { it.eventDate == EVENT_DATE }.map { it.personId })
@@ -1245,13 +1259,8 @@ internal class VidLabelingRevisionHealingIntegrationTest : VidLabelingPipelineTe
         )
         .map { it.digest }
     assertThat(d5Digests)
-      .containsAtLeast(
-        digest("day-1-1"),
-        digest("day-3-1"),
-        digest("corrected-day-4-1"),
-        digest("day-5-1"),
-      )
-    assertThat(d5Digests).containsNoneOf(digest("day-2-1"), digest("removed-day-2-1"))
+      .containsAtLeast(digest("day-1"), digest("day-3"), digest("corrected-day-4"), digest("day-5"))
+    assertThat(d5Digests).containsNoneOf(digest("day-2"), digest("removed-day-2"))
     assertThat(listMetadata()).hasSize(4)
     val labeledPeople = readLabeledPeople(MEMOIZED_MODEL_LINE)
     assertThat(labeledPeople.filter { it.eventDate == EVENT_DATE }.map { it.personId })

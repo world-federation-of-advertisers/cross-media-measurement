@@ -8,6 +8,8 @@ py_test(
     deps = [
         "//src/main/proto/wfa/measurement/internal/reporting/postprocessing:report_post_processor_result_py_pb2",
         "//src/main/python/wfa/measurement/reporting/postprocessing/noiseninja",
+        requirement("numpy"),
         requirement("protobuf"),
+        requirement("qpsolvers"),
     ],
 )

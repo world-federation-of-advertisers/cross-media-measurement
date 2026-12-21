@@ -17,10 +17,13 @@
 package org.wfanet.measurement.integration.testing
 
 import com.google.common.truth.Truth.assertThat
+import com.google.common.truth.Truth.assertWithMessage
 import com.google.type.DayOfWeek
 import java.time.LocalDate
 import java.time.ZoneOffset
 import java.time.temporal.ChronoUnit
+import kotlin.math.ceil
+import kotlin.math.sqrt
 import org.wfanet.measurement.common.toProtoTime
 import org.wfanet.measurement.reporting.v2alpha.BasicReport
 import org.wfanet.measurement.reporting.v2alpha.DimensionSpecKt
@@ -38,6 +41,7 @@ internal class MultiEdpEntityKeyReportChecks(
   private val scenario: EntityKeyReportTestScenario,
   private val demographicCells: Set<String>,
   includeFrequencyBreakdowns: Boolean = false,
+  private val useTrusTeeUniqueReachBounds: Boolean = true,
 ) {
   private data class Group(
     val title: String,
@@ -45,11 +49,21 @@ internal class MultiEdpEntityKeyReportChecks(
     val demographics: Boolean,
     val frequency: Boolean = !weekly,
     val components: Boolean = weekly,
-  )
+    val cumulativeUnique: Boolean = false,
+  ) {
+    val componentFrequency: Boolean
+      get() = frequency && !cumulativeUnique
+  }
 
   private val groups =
     listOf(
-      Group("Total reach, frequency and impressions", false, false),
+      Group(
+        "Total reach, frequency and impressions",
+        weekly = false,
+        demographics = false,
+        components = true,
+        cumulativeUnique = true,
+      ),
       Group(
         "Weekly publisher unique reach and cumulative union reach by age and gender",
         true,
@@ -111,7 +125,10 @@ internal class MultiEdpEntityKeyReportChecks(
                       ResultGroupMetricSpecKt.uniqueMetricSetSpec { reach = true }
                   }
                 } else {
-                  cumulative = frequencySpec()
+                  cumulative = if (group.componentFrequency) frequencySpec() else reachSpec()
+                  if (group.cumulativeUnique) {
+                    cumulativeUnique = ResultGroupMetricSpecKt.uniqueMetricSetSpec { reach = true }
+                  }
                 }
               }
           }
@@ -168,6 +185,7 @@ internal class MultiEdpEntityKeyReportChecks(
             group.frequency,
             group.weekly,
             group.demographics,
+            impressionProviders = scenario.dataProviders.size,
           )
           if (group.components) {
             for (provider in scenario.dataProviders) {
@@ -187,25 +205,52 @@ internal class MultiEdpEntityKeyReportChecks(
               verifyBasic(
                 components.map { if (group.weekly) it.nonCumulative else it.cumulative },
                 scenario.expectedMetrics(days, mrc, providerCount = 1),
-                group.frequency,
+                group.componentFrequency,
                 group.weekly,
                 group.demographics,
               )
-              if (group.weekly && !group.frequency) {
-                val values = components.map { it.nonCumulativeUnique.reach }
-                for (value in values) assertThat(value).isAtLeast(0L)
-                close(values.sum(), scenario.expectedUniqueReach(days, mrc), true, true)
+              if (group.cumulativeUnique) {
+                val component = components.single()
+                assertThat(component.hasCumulativeUnique()).isTrue()
+                val expectedUniqueReach = scenario.expectedUniqueReach(days, mrc)
+                // Across the two TrusTEE suites, 1e-6 / (2 suites × 3 publishers × 2 filters ×
+                // 2 tails) gives 5.36 standard deviations per tail. The configured reach and
+                // frequency union (1.667% sample, epsilon .033) and reach-only complement
+                // (1% sample, epsilon .041), both with delta 1e-12, give a combined noise
+                // standard deviation of about 18,260 viewers. Adding 5.36 times that to the
+                // largest fixed-sample offsets (30,900 AMI and 28,600 MRC) gives about 11.4%
+                // of 1,125,000 for AMI and 22.5% of 562,500 for MRC before correction.
+                // Round up to leave room for Reporting's correction; keep 25% in other modes.
+                val tolerancePercent = if (useTrusTeeUniqueReachBounds && !mrc) 15 else 25
+                val margin = expectedUniqueReach * tolerancePercent / 100
+                val uniqueReach =
+                  assertWithMessage("90-day unique reach for ${provider.name}, ${filter(mrc)}")
+                    .that(component.cumulativeUnique.reach)
+                uniqueReach.isAtLeast(expectedUniqueReach - margin)
+                uniqueReach.isAtMost(expectedUniqueReach + margin)
+              } else if (group.weekly && !group.frequency) {
+                for (component in components) {
+                  assertThat(component.hasNonCumulativeUnique()).isTrue()
+                  assertThat(component.nonCumulativeUnique.reach).isAtLeast(0L)
+                }
+                close(
+                  components.sumOf { it.nonCumulativeUnique.reach },
+                  scenario.expectedUniqueReach(days, mrc),
+                  true,
+                  true,
+                )
               }
             }
           }
         }
         if (group.weekly && group.frequency) {
-          // Days have disjoint audiences. Full-period sums detect missing weeks or
-          // cohorts that a generous small-cell noise tolerance could otherwise hide.
+          // Sum reach to detect missing weeks. Impression noise can push corrected weekly
+          // histogram tails upward; check their magnitudes per cohort below, alongside
+          // the directly measured full-period histograms and per-week shape checks.
           verifyTotals(
             qualified.map { it.metricSet.reportingUnit.nonCumulative },
             scenario.expectedMetrics(scenario.dates.size, mrc),
-            frequency = true,
+            frequency = false,
             weekly = true,
             demographics = true,
           )
@@ -215,7 +260,7 @@ internal class MultiEdpEntityKeyReportChecks(
                 it.metricSet.componentsList.single { it.key == provider.name }.value.nonCumulative
               },
               scenario.expectedMetrics(scenario.dates.size, mrc, providerCount = 1),
-              frequency = true,
+              frequency = false,
               weekly = true,
               demographics = true,
             )
@@ -252,36 +297,48 @@ internal class MultiEdpEntityKeyReportChecks(
             fullPeriodRows,
             demographicCells.associateWith { expectedCellReach },
           )
-          // Every synthetic day uses new people, so summing weekly publisher uniques gives
-          // its full-period unique reach. Retain the weekly noise floor for these
-          // independent measurements; the total still rejects absent unique results.
+          // Summing weekly demographic unique reaches accumulates privacy noise.
+          // Check full-period unique reach in the ungrouped total and keep checking
+          // every weekly cohort for a publisher signal here.
           for (provider in scenario.dataProviders) {
-            // Per-week noise allowances exceed a small publisher's signal. The full-period
-            // sum detects missing ordinary reach without requiring every noisy cell to be positive.
-            close(
-              qualified.sumOf {
+            val publisherValues =
+              qualified.map {
                 it.metricSet.componentsList
                   .single { component -> component.key == provider.name }
                   .value
-                  .nonCumulative
-                  .reach
-              },
-              scenario.expectedMetrics(scenario.dates.size, mrc, providerCount = 1).reach,
-              false,
-              true,
-            )
-            close(
-              qualified.sumOf {
-                it.metricSet.componentsList
-                  .single { component -> component.key == provider.name }
-                  .value
-                  .nonCumulativeUnique
-                  .reach
-              },
-              scenario.expectedUniqueReach(scenario.dates.size, mrc),
-              true,
-              true,
-            )
+              }
+            // Clamping can bias the sum of ordinary reach upward, so only the
+            // per-week checks cap it.
+            val expectedReach =
+              scenario.expectedMetrics(scenario.dates.size, mrc, providerCount = 1).reach
+            assertThat(publisherValues.sumOf { it.nonCumulative.reach })
+              .isAtLeast(
+                maxOf(
+                  0L,
+                  expectedReach - tolerance(expectedReach, weekly = false, demographics = true),
+                )
+              )
+            for (demographicCell in demographicCells) {
+              val values =
+                qualified
+                  .filter { cell(it) == demographicCell }
+                  .map {
+                    it.metricSet.componentsList
+                      .single { component -> component.key == provider.name }
+                      .value
+                  }
+              if (
+                scenario.expectedMetrics(scenario.dates.size, mrc, providerCount = 1).reach /
+                  demographicCells.size > 0L
+              ) {
+                assertThat(values.sumOf { it.nonCumulative.reach }).isGreaterThan(0L)
+              }
+              if (
+                scenario.expectedUniqueReach(scenario.dates.size, mrc) / demographicCells.size > 0L
+              ) {
+                assertThat(values.sumOf { it.nonCumulativeUnique.reach }).isGreaterThan(0L)
+              }
+            }
           }
         }
       }
@@ -310,6 +367,7 @@ internal class MultiEdpEntityKeyReportChecks(
     frequency: Boolean,
     weekly: Boolean,
     demographics: Boolean,
+    impressionProviders: Int = 1,
   ) {
     for (metric in metrics) {
       assertThat(metric.reach).isAtLeast(0L)
@@ -342,7 +400,7 @@ internal class MultiEdpEntityKeyReportChecks(
           )
       }
     }
-    verifyTotals(metrics, expected, frequency, weekly, demographics)
+    verifyTotals(metrics, expected, frequency, weekly, demographics, impressionProviders)
   }
 
   private fun verifyWeeklyCohortTotals(
@@ -366,6 +424,7 @@ internal class MultiEdpEntityKeyReportChecks(
     frequency: Boolean,
     weekly: Boolean,
     demographics: Boolean,
+    impressionProviders: Int = 1,
   ) {
     close(metrics.sumOf { it.reach }, expected.reach, weekly, demographics)
     if (frequency) {
@@ -374,7 +433,15 @@ internal class MultiEdpEntityKeyReportChecks(
       // whole period. Check each histogram and reported ratio above, and retain
       // fixture-value impression checks for directly measured full-period results.
       if (!weekly || !demographics) {
-        close(metrics.sumOf { it.impressions }, expected.impressions, weekly, demographics)
+        val independentEstimates = metrics.size * impressionProviders
+        close(
+          metrics.sumOf { it.impressions },
+          expected.impressions,
+          weekly,
+          demographics,
+          minimumTolerance =
+            ceil(IMPRESSION_FIVE_SIGMA * sqrt(independentEstimates.toDouble())).toLong(),
+        )
       }
       for (i in expected.kPlusReach.indices) close(
         metrics.sumOf { it.kPlusReachList[i] },
@@ -385,7 +452,24 @@ internal class MultiEdpEntityKeyReportChecks(
     }
   }
 
-  private fun close(actual: Long, expected: Long, weekly: Boolean, demographics: Boolean) {
+  private fun close(
+    actual: Long,
+    expected: Long,
+    weekly: Boolean,
+    demographics: Boolean,
+    minimumTolerance: Long = 0L,
+  ) {
+    val tolerance = tolerance(expected, weekly, demographics, minimumTolerance)
+    assertThat(actual).isAtLeast(maxOf(0L, expected - tolerance))
+    assertThat(actual).isAtMost(expected + tolerance)
+  }
+
+  private fun tolerance(
+    expected: Long,
+    weekly: Boolean,
+    demographics: Boolean,
+    minimumTolerance: Long = 0L,
+  ): Long {
     // Partial weeks have less signal than totals. Absolute margins allow configured DP
     // noise (including six independently noised demographic cells); tight total checks
     // still detect a missing publisher, cohort, or qualification filter.
@@ -396,9 +480,7 @@ internal class MultiEdpEntityKeyReportChecks(
         expected == 0L -> if (demographics) 250_000L else 100_000L
         else -> 0L
       }
-    val tolerance = maxOf((expected * relative).toLong(), floor)
-    assertThat(actual).isAtLeast(maxOf(0L, expected - tolerance))
-    assertThat(actual).isAtMost(expected + tolerance)
+    return maxOf((expected * relative).toLong(), floor, minimumTolerance)
   }
 
   private fun cell(result: ResultGroup.Result): String {
@@ -424,6 +506,9 @@ internal class MultiEdpEntityKeyReportChecks(
     }
 
   companion object {
+    // Test defaults (epsilon .011, delta 1e-12, cap 60, sampling width .2067)
+    // bound impression-count SD by 200k per provider; independent variances add.
+    private const val IMPRESSION_FIVE_SIGMA = 1_000_000.0
     private const val GENDER = "common.gender"
     private const val AGE = "common.age_group"
   }

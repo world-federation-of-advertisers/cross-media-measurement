@@ -77,6 +77,15 @@ class MultiEdpEntityKeyReportChecksTest {
       assertThat(metric.impressions).isTrue()
       assertThat(metric.averageFrequency).isTrue()
     }
+    val ungroupedTotal =
+      specs.single { it.metricFrequency.total && !it.dimensionSpec.hasGrouping() }
+    val component = ungroupedTotal.resultGroupMetricSpec.component
+    assertThat(component.cumulative.reach).isTrue()
+    assertThat(component.cumulativeUnique.reach).isTrue()
+    assertThat(component.cumulative.kPlusReach).isEqualTo(0)
+    assertThat(component.hasNonCumulativeUnique()).isFalse()
+    assertThat(ungroupedTotal.resultGroupMetricSpec.reportingUnit.cumulative.kPlusReach)
+      .isEqualTo(5)
     val total = specs.single { it.title.startsWith("Total") && it.dimensionSpec.hasGrouping() }
     assertThat(total.metricFrequency.total).isTrue()
     assertThat(total.resultGroupMetricSpec.reportingUnit.cumulative.kPlusReach).isEqualTo(5)
@@ -303,6 +312,182 @@ class MultiEdpEntityKeyReportChecksTest {
   }
 
   @Test
+  fun `ungrouped reporting unit impression noise accounts for all publishers`() {
+    checks.verify(offsetTotalImpressions(1_500_000L, reportingUnit = true, demographics = false))
+  }
+
+  @Test
+  fun `ungrouped reporting unit impressions outside the noise allowance fail`() {
+    assertFailsWith<AssertionError> {
+      checks.verify(offsetTotalImpressions(1_800_000L, reportingUnit = true, demographics = false))
+    }
+  }
+
+  @Test
+  fun `total demographic impressions allow independent privacy noise`() {
+    checks.verify(offsetTotalImpressions(105_000L, reportingUnit = false, demographics = true))
+  }
+
+  @Test
+  fun `reporting unit impression noise accounts for all publishers`() {
+    checks.verify(offsetTotalImpressions(450_000L, reportingUnit = true, demographics = true))
+  }
+
+  @Test
+  fun `total demographic impressions outside the noise allowance fail`() {
+    assertFailsWith<AssertionError> {
+      checks.verify(offsetTotalImpressions(600_000L, reportingUnit = false, demographics = true))
+    }
+  }
+
+  @Test
+  fun `missing total demographic impressions fail with a matching zero ratio`() {
+    val perCell =
+      scenario.expectedMetrics(scenario.dates.size, mrc = true, providerCount = 1).impressions /
+        cells.size
+    assertFailsWith<AssertionError> {
+      checks.verify(offsetTotalImpressions(-perCell, reportingUnit = false, demographics = true))
+    }
+  }
+
+  private fun offsetTotalImpressions(
+    offset: Long,
+    reportingUnit: Boolean,
+    demographics: Boolean,
+  ): BasicReport {
+    fun corrected(metric: ResultGroup.MetricSet.BasicMetricSet) =
+      metric.copy {
+        impressions += offset
+        averageFrequency = (impressions.toDouble() / reach).toFloat()
+      }
+
+    return changeRows(report(checks.resultGroupSpecs), "Total reach, frequency and impressions") {
+      row ->
+      if (
+        !row.metadata.filter.impressionQualificationFilter.endsWith("/mrc") ||
+          (row.metadata.dimensionSpecSummary.groupingsCount > 0) != demographics
+      )
+        row
+      else
+        row.copy {
+          metricSet =
+            row.metricSet.copy {
+              if (reportingUnit) {
+                this.reportingUnit =
+                  row.metricSet.reportingUnit.copy {
+                    cumulative = corrected(row.metricSet.reportingUnit.cumulative)
+                  }
+              } else {
+                components.clear()
+                components +=
+                  row.metricSet.componentsList.map { component ->
+                    if (component.key != scenario.dataProviders.first().name) component
+                    else
+                      component.copy {
+                        value =
+                          component.value.copy {
+                            cumulative = corrected(component.value.cumulative)
+                          }
+                      }
+                  }
+              }
+            }
+        }
+    }
+  }
+
+  @Test
+  fun `corrected weekly histogram tails retain the cohort noise allowance`() {
+    checks.verify(offsetWeeklyHistogramTails(6_000L))
+  }
+
+  @Test
+  fun `weekly histogram tails outside the cohort allowance fail`() {
+    assertFailsWith<AssertionError> { checks.verify(offsetWeeklyHistogramTails(40_000L)) }
+  }
+
+  @Test
+  fun `missing positive weekly histogram tails fail with valid reach`() {
+    val changed =
+      changeWeeklyFrequency(report(checks.resultGroupSpecs)) { row ->
+        row.copy {
+          metricSet =
+            row.metricSet.copy {
+              reportingUnit =
+                row.metricSet.reportingUnit.copy {
+                  nonCumulative =
+                    row.metricSet.reportingUnit.nonCumulative.copy {
+                      val original = kPlusReach.toList()
+                      kPlusReach.clear()
+                      kPlusReach +=
+                        original.mapIndexed { index, value -> if (index < 2) value else 0L }
+                    }
+                }
+            }
+        }
+      }
+    assertFailsWith<AssertionError> { checks.verify(changed) }
+  }
+
+  @Test
+  fun `directly measured total histogram tails retain magnitude checks`() {
+    val changed =
+      changeRows(report(checks.resultGroupSpecs), "Total reach, frequency and impressions") { row ->
+        if (row.metadata.dimensionSpecSummary.groupingsCount > 0) row
+        else
+          row.copy {
+            metricSet =
+              row.metricSet.copy {
+                reportingUnit =
+                  row.metricSet.reportingUnit.copy {
+                    cumulative =
+                      offsetHistogramTail(row.metricSet.reportingUnit.cumulative, 600_000L)
+                  }
+              }
+          }
+      }
+    assertFailsWith<AssertionError> { checks.verify(changed) }
+  }
+
+  private fun offsetWeeklyHistogramTails(offset: Long): BasicReport =
+    changeWeeklyFrequency(report(checks.resultGroupSpecs)) { row ->
+      row.copy {
+        metricSet =
+          row.metricSet.copy {
+            reportingUnit =
+              row.metricSet.reportingUnit.copy {
+                nonCumulative =
+                  offsetHistogramTail(row.metricSet.reportingUnit.nonCumulative, offset)
+              }
+            components.clear()
+            components +=
+              row.metricSet.componentsList.map { component ->
+                component.copy {
+                  value =
+                    component.value.copy {
+                      nonCumulative = offsetHistogramTail(component.value.nonCumulative, offset)
+                    }
+                }
+              }
+          }
+      }
+    }
+
+  private fun offsetHistogramTail(
+    metric: ResultGroup.MetricSet.BasicMetricSet,
+    offset: Long,
+  ): ResultGroup.MetricSet.BasicMetricSet =
+    metric.copy {
+      kPlusReach.clear()
+      kPlusReach +=
+        metric.kPlusReachList.mapIndexed { index, value ->
+          if (index < 2) value else minOf(metric.reach, value + offset)
+        }
+      impressions = maxOf(impressions, kPlusReach.sum())
+      averageFrequency = (impressions.toDouble() / reach).toFloat()
+    }
+
+  @Test
   fun `incorrect weekly average frequency fails even with correct counts`() {
     val changed =
       changeWeeklyFrequency(report(checks.resultGroupSpecs)) { row ->
@@ -363,8 +548,8 @@ class MultiEdpEntityKeyReportChecksTest {
   }
 
   @Test
-  fun `noisy weekly unique totals retain the weekly noise allowance`() {
-    checks.verify(scaledWeeklyUniques(7))
+  fun `low weekly unique sum passes when 90-day unique reach is correct`() {
+    checks.verify(scaledWeeklyUniques(7, mrc = false))
   }
 
   @Test
@@ -372,9 +557,224 @@ class MultiEdpEntityKeyReportChecksTest {
     assertFailsWith<AssertionError> { checks.verify(scaledWeeklyUniques(0)) }
   }
 
-  private fun scaledWeeklyUniques(numerator: Int): BasicReport =
+  @Test
+  fun `positive weekly unique correction bias retains per-week magnitude checks`() {
+    checks.verify(scaledWeeklyUniques(13, mrc = false))
+  }
+
+  @Test
+  fun `weekly unique values outside the per-week allowance fail`() {
+    assertFailsWith<AssertionError> { checks.verify(scaledWeeklyUniques(100)) }
+  }
+
+  @Test
+  fun `tiny positive ordinary reach across one publisher fails with unique reach intact`() {
+    for (mrc in listOf(false, true)) {
+      assertFailsWith<AssertionError> { checks.verify(tinyWeeklyPublisherReach(mrc)) }
+    }
+  }
+
+  @Test
+  fun `90-day unique reach accepts the AMI and MRC limits`() {
+    for ((mrc, reach) in
+      listOf(false to 956_250L, false to 1_293_750L, true to 421_875L, true to 703_125L)) {
+      checks.verify(withTotalUniqueReach(mrc, reach))
+    }
+  }
+
+  @Test
+  fun `90-day unique reach rejects values outside the calibrated limits`() {
+    for ((mrc, reach) in
+      listOf(
+        false to 950_000L,
+        false to 956_249L,
+        false to 1_293_751L,
+        true to 421_874L,
+        true to 703_126L,
+      )) {
+      assertFailsWith<AssertionError>("MRC: $mrc, unique reach: $reach") {
+        checks.verify(withTotalUniqueReach(mrc, reach))
+      }
+    }
+  }
+
+  @Test
+  fun `uncalibrated suites keep the previous AMI allowance`() {
+    val uncalibratedChecks =
+      MultiEdpEntityKeyReportChecks(
+        scenario,
+        cells,
+        includeFrequencyBreakdowns = true,
+        useTrusTeeUniqueReachBounds = false,
+      )
+    uncalibratedChecks.verify(withTotalUniqueReach(mrc = false, reach = 950_000L))
+  }
+
+  private fun withTotalUniqueReach(mrc: Boolean, reach: Long): BasicReport =
+    changeTotalPublisherUnique(scenario.dataProviders.first().name, mrc) { metrics ->
+      metrics.copy { cumulativeUnique = cumulativeUnique.copy { this.reach = reach } }
+    }
+
+  @Test
+  fun `tiny positive 90-day unique reach fails with ordinary and weekly reach intact`() {
+    for (provider in scenario.dataProviders) {
+      for (mrc in listOf(false, true)) {
+        val report =
+          changeTotalPublisherUnique(provider.name, mrc) { metrics ->
+            metrics.copy { cumulativeUnique = cumulativeUnique.copy { reach = 1L } }
+          }
+        assertFailsWith<AssertionError>("Publisher ${provider.name}, MRC: $mrc") {
+          checks.verify(report)
+        }
+      }
+    }
+  }
+
+  @Test
+  fun `missing 90-day unique reach fails with ordinary and weekly reach intact`() {
+    for (provider in scenario.dataProviders) {
+      for (mrc in listOf(false, true)) {
+        val report =
+          changeTotalPublisherUnique(provider.name, mrc) { it.copy { clearCumulativeUnique() } }
+        assertFailsWith<AssertionError>("Publisher ${provider.name}, MRC: $mrc") {
+          checks.verify(report)
+        }
+      }
+    }
+  }
+
+  private fun tinyWeeklyPublisherReach(mrc: Boolean): BasicReport =
     changeRows(report(checks.resultGroupSpecs), "Weekly publisher unique") { row ->
-      if (row.metadata.filter.impressionQualificationFilter.endsWith("/mrc")) {
+      if (row.metadata.filter.impressionQualificationFilter.endsWith(if (mrc) "/mrc" else "/ami")) {
+        changePublisher(row, scenario.dataProviders.first().name) { metrics ->
+          metrics.copy { nonCumulative = nonCumulative.copy { reach = 1L } }
+        }
+      } else row
+    }
+
+  private fun changeTotalPublisherUnique(
+    providerName: String,
+    mrc: Boolean,
+    change: (ResultGroup.MetricSet.ComponentMetricSet) -> ResultGroup.MetricSet.ComponentMetricSet,
+  ): BasicReport =
+    changeRows(report(checks.resultGroupSpecs), "Total reach, frequency and impressions") { row ->
+      if (
+        row.metadata.dimensionSpecSummary.groupingsCount == 0 &&
+          row.metadata.filter.impressionQualificationFilter.endsWith(if (mrc) "/mrc" else "/ami")
+      ) {
+        changePublisher(row, providerName, change)
+      } else row
+    }
+
+  private fun changePublisher(
+    row: ResultGroup.Result,
+    providerName: String,
+    change: (ResultGroup.MetricSet.ComponentMetricSet) -> ResultGroup.MetricSet.ComponentMetricSet,
+  ): ResultGroup.Result =
+    row.copy {
+      metricSet =
+        row.metricSet.copy {
+          components.clear()
+          components +=
+            row.metricSet.componentsList.map { component ->
+              if (component.key == providerName) {
+                component.copy { value = change(component.value) }
+              } else component
+            }
+        }
+    }
+
+  @Test
+  fun `missing one publisher unique cohort fails with other cohorts intact`() {
+    assertFailsWith<AssertionError> {
+      checks.verify(zeroWeeklyPublisherCohort(allWeeks = true, ordinary = false))
+    }
+  }
+
+  @Test
+  fun `missing one publisher ordinary reach cohort fails with other cohorts intact`() {
+    assertFailsWith<AssertionError> {
+      checks.verify(zeroWeeklyPublisherCohort(allWeeks = true, ordinary = true))
+    }
+  }
+
+  @Test
+  fun `one noisy zero unique week retains the full-period cohort signal`() {
+    checks.verify(zeroWeeklyPublisherCohort(allWeeks = false, ordinary = false))
+  }
+
+  @Test
+  fun `missing weekly unique metric fails while other values remain intact`() {
+    var removed = false
+    val changed =
+      changeRows(report(checks.resultGroupSpecs), "Weekly publisher unique") { row ->
+        if (removed) row
+        else {
+          removed = true
+          row.copy {
+            metricSet =
+              row.metricSet.copy {
+                components.clear()
+                components +=
+                  row.metricSet.componentsList.map { component ->
+                    if (component.key != scenario.dataProviders.first().name) component
+                    else
+                      component.copy { value = component.value.copy { clearNonCumulativeUnique() } }
+                  }
+              }
+          }
+        }
+      }
+    assertFailsWith<AssertionError> { checks.verify(changed) }
+  }
+
+  private fun zeroWeeklyPublisherCohort(allWeeks: Boolean, ordinary: Boolean): BasicReport {
+    val original = report(checks.resultGroupSpecs)
+    val label =
+      original.resultGroupsList
+        .single { it.title.startsWith("Weekly publisher unique") }
+        .resultsList
+        .first()
+        .metadata
+        .dimensionSpecSummary
+    var changed = false
+    return changeRows(original, "Weekly publisher unique") { row ->
+      if (
+        row.metadata.filter.impressionQualificationFilter.endsWith("/mrc") &&
+          row.metadata.dimensionSpecSummary == label &&
+          (allWeeks || !changed)
+      ) {
+        changed = true
+        row.copy {
+          metricSet =
+            row.metricSet.copy {
+              components.clear()
+              components +=
+                row.metricSet.componentsList.map { component ->
+                  if (component.key != scenario.dataProviders.first().name) component
+                  else
+                    component.copy {
+                      value =
+                        component.value.copy {
+                          if (ordinary) {
+                            nonCumulative = component.value.nonCumulative.copy { reach = 0L }
+                          }
+                          if (!ordinary) {
+                            nonCumulativeUnique =
+                              component.value.nonCumulativeUnique.copy { reach = 0L }
+                          }
+                        }
+                    }
+                }
+            }
+        }
+      } else row
+    }
+  }
+
+  private fun scaledWeeklyUniques(numerator: Int, mrc: Boolean = true): BasicReport =
+    changeRows(report(checks.resultGroupSpecs), "Weekly publisher unique") { row ->
+      if (row.metadata.filter.impressionQualificationFilter.endsWith(if (mrc) "/mrc" else "/ami")) {
         row.copy {
           metricSet =
             row.metricSet.copy {
@@ -500,6 +900,14 @@ class MultiEdpEntityKeyReportChecksTest {
                                           component.cumulative.kPlusReach > 0,
                                           1,
                                         )
+                                    }
+                                    if (component.cumulativeUnique.reach) {
+                                      cumulativeUnique =
+                                        ResultGroupKt.MetricSetKt.uniqueMetricSet {
+                                          reach =
+                                            scenario.expectedUniqueReach(cumulativeDays, mrc) /
+                                              divisor
+                                        }
                                     }
                                     if (component.nonCumulativeUnique.reach) {
                                       nonCumulativeUnique =
