@@ -89,6 +89,18 @@ class TrusTeeV2MillFlags {
   var hashRankOrderCacheMaxVids: Long by Delegates.notNull()
     private set
 
+  @CommandLine.Option(
+    names = ["--trus-tee-v2-work-lock-duration"],
+    description =
+      [
+        "How long to hold work locks on TrusTEE v2 computations. A computation over 360M VIDs " +
+          "takes about 16 minutes, so the default leaves headroom above that."
+      ],
+    defaultValue = "30m",
+  )
+  lateinit var workLockDuration: Duration
+    private set
+
   class EventDescriptorFlags {
     @CommandLine.Option(
       names = ["--trus-tee-v2-event-descriptor-set"],
