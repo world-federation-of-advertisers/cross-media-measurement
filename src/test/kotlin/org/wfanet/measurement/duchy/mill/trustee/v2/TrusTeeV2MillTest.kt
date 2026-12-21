@@ -424,8 +424,7 @@ class TrusTeeV2MillTest {
     private val POPULATION_SPEC = populationSpec {
       subpopulations +=
         PopulationSpecKt.subPopulation {
-          attributes +=
-            ProtoAny.pack(person { ageGroup = Person.AgeGroup.YEARS_18_TO_34 }).toByteString()
+          attributes += ProtoAny.pack(person { ageGroup = Person.AgeGroup.YEARS_18_TO_34 })
           vidRanges +=
             PopulationSpecKt.vidRange {
               startVid = 1
@@ -434,8 +433,7 @@ class TrusTeeV2MillTest {
         }
       subpopulations +=
         PopulationSpecKt.subPopulation {
-          attributes +=
-            ProtoAny.pack(person { ageGroup = Person.AgeGroup.YEARS_35_TO_54 }).toByteString()
+          attributes += ProtoAny.pack(person { ageGroup = Person.AgeGroup.YEARS_35_TO_54 })
           vidRanges +=
             PopulationSpecKt.vidRange {
               startVid = 5
