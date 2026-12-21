@@ -321,7 +321,7 @@ class GcpSpannerComputationsDatabaseTransactorTest :
           set("LockOwner").to(null as String?)
           set("LockExpirationTime").to(TEST_INSTANT.toGcloudTimestamp())
           set("ComputationDetails").toProtoBytes(FAKE_COMPUTATION_DETAILS)
-          set("ComputationDetailsJSON").toProtoJson(FAKE_COMPUTATION_DETAILS)
+          set("ComputationDetailsJSON").to(null as String?)
         }
         .build(),
       Struct.newBuilder()
@@ -333,7 +333,7 @@ class GcpSpannerComputationsDatabaseTransactorTest :
           set("LockOwner").to(null as String?)
           set("LockExpirationTime").to(TEST_INSTANT.toGcloudTimestamp())
           set("ComputationDetails").toProtoBytes(FAKE_COMPUTATION_DETAILS)
-          set("ComputationDetailsJSON").toProtoJson(FAKE_COMPUTATION_DETAILS)
+          set("ComputationDetailsJSON").to(null as String?)
         }
         .build(),
     )
@@ -496,7 +496,7 @@ class GcpSpannerComputationsDatabaseTransactorTest :
           set("LockOwner").to(null as String?)
           set("LockExpirationTime").to(TEST_INSTANT.plusSeconds(2).toGcloudTimestamp())
           set("ComputationDetails").toProtoBytes(FAKE_COMPUTATION_DETAILS)
-          set("ComputationDetailsJSON").toProtoJson(FAKE_COMPUTATION_DETAILS)
+          set("ComputationDetailsJSON").to(null as String?)
         }
         .build(),
       Struct.newBuilder()
@@ -507,7 +507,7 @@ class GcpSpannerComputationsDatabaseTransactorTest :
           set("LockOwner").to("PeterSpacemen")
           set("LockExpirationTime").to(lockExpires.toGcloudTimestamp())
           set("ComputationDetails").toProtoBytes(FAKE_COMPUTATION_DETAILS)
-          set("ComputationDetailsJSON").toProtoJson(FAKE_COMPUTATION_DETAILS)
+          set("ComputationDetailsJSON").to(null as String?)
         }
         .build(),
     )
@@ -1382,7 +1382,7 @@ class GcpSpannerComputationsDatabaseTransactorTest :
           set("LockOwner").to("PeterSpacemen")
           set("LockExpirationTime").to(lockExpires.toGcloudTimestamp())
           set("ComputationDetails").toProtoBytes(newComputationDetails)
-          set("ComputationDetailsJSON").toProtoJson(newComputationDetails)
+          set("ComputationDetailsJSON").to(null as String?)
         }
         .build(),
     )
@@ -1479,7 +1479,7 @@ class GcpSpannerComputationsDatabaseTransactorTest :
           set("LockOwner").to("PeterSpacemen")
           set("LockExpirationTime").to(lockExpires.toGcloudTimestamp())
           set("ComputationDetails").toProtoBytes(newComputationDetails)
-          set("ComputationDetailsJSON").toProtoJson(newComputationDetails)
+          set("ComputationDetailsJSON").to(null as String?)
         }
         .build(),
     )
@@ -1705,7 +1705,7 @@ class GcpSpannerComputationsDatabaseTransactorTest :
           set("LockOwner").to(null as String?)
           set("LockExpirationTime").to(null as Timestamp?)
           set("ComputationDetails").toProtoBytes(expectedDetails)
-          set("ComputationDetailsJSON").toProtoJson(expectedDetails)
+          set("ComputationDetailsJSON").to(null as String?)
         }
         .build(),
     )
@@ -1816,7 +1816,7 @@ class GcpSpannerComputationsDatabaseTransactorTest :
           set("LockOwner").to(null as String?)
           set("LockExpirationTime").to(null as Timestamp?)
           set("ComputationDetails").toProtoBytes(expectedDetails)
-          set("ComputationDetailsJSON").toProtoJson(expectedDetails)
+          set("ComputationDetailsJSON").to(null as String?)
         }
         .build(),
     )

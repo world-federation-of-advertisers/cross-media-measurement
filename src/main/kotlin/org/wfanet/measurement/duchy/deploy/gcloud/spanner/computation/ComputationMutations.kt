@@ -95,7 +95,8 @@ class ComputationMutations<
     lockExpirationTime?.let { m.set("LockExpirationTime").to(timestampOrNull(it)) }
     details?.let {
       m.set("ComputationDetails").to(details)
-      m.set("ComputationDetailsJSON").toProtoJson(details)
+      // ComputationDetailsJSON is deprecated. Clear it so that an older copy cannot go stale.
+      m.set("ComputationDetailsJSON").to(null as String?)
     }
     return m.build()
   }
