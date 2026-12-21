@@ -907,6 +907,20 @@ class CheckerCliTest(unittest.TestCase):
             "deviation_fraction export count does not match queries_total for PASS", output
         )
 
+    def test_warm_worker_without_baselines_still_requires_paired_export_counts(self):
+        for histogram_count, expected_status in ((3, 0), (2, 1), (0, 1)):
+            with self.subTest(histogram_count=histogram_count):
+                status, output, _ = self.run_check(
+                    lambda _: [self.event(self.REQUISITION)],
+                    histogram_count=histogram_count,
+                )
+                self.assertEqual(status, expected_status, output)
+                if expected_status:
+                    self.assertIn(
+                        "deviation_fraction export count does not match queries_total for PASS",
+                        output,
+                    )
+
     def test_delayed_histogram_with_positive_value_cannot_prove_exact_zero(self):
         status, output, _ = self.run_check(
             lambda _: [self.event(self.REQUISITION)],
