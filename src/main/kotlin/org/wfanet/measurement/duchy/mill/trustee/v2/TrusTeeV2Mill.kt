@@ -240,36 +240,38 @@ class TrusTeeV2Mill(
   }
 
   /**
-   * Returns [impression] with its variance: zero for an exact count, and for a truncated-Laplace
-   * count either the variance it carries or that of a draw at its per-user clip.
+   * Returns [impression] with its variance: zero for an exact count, and for a noised count either
+   * the variance it carries, whatever its noise mechanism, or for truncated-Laplace noise that of a
+   * draw at its per-user clip.
    *
-   * @throws IllegalArgumentException if [impression] has another noise mechanism or its variance
-   *   cannot be derived
+   * @throws IllegalArgumentException if [impression] has no noise mechanism or its variance cannot
+   *   be derived
    */
   private fun reportedImpressions(
     impression: Impression
-  ): MultimeasurementEvaluator.ReportedImpressions =
-    when (impression.noiseMechanism) {
-      ProtocolConfig.NoiseMechanism.NONE ->
-        MultimeasurementEvaluator.ReportedImpressions(impression.value, variance = 0.0)
-      ProtocolConfig.NoiseMechanism.DETERMINISTIC_TRUNCATED_LAPLACE ->
-        MultimeasurementEvaluator.ReportedImpressions(
-          impression.value,
-          variance = truncatedLaplaceVariance(impression),
-        )
-      ProtocolConfig.NoiseMechanism.NOISE_MECHANISM_UNSPECIFIED,
-      ProtocolConfig.NoiseMechanism.GEOMETRIC,
-      ProtocolConfig.NoiseMechanism.DISCRETE_GAUSSIAN,
-      ProtocolConfig.NoiseMechanism.CONTINUOUS_LAPLACE,
-      ProtocolConfig.NoiseMechanism.CONTINUOUS_GAUSSIAN,
-      ProtocolConfig.NoiseMechanism.UNRECOGNIZED ->
-        throw IllegalArgumentException(
-          "Unsupported reported impression noise mechanism ${impression.noiseMechanism}"
-        )
-    }
+  ): MultimeasurementEvaluator.ReportedImpressions {
+    val variance: Double =
+      when (impression.noiseMechanism) {
+        ProtocolConfig.NoiseMechanism.NONE -> 0.0
+        ProtocolConfig.NoiseMechanism.DETERMINISTIC_TRUNCATED_LAPLACE,
+        ProtocolConfig.NoiseMechanism.GEOMETRIC,
+        ProtocolConfig.NoiseMechanism.DISCRETE_GAUSSIAN,
+        ProtocolConfig.NoiseMechanism.CONTINUOUS_LAPLACE,
+        ProtocolConfig.NoiseMechanism.CONTINUOUS_GAUSSIAN -> noiseVariance(impression)
+        ProtocolConfig.NoiseMechanism.NOISE_MECHANISM_UNSPECIFIED,
+        ProtocolConfig.NoiseMechanism.UNRECOGNIZED ->
+          throw IllegalArgumentException(
+            "Unsupported reported impression noise mechanism ${impression.noiseMechanism}"
+          )
+      }
+    return MultimeasurementEvaluator.ReportedImpressions(impression.value, variance)
+  }
 
-  /** Returns the variance of the truncated-Laplace noise on [impression]. */
-  private fun truncatedLaplaceVariance(impression: Impression): Double =
+  /**
+   * Returns the variance of the noise on [impression]: the scalar variance it carries, or, for
+   * truncated-Laplace noise, that of a draw at its per-user clip.
+   */
+  private fun noiseVariance(impression: Impression): Double =
     when (impression.methodologyCase) {
       Impression.MethodologyCase.CUSTOM_DIRECT_METHODOLOGY -> {
         val variance: CustomDirectMethodology.Variance = impression.customDirectMethodology.variance
@@ -279,6 +281,12 @@ class TrusTeeV2Mill(
         variance.scalar
       }
       Impression.MethodologyCase.DETERMINISTIC_COUNT -> {
+        // Only the truncated-Laplace variance is derived from the clip here.
+        require(
+          impression.noiseMechanism == ProtocolConfig.NoiseMechanism.DETERMINISTIC_TRUNCATED_LAPLACE
+        ) {
+          "Reported impressions with ${impression.noiseMechanism} noise must carry their variance"
+        }
         val clip: Int = impression.deterministicCount.customMaximumFrequencyPerUser
         require(clip > 0) { "Noised reported impressions must carry their per-user clip" }
         DeterministicTruncatedLaplaceParams.variance(clip.toDouble())
