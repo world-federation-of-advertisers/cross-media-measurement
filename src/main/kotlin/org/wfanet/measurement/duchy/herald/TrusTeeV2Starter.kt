@@ -204,7 +204,7 @@ object TrusTeeV2Starter {
       for (subpopulation in source.subpopulationsList) {
         subpopulations +=
           PopulationSpecKt.subPopulation {
-            attributes += subpopulation.attributesList.map { it.toByteString() }
+            attributes += subpopulation.attributesList
             for (range in subpopulation.vidRangesList) {
               vidRanges +=
                 PopulationSpecKt.vidRange {
