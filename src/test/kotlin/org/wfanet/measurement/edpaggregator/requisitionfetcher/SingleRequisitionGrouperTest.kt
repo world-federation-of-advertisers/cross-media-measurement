@@ -33,6 +33,7 @@ import org.wfanet.measurement.api.v2alpha.EventGroupKt
 import org.wfanet.measurement.api.v2alpha.EventGroupsGrpcKt.EventGroupsCoroutineImplBase
 import org.wfanet.measurement.api.v2alpha.EventGroupsGrpcKt.EventGroupsCoroutineStub
 import org.wfanet.measurement.api.v2alpha.GetEventGroupRequest
+import org.wfanet.measurement.api.v2alpha.MediaType
 import org.wfanet.measurement.api.v2alpha.RequisitionSpec
 import org.wfanet.measurement.api.v2alpha.RequisitionSpecKt
 import org.wfanet.measurement.api.v2alpha.RequisitionsGrpcKt
@@ -149,6 +150,25 @@ class SingleRequisitionGrouperTest {
     assertThat(details.hasEntityKey()).isTrue()
     assertThat(details.entityKey.entityType).isEqualTo("placement")
     assertThat(details.entityKey.entityId).isEqualTo("P-123")
+  }
+
+  @Test
+  fun `groupSingle copies the EventGroup's media types`(): Unit = runBlocking {
+    eventGroupsServiceMock.stub {
+      onBlocking { getEventGroup(any()) }
+        .thenReturn(
+          eventGroup {
+            eventGroupReferenceId = "some-event-group-reference-id"
+            mediaTypes += MediaType.VIDEO
+            mediaTypes += MediaType.DISPLAY
+          }
+        )
+    }
+
+    val result = grouper.groupSingle(TestRequisitionData.REQUISITION, "g1")
+
+    assertThat(checkNotNull(result).eventGroupMapList.single().details.mediaTypesList)
+      .containsExactly(MediaType.VIDEO, MediaType.DISPLAY)
   }
 
   @Test
