@@ -127,10 +127,7 @@ internal class EventGroupHierarchyWriter(
         update.stored.copy(eventGroup = result.copy { state = update.stored.eventGroup.state })
       }
     val resolved = withHierarchyDetails(rows)
-    val keyedResults =
-      resolved.filter { it.entityKey.entityId.isNotEmpty() }.associateBy { it.externalEventGroupId }
-    return results.zip(resolved) { result, projected ->
-      val details = keyedResults[result.externalEventGroupId] ?: projected
+    return results.zip(resolved) { result, details ->
       result.copy {
         entityPath.clear()
         entityPath += details.entityPathList
