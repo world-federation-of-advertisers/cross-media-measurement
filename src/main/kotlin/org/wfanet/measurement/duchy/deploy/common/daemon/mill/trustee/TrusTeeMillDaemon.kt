@@ -162,7 +162,7 @@ abstract class TrusTeeMillDaemon : Runnable {
           systemComputationsClient = systemComputationsClient,
           systemComputationLogEntriesClient = systemComputationLogEntriesClient,
           computationStatsClient = computationStatsClient,
-          workLockDuration = flags.workLockDuration,
+          workLockDuration = trusTeeV2Flags.workLockDuration,
           requisitionDecryptor = requisitionDecryptor,
           privacyParams = TrusTeeV2PrivacyParams.CELL_PRIVACY_PARAMS,
           eventMessageDescriptor =
