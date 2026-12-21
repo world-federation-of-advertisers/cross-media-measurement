@@ -37,7 +37,7 @@ resource "google_logging_project_sink" "impression_validation_outcomes" {
   filter      = <<-EOT
     resource.type = "gce_instance"
     AND LOG_ID("edpa.results_fulfiller")
-    AND textPayload =~ ${jsonencode(local.impression_validation_outcome_pattern)}
+    AND textPayload =~ "${local.impression_validation_outcome_pattern}"
   EOT
 }
 
