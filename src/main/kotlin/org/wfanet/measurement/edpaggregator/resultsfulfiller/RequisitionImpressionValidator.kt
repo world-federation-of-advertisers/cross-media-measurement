@@ -16,10 +16,12 @@
 
 package org.wfanet.measurement.edpaggregator.resultsfulfiller
 
+import com.google.protobuf.Descriptors
 import io.opentelemetry.api.common.Attributes
 import kotlinx.coroutines.CancellationException
 import org.wfanet.measurement.api.v2alpha.EventGroupKey
 import org.wfanet.measurement.api.v2alpha.MeasurementSpec
+import org.wfanet.measurement.api.v2alpha.MediaType
 import org.wfanet.measurement.api.v2alpha.RequisitionSpec
 import org.wfanet.measurement.config.edpaggregator.ToleranceBand
 import org.wfanet.measurement.config.edpaggregator.dataProviderValidationConfig
@@ -58,11 +60,17 @@ class RequisitionImpressionValidator(
    * the requisition has no entity key or its collection interval has sub-second precision, which
    * the query cannot express.
    *
+   * The query carries the requisition's filter, except that a filter of only media type presence
+   * checks covering every media type the `EventGroup`s declare is sent as an unfiltered query; see
+   * [ImpressionValidationFilter].
+   *
    * @param dataProvider resource name of the `DataProvider` fulfilling the requisition.
    * @param measurementSpec the requisition's `MeasurementSpec`.
    * @param requisitionSpec the requisition's decrypted `RequisitionSpec`. The Results Fulfiller
    *   requires all of its `EventGroup`s to share one collection interval and filter.
-   * @param resolvedEventGroups entity keys of the `EventGroup`s the requisition reads.
+   * @param resolvedEventGroups entity keys and media types of the `EventGroup`s the requisition
+   *   reads.
+   * @param eventDescriptor descriptor of the model line's event message.
    * @param totalUncappedImpressions impressions counted for the requisition, before capping.
    * @return the validation result, or `null` if [dataProvider] has no validation config, the
    *   requisition is not an impression measurement, or it has no `EventGroup`s.
@@ -73,6 +81,7 @@ class RequisitionImpressionValidator(
     measurementSpec: MeasurementSpec,
     requisitionSpec: RequisitionSpec,
     resolvedEventGroups: ResolvedEventGroups,
+    eventDescriptor: Descriptors.Descriptor,
     totalUncappedImpressions: Long,
   ): EdpValidationPostProcessor.ReportValidationResult? {
     if (!postProcessor.isConfigured(dataProvider) || !measurementSpec.hasImpression()) {
@@ -83,6 +92,7 @@ class RequisitionImpressionValidator(
       return null
     }
 
+    val eventGroupMediaTypes = mutableListOf<Set<MediaType>>()
     val entities =
       eventGroups.map { entry ->
         val resolved =
@@ -94,6 +104,7 @@ class RequisitionImpressionValidator(
           // reference ID lacks unless a reference-ID mapping supplies one.
           return skip(dataProvider, SKIP_REASON_MISSING_ENTITY_KEY)
         }
+        eventGroupMediaTypes += resolved.mediaTypes
         EdpValidationPostProcessor.Entity(
           entityType = entityKey.entityType,
           entityId = entityKey.entityId,
@@ -117,7 +128,12 @@ class RequisitionImpressionValidator(
         reportedImpressions = totalUncappedImpressions,
         // The uncapped total covers the whole population, before VID sampling.
         vidSamplingWidth = 1.0,
-        filterExpression = eventGroupEntry.filter.expression,
+        filterExpression =
+          ImpressionValidationFilter.validationFilter(
+            eventGroupEntry.filter.expression,
+            eventGroupMediaTypes,
+            eventDescriptor,
+          ),
       )
     return try {
       postProcessor.validate(listOf(row))

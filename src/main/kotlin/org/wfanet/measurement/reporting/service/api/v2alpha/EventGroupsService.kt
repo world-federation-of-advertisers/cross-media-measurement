@@ -16,6 +16,7 @@
 
 package org.wfanet.measurement.reporting.service.api.v2alpha
 
+import com.google.protobuf.util.Timestamps
 import io.grpc.Context
 import io.grpc.Deadline
 import io.grpc.Deadline.Ticker
@@ -123,13 +124,6 @@ class EventGroupsService(
       }
 
     authorization.check(request.parent, LIST_EVENT_GROUPS_PERMISSIONS)
-    grpcRequire(
-      !request.structuredFilter.hasUpdatedAfter() &&
-        !request.structuredFilter.hasUpdatedBefore() &&
-        !request.showDeleted
-    ) {
-      "Update-time filtering and show_deleted are not supported yet"
-    }
 
     val deadline: Deadline =
       Context.current().deadline
@@ -164,9 +158,40 @@ class EventGroupsService(
               if (request.hasOrderBy()) {
                 orderBy = request.orderBy.toCmmsOrderBy()
               }
+              showDeleted = request.showDeleted
               this.view = request.view.toCmmsEventGroupView()
             }
           )
+
+        if (
+          request.structuredFilter.hasUpdatedAfter() ||
+            request.structuredFilter.hasUpdatedBefore() ||
+            request.orderBy.field == ListEventGroupsRequest.OrderBy.Field.UPDATE_TIME ||
+            request.showDeleted
+        ) {
+          for (eventGroup in response.eventGroupsList) {
+            // Require a valid stored timestamp within the requested window.
+            if (
+              !eventGroup.hasUpdateTime() ||
+                !Timestamps.isValid(eventGroup.updateTime) ||
+                (request.structuredFilter.hasUpdatedAfter() &&
+                  Timestamps.compare(
+                    eventGroup.updateTime,
+                    request.structuredFilter.updatedAfter,
+                  ) <= 0) ||
+                (request.structuredFilter.hasUpdatedBefore() &&
+                  Timestamps.compare(
+                    eventGroup.updateTime,
+                    request.structuredFilter.updatedBefore,
+                  ) >= 0)
+            ) {
+              throw Status.FAILED_PRECONDITION.withDescription(
+                  "Backend does not support this EventGroup update-time request"
+                )
+                .asRuntimeException()
+            }
+          }
+        }
 
         val eventGroups: List<EventGroup> = response.eventGroupsList.map { it.toEventGroup() }
 
@@ -188,6 +213,18 @@ class EventGroupsService(
           }
       } catch (e: StatusException) {
         when (e.status.code) {
+          Status.Code.INVALID_ARGUMENT ->
+            throw Status.INVALID_ARGUMENT.withDescription("Invalid ListEventGroups request")
+              .withCause(e)
+              .asRuntimeException()
+          // TODO(world-federation-of-advertisers/cross-media-measurement#5352): Consider
+          // adaptive page sizes for oversized list responses.
+          Status.Code.RESOURCE_EXHAUSTED ->
+            throw Status.RESOURCE_EXHAUSTED.withDescription(
+                "Resource limit reached listing EventGroups from backend"
+              )
+              .withCause(e)
+              .asRuntimeException()
           Status.Code.DEADLINE_EXCEEDED,
           Status.Code.CANCELLED -> {
             if (!hasResponse) {
@@ -221,6 +258,10 @@ class EventGroupsService(
       cmmsEventGroup = source.name
       cmmsDataProvider = DataProviderKey(cmmsEventGroupKey.dataProviderId).toName()
       eventGroupReferenceId = source.eventGroupReferenceId
+      state = source.state.toState()
+      if (source.hasUpdateTime()) {
+        updateTime = source.updateTime
+      }
       eventTemplates +=
         source.eventTemplatesList.map { EventGroupKt.eventTemplate { type = it.type } }
       mediaTypes += source.mediaTypesList.map { it.toMediaType() }
@@ -245,7 +286,7 @@ class EventGroupsService(
                       }
                   }
               }
-              EventGroupMetadata.SelectorCase.SELECTOR_NOT_SET -> error("metadata not set")
+              EventGroupMetadata.SelectorCase.SELECTOR_NOT_SET -> Unit
             }
             if (source.eventGroupMetadata.hasEntityMetadata()) {
               entityMetadata = source.eventGroupMetadata.entityMetadata
@@ -265,7 +306,7 @@ class EventGroupsService(
 
   companion object {
     private const val DEFAULT_PAGE_SIZE = 50
-    private const val MAX_PAGE_SIZE = 1000
+    private const val MAX_PAGE_SIZE = 2_000
 
     /** Overhead to allow for RPC deadlines in milliseconds. */
     private const val RPC_DEADLINE_OVERHEAD_MILLIS = 100L
@@ -275,6 +316,15 @@ class EventGroupsService(
 
     val GET_EVENT_GROUP_PERMISSIONS = setOf("reporting.eventGroups.get")
     val LIST_EVENT_GROUPS_PERMISSIONS = setOf("reporting.eventGroups.list")
+  }
+}
+
+private fun CmmsEventGroup.State.toState(): EventGroup.State {
+  return when (this) {
+    CmmsEventGroup.State.STATE_UNSPECIFIED -> EventGroup.State.STATE_UNSPECIFIED
+    CmmsEventGroup.State.ACTIVE -> EventGroup.State.ACTIVE
+    CmmsEventGroup.State.DELETED -> EventGroup.State.DELETED
+    CmmsEventGroup.State.UNRECOGNIZED -> error("Unrecognized EventGroup.State")
   }
 }
 
@@ -311,8 +361,7 @@ private fun ListEventGroupsRequest.OrderBy.toCmmsOrderBy(): CmmsListEventGroupsR
         ListEventGroupsRequest.OrderBy.Field.DATA_AVAILABILITY_START_TIME ->
           CmmsListEventGroupsRequest.OrderBy.Field.DATA_AVAILABILITY_START_TIME
         ListEventGroupsRequest.OrderBy.Field.UPDATE_TIME ->
-          throw Status.INVALID_ARGUMENT.withDescription("Update-time ordering is not supported yet")
-            .asRuntimeException()
+          CmmsListEventGroupsRequest.OrderBy.Field.UPDATE_TIME
         ListEventGroupsRequest.OrderBy.Field.UNRECOGNIZED -> error("Unrecognized OrderBy.Field")
       }
     descending = source.descending
@@ -320,6 +369,15 @@ private fun ListEventGroupsRequest.OrderBy.toCmmsOrderBy(): CmmsListEventGroupsR
 }
 
 private fun ListEventGroupsRequest.Filter.toCmmsFilter(): CmmsListEventGroupsRequest.Filter {
+  if (hasUpdatedAfter())
+    grpcRequire(Timestamps.isValid(updatedAfter)) { "structured_filter.updated_after is invalid" }
+  if (hasUpdatedBefore())
+    grpcRequire(Timestamps.isValid(updatedBefore)) { "structured_filter.updated_before is invalid" }
+  if (hasUpdatedAfter() && hasUpdatedBefore()) {
+    grpcRequire(Timestamps.compare(updatedAfter, updatedBefore) <= 0) {
+      "structured_filter.updated_after must be before or equal to updated_before"
+    }
+  }
   val source = this
   return CmmsListEventGroupsRequestKt.filter {
     dataProviderIn += source.cmmsDataProviderInList
@@ -338,6 +396,8 @@ private fun ListEventGroupsRequest.Filter.toCmmsFilter(): CmmsListEventGroupsReq
     if (source.hasDataAvailabilityEndTimeOnOrAfter()) {
       dataAvailabilityEndTimeOnOrAfter = source.dataAvailabilityEndTimeOnOrAfter
     }
+    if (source.hasUpdatedAfter()) updatedAfter = source.updatedAfter
+    if (source.hasUpdatedBefore()) updatedBefore = source.updatedBefore
     metadataSearchQuery = source.metadataSearchQuery
     if (source.hasActivityContains()) {
       validateActivityContains(source.activityContains)

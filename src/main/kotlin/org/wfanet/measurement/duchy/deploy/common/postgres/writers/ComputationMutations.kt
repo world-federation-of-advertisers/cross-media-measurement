@@ -22,7 +22,6 @@ import kotlinx.coroutines.flow.firstOrNull
 import org.wfanet.measurement.common.db.r2dbc.ReadWriteContext
 import org.wfanet.measurement.common.db.r2dbc.boundStatement
 import org.wfanet.measurement.common.db.r2dbc.postgres.PostgresWriter
-import org.wfanet.measurement.common.toJson
 import org.wfanet.measurement.duchy.service.internal.ComputationAlreadyExistsException
 import org.wfanet.measurement.duchy.service.internal.ComputationNotFoundException
 import org.wfanet.measurement.duchy.service.internal.ComputationTokenVersionMismatchException
@@ -53,10 +52,9 @@ suspend fun PostgresWriter.TransactionScope.insertComputation(
           LockOwner,
           LockExpirationTime,
           ComputationDetails,
-          ComputationDetailsJSON,
           CreationTime
         )
-      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
       """
     ) {
       bind("$1", localId)
@@ -67,8 +65,7 @@ suspend fun PostgresWriter.TransactionScope.insertComputation(
       bind("$6", lockOwner)
       bind("$7", lockExpirationTime)
       bind("$8", details?.toByteArray())
-      bind("$9", details?.toJson())
-      bind("$10", creationTime)
+      bind("$9", creationTime)
     }
 
   try {
@@ -108,10 +105,10 @@ suspend fun PostgresWriter.TransactionScope.updateComputation(
         LockOwner = COALESCE($5, LockOwner),
         LockExpirationTime = COALESCE($6, LockExpirationTime),
         ComputationDetails = COALESCE($7, ComputationDetails),
-        ComputationDetailsJson = COALESCE($8::jsonb, ComputationDetailsJson),
-        ComputationStage = COALESCE($9, ComputationStage)
+        ComputationDetailsJson = CASE WHEN $7 IS NULL THEN ComputationDetailsJson END,
+        ComputationStage = COALESCE($8, ComputationStage)
       WHERE
-        ComputationId = $10
+        ComputationId = $9
       """
     ) {
       bind("$1", creationTime)
@@ -121,9 +118,8 @@ suspend fun PostgresWriter.TransactionScope.updateComputation(
       bind("$5", lockOwner)
       bind("$6", lockExpirationTime)
       bind("$7", details?.toByteArray())
-      bind("$8", details?.toJson())
-      bind("$9", stage)
-      bind("$10", localId)
+      bind("$8", stage)
+      bind("$9", localId)
     }
 
   transactionContext.executeStatement(sql)
