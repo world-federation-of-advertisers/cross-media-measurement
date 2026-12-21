@@ -26,6 +26,7 @@ import "google/protobuf/any.proto";
 import "google/api/field_behavior.proto";
 import "google/type/interval.proto";
 import "google/api/resource.proto";
+import "wfa/measurement/api/v2alpha/media_type.proto";
 
 option java_package = "org.wfanet.measurement.edpaggregator.v1alpha";
 option java_multiple_files = true;
@@ -66,6 +67,11 @@ message GroupedRequisitions {
     // filtering pipeline as an alternative selector to
     // `event_group_reference_id`.
     EntityKey entity_key = 3;
+
+    // Media types the EventGroup declares. Mirrors `EventGroup.media_types`
+    // from the CMMS public API. Empty when the EventGroup declares none or the
+    // grouped requisitions predate this field.
+    repeated wfa.measurement.api.v2alpha.MediaType media_types = 4;
   }
   // A single entry mapping an Event Group to an the information necessary to
   // fetch events for it.
