@@ -357,6 +357,9 @@ class OperationalMetricsExport(
   }
 
   private suspend fun exportComputationParticipants() {
+    // A non-positive RPC limit would leave the computation stream unbounded.
+    val pageSize =
+      if (batchSize > 0) minOf(batchSize, MAX_COMPUTATION_PAGE_SIZE) else MAX_COMPUTATION_PAGE_SIZE
     var computationsQueryResponseSize: Int
 
     val query =
@@ -378,7 +381,7 @@ class OperationalMetricsExport(
 
     var streamComputationsRequest = streamMeasurementsRequest {
       measurementView = Measurement.View.COMPUTATION_STATS
-      limit = batchSize
+      limit = pageSize
       filter =
         StreamMeasurementsRequestKt.filter {
           states += Measurement.State.SUCCEEDED
@@ -588,7 +591,7 @@ class OperationalMetricsExport(
                         }
                     }
                 }
-            } while (computationsQueryResponseSize == batchSize)
+            } while (computationsQueryResponseSize == pageSize)
           }
       }
   }
@@ -596,6 +599,8 @@ class OperationalMetricsExport(
   companion object {
     private val logger: Logger = Logger.getLogger(this::class.java.name)
     private const val DEFAULT_BATCH_SIZE = 1000
+    // Reading a computation also loads its participants and their stage logs.
+    private const val MAX_COMPUTATION_PAGE_SIZE = 250
     private val MEASUREMENT_WINDOW = Duration.ofDays(1)
 
     private fun readRequisitionCheckpoint(

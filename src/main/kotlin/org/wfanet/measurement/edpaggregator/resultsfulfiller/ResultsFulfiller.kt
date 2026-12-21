@@ -801,6 +801,7 @@ class ResultsFulfiller(
       try {
         withContext(Dispatchers.IO) {
           validator.validate(
+            requisitionName = requisition.name,
             dataProvider = dataProvider,
             measurementSpec = measurementSpec,
             requisitionSpec = requisitionSpec,
