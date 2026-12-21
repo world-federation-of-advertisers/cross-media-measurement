@@ -275,6 +275,7 @@ internal class EventGroupHierarchyWriter(
 
   private fun validateCreatePath(creation: Creation, levels: List<Level>?): Member? {
     val eventGroup = creation.request.eventGroup
+    eventGroup.validateEntityKey(creation.eventGroupFieldPath("entity_key"))
     val suppliedPath = eventGroup.entityPathList
     val pathField = creation.eventGroupFieldPath("entity_path")
     if (levels == null) {
@@ -314,5 +315,17 @@ internal class EventGroupHierarchyWriter(
       }
     }
     return Member(creation.measurementConsumerId, suppliedPath)
+  }
+}
+
+internal fun EventGroup.validateEntityKey(fieldPath: String) {
+  if (!EventGroupHierarchyPath.isUrlSafeId(storedEntityType)) {
+    throw InvalidFieldValueException("$fieldPath.entity_type") { "$it must be URL-safe." }
+  }
+  if (entityKey.entityId.isEmpty() && storedEntityType == Table.DEFAULT_ENTITY_TYPE) return
+  if (!EventGroupHierarchyPath.isUrlSafeId(entityKey.entityId)) {
+    throw InvalidFieldValueException("$fieldPath.entity_id") {
+      "$it must be URL-safe and may be omitted only for campaigns."
+    }
   }
 }

@@ -190,13 +190,15 @@ private suspend fun validateHierarchyIdentity(
       existingType in activeHierarchies ||
       requestedType in activeHierarchies
   if (
-    keyIsFixed &&
-      (previous.storedEntityType != requestedType ||
-        previous.entityKey.entityId != request.entityKey.entityId)
+    previous.storedEntityType != requestedType ||
+      previous.entityKey.entityId != request.entityKey.entityId
   ) {
-    throw InvalidFieldValueException("$eventGroupField.entity_key") {
-      "$it cannot change on update."
+    if (keyIsFixed) {
+      throw InvalidFieldValueException("$eventGroupField.entity_key") {
+        "$it cannot change on update."
+      }
     }
+    request.validateEntityKey("$eventGroupField.entity_key")
   }
 
   if (existingPath.isEmpty()) {

@@ -120,6 +120,14 @@ private val ENTITY_KEY_OTHER = entityKey {
   entityId = "ad-group-xyz-789"
 }
 
+private val INVALID_ENTITY_KEYS =
+  listOf(
+    ENTITY_KEY.copy { entityId = "a/b" } to "entity_id",
+    ENTITY_KEY.copy { clearEntityId() } to "entity_id",
+    ENTITY_KEY.copy { entityType = "ad/group" } to "entity_type",
+    ENTITY_KEY.copy { clearEntityType() } to "entity_type",
+  )
+
 private val ENTITY_METADATA = struct {
   fields["brand"] = value { stringValue = "Blammo!" }
   fields["objective"] = value { stringValue = "awareness" }
@@ -4919,6 +4927,40 @@ abstract class EventGroupsServiceTest<T : EventGroupsCoroutineImplBase> {
   }
 
   @Test
+  fun `createEventGroup rejects invalid standalone keys`() = runBlocking {
+    val request = newHierarchicalCreateRequest(hierarchyActive = false)
+    for ((key, field) in INVALID_ENTITY_KEYS) {
+      val error =
+        assertFailsWith<StatusRuntimeException> {
+          createLegacyEventGroup(request.copy { eventGroup = eventGroup.copy { entityKey = key } })
+        }
+      assertThat(error.status.code).isEqualTo(Status.Code.INVALID_ARGUMENT)
+      assertThat(error.errorInfo?.metadataMap)
+        .containsEntry("field_name", "event_group.entity_key.$field")
+    }
+  }
+
+  @Test
+  fun `updateEventGroup rejects invalid first standalone keys`() = runBlocking {
+    val request = newHierarchicalCreateRequest(hierarchyActive = false)
+    val created =
+      createLegacyEventGroup(request.copy { eventGroup = eventGroup.copy { clearEntityKey() } })
+
+    for ((key, field) in INVALID_ENTITY_KEYS) {
+      val error =
+        assertFailsWith<StatusRuntimeException> {
+          eventGroupsService.updateEventGroup(
+            updateEventGroupRequest { eventGroup = created.copy { entityKey = key } }
+          )
+        }
+      assertThat(error.status.code).isEqualTo(Status.Code.INVALID_ARGUMENT)
+      assertThat(error.errorInfo?.metadataMap)
+        .containsEntry("field_name", "event_group.entity_key.$field")
+    }
+    assertThat(fetchEventGroup(created).entityKey).isEqualTo(created.entityKey)
+  }
+
+  @Test
   fun `updateEventGroup assigns the first standalone key`(): Unit = runBlocking {
     val measurementConsumer =
       population.createMeasurementConsumer(measurementConsumersService, accountsService)
@@ -5180,7 +5222,7 @@ abstract class EventGroupsServiceTest<T : EventGroupsCoroutineImplBase> {
     }
 
   @Test
-  fun `createEventGroup with blank entity_id persists NULL EntityId`(): Unit = runBlocking {
+  fun `createEventGroup accepts campaign keys without an ID`(): Unit = runBlocking {
     val measurementConsumer =
       population.createMeasurementConsumer(measurementConsumersService, accountsService)
     val dataProvider = population.createDataProvider(dataProvidersService)
@@ -5193,7 +5235,7 @@ abstract class EventGroupsServiceTest<T : EventGroupsCoroutineImplBase> {
             externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
             details = DETAILS
             entityKey = entityKey {
-              entityType = "creative"
+              entityType = "campaign"
               // entity_id intentionally not set (blank).
             }
           }
@@ -5209,7 +5251,7 @@ abstract class EventGroupsServiceTest<T : EventGroupsCoroutineImplBase> {
           externalEventGroupId = created.externalEventGroupId
         }
       )
-    assertThat(fetched.entityKey).isEqualTo(entityKey { entityType = "creative" })
+    assertThat(fetched.entityKey).isEqualTo(entityKey { entityType = "campaign" })
 
     eventGroupsService.createEventGroup(
       createEventGroupRequest {
@@ -5217,7 +5259,7 @@ abstract class EventGroupsServiceTest<T : EventGroupsCoroutineImplBase> {
           externalDataProviderId = dataProvider.externalDataProviderId
           externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
           details = DETAILS
-          entityKey = entityKey { entityType = "creative" }
+          entityKey = entityKey { entityType = "campaign" }
         }
       }
     )
