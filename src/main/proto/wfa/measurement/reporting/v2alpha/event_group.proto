@@ -98,7 +98,7 @@ message EventGroup {
           [(google.api.field_behavior) = REQUIRED];
     }
 
-    // Metadata. Required.
+    // Optional metadata for ad impression events.
     oneof metadata {
       // Metadata for an [EventGroup][] containing ad impression events.
       AdMetadata ad_metadata = 1;

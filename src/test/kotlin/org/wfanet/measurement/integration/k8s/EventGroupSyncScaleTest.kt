@@ -24,6 +24,7 @@ import com.google.common.truth.Truth.assertThat
 import com.google.protobuf.timestamp
 import com.google.protobuf.util.JsonFormat
 import com.google.type.interval
+import java.io.File
 import java.time.Duration
 import java.time.Instant
 import java.util.concurrent.TimeUnit
@@ -44,6 +45,7 @@ import org.wfanet.measurement.api.withAuthenticationKey
 import org.wfanet.measurement.common.crypto.SigningCerts
 import org.wfanet.measurement.common.grpc.buildMutualTlsChannel
 import org.wfanet.measurement.common.grpc.withDefaultDeadline
+import org.wfanet.measurement.common.toProtoTime
 import org.wfanet.measurement.edpaggregator.eventgroups.v1alpha.EventGroup as SourceEventGroup
 import org.wfanet.measurement.edpaggregator.eventgroups.v1alpha.EventGroup.MediaType
 import org.wfanet.measurement.edpaggregator.eventgroups.v1alpha.EventGroupKt.MetadataKt.AdMetadataKt.campaignMetadata
@@ -93,23 +95,51 @@ class EventGroupSyncScaleTest {
         AbstractEdpAggregatorCorrectnessTest.MEASUREMENT_CONSUMER_SIGNING_CERTS,
         kingdomCertHost.ifEmpty { null },
       )
+    val dataProviderChannel =
+      buildMutualTlsChannel(
+        kingdomTarget,
+        SigningCerts.fromPemFiles(
+          File(requiredEnvironmentVariable("EVENT_GROUP_SCALE_CERT_FILE")),
+          File(requiredEnvironmentVariable("EVENT_GROUP_SCALE_PRIVATE_KEY_FILE")),
+          AbstractEdpAggregatorCorrectnessTest.getRuntimePath(
+              AbstractEdpAggregatorCorrectnessTest.SECRET_FILES_PATH
+            )
+            .resolve("kingdom_root.pem")
+            .toFile(),
+        ),
+        kingdomCertHost.ifEmpty { null },
+      )
     val reportingChannel =
       buildMutualTlsChannel(reportingTarget, REPORTING_SIGNING_CERTS, hostName = null)
     try {
       val kingdomEventGroupsStub =
         KingdomEventGroupsCoroutineStub(kingdomChannel.withDefaultDeadline(RPC_DEADLINE))
           .withAuthenticationKey(apiKey)
+      val dataProviderEventGroupsStub =
+        KingdomEventGroupsCoroutineStub(dataProviderChannel.withDefaultDeadline(RPC_DEADLINE))
       val reportingEventGroupsStub =
         ReportingEventGroupsCoroutineStub(reportingChannel.withDefaultDeadline(RPC_DEADLINE))
-      val current = listKingdomEventGroups(kingdomEventGroupsStub).map(::toStableSourceEventGroup)
+      val current =
+        listKingdomEventGroups(kingdomEventGroupsStub, null, null, false, PAGE_SIZE)
+          .map(::toStableSourceEventGroup)
       val bootstrap = buildBootstrap(current)
       val bootstrapMappings =
         uploadAndAwaitMap(bootstrap.input, bootstrap.expectedActiveReferenceIds)
-      val stable = listKingdomEventGroups(kingdomEventGroupsStub)
+      val stable = listKingdomEventGroups(kingdomEventGroupsStub, null, null, false, PAGE_SIZE)
       assertThat(stable).hasSize(TARGET_EVENT_GROUP_COUNT)
       val stableByReferenceId = stable.associateBy(CmmsEventGroup::getEventGroupReferenceId)
       assertMappedEventGroupResources(bootstrapMappings, stableByReferenceId)
 
+      val snapshot =
+        listReportingEventGroups(reportingEventGroupsStub, null, null, false, PAGE_SIZE)
+          .associateBy(ReportingEventGroup::getCmmsEventGroup)
+          .toMutableMap()
+      assertThat(snapshot).hasSize(TARGET_EVENT_GROUP_COUNT)
+      // Checkpoint a returned update time, not the client's clock. Include ties in the next run.
+      val updatedAfter =
+        snapshot.values
+          .maxOf { Instant.ofEpochSecond(it.updateTime.seconds, it.updateTime.nanos.toLong()) }
+          .minusNanos(1)
       val stableSource = stable.map(::toStableSourceEventGroup)
       val selection =
         EventGroupSyncScaleTestData.selectMutations(
@@ -120,7 +150,7 @@ class EventGroupSyncScaleTest {
       val mutation = buildMutation(stableSource, selection)
       val mutationMappings = uploadAndAwaitMap(mutation.input, mutation.expectedActiveReferenceIds)
 
-      val after = listKingdomEventGroups(kingdomEventGroupsStub)
+      val after = listKingdomEventGroups(kingdomEventGroupsStub, null, null, false, PAGE_SIZE)
       assertThat(after).hasSize(TARGET_EVENT_GROUP_COUNT)
       val afterByReferenceId = after.associateBy(CmmsEventGroup::getEventGroupReferenceId)
       assertMappedEventGroupResources(mutationMappings, afterByReferenceId)
@@ -145,18 +175,201 @@ class EventGroupSyncScaleTest {
           after.eventGroupMetadata != before.eventGroupMetadata ||
             after.dataAvailabilityInterval != before.dataAvailabilityInterval ||
             after.mediaTypesList != before.mediaTypesList ||
-            after.entityKey != before.entityKey
+            after.entityKey != before.entityKey ||
+            after.updateTime != before.updateTime
         }
       assertThat(changedOmittedReferenceIds).isEmpty()
 
-      val reportingEventGroups = listReportingEventGroups(reportingEventGroupsStub)
+      // A client clock ahead of Kingdom must not advance the checkpoint into the future.
+      val updatedBefore = Instant.now().plusSeconds(86_400)
+      val delta =
+        listReportingEventGroups(
+          reportingEventGroupsStub,
+          updatedAfter,
+          updatedBefore,
+          true,
+          PAGE_SIZE,
+        )
+      val kingdomDelta =
+        listKingdomEventGroups(kingdomEventGroupsStub, updatedAfter, updatedBefore, true, PAGE_SIZE)
+      assertThat(kingdomDelta.associate { it.name to (it.state.name to it.updateTime) })
+        .containsExactlyEntriesIn(
+          delta.associate { it.cmmsEventGroup to (it.state.name to it.updateTime) }
+        )
+      val smallPageDelta =
+        listReportingEventGroups(
+          reportingEventGroupsStub,
+          updatedAfter,
+          updatedBefore,
+          true,
+          SMALL_PAGE_SIZE,
+        )
+      val smallPageKingdomDelta =
+        listKingdomEventGroups(
+          kingdomEventGroupsStub,
+          updatedAfter,
+          updatedBefore,
+          true,
+          SMALL_PAGE_SIZE,
+        )
+      assertThat(smallPageDelta).containsExactlyElementsIn(delta).inOrder()
+      assertThat(smallPageKingdomDelta).containsExactlyElementsIn(kingdomDelta).inOrder()
+      for (pageSize in listOf(PAGE_SIZE, SMALL_PAGE_SIZE)) {
+        val dataProviderDelta =
+          listKingdomEventGroups(
+            dataProviderEventGroupsStub,
+            updatedAfter,
+            updatedBefore,
+            true,
+            pageSize,
+            parent = dataProvider,
+          )
+        assertThat(dataProviderDelta).containsExactlyElementsIn(kingdomDelta).inOrder()
+      }
+
+      // This window includes the full inventory, so filtered reads exercise full 2,000-group pages.
+      val inventoryStart =
+        stable
+          .minOf { Instant.ofEpochSecond(it.updateTime.seconds, it.updateTime.nanos.toLong()) }
+          .minusNanos(1)
+      val filteredInventory =
+        listReportingEventGroups(
+          reportingEventGroupsStub,
+          inventoryStart,
+          updatedBefore,
+          true,
+          PAGE_SIZE,
+        )
+      val kingdomFilteredInventory =
+        listKingdomEventGroups(
+          kingdomEventGroupsStub,
+          inventoryStart,
+          updatedBefore,
+          true,
+          PAGE_SIZE,
+        )
+      assertThat(filteredInventory.map(ReportingEventGroup::getCmmsEventGroup).distinct())
+        .hasSize(filteredInventory.size)
+      assertThat(
+          filteredInventory
+            .filter { it.state == ReportingEventGroup.State.ACTIVE }
+            .map(ReportingEventGroup::getCmmsEventGroup)
+        )
+        .containsExactlyElementsIn(after.map(CmmsEventGroup::getName))
+      assertThat(kingdomFilteredInventory.associate { it.name to (it.state.name to it.updateTime) })
+        .containsExactlyEntriesIn(
+          filteredInventory.associate { it.cmmsEventGroup to (it.state.name to it.updateTime) }
+        )
+      for (pageSize in listOf(PAGE_SIZE, 1_000)) {
+        val dataProviderInventory =
+          listKingdomEventGroups(
+            dataProviderEventGroupsStub,
+            null,
+            null,
+            false,
+            pageSize,
+            parent = dataProvider,
+          )
+        assertThat(dataProviderInventory).containsExactlyElementsIn(after).inOrder()
+        val dataProviderFilteredInventory =
+          listKingdomEventGroups(
+            dataProviderEventGroupsStub,
+            inventoryStart,
+            updatedBefore,
+            true,
+            pageSize,
+            parent = dataProvider,
+          )
+        assertThat(dataProviderFilteredInventory)
+          .containsExactlyElementsIn(kingdomFilteredInventory)
+          .inOrder()
+        if (pageSize != PAGE_SIZE) {
+          assertThat(listKingdomEventGroups(kingdomEventGroupsStub, null, null, false, pageSize))
+            .containsExactlyElementsIn(after)
+            .inOrder()
+          assertThat(
+              listKingdomEventGroups(
+                kingdomEventGroupsStub,
+                inventoryStart,
+                updatedBefore,
+                true,
+                pageSize,
+              )
+            )
+            .containsExactlyElementsIn(kingdomFilteredInventory)
+            .inOrder()
+          assertThat(
+              listReportingEventGroups(
+                reportingEventGroupsStub,
+                inventoryStart,
+                updatedBefore,
+                true,
+                pageSize,
+              )
+            )
+            .containsExactlyElementsIn(filteredInventory)
+            .inOrder()
+        }
+      }
+
+      assertThat(
+          delta
+            .filter { it.state == ReportingEventGroup.State.DELETED }
+            .map(ReportingEventGroup::getEventGroupReferenceId)
+        )
+        .containsAtLeastElementsIn(selection.deletedReferenceIds)
+      assertThat(
+          delta
+            .filter { it.state == ReportingEventGroup.State.ACTIVE }
+            .map(ReportingEventGroup::getEventGroupReferenceId)
+        )
+        .containsAtLeastElementsIn(selection.addedReferenceIds + selection.updatedReferenceIds)
+      assertThat(delta.map(ReportingEventGroup::getCmmsEventGroup).distinct()).hasSize(delta.size)
+      for (group in delta) {
+        assertThat(group.hasUpdateTime()).isTrue()
+        val updateTime =
+          Instant.ofEpochSecond(group.updateTime.seconds, group.updateTime.nanos.toLong())
+        assertThat(updateTime).isGreaterThan(updatedAfter)
+        assertThat(updateTime).isLessThan(updatedBefore)
+        if (group.state == ReportingEventGroup.State.DELETED) snapshot.remove(group.cmmsEventGroup)
+        else snapshot[group.cmmsEventGroup] = group
+      }
+      val activeDelta =
+        listReportingEventGroups(
+          reportingEventGroupsStub,
+          updatedAfter,
+          updatedBefore,
+          false,
+          PAGE_SIZE,
+        )
+      assertThat(activeDelta.map(ReportingEventGroup::getState))
+        .doesNotContain(ReportingEventGroup.State.DELETED)
+      assertThat(
+          listReportingEventGroups(
+            reportingEventGroupsStub,
+            Instant.now().plusSeconds(86_400),
+            null,
+            true,
+            PAGE_SIZE,
+          )
+        )
+        .isEmpty()
+      val reportingEventGroups =
+        listReportingEventGroups(reportingEventGroupsStub, null, null, false, PAGE_SIZE)
+      assertThat(snapshot)
+        .containsExactlyEntriesIn(
+          reportingEventGroups.associateBy(ReportingEventGroup::getCmmsEventGroup)
+        )
+      assertThat(listReportingEventGroups(reportingEventGroupsStub, null, null, false, 1_000))
+        .containsExactlyElementsIn(reportingEventGroups)
+        .inOrder()
       assertThat(reportingEventGroups).hasSize(TARGET_EVENT_GROUP_COUNT)
       assertThat(reportingEventGroups.map(ReportingEventGroup::getEventGroupReferenceId))
         .containsExactlyElementsIn(mutation.expectedActiveReferenceIds)
       assertThat(reportingEventGroups.map(ReportingEventGroup::getCmmsDataProvider).toSet())
         .containsExactly(dataProvider)
     } finally {
-      for (channel in listOf(kingdomChannel, reportingChannel)) {
+      for (channel in listOf(kingdomChannel, dataProviderChannel, reportingChannel)) {
         channel.shutdown()
         channel.awaitTermination(CHANNEL_SHUTDOWN_TIMEOUT.toMillis(), TimeUnit.MILLISECONDS)
       }
@@ -273,7 +486,12 @@ class EventGroupSyncScaleTest {
   }
 
   private suspend fun listKingdomEventGroups(
-    eventGroupsStub: KingdomEventGroupsCoroutineStub
+    eventGroupsStub: KingdomEventGroupsCoroutineStub,
+    updatedAfter: Instant?,
+    updatedBefore: Instant?,
+    showDeleted: Boolean,
+    pageSize: Int,
+    parent: String = measurementConsumer,
   ): List<CmmsEventGroup> {
     val result = mutableListOf<CmmsEventGroup>()
     val seenPageTokens = mutableSetOf<String>()
@@ -285,27 +503,47 @@ class EventGroupSyncScaleTest {
       val response =
         eventGroupsStub.listEventGroups(
           kingdomListEventGroupsRequest {
-            parent = measurementConsumer
-            pageSize = KINGDOM_PAGE_SIZE
+            this.parent = parent
+            this.pageSize = pageSize
+            this.showDeleted = showDeleted
+            orderBy =
+              KingdomListEventGroupsRequestKt.orderBy {
+                field =
+                  org.wfanet.measurement.api.v2alpha.ListEventGroupsRequest.OrderBy.Field
+                    .UPDATE_TIME
+              }
             this.pageToken = pageToken
             filter =
               KingdomListEventGroupsRequestKt.filter {
-                dataProviderIn += dataProvider
+                if (parent == dataProvider) measurementConsumerIn += measurementConsumer
+                else dataProviderIn += dataProvider
+                if (updatedAfter != null) this.updatedAfter = updatedAfter.toProtoTime()
+                if (updatedBefore != null) this.updatedBefore = updatedBefore.toProtoTime()
                 entityTypeIn += ENTITY_TYPE
               }
           }
         )
+      logger.info(
+        "Kingdom ListEventGroups parent=$parent, pageSize=$pageSize, " +
+          "updatedAfter=$updatedAfter, updatedBefore=$updatedBefore, " +
+          "returned=${response.eventGroupsCount}, hasNextPage=${response.nextPageToken.isNotEmpty()}"
+      )
       if (response.nextPageToken.isNotEmpty()) {
-        assertThat(response.eventGroupsCount).isEqualTo(KINGDOM_PAGE_SIZE)
+        assertThat(response.eventGroupsCount).isEqualTo(pageSize)
       }
       result += response.eventGroupsList
       pageToken = response.nextPageToken
     } while (pageToken.isNotEmpty())
+    assertThat(result.map(CmmsEventGroup::getName).distinct()).hasSize(result.size)
     return result
   }
 
   private suspend fun listReportingEventGroups(
-    eventGroupsStub: ReportingEventGroupsCoroutineStub
+    eventGroupsStub: ReportingEventGroupsCoroutineStub,
+    updatedAfter: Instant?,
+    updatedBefore: Instant?,
+    showDeleted: Boolean,
+    pageSize: Int,
   ): List<ReportingEventGroup> {
     val result = mutableListOf<ReportingEventGroup>()
     val seenPageTokens = mutableSetOf<String>()
@@ -318,18 +556,36 @@ class EventGroupSyncScaleTest {
         eventGroupsStub.listEventGroups(
           reportingListEventGroupsRequest {
             parent = measurementConsumer
-            pageSize = PAGE_SIZE
+            this.pageSize = pageSize
+            this.showDeleted = showDeleted
+            orderBy =
+              ReportingListEventGroupsRequestKt.orderBy {
+                field =
+                  org.wfanet.measurement.reporting.v2alpha.ListEventGroupsRequest.OrderBy.Field
+                    .UPDATE_TIME
+              }
             this.pageToken = pageToken
             structuredFilter =
               ReportingListEventGroupsRequestKt.filter {
                 cmmsDataProviderIn += dataProvider
+                if (updatedAfter != null) this.updatedAfter = updatedAfter.toProtoTime()
+                if (updatedBefore != null) this.updatedBefore = updatedBefore.toProtoTime()
                 entityTypeIn += ENTITY_TYPE
               }
           }
         )
+      logger.info(
+        "Reporting ListEventGroups parent=$measurementConsumer, pageSize=$pageSize, " +
+          "updatedAfter=$updatedAfter, updatedBefore=$updatedBefore, " +
+          "returned=${response.eventGroupsCount}, hasNextPage=${response.nextPageToken.isNotEmpty()}"
+      )
+      if (response.nextPageToken.isNotEmpty()) {
+        assertThat(response.eventGroupsCount).isEqualTo(pageSize)
+      }
       result += response.eventGroupsList
       pageToken = response.nextPageToken
     } while (pageToken.isNotEmpty())
+    assertThat(result.map(ReportingEventGroup::getCmmsEventGroup).distinct()).hasSize(result.size)
     return result
   }
 
@@ -428,8 +684,8 @@ class EventGroupSyncScaleTest {
     private const val BASE_CAMPAIGN_NAME = "stable"
     private const val TARGET_EVENT_GROUP_COUNT = 5_000
     private const val MUTATION_COUNT = 50
-    private const val PAGE_SIZE = 500
-    private const val KINGDOM_PAGE_SIZE = 2_000
+    private const val PAGE_SIZE = 2_000
+    private const val SMALL_PAGE_SIZE = 25
 
     private fun mutationCampaignName(seed: String): String = "changed-$seed"
   }

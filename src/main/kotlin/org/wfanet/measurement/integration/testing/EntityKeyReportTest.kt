@@ -193,6 +193,7 @@ class EntityKeyReportTest(
           .toSet(),
         includeFrequencyBreakdowns,
         uncorrected = expectedProtocol == ProtocolCase.TRUS_TEE_V2,
+        useTrusTeeUniqueReachBounds = expectedProtocol == ProtocolCase.TRUS_TEE,
       )
     } else null
   private val vidRanges = eventByVidRange.keys.toList()

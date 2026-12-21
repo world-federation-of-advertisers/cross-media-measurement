@@ -275,7 +275,7 @@ resource "google_bigquery_table" "computation_participant_stages" {
     "name": "measurement_type",
     "type": "STRING",
     "mode": "REQUIRED",
-    "description": "REACH_AND_FREQUENCY and REACH"
+    "description": "REACH_AND_FREQUENCY, REACH, IMPRESSION, DURATION, POPULATION, or MULTI"
   },
   {
     "name": "result",

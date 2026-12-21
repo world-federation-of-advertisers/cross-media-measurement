@@ -17,6 +17,7 @@
 package org.wfanet.measurement.integration.testing
 
 import com.google.common.truth.Truth.assertThat
+import com.google.common.truth.Truth.assertWithMessage
 import com.google.type.DayOfWeek
 import java.time.LocalDate
 import java.time.ZoneOffset
@@ -44,6 +45,7 @@ internal class MultiEdpEntityKeyReportChecks(
   includeFrequencyBreakdowns: Boolean = false,
   /** Whether the report's values are released without noise correction. */
   private val uncorrected: Boolean = false,
+  private val useTrusTeeUniqueReachBounds: Boolean = true,
 ) {
   private data class Group(
     val title: String,
@@ -51,11 +53,21 @@ internal class MultiEdpEntityKeyReportChecks(
     val demographics: Boolean,
     val frequency: Boolean = !weekly,
     val components: Boolean = weekly,
-  )
+    val cumulativeUnique: Boolean = false,
+  ) {
+    val componentFrequency: Boolean
+      get() = frequency && !cumulativeUnique
+  }
 
   private val groups =
     listOf(
-      Group("Total reach, frequency and impressions", false, false),
+      Group(
+        "Total reach, frequency and impressions",
+        weekly = false,
+        demographics = false,
+        components = true,
+        cumulativeUnique = true,
+      ),
       Group(
         "Weekly publisher unique reach and cumulative union reach by age and gender",
         true,
@@ -117,7 +129,10 @@ internal class MultiEdpEntityKeyReportChecks(
                       ResultGroupMetricSpecKt.uniqueMetricSetSpec { reach = true }
                   }
                 } else {
-                  cumulative = frequencySpec()
+                  cumulative = if (group.componentFrequency) frequencySpec() else reachSpec()
+                  if (group.cumulativeUnique) {
+                    cumulativeUnique = ResultGroupMetricSpecKt.uniqueMetricSetSpec { reach = true }
+                  }
                 }
               }
           }
@@ -234,11 +249,30 @@ internal class MultiEdpEntityKeyReportChecks(
                 "$window, ${provider.name}",
                 components.map { if (group.weekly) it.nonCumulative else it.cumulative },
                 scenario.expectedMetrics(days, mrc, providerCount = 1),
-                group.frequency,
+                group.componentFrequency,
                 group.weekly,
                 group.demographics,
               )
-              if (group.weekly && !group.frequency) {
+              if (group.cumulativeUnique) {
+                val component = components.single()
+                assertThat(component.hasCumulativeUnique()).isTrue()
+                val expectedUniqueReach = scenario.expectedUniqueReach(days, mrc)
+                // Across the two TrusTEE suites, 1e-6 / (2 suites × 3 publishers × 2 filters ×
+                // 2 tails) gives 5.36 standard deviations per tail. The configured reach and
+                // frequency union (1.667% sample, epsilon .033) and reach-only complement
+                // (1% sample, epsilon .041), both with delta 1e-12, give a combined noise
+                // standard deviation of about 18,260 viewers. Adding 5.36 times that to the
+                // largest fixed-sample offsets (30,900 AMI and 28,600 MRC) gives about 11.4%
+                // of 1,125,000 for AMI and 22.5% of 562,500 for MRC before correction.
+                // Round up to leave room for Reporting's correction; keep 25% in other modes.
+                val tolerancePercent = if (useTrusTeeUniqueReachBounds && !mrc) 15 else 25
+                val margin = expectedUniqueReach * tolerancePercent / 100
+                val uniqueReach =
+                  assertWithMessage("90-day unique reach for ${provider.name}, ${filter(mrc)}")
+                    .that(component.cumulativeUnique.reach)
+                uniqueReach.isAtLeast(expectedUniqueReach - margin)
+                uniqueReach.isAtMost(expectedUniqueReach + margin)
+              } else if (group.weekly && !group.frequency) {
                 for (component in components) {
                   assertThat(component.hasNonCumulativeUnique()).isTrue()
                   assertThat(component.nonCumulativeUnique.reach).isAtLeast(0L)
@@ -316,31 +350,21 @@ internal class MultiEdpEntityKeyReportChecks(
       val expectedCellReach =
         scenario.expectedMetrics(scenario.dates.size, mrc).reach / demographicCells.size
       verifyDemographicReach(fullPeriodRows, demographicCells.associateWith { expectedCellReach })
-      // These weeks use distinct people, but correction clamps small noisy unique
-      // estimates to zero. Their sum can be biased upward and is not a fresh
-      // full-period measurement. Keep each week's magnitude bounds above and
-      // the directly measured full-period union checks; detect missing publisher
-      // results in every populated cohort over the whole period.
+      // Summing weekly demographic unique reaches accumulates privacy noise.
+      // Check full-period unique reach in the ungrouped total and keep checking
+      // every weekly cohort for a publisher signal here.
       for (provider in scenario.dataProviders) {
         val publisherValues =
           rows.map {
             it.metricSet.componentsList.single { component -> component.key == provider.name }.value
           }
-        // Retain the earlier full-window lower bounds across all demographic cells.
-        // Clamping can bias the sums upward, so only the per-week checks cap them.
+        // Clamping can bias the sum of ordinary reach upward, so only the
+        // per-week checks cap it.
         val expectedReach =
           scenario.expectedMetrics(scenario.dates.size, mrc, providerCount = 1).reach
         assertThat(publisherValues.sumOf { it.nonCumulative.reach })
           .isAtLeast(
             maxOf(0L, expectedReach - tolerance(expectedReach, weekly = false, demographics = true))
-          )
-        val expectedUnique = scenario.expectedUniqueReach(scenario.dates.size, mrc)
-        assertThat(publisherValues.sumOf { it.nonCumulativeUnique.reach })
-          .isAtLeast(
-            maxOf(
-              0L,
-              expectedUnique - tolerance(expectedUnique, weekly = true, demographics = true),
-            )
           )
         for (demographicCell in demographicCells) {
           val values =
