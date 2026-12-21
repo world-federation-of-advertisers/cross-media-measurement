@@ -102,6 +102,8 @@ class Monitoring:
             baseline = self._latest_snapshots(metric_filter, oldest, start, only=earlier)
 
         for series, (_, value, label) in latest.items():
+            # TODO(world-federation-of-advertisers/cross-media-measurement#5377):
+            # Attribute outcomes to this test's requisitions when there is no baseline.
             previous = baseline[series][1] if series in baseline else {}
             count = point_count(value) - point_count(previous)
             if count < 0:
