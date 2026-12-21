@@ -554,12 +554,15 @@ def deviation_export_problems(exports, zero_deviation_verdicts):
                 unexpected.add(
                     f"deviation_fraction for {series[0]} is not 0: mean {deviation.mean}"
                 )
-        # Each metric still needs its own export when its delta is not comparable.
-        if (
-            comparable
-            and not staggered
-            and (query.count if query else 0) != (deviation.count if deviation else 0)
-        ):
+        if not comparable:
+            continue
+        if staggered:
+            # With different pre-run anchors, equal deltas could hide an observation
+            # missing from one current export. Compare cumulative counts in this epoch.
+            totals_match = query.count + query_count == deviation.count + deviation_count
+        else:
+            totals_match = (query.count if query else 0) == (deviation.count if deviation else 0)
+        if not totals_match:
             mismatches.add(series[0])
     if mismatches:
         missing.add(
@@ -569,10 +572,14 @@ def deviation_export_problems(exports, zero_deviation_verdicts):
     return sorted(missing), sorted(unexpected)
 
 
-def unanchored_skip_only_problems(exports, expected_results, expected_skips, allowed_skips):
+def unanchored_metric_problems(
+    exports, expected_results, expected_verdicts, expected_skips, allowed_skips
+):
     """A warm, unexpected reading cannot be excluded just because its event is missing."""
     allowed = {
         "report_results": set(expected_results),
+        "queries_total": set(expected_verdicts),
+        "deviation_fraction": set(expected_verdicts),
         "skipped_queries": set(expected_skips) | set(allowed_skips),
     }
     return sorted(
@@ -719,12 +726,15 @@ def wait_for_outcomes(
             )
             event_missing.extend(deviation_missing)
             event_unexpected.extend(deviation_unexpected)
-            if expected_requisitions is None:
-                event_missing.extend(
-                    unanchored_skip_only_problems(
-                        exports, expected_results, expected_skip_reasons, allowed_skip_reasons
-                    )
+            event_missing.extend(
+                unanchored_metric_problems(
+                    exports,
+                    expected_results,
+                    expected_verdicts,
+                    expected_skip_reasons,
+                    allowed_skip_reasons,
                 )
+            )
         missing, unexpected = problems(
             observed,
             expected_results,
