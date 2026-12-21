@@ -18,8 +18,9 @@
 A succeeded report does not show that impression validation compared counts: the
 Results Fulfiller fulfills a requisition whose query the publisher skipped or whose
 request failed. When the test supplies its requisitions, their outcome logs establish
-the verdicts and Cloud Monitoring confirms the expected exports. The skip-only test
-also rejects unexpected telemetry in its DataProvider's test window.
+the verdicts and whether PASS was an exact match. Cloud Monitoring confirms the
+expected exports. The skip-only test also rejects unexpected telemetry in its
+DataProvider's test window.
 """
 
 import argparse
@@ -447,6 +448,7 @@ def expected_outcomes(path, data_provider, verdicts, skip_reasons):
 def event_outcomes(events, expected):
     """Checks requisition verdicts and tracks when each metric should be visible."""
     by_requisition = {}
+    unexpected = []
     for event, instance, at in events:
         requisition = event["requisition"]
         if expected is not None and requisition not in expected:
@@ -458,6 +460,16 @@ def event_outcomes(events, expected):
                 raise ValueError("Invalid impression validation skip event")
         elif verdict not in {"PASS", "WARNING", "FAIL"} or reason is not None:
             raise ValueError("Invalid impression validation comparison event")
+        if (
+            expected is not None
+            and verdict == "PASS"
+            and expected[requisition]["verdict"] == "PASS"
+            and event.get("exact_match") is not True
+        ):
+            # PASS means within tolerance; only this requisition's log can prove exactness.
+            problem = f"PASS validation event for {requisition} lacks exact_match=true"
+            if problem not in unexpected:
+                unexpected.append(problem)
         outcome = verdict, reason
         outcomes = by_requisition.setdefault(requisition, {})
         # A retry can happen on a different worker if the first did not finish exporting.
@@ -467,7 +479,6 @@ def event_outcomes(events, expected):
     summary = {metric: {} for metric in (*METRIC_LABELS, "nonzero_deviation")}
     sources = {}
     missing = []
-    unexpected = []
 
     def record(metric, label, attempts):
         summary[metric][label] = summary[metric].get(label, 0) + 1

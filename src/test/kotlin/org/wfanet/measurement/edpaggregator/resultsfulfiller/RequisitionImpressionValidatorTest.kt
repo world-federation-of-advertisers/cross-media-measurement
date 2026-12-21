@@ -144,6 +144,7 @@ class RequisitionImpressionValidatorTest {
     val messages = mutableListOf<String>()
     withOutcomeSink({ messages += it }) {
       assertThat(validate(PUBLISHER_COUNT)).isEqualTo(ReportValidationResult.PASSED)
+      assertThat(validate(PUBLISHER_COUNT + 1)).isEqualTo(ReportValidationResult.PASSED)
       assertThat(validate(950_003L)).isEqualTo(ReportValidationResult.PASSED)
       assertThat(validate(FAILED_COUNT)).isEqualTo(ReportValidationResult.FAILED)
       skip = true

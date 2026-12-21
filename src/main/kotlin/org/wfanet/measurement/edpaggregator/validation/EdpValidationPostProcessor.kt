@@ -99,8 +99,12 @@ class EdpValidationPostProcessor(
   /** Whether [dataProviderName] has a validation configuration. */
   fun isConfigured(dataProviderName: String): Boolean = dataProviderName in configuredDataProviders
 
-  /** A recorded query outcome, without publisher or report impression counts. */
-  data class QueryOutcome(val verdict: String, val skipReason: String? = null)
+  /** A recorded query outcome, without impression counts. [exactMatch] is absent for skips. */
+  data class QueryOutcome(
+    val verdict: String,
+    val skipReason: String? = null,
+    val exactMatch: Boolean? = null,
+  )
 
   /** Aggregate validation result for a report. */
   enum class ReportValidationResult {
@@ -361,7 +365,12 @@ class EdpValidationPostProcessor(
                   )
                 metrics.deviationFractionHistogram.record(deviation, verdictAttrs)
                 metrics.queriesCounter.add(1, verdictAttrs)
-                onOutcome(QueryOutcome(evaluation.verdict.name))
+                onOutcome(
+                  QueryOutcome(
+                    evaluation.verdict.name,
+                    exactMatch = row.reportedImpressions == expectedCount,
+                  )
+                )
                 anyVerdict = true
 
                 when (evaluation.verdict) {

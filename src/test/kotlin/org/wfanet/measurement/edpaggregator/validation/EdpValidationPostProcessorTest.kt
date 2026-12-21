@@ -171,9 +171,9 @@ class EdpValidationPostProcessorTest {
       .inOrder()
     assertThat(outcomes)
       .containsExactly(
-        EdpValidationPostProcessor.QueryOutcome("PASS"),
-        EdpValidationPostProcessor.QueryOutcome("WARNING"),
-        EdpValidationPostProcessor.QueryOutcome("FAIL"),
+        EdpValidationPostProcessor.QueryOutcome("PASS", exactMatch = true),
+        EdpValidationPostProcessor.QueryOutcome("WARNING", exactMatch = false),
+        EdpValidationPostProcessor.QueryOutcome("FAIL", exactMatch = false),
       )
       .inOrder()
   }

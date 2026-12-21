@@ -634,8 +634,10 @@ class CheckerCliTest(unittest.TestCase):
     REQUISITION = f"{DATA_PROVIDER}/requisitions/this-test"
     WRONG_REQUISITION = f"{DATA_PROVIDER}/requisitions/older-run"
 
-    def event(self, requisition, *, offset=45, worker=1, verdict="PASS", reason=None):
+    def event(self, requisition, *, offset=45, worker=1, verdict="PASS", reason=None, exact_match=True):
         event = {"requisition": requisition, "data_provider": DATA_PROVIDER, "verdict": verdict}
+        if verdict == "PASS" and exact_match is not None:
+            event["exact_match"] = exact_match
         if reason:
             event["skip_reason"] = reason
         return {
@@ -907,11 +909,34 @@ class CheckerCliTest(unittest.TestCase):
                 self.assertEqual(status, 1)
                 self.assertIn(problem, output)
 
-    def test_dedicated_pass_uses_the_verdict_even_with_positive_deviation(self):
+    def test_dedicated_rejects_a_pass_without_exact_match_even_with_a_zero_histogram(self):
+        for exact_match in (False, None, "true", 1):
+            with self.subTest(exact_match=exact_match):
+                event = self.event(self.REQUISITION, exact_match=exact_match)
+                status, output, _ = self.run_check(lambda _: [event])
+                self.assertEqual(status, 1, output)
+                self.assertIn(
+                    f"PASS validation event for {self.REQUISITION} lacks exact_match=true", output
+                )
+
+    def test_an_exact_pass_does_not_hide_an_inexact_pass_for_the_same_requisition(self):
+        events = [
+            self.event(self.REQUISITION),
+            self.event(self.REQUISITION, offset=48, exact_match=False),
+        ]
+        status, output, _ = self.run_check(lambda _: events)
+        self.assertEqual(status, 1, output)
+        self.assertIn(f"PASS validation event for {self.REQUISITION} lacks exact_match=true", output)
+
+    def test_dedicated_exact_pass_accepts_a_shared_histogram_with_positive_deviation(self):
+        events = [
+            self.event(self.REQUISITION),
+            self.event(self.WRONG_REQUISITION, exact_match=False),
+        ]
         for known in (True, False):
             with self.subTest(known_baseline=known):
                 status, output, _ = self.run_check(
-                    lambda _: [self.event(self.REQUISITION)], mean=0.01, known_baseline=known
+                    lambda _: events, mean=0.01, known_baseline=known
                 )
                 self.assertEqual(status, 0, output)
 
@@ -1003,8 +1028,15 @@ class CheckerCliTest(unittest.TestCase):
         self.assertEqual(
             events,
             [
-                {"requisition": self.REQUISITION, "data_provider": DATA_PROVIDER, "verdict": verdict}
-                for verdict in ("PASS", "WARNING", "FAIL")
+                {
+                    "requisition": self.REQUISITION,
+                    "data_provider": DATA_PROVIDER,
+                    "verdict": verdict,
+                    "exact_match": exact_match,
+                }
+                for verdict, exact_match in (
+                    ("PASS", True), ("PASS", False), ("WARNING", False), ("FAIL", False)
+                )
             ] + [
                 {
                     "requisition": self.REQUISITION,

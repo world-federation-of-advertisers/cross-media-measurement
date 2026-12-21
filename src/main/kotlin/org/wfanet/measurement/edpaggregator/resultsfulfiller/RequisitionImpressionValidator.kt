@@ -204,6 +204,9 @@ class RequisitionImpressionValidator(
     outcome.skipReason?.let {
       fields.putFields("skip_reason", Value.newBuilder().setStringValue(it).build())
     }
+    outcome.exactMatch?.let {
+      fields.putFields("exact_match", Value.newBuilder().setBoolValue(it).build())
+    }
     logger.info("EDPA_IMPRESSION_VALIDATION_OUTCOME " + jsonPrinter.print(fields.build()))
   }
 
