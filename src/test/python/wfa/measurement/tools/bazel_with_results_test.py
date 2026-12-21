@@ -214,6 +214,7 @@ sys.exit(int(os.environ["FAKE_BAZEL_EXIT"]))
         arguments = [
             "--test_output=streamed",
             "--bes_upload_mode=nowait_for_upload_complete",
+            "--build_event_json_file_path_conversion=true",
             "--",
             "//:passing",
         ]
@@ -226,6 +227,11 @@ sys.exit(int(os.environ["FAKE_BAZEL_EXIT"]))
         modes = [arg for arg in forwarded if arg.startswith("--bes_upload_mode=")]
         self.assertEqual(modes[-1], "--bes_upload_mode=wait_for_upload_complete")
         self.assertLess(forwarded.index(modes[-1]), forwarded.index("--"))
+        local_paths = forwarded.index("--build_event_json_file_path_conversion=false")
+        self.assertLess(
+            forwarded.index("--build_event_json_file_path_conversion=true"), local_paths
+        )
+        self.assertLess(local_paths, forwarded.index("--"))
         self.assertEqual(forwarded[-1], "//:passing")
 
     def test_run_is_rejected_before_executing(self):
