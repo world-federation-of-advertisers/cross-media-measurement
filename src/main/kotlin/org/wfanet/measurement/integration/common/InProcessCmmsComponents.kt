@@ -18,6 +18,8 @@ package org.wfanet.measurement.integration.common
 
 import com.google.crypto.tink.KmsClient
 import com.google.protobuf.ByteString
+import com.google.protobuf.Descriptors
+import com.google.protobuf.Message
 import java.security.cert.X509Certificate
 import java.time.ZoneOffset
 import java.util.concurrent.TimeUnit
@@ -45,6 +47,7 @@ import org.wfanet.measurement.api.v2alpha.createModelRolloutRequest
 import org.wfanet.measurement.api.v2alpha.createPopulationRequest
 import org.wfanet.measurement.api.v2alpha.eventGroupMetadata
 import org.wfanet.measurement.api.v2alpha.event_group_metadata.testing.SyntheticEventGroupSpec
+import org.wfanet.measurement.api.v2alpha.event_templates.testing.v1.TestEvent
 import org.wfanet.measurement.api.v2alpha.getModelLineRequest
 import org.wfanet.measurement.api.v2alpha.modelRelease
 import org.wfanet.measurement.api.v2alpha.modelRollout
@@ -69,6 +72,7 @@ import org.wfanet.measurement.kingdom.deploy.common.Llv2ProtocolConfig
 import org.wfanet.measurement.kingdom.deploy.common.RoLlv2ProtocolConfig
 import org.wfanet.measurement.kingdom.deploy.common.TrusTeeProtocolConfig
 import org.wfanet.measurement.kingdom.deploy.common.service.DataServices
+import org.wfanet.measurement.loadtest.dataprovider.EventQuery as MeasurementEventQuery
 import org.wfanet.measurement.loadtest.measurementconsumer.MeasurementConsumerData
 import org.wfanet.measurement.loadtest.measurementconsumer.PopulationData
 import org.wfanet.measurement.loadtest.resourcesetup.DuchyCert
@@ -89,6 +93,8 @@ class InProcessCmmsComponents(
   private val syntheticEventGroupSpecs: List<SyntheticEventGroupSpec> =
     SyntheticGenerationSpecs.SYNTHETIC_DATA_SPECS_SMALL,
   private val duchyNames: List<String> = ALL_DUCHY_NAMES,
+  private val eventMessageDescriptor: Descriptors.Descriptor = TestEvent.getDescriptor(),
+  private val eventQueryForModelLine: ((String) -> MeasurementEventQuery<Message>)? = null,
 ) : TestRule {
   private val kingdomDataServices: DataServices
     get() = kingdomDataServicesRule.value
@@ -107,6 +113,7 @@ class InProcessCmmsComponents(
       populationSpec,
       syntheticEventGroupSpecs,
       edpDisplayNameToResourceMap.values.map { it.name },
+      eventMessageDescriptor,
     )
   }
 
@@ -154,6 +161,8 @@ class InProcessCmmsComponents(
         trustedCertificates = TRUSTED_CERTIFICATES,
         eventGroupOptions = eventGroupOptions,
         eventQuery = eventQuery,
+        eventQueryForModelLine = eventQueryForModelLine,
+        eventMessageDescriptor = eventMessageDescriptor,
         trusTeeSupported = trusTeeEnabled,
       )
     }
@@ -173,6 +182,7 @@ class InProcessCmmsComponents(
       populationDataProviderResource.name,
       kingdom.publicApiChannel,
       TRUSTED_CERTIFICATES,
+      eventMessageDescriptor = eventMessageDescriptor,
     )
   }
 

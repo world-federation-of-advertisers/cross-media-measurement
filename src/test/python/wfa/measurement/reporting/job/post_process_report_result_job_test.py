@@ -25,6 +25,7 @@ from google.rpc import error_details_pb2
 from google.rpc import status_pb2
 from google.protobuf import any_pb2
 from noiseninja import noise_correction_value_logging
+from noiseninja.solver import SolverTimeLimitError
 from job import post_process_report_result_job
 from tools import post_process_report_result
 from tools.potential_direct_result_minimum_thresholds import (
@@ -293,6 +294,56 @@ class PostProcessReportResultJobTest(unittest.TestCase):
 
         self.assertTrue(job._process_basic_report(basic_report))
         self.assertFalse(noise_correction_value_logging.is_enabled())
+
+    def test_solver_timeout_retries_same_report_and_continues_other_reports(self):
+        reports = [
+            BasicReport(
+                cmms_measurement_consumer_id="mc_id_1",
+                external_basic_report_id=f"basic_report_{i}",
+                external_report_result_id=i,
+                state=BasicReport.UNPROCESSED_RESULTS_READY,
+            )
+            for i in (1, 2)
+        ]
+        self.mock_basic_reports_stub.ListBasicReports.return_value = (
+            basic_reports_service_pb2.ListBasicReportsResponse(basic_reports=reports)
+        )
+        requests = [
+            report_results_service_pb2.AddProcessedResultValuesRequest(
+                cmms_measurement_consumer_id="mc_id_1",
+                external_report_result_id=i,
+            )
+            for i in (1, 2)
+        ]
+        self.mock_post_processor.process.side_effect = [
+            SolverTimeLimitError("allowance exhausted"),
+            requests[1],
+            requests[0],
+            requests[1],
+        ]
+
+        with self.assertLogs(level="WARNING") as captured:
+            self.assertFalse(self.job.execute())
+        self.assertIn("xmm.error.retryable=true", "\n".join(captured.output))
+        self.mock_basic_reports_stub.FailBasicReport.assert_not_called()
+        self.mock_report_results_stub.AddProcessedResultValues.assert_called_once_with(
+            requests[1]
+        )
+
+        # The next invocation sees the same ready results, without recreating
+        # measurements. A longer allowance or a successful retry can finish it.
+        self.assertTrue(self.job.execute())
+        self.mock_basic_reports_stub.FailBasicReport.assert_not_called()
+        self.mock_report_results_stub.AddProcessedResultValues.assert_any_call(
+            requests[0]
+        )
+        self.assertEqual(
+            self.mock_report_results_stub.AddProcessedResultValues.call_count, 3
+        )
+        for call in self.mock_basic_reports_stub.ListBasicReports.call_args_list:
+            self.assertEqual(
+                call.args[0].filter.state, BasicReport.UNPROCESSED_RESULTS_READY
+            )
 
     def test_execute_unprocessed_reports_successfully(self):
         # Sets up mock objects.

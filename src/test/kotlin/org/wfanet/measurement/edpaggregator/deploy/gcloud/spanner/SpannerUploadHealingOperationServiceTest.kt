@@ -14,12 +14,20 @@
 
 package org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner
 
+import com.google.cloud.ByteArray as CloudByteArray
+import com.google.cloud.spanner.Key
 import com.google.cloud.spanner.Mutation
+import com.google.cloud.spanner.SpannerException
 import com.google.cloud.spanner.Value
 import com.google.common.truth.Truth.assertThat
+import io.grpc.ManagedChannelBuilder
+import io.grpc.ServerBuilder
 import io.grpc.Status
+import io.grpc.StatusException
 import io.grpc.StatusRuntimeException
+import java.security.MessageDigest
 import java.util.UUID
+import java.util.concurrent.TimeUnit
 import kotlin.test.assertFailsWith
 import kotlinx.coroutines.runBlocking
 import org.junit.ClassRule
@@ -27,6 +35,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.junit.runners.JUnit4
+import org.wfanet.measurement.common.grpc.errorInfo
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.findRawImpressionUploadCorrectionCandidate
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getRawImpressionUploadByResourceId
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getVidLabelingEvictionFence
@@ -43,6 +52,7 @@ import org.wfanet.measurement.internal.edpaggregator.RawImpressionUploadModelLin
 import org.wfanet.measurement.internal.edpaggregator.RawImpressionUploadModelLineState
 import org.wfanet.measurement.internal.edpaggregator.RawImpressionUploadState
 import org.wfanet.measurement.internal.edpaggregator.UploadHealingOperation
+import org.wfanet.measurement.internal.edpaggregator.UploadHealingOperationServiceGrpcKt.UploadHealingOperationServiceCoroutineStub
 import org.wfanet.measurement.internal.edpaggregator.UploadHealingStep
 import org.wfanet.measurement.internal.edpaggregator.VidLabelingEvictionFenceState
 import org.wfanet.measurement.internal.edpaggregator.advanceUploadHealingOperationRequest
@@ -51,8 +61,10 @@ import org.wfanet.measurement.internal.edpaggregator.approveUploadHealingOperati
 import org.wfanet.measurement.internal.edpaggregator.copy
 import org.wfanet.measurement.internal.edpaggregator.finalizeUploadHealingOperationRequest
 import org.wfanet.measurement.internal.edpaggregator.getUploadHealingOperationRequest
+import org.wfanet.measurement.internal.edpaggregator.getUploadHealingStepRequest
 import org.wfanet.measurement.internal.edpaggregator.labeledOutputManifest
 import org.wfanet.measurement.internal.edpaggregator.listUploadHealingOperationsRequest
+import org.wfanet.measurement.internal.edpaggregator.listUploadHealingStepsRequest
 import org.wfanet.measurement.internal.edpaggregator.reconcileUploadHealingOperationRequest
 import org.wfanet.measurement.internal.edpaggregator.retryUploadHealingOperationRequest
 import org.wfanet.measurement.internal.edpaggregator.uploadHealingOperation
@@ -87,7 +99,7 @@ class SpannerUploadHealingOperationServiceTest {
 
     assertThat(created.stepsList.single().state)
       .isEqualTo(UploadHealingStep.State.UPLOAD_HEALING_STEP_STATE_PENDING_EVICTION)
-    assertThat(replayed).isEqualTo(created)
+    assertThat(replayed).isEqualTo(created.copy { steps.clear() })
 
     val waitingRequest = advanceUploadHealingStepRequest {
       dataProviderResourceId = DATA_PROVIDER_ID
@@ -786,6 +798,360 @@ class SpannerUploadHealingOperationServiceTest {
   }
 
   @Test
+  fun `step pages follow recovery order and reject a changed plan`() =
+    runBlocking<Unit> {
+      insertCorrectionCandidate(CANDIDATE_IDS[0])
+      val service = SpannerUploadHealingOperationService(spannerDatabase.databaseClient)
+      val draft =
+        draftRequest(
+          listOf(CANDIDATE_IDS[0]),
+          listOf(planStep(2L, REPLACEMENT_UPLOAD_ID), planStep(1L, SOURCE_UPLOAD_ID)),
+        )
+      val plan = service.reconcileUploadHealingOperation(draft)
+      val request = listUploadHealingStepsRequest {
+        dataProviderResourceId = DATA_PROVIDER_ID
+        uploadHealingOperationId = OPERATION_ID
+        pageSize = 1
+      }
+
+      val first = service.listUploadHealingSteps(request)
+      assertThat(first.uploadHealingStepsList.map { it.uploadHealingStepId }).containsExactly(1L)
+      assertThat(first.hasNextPageToken()).isTrue()
+      val step =
+        service.getUploadHealingStep(
+          getUploadHealingStepRequest {
+            dataProviderResourceId = DATA_PROVIDER_ID
+            uploadHealingOperationId = OPERATION_ID
+            uploadHealingStepId = 1L
+          }
+        )
+      assertThat(step).isEqualTo(first.uploadHealingStepsList.single())
+      val nextRequest = request.copy { pageToken = first.nextPageToken }
+      val last = service.listUploadHealingSteps(nextRequest)
+      assertThat(last.uploadHealingStepsList.map { it.uploadHealingStepId }).containsExactly(2L)
+      assertThat(last.hasNextPageToken()).isFalse()
+      val summary =
+        service.getUploadHealingOperation(
+          getUploadHealingOperationRequest {
+            dataProviderResourceId = DATA_PROVIDER_ID
+            uploadHealingOperationId = OPERATION_ID
+          }
+        )
+      assertThat(summary.stepsList).isEmpty()
+      assertThat(summary.etag).isEqualTo(plan.etag)
+      service.reconcileUploadHealingOperation(
+        draft.copy {
+          requestId = UUID.randomUUID().toString()
+          etag = plan.etag
+          uploadHealingOperation = uploadHealingOperation.copy { reason = "updated diagnosis" }
+        }
+      )
+      val error =
+        assertFailsWith<StatusRuntimeException> { service.listUploadHealingSteps(nextRequest) }
+      assertThat(error.status.code).isEqualTo(Status.Code.ABORTED)
+    }
+
+  @Test
+  fun `step pages cap the count even with large deployed manifests`() =
+    runBlocking<Unit> {
+      insertCorrectionCandidate(CANDIDATE_IDS[0])
+      val service = SpannerUploadHealingOperationService(spannerDatabase.databaseClient)
+      val steps =
+        (1L..5L).map { id ->
+          val uploadId = if (id == 1L) SOURCE_UPLOAD_ID else "predecessor-$id"
+          planStep(id, uploadId).copy {
+            labeledOutputManifest = sizedManifest(uploadId, entryCount = 1000, uriPad = 990)
+          }
+        }
+      val plan = service.reconcileUploadHealingOperation(draftRequest(CANDIDATE_IDS.take(1), steps))
+      assertThat(plan.serializedSize).isGreaterThan(4 * 1024 * 1024)
+      val request = listUploadHealingStepsRequest {
+        dataProviderResourceId = DATA_PROVIDER_ID
+        uploadHealingOperationId = OPERATION_ID
+        pageSize = 100
+      }
+
+      val first = service.listUploadHealingSteps(request)
+      assertThat(first.uploadHealingStepsList)
+        .containsExactlyElementsIn(plan.stepsList.take(3))
+        .inOrder()
+      assertThat(first.serializedSize).isGreaterThan(3_000_000)
+      assertThat(first.serializedSize).isLessThan(4 * 1024 * 1024)
+      assertThat(first.hasNextPageToken()).isTrue()
+      val second = service.listUploadHealingSteps(request.copy { pageToken = first.nextPageToken })
+      assertThat(second.uploadHealingStepsList)
+        .containsExactlyElementsIn(plan.stepsList.drop(3))
+        .inOrder()
+      assertThat(second.hasNextPageToken()).isFalse()
+
+      val summary =
+        service.getUploadHealingOperation(
+          getUploadHealingOperationRequest {
+            dataProviderResourceId = DATA_PROVIDER_ID
+            uploadHealingOperationId = OPERATION_ID
+          }
+        )
+      assertThat(summary).isEqualTo(plan.copy { this.steps.clear() })
+      assertThat(summary.serializedSize).isLessThan(1024)
+      val operations =
+        service.listUploadHealingOperations(
+          listUploadHealingOperationsRequest { dataProviderResourceId = DATA_PROVIDER_ID }
+        )
+      assertThat(operations.uploadHealingOperationsList).containsExactly(summary)
+      assertThat(operations.serializedSize).isLessThan(1024)
+    }
+
+  @Test
+  fun `reconcile rejects violations of manifest and metadata bounds before persisting`() =
+    runBlocking<Unit> {
+      insertCorrectionCandidate(CANDIDATE_IDS[0])
+      val service = SpannerUploadHealingOperationService(spannerDatabase.databaseClient)
+      val step = planStep(1L, SOURCE_UPLOAD_ID)
+      val draft = draftRequest(CANDIDATE_IDS.take(1), listOf(step))
+      for (manifest in
+        listOf(
+          sizedManifest(SOURCE_UPLOAD_ID, entryCount = 4097, uriPad = 0),
+          sizedManifest(SOURCE_UPLOAD_ID, entryCount = 1, uriPad = 700, char = '界'),
+          sizedManifest(SOURCE_UPLOAD_ID, entryCount = 1000, uriPad = 1100),
+        )) {
+        assertInvalidPayload {
+          service.reconcileUploadHealingOperation(
+            draft.copy {
+              uploadHealingOperation =
+                uploadHealingOperation.copy {
+                  steps.clear()
+                  steps += step.copy { labeledOutputManifest = manifest }
+                }
+            }
+          )
+        }
+      }
+      val provisional =
+        sizedManifest(SOURCE_UPLOAD_ID, entryCount = 1000, uriPad = 998).copy {
+          val entries = blobs.toList()
+          blobs.clear()
+          blobs += entries.map { it.toBuilder().clearGeneration().build() }
+        }
+      assertThat(provisional.serializedSize).isLessThan(1024 * 1024)
+      assertInvalidPayload {
+        service.reconcileUploadHealingOperation(
+          draft.copy {
+            uploadHealingOperation =
+              uploadHealingOperation.copy {
+                planFormatVersion = 2
+                outputManifestState =
+                  UploadHealingOperation.OutputManifestState
+                    .UPLOAD_HEALING_OUTPUT_MANIFEST_STATE_PROVISIONAL
+                steps.clear()
+                steps += step.copy { labeledOutputManifest = provisional }
+              }
+          }
+        )
+      }
+      assertInvalidPayload {
+        service.reconcileUploadHealingOperation(
+          draft.copy {
+            uploadHealingOperation = uploadHealingOperation.copy { reason = "界".repeat(3000) }
+          }
+        )
+      }
+      val error =
+        assertFailsWith<StatusRuntimeException> {
+          service.getUploadHealingOperation(
+            getUploadHealingOperationRequest {
+              dataProviderResourceId = DATA_PROVIDER_ID
+              uploadHealingOperationId = OPERATION_ID
+            }
+          )
+        }
+      assertThat(error.status.code).isEqualTo(Status.Code.NOT_FOUND)
+      assertThat(readCorrectionCandidate(CANDIDATE_IDS[0]).state)
+        .isEqualTo(RawImpressionUploadCorrectionCandidate.State.STATE_PENDING)
+    }
+
+  @Test
+  fun `legacy plans can replay saved mutations while new writes obey manifest limits`() =
+    runBlocking<Unit> {
+      insertCorrectionCandidate(CANDIDATE_IDS[0])
+      val service = SpannerUploadHealingOperationService(spannerDatabase.databaseClient)
+      val step = planStep(1L, SOURCE_UPLOAD_ID)
+      val draft = draftRequest(CANDIDATE_IDS.take(1), listOf(step))
+      val created = service.reconcileUploadHealingOperation(draft)
+      // A previous release could persist these short URIs within the stored byte budget.
+      val manifest = sizedManifest(SOURCE_UPLOAD_ID, entryCount = 4097, uriPad = 0)
+      assertThat(manifest.serializedSize).isLessThan(1024 * 1024)
+      val legacyStep = step.copy { labeledOutputManifest = manifest }
+      val legacyDraft = draftRequest(CANDIDATE_IDS.take(1), listOf(legacyStep))
+      val finalizeRequest = finalizeUploadHealingOperationRequest {
+        dataProviderResourceId = DATA_PROVIDER_ID
+        uploadHealingOperationId = OPERATION_ID
+        etag = created.etag
+        requestId = UUID.randomUUID().toString()
+        stepManifests +=
+          FinalizeUploadHealingOperationRequestKt.stepManifest {
+            uploadHealingStepId = 1L
+            labeledOutputManifest = manifest
+          }
+      }
+      spannerDatabase.databaseClient.write(
+        listOf(
+          Mutation.newUpdateBuilder("UploadHealingStep")
+            .set("DataProviderResourceId")
+            .to(DATA_PROVIDER_ID)
+            .set("UploadHealingOperationId")
+            .to(OPERATION_ID)
+            .set("UploadHealingStepId")
+            .to(1L)
+            .set("LabeledOutputManifest")
+            .to(CloudByteArray.copyFrom(manifest.toByteArray()))
+            .build()
+        )
+      )
+      val replayedDraft = service.reconcileUploadHealingOperation(legacyDraft)
+      assertThat(replayedDraft.stepsList.single().labeledOutputManifest).isEqualTo(manifest)
+      assertInvalidPayload {
+        service.reconcileUploadHealingOperation(
+          legacyDraft.copy {
+            requestId = UUID.randomUUID().toString()
+            etag = created.etag
+          }
+        )
+      }
+      val fingerprint = MessageDigest.getInstance("SHA-256").digest(finalizeRequest.toByteArray())
+      // Seed the mutation record written by a successful pre-upgrade finalization.
+      spannerDatabase.databaseClient.write(
+        listOf(
+          Mutation.newUpdateBuilder("UploadHealingOperation")
+            .set("DataProviderResourceId")
+            .to(DATA_PROVIDER_ID)
+            .set("UploadHealingOperationId")
+            .to(OPERATION_ID)
+            .set("MutationRequestIds")
+            .toStringArray(listOf(finalizeRequest.requestId))
+            .set("MutationRequestFingerprints")
+            .toBytesArray(listOf(CloudByteArray.copyFrom(fingerprint)))
+            .build()
+        )
+      )
+      val replayedFinalize = service.finalizeUploadHealingOperation(finalizeRequest)
+      assertThat(replayedFinalize.stepsList.single().labeledOutputManifest).isEqualTo(manifest)
+      assertThat(replayedFinalize.etag).isEqualTo(created.etag)
+      assertInvalidPayload {
+        service.finalizeUploadHealingOperation(
+          finalizeRequest.copy { requestId = UUID.randomUUID().toString() }
+        )
+      }
+    }
+
+  @Test
+  fun `database rejects oversized read payloads from direct writes`() =
+    runBlocking<Unit> {
+      insertCorrectionCandidate(CANDIDATE_IDS[0])
+      val service = SpannerUploadHealingOperationService(spannerDatabase.databaseClient)
+      service.reconcileUploadHealingOperation(createRequest(memoized = false))
+
+      val stepManifest = sizedManifest(SOURCE_UPLOAD_ID, entryCount = 1000, uriPad = 1100)
+      val stepError =
+        assertFailsWith<SpannerException> {
+          spannerDatabase.databaseClient.write(
+            listOf(
+              Mutation.newUpdateBuilder("UploadHealingStep")
+                .set("DataProviderResourceId")
+                .to(DATA_PROVIDER_ID)
+                .set("UploadHealingOperationId")
+                .to(OPERATION_ID)
+                .set("UploadHealingStepId")
+                .to(1L)
+                .set("LabeledOutputManifest")
+                .to(CloudByteArray.copyFrom(stepManifest.toByteArray()))
+                .build()
+            )
+          )
+        }
+      assertThat(stepError.message).contains("UploadHealingStepReadPayloadBound")
+
+      val operationError =
+        assertFailsWith<SpannerException> {
+          spannerDatabase.databaseClient.write(
+            listOf(
+              Mutation.newUpdateBuilder("UploadHealingOperation")
+                .set("DataProviderResourceId")
+                .to(DATA_PROVIDER_ID)
+                .set("UploadHealingOperationId")
+                .to(OPERATION_ID)
+                .set("Reason")
+                .to("界".repeat(3000))
+                .build()
+            )
+          )
+        }
+      assertThat(operationError.message).contains("UploadHealingOperationReadPayloadBound")
+    }
+
+  @Test
+  fun `oversized manifests report invalid argument over gRPC`() =
+    runBlocking<Unit> {
+      val service = SpannerUploadHealingOperationService(spannerDatabase.databaseClient)
+      val server = ServerBuilder.forPort(0).addService(service).build().start()
+      val channel =
+        ManagedChannelBuilder.forAddress("localhost", server.port).usePlaintext().build()
+      try {
+        val stub = UploadHealingOperationServiceCoroutineStub(channel)
+        val manifest = sizedManifest(SOURCE_UPLOAD_ID, entryCount = 4097, uriPad = 0)
+        val step = planStep(1L, SOURCE_UPLOAD_ID).copy { labeledOutputManifest = manifest }
+        val reconcileError =
+          assertFailsWith<StatusException> {
+            stub
+              .withDeadlineAfter(15, TimeUnit.SECONDS)
+              .reconcileUploadHealingOperation(draftRequest(CANDIDATE_IDS.take(1), listOf(step)))
+          }
+        assertThat(reconcileError.status.code).isEqualTo(Status.Code.INVALID_ARGUMENT)
+        assertThat(reconcileError.status.description).contains("4096")
+
+        val finalizeError =
+          assertFailsWith<StatusException> {
+            stub
+              .withDeadlineAfter(15, TimeUnit.SECONDS)
+              .finalizeUploadHealingOperation(
+                finalizeUploadHealingOperationRequest {
+                  dataProviderResourceId = DATA_PROVIDER_ID
+                  uploadHealingOperationId = OPERATION_ID
+                  requestId = UUID.randomUUID().toString()
+                  etag = "before-finalize"
+                  stepManifests +=
+                    FinalizeUploadHealingOperationRequestKt.stepManifest {
+                      uploadHealingStepId = 1L
+                      labeledOutputManifest = manifest
+                    }
+                }
+              )
+          }
+        assertThat(finalizeError.status.code).isEqualTo(Status.Code.INVALID_ARGUMENT)
+        assertThat(finalizeError.status.description).contains("4096")
+      } finally {
+        channel.shutdownNow()
+        server.shutdownNow()
+      }
+    }
+
+  private suspend fun assertInvalidPayload(action: suspend () -> Unit) {
+    val error = assertFailsWith<StatusRuntimeException> { action() }
+    assertThat(error.status.code).isEqualTo(Status.Code.INVALID_ARGUMENT)
+  }
+
+  private fun sizedManifest(uploadId: String, entryCount: Int, uriPad: Int, char: Char = 'a') =
+    labeledOutputManifest {
+      val padding = char.toString().repeat(uriPad)
+      repeat(entryCount) { index ->
+        blobs +=
+          LabeledOutputManifestKt.blobVersion {
+            blobUri = "gs://output/$uploadId/$padding/$index"
+            generation = Long.MAX_VALUE
+          }
+      }
+    }
+
+  @Test
   fun `list paginates and filters plans`(): Unit = runBlocking {
     CANDIDATE_IDS.forEach { insertCorrectionCandidate(it) }
     val service = SpannerUploadHealingOperationService(spannerDatabase.databaseClient)
@@ -1361,6 +1727,67 @@ class SpannerUploadHealingOperationServiceTest {
   }
 
   @Test
+  fun `deletion reservation defers drafting and approving healing until it is released`() =
+    runBlocking {
+      insertCorrectionCandidate(CANDIDATE_IDS[0])
+      val service = SpannerUploadHealingOperationService(spannerDatabase.databaseClient)
+      val draft = draftRequest(listOf(CANDIDATE_IDS[0]), listOf(planStep(1L, SOURCE_UPLOAD_ID)))
+      val existing = service.reconcileUploadHealingOperation(draft)
+      val approve = approveUploadHealingOperationRequest {
+        dataProviderResourceId = DATA_PROVIDER_ID
+        uploadHealingOperationId = OPERATION_ID
+        etag = existing.etag
+        candidateDecisions +=
+          approvalDecision(RawImpressionUploadCorrectionCandidate.Decision.DECISION_APPLY_CANDIDATE)
+        requestId = APPROVE_REQUEST_ID
+      }
+      spannerDatabase.databaseClient.write(
+        listOf(
+          Mutation.newInsertBuilder("ImpressionDeletions")
+            .set("DataProviderResourceId")
+            .to(DATA_PROVIDER_ID)
+            .set("ImpressionDeletionResourceId")
+            .to("deletion")
+            .set("Details")
+            .to(CloudByteArray.copyFrom(byteArrayOf()))
+            .set("State")
+            .to(1L)
+            .set("CreateTime")
+            .to(Value.COMMIT_TIMESTAMP)
+            .set("UpdateTime")
+            .to(Value.COMMIT_TIMESTAMP)
+            .build(),
+          Mutation.newInsertBuilder("ActiveImpressionDeletions")
+            .set("DataProviderResourceId")
+            .to(DATA_PROVIDER_ID)
+            .set("ImpressionDeletionResourceId")
+            .to("deletion")
+            .build(),
+        )
+      )
+
+      val planError =
+        assertFailsWith<StatusRuntimeException> {
+          service.reconcileUploadHealingOperation(
+            replanRequest(existing.copy { reason = "replanned" }, etag = existing.etag)
+          )
+        }
+      assertThat(planError.status.code).isEqualTo(Status.Code.ABORTED)
+      assertThat(planError.errorInfo?.reason).isEqualTo("IMPRESSION_DELETION_IN_PROGRESS")
+      val approvalError =
+        assertFailsWith<StatusRuntimeException> { service.approveUploadHealingOperation(approve) }
+      assertThat(approvalError.status.code).isEqualTo(Status.Code.FAILED_PRECONDITION)
+      assertThat(approvalError.errorInfo?.reason).isEqualTo("IMPRESSION_DELETION_IN_PROGRESS")
+      assertThat(service.reconcileUploadHealingOperation(draft)).isEqualTo(existing)
+
+      spannerDatabase.databaseClient.write(
+        listOf(Mutation.delete("ActiveImpressionDeletions", Key.of(DATA_PROVIDER_ID)))
+      )
+      assertThat(service.approveUploadHealingOperation(approve).state)
+        .isEqualTo(UploadHealingOperation.State.UPLOAD_HEALING_OPERATION_STATE_DRAINING)
+    }
+
+  @Test
   fun `operation cannot be approved before every candidate is decided`() = runBlocking {
     insertCorrectionCandidate(CANDIDATE_IDS[0])
     val service = SpannerUploadHealingOperationService(spannerDatabase.databaseClient)
@@ -1531,12 +1958,22 @@ class SpannerUploadHealingOperationServiceTest {
 
   @Test
   fun `finalization closes provisional scope idempotently under evicting fence`() = runBlocking {
+    finalizeProvisionalScope(false)
+  }
+
+  @Test
+  fun `finalization persists selected attempt and rejects invalid scope`() = runBlocking {
+    finalizeProvisionalScope(true)
+  }
+
+  private suspend fun finalizeProvisionalScope(useAttempt: Boolean) {
     insertCorrectionCandidate(CANDIDATE_IDS[0])
     insertQueuedUpload()
     val service = SpannerUploadHealingOperationService(spannerDatabase.databaseClient)
     val provisionalManifest = labeledOutputManifest {
       blobs += LabeledOutputManifestKt.blobVersion { blobUri = "gs://output/source/data" }
-      blobs += LabeledOutputManifestKt.blobVersion { blobUri = "gs://output/source/sidecar" }
+      blobs +=
+        LabeledOutputManifestKt.blobVersion { blobUri = "gs://output/source/data.metadata.binpb" }
     }
     val created =
       service.reconcileUploadHealingOperation(
@@ -1616,12 +2053,14 @@ class SpannerUploadHealingOperationServiceTest {
         blobs.clear()
         blobs +=
           LabeledOutputManifestKt.blobVersion {
-            blobUri = "gs://output/source/data"
+            blobUri =
+              if (useAttempt) "gs://output/source/data.attempt-11111111-1111-4111-8111-111111111111"
+              else "gs://output/source/data"
             generation = 101L
           }
         blobs +=
           LabeledOutputManifestKt.blobVersion {
-            blobUri = "gs://output/source/sidecar"
+            blobUri = "gs://output/source/data.metadata.binpb"
             generation = 102L
           }
       }
@@ -1668,24 +2107,81 @@ class SpannerUploadHealingOperationServiceTest {
           request.copy {
             stepManifests[1] =
               stepManifests[1].copy {
-                labeledOutputManifest = labeledOutputManifest {
-                  blobs +=
-                    LabeledOutputManifestKt.blobVersion {
-                      blobUri = "gs://output/source/data"
-                      generation = 999L
-                    }
-                  blobs +=
-                    LabeledOutputManifestKt.blobVersion {
-                      blobUri = "gs://output/source/sidecar"
-                      generation = 102L
-                    }
-                }
+                labeledOutputManifest =
+                  finalizedManifest.copy { blobs[0] = blobs[0].copy { generation = 999L } }
               }
             requestId = "99999999-3333-4333-8333-333333333333"
           }
         )
       }
     assertThat(mixedVersionError.status.code).isEqualTo(Status.Code.FAILED_PRECONDITION)
+
+    if (useAttempt) {
+      val differentSelectionError =
+        assertFailsWith<StatusRuntimeException> {
+          service.finalizeUploadHealingOperation(
+            request.copy {
+              stepManifests[0] =
+                stepManifests[0].copy {
+                  labeledOutputManifest =
+                    finalizedManifest.copy {
+                      blobs[0] =
+                        blobs[0].copy {
+                          blobUri =
+                            "gs://output/source/data.attempt-22222222-2222-4222-8222-222222222222"
+                        }
+                    }
+                }
+              requestId = UUID.randomUUID().toString()
+            }
+          )
+        }
+      assertThat(differentSelectionError.status.code).isEqualTo(Status.Code.FAILED_PRECONDITION)
+      val invalidManifests =
+        listOf(
+          finalizedManifest.copy {
+            blobs[0] =
+              blobs[0].copy {
+                blobUri = "gs://output/foreign/data.attempt-11111111-1111-4111-8111-111111111111"
+              }
+          },
+          finalizedManifest.copy {
+            blobs[0] = blobs[0].copy { blobUri = "gs://output/source/data.attempt-invalid" }
+          },
+          finalizedManifest.copy { blobs[0] = blobs[0].copy { blobUri += "/extra" } },
+          finalizedManifest.copy {
+            blobs[1] = blobs[1].copy { blobUri += ".attempt-11111111-1111-4111-8111-111111111111" }
+          },
+          finalizedManifest.copy {
+            blobs.clear()
+            blobs += finalizedManifest.blobsList.reversed()
+          },
+          finalizedManifest.copy { blobs += finalizedManifest.blobsList[0] },
+          finalizedManifest.copy {
+            blobs +=
+              finalizedManifest.blobsList[0].copy { blobUri = "gs://output/unapproved-extra" }
+          },
+          finalizedManifest.copy { blobs[0] = blobs[0].copy { generation = 0L } },
+          finalizedManifest.copy { blobs[0] = blobs[0].copy { generation = -1L } },
+        )
+      for (invalid in invalidManifests) {
+        val error =
+          assertFailsWith<StatusRuntimeException> {
+            service.finalizeUploadHealingOperation(
+              request.copy {
+                // Both shared steps select the same invalid scope: shared-selection checks
+                // cannot mask a missing ordered scope validator.
+                for (index in stepManifests.indices) {
+                  stepManifests[index] =
+                    stepManifests[index].copy { labeledOutputManifest = invalid }
+                }
+                requestId = UUID.randomUUID().toString()
+              }
+            )
+          }
+        assertThat(error.status.code).isEqualTo(Status.Code.FAILED_PRECONDITION)
+      }
+    }
 
     val finalized = service.finalizeUploadHealingOperation(request)
     val replayed = service.finalizeUploadHealingOperation(request)
@@ -1699,6 +2195,16 @@ class SpannerUploadHealingOperationServiceTest {
     assertThat(finalized.stepsList.map { it.labeledOutputManifest })
       .containsExactly(finalizedManifest, finalizedManifest)
     assertThat(replayed).isEqualTo(finalized)
+    val persisted =
+      service.listUploadHealingSteps(
+        listUploadHealingStepsRequest {
+          dataProviderResourceId = DATA_PROVIDER_ID
+          uploadHealingOperationId = OPERATION_ID
+        }
+      )
+    assertThat(persisted.hasNextPageToken()).isFalse()
+    assertThat(persisted.uploadHealingStepsList.map { it.labeledOutputManifest })
+      .containsExactly(finalizedManifest, finalizedManifest)
   }
 
   @Test
@@ -1807,12 +2313,7 @@ class SpannerUploadHealingOperationServiceTest {
   fun `approval reacquires draining fence for a deferred follow-up plan`() = runBlocking {
     insertCorrectionCandidate(CANDIDATE_IDS[0])
     spannerDatabase.databaseClient.write(
-      listOf(
-        Mutation.delete(
-          "VidLabelingEvictionFence",
-          com.google.cloud.spanner.Key.of(DATA_PROVIDER_ID),
-        )
-      )
+      listOf(Mutation.delete("VidLabelingEvictionFence", Key.of(DATA_PROVIDER_ID)))
     )
     val service = SpannerUploadHealingOperationService(spannerDatabase.databaseClient)
     val created =
@@ -2268,14 +2769,15 @@ class SpannerUploadHealingOperationServiceTest {
       }
 
     assertThat(error.status.code).isEqualTo(Status.Code.FAILED_PRECONDITION)
-    val operation =
-      service.getUploadHealingOperation(
-        getUploadHealingOperationRequest {
+    val step =
+      service.getUploadHealingStep(
+        getUploadHealingStepRequest {
           dataProviderResourceId = DATA_PROVIDER_ID
           uploadHealingOperationId = OPERATION_ID
+          uploadHealingStepId = 1L
         }
       )
-    assertThat(operation.stepsList.single().state)
+    assertThat(step.state)
       .isEqualTo(UploadHealingStep.State.UPLOAD_HEALING_STEP_STATE_RECOVERY_STARTED)
     Unit
   }
@@ -2981,12 +3483,12 @@ class SpannerUploadHealingOperationServiceTest {
             )
           )
           .set("PriorManifestDigest")
-          .to(com.google.cloud.ByteArray.copyFrom(ByteArray(32) { 1 }))
+          .to(CloudByteArray.copyFrom(ByteArray(32) { 1 }))
           .set("CurrentManifestDigest")
-          .to(com.google.cloud.ByteArray.copyFrom(ByteArray(32) { 2 }))
+          .to(CloudByteArray.copyFrom(ByteArray(32) { 2 }))
           .set("ManifestComparison")
           .to(
-            com.google.cloud.ByteArray.copyFrom(
+            CloudByteArray.copyFrom(
               RawImpressionUploadCorrectionCandidate.ManifestComparison.getDefaultInstance()
                 .toByteArray()
             )

@@ -24,10 +24,13 @@ import java.nio.file.Path
 import java.nio.file.Paths
 import java.security.SecureRandom
 import kotlin.random.Random
-import kotlin.test.assertFails
+import kotlin.test.assertFailsWith
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -79,11 +82,14 @@ class TrusTeeMeasurementFulfillerTest {
     val fullfillRequisitionInvocations: List<FulfillRequisitionInvocation>
       get() = _fullfillRequisitionInvocations
 
+    var beforeReply: (suspend () -> Unit)? = null
+
     override suspend fun fulfillRequisition(
       requests: Flow<FulfillRequisitionRequest>
     ): FulfillRequisitionResponse {
       // Consume flow before returning.
       _fullfillRequisitionInvocations.add(FulfillRequisitionInvocation(requests.toList()))
+      beforeReply?.invoke()
       return FulfillRequisitionResponse.getDefaultInstance()
     }
   }
@@ -169,48 +175,65 @@ class TrusTeeMeasurementFulfillerTest {
   }
 
   @Test
-  fun `fulfillRequisition sends a TrusTeeV2 header for a TrusTeeV2 Requisition`() = runBlocking {
-    val requisitionNonce = Random.Default.nextLong()
-    val sampledFrequencyVector = frequencyVector { data += listOf(4, 5, 6) }
-    val requisition = TRUSTEE_V2_REQUISITION.copy { this.nonce = requisitionNonce }
-    val fulfiller =
-      TrusTeeMeasurementFulfiller(
-        requisition = requisition,
-        requisitionNonce = requisitionNonce,
-        sampledFrequencyVector = sampledFrequencyVector,
-        requisitionFulfillmentStubMap =
-          mapOf(
-            "duchies/worker1" to RequisitionFulfillmentCoroutineStub(grpcTestServerRule.channel)
-          ),
-        requisitionsStub = unfulfilledRequisitionsStub,
-        requisitionsThrottler = RecordingThrottler(),
-        encryptionParams = null,
-      )
-
-    fulfiller.fulfillRequisition()
-
-    val fulfilledRequisitions =
-      requisitionFulfillmentMock.fullfillRequisitionInvocations.single().requests
-    assertThat(fulfilledRequisitions).hasSize(2)
-    val header = fulfilledRequisitions[0].header
-    assertThat(header.hasTrusTeeV2()).isTrue()
-    assertThat(header.hasTrusTee()).isFalse()
-    assertThat(header.trusTeeV2.hasFulfillmentDetails()).isFalse()
-    assertThat(fulfilledRequisitions[1].bodyChunk.data).isNotEmpty()
-  }
-
-  @Test
-  fun `fulfillRequisition throws on gRPC error`() {
+  fun `fulfillRequisition sends a TrusTeeV2 header and runs callback once after the reply`() =
     runBlocking {
       val requisitionNonce = Random.Default.nextLong()
-      val sampledFrequencyVector = frequencyVector { data += listOf(4, 5, 6) }
+      val sampledFrequencyVector = byteArrayOf(4, 5, 6)
+      val requisition = TRUSTEE_V2_REQUISITION.copy { this.nonce = requisitionNonce }
+      val readyToReply = CompletableDeferred<Unit>()
+      val releaseReply = CompletableDeferred<Unit>()
+      requisitionFulfillmentMock.beforeReply = {
+        readyToReply.complete(Unit)
+        releaseReply.await()
+      }
+      var callbacks = 0
+      val fulfiller =
+        TrusTeeMeasurementFulfiller(
+          requisition = requisition,
+          requisitionNonce = requisitionNonce,
+          sampledFrequencyVector = sampledFrequencyVector,
+          requisitionFulfillmentStubMap =
+            mapOf(
+              "duchies/worker1" to RequisitionFulfillmentCoroutineStub(grpcTestServerRule.channel)
+            ),
+          requisitionsStub = unfulfilledRequisitionsStub,
+          requisitionsThrottler = RecordingThrottler(),
+          encryptionParams = null,
+          onFulfilled = { callbacks++ },
+        )
+
+      withTimeout(10_000) {
+        val fulfillment = async { fulfiller.fulfillRequisition() }
+        readyToReply.await()
+        assertThat(callbacks).isEqualTo(0)
+        releaseReply.complete(Unit)
+        fulfillment.await()
+      }
+      assertThat(callbacks).isEqualTo(1)
+
+      val fulfilledRequisitions =
+        requisitionFulfillmentMock.fullfillRequisitionInvocations.single().requests
+      assertThat(fulfilledRequisitions).hasSize(2)
+      val header = fulfilledRequisitions[0].header
+      assertThat(header.hasTrusTeeV2()).isTrue()
+      assertThat(header.hasTrusTee()).isFalse()
+      assertThat(header.trusTeeV2.hasFulfillmentDetails()).isFalse()
+      assertThat(fulfilledRequisitions[1].bodyChunk.data).isNotEmpty()
+    }
+
+  @Test
+  fun `fulfillRequisition throws on RPC failure without running the callback`() {
+    runBlocking {
+      val requisitionNonce = Random.Default.nextLong()
+      val sampledFrequencyVector = byteArrayOf(4, 5, 6)
       val stubWithError: RequisitionFulfillmentCoroutineStub = mock()
 
       whenever(stubWithError.fulfillRequisition(any(), any())).thenAnswer {
         throw StatusException(Status.INTERNAL)
       }
 
-      val requisition = TRUSTEE_REQUISITION.copy { this.nonce = requisitionNonce }
+      val requisition = TRUSTEE_V2_REQUISITION.copy { this.nonce = requisitionNonce }
+      var callbacks = 0
       val fulfiller =
         TrusTeeMeasurementFulfiller(
           requisition = requisition,
@@ -220,10 +243,40 @@ class TrusTeeMeasurementFulfillerTest {
           requisitionsStub = unfulfilledRequisitionsStub,
           requisitionsThrottler = FakeThrottler(),
           encryptionParams = null,
+          onFulfilled = { callbacks++ },
         )
-      assertFails { fulfiller.fulfillRequisition() }
+      val error = assertFailsWith<StatusException> { fulfiller.fulfillRequisition() }
+      assertThat(error.status.code).isEqualTo(Status.Code.INTERNAL)
+      assertThat(callbacks).isEqualTo(0)
     }
   }
+
+  @Test
+  fun `fulfillRequisition does not run the callback for an already fulfilled requisition`() =
+    runBlocking {
+      whenever(terminalRequisitionsServiceMock.getRequisition(any()))
+        .thenReturn(requisition { state = Requisition.State.FULFILLED })
+      var callbacks = 0
+      val fulfiller =
+        TrusTeeMeasurementFulfiller(
+          requisition = TRUSTEE_V2_REQUISITION,
+          requisitionNonce = NONCE,
+          sampledFrequencyVector = byteArrayOf(4, 5, 6),
+          requisitionFulfillmentStubMap =
+            mapOf(
+              "duchies/worker1" to RequisitionFulfillmentCoroutineStub(grpcTestServerRule.channel)
+            ),
+          requisitionsStub = terminalRequisitionsStub,
+          requisitionsThrottler = FakeThrottler(),
+          encryptionParams = null,
+          onFulfilled = { callbacks++ },
+        )
+
+      fulfiller.fulfillRequisition()
+
+      assertThat(requisitionFulfillmentMock.fullfillRequisitionInvocations).isEmpty()
+      assertThat(callbacks).isEqualTo(0)
+    }
 
   @Test
   fun `fulfillRequisition does not throw on gRPC error for terminal state requisitions`() {
@@ -385,6 +438,7 @@ class TrusTeeMeasurementFulfillerTest {
             unfulfilledRequisitionsStub,
             FakeThrottler(),
             null,
+            onFulfilled = null,
           )
           .fulfillRequisition()
         assertThat(requisitionFulfillmentMock.fullfillRequisitionInvocations.last().requests)

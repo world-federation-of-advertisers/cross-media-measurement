@@ -17,14 +17,18 @@
 package org.wfanet.measurement.edpaggregator.resultsfulfiller
 
 import com.google.common.truth.Truth.assertThat
+import com.google.protobuf.duration
 import com.google.type.date
 import kotlin.test.assertFailsWith
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.junit.runners.JUnit4
 import org.wfanet.measurement.edpaggregator.v1alpha.ResultsFulfillerParams
+import org.wfanet.measurement.edpaggregator.v1alpha.ResultsFulfillerParams.ImpressionValidationParams
 import org.wfanet.measurement.edpaggregator.v1alpha.ResultsFulfillerParams.NoiseParams.NoiseType
 import org.wfanet.measurement.edpaggregator.v1alpha.ResultsFulfillerParamsKt
+import org.wfanet.measurement.edpaggregator.v1alpha.ResultsFulfillerParamsKt.ImpressionValidationParamsKt.toleranceBand
+import org.wfanet.measurement.edpaggregator.v1alpha.ResultsFulfillerParamsKt.impressionValidationParams
 import org.wfanet.measurement.edpaggregator.v1alpha.copy
 import org.wfanet.measurement.edpaggregator.v1alpha.resultsFulfillerParams
 
@@ -439,7 +443,185 @@ class ResultsFulfillerParamsValidatorTest {
     assertThat(exception).hasMessageThat().contains("Invalid validity window")
   }
 
+  @Test
+  fun `validate accepts params with impression validation`() {
+    ResultsFulfillerParamsValidator.validate(withImpressionValidation(VALID_IMPRESSION_VALIDATION))
+  }
+
+  @Test
+  fun `validate accepts impression validation without a failure band`() {
+    ResultsFulfillerParamsValidator.validate(
+      withImpressionValidation(VALID_IMPRESSION_VALIDATION.toBuilder().clearFailure().build())
+    )
+  }
+
+  @Test
+  fun `validate accepts plain HTTP impression validation endpoint on a loopback host`() {
+    ResultsFulfillerParamsValidator.validate(
+      withImpressionValidation(
+        VALID_IMPRESSION_VALIDATION.copy { endpointUri = "http://127.0.0.1:8080/" }
+      )
+    )
+  }
+
+  @Test
+  fun `validate rejects impression validation without an endpoint`() {
+    assertInvalidImpressionValidation(
+      VALID_IMPRESSION_VALIDATION.copy { endpointUri = "" },
+      "endpoint_uri",
+    )
+  }
+
+  @Test
+  fun `validate rejects plain HTTP impression validation endpoint on a remote host`() {
+    assertInvalidImpressionValidation(
+      VALID_IMPRESSION_VALIDATION.copy { endpointUri = "http://example.com/" },
+      "HTTPS",
+    )
+  }
+
+  @Test
+  fun `validate rejects relative impression validation endpoint`() {
+    assertInvalidImpressionValidation(
+      VALID_IMPRESSION_VALIDATION.copy { endpointUri = "/impressions" },
+      "absolute",
+    )
+  }
+
+  @Test
+  fun `validate rejects impression validation endpoint with user info`() {
+    assertInvalidImpressionValidation(
+      VALID_IMPRESSION_VALIDATION.copy { endpointUri = "https://user:secret@example.com/" },
+      "user info",
+    )
+  }
+
+  @Test
+  fun `validate rejects impression validation without a warning band`() {
+    assertInvalidImpressionValidation(
+      VALID_IMPRESSION_VALIDATION.toBuilder().clearWarning().build(),
+      "warning",
+    )
+  }
+
+  @Test
+  fun `validate rejects a negative impression validation threshold fraction`() {
+    assertInvalidImpressionValidation(
+      VALID_IMPRESSION_VALIDATION.copy { warning = warning.copy { thresholdFraction = -0.01 } },
+      "warning.threshold_fraction",
+    )
+  }
+
+  @Test
+  fun `validate rejects a NaN impression validation threshold fraction`() {
+    assertInvalidImpressionValidation(
+      VALID_IMPRESSION_VALIDATION.copy {
+        warning = warning.copy { thresholdFraction = Double.NaN }
+      },
+      "warning.threshold_fraction",
+    )
+  }
+
+  @Test
+  fun `validate rejects a negative impression validation absolute deviation`() {
+    assertInvalidImpressionValidation(
+      VALID_IMPRESSION_VALIDATION.copy { warning = warning.copy { minimumAbsoluteDeviation = -1 } },
+      "warning.minimum_absolute_deviation",
+    )
+  }
+
+  @Test
+  fun `validate rejects an impression validation failure fraction below the warning fraction`() {
+    assertInvalidImpressionValidation(
+      VALID_IMPRESSION_VALIDATION.copy { failure = failure.copy { thresholdFraction = 0.01 } },
+      "failure.threshold_fraction",
+    )
+  }
+
+  @Test
+  fun `validate rejects an impression validation failure deviation below the warning deviation`() {
+    assertInvalidImpressionValidation(
+      VALID_IMPRESSION_VALIDATION.copy { failure = failure.copy { minimumAbsoluteDeviation = 50 } },
+      "failure.minimum_absolute_deviation",
+    )
+  }
+
+  @Test
+  fun `validate rejects a negative impression validation minimum count`() {
+    assertInvalidImpressionValidation(
+      VALID_IMPRESSION_VALIDATION.copy { minimumImpressionCount = -1 },
+      "minimum_impression_count",
+    )
+  }
+
+  @Test
+  fun `validate rejects a non-positive impression validation timeout`() {
+    assertInvalidImpressionValidation(
+      VALID_IMPRESSION_VALIDATION.copy { requestTimeout = duration {} },
+      "request_timeout",
+    )
+  }
+
+  @Test
+  fun `impressionValidationWithDefaults returns null when impression validation is unset`() {
+    assertThat(ResultsFulfillerParamsValidator.impressionValidationWithDefaults(VALID_PARAMS))
+      .isNull()
+  }
+
+  @Test
+  fun `impressionValidationWithDefaults applies the default minimum count when unset`() {
+    val result =
+      ResultsFulfillerParamsValidator.impressionValidationWithDefaults(
+        withImpressionValidation(VALID_IMPRESSION_VALIDATION)
+      )
+
+    assertThat(result)
+      .isEqualTo(
+        VALID_IMPRESSION_VALIDATION.copy {
+          minimumImpressionCount = ResultsFulfillerParamsValidator.DEFAULT_MINIMUM_IMPRESSION_COUNT
+        }
+      )
+  }
+
+  @Test
+  fun `impressionValidationWithDefaults keeps an explicit minimum count of zero`() {
+    val impressionValidation = VALID_IMPRESSION_VALIDATION.copy { minimumImpressionCount = 0 }
+
+    val result =
+      ResultsFulfillerParamsValidator.impressionValidationWithDefaults(
+        withImpressionValidation(impressionValidation)
+      )
+
+    assertThat(result).isEqualTo(impressionValidation)
+  }
+
+  private fun assertInvalidImpressionValidation(
+    impressionValidation: ImpressionValidationParams,
+    messageFragment: String,
+  ) {
+    val exception =
+      assertFailsWith<IllegalArgumentException> {
+        ResultsFulfillerParamsValidator.validate(withImpressionValidation(impressionValidation))
+      }
+    assertThat(exception).hasMessageThat().contains(messageFragment)
+  }
+
+  private fun withImpressionValidation(impressionValidation: ImpressionValidationParams) =
+    VALID_PARAMS.copy { this.impressionValidation = impressionValidation }
+
   companion object {
+    private val VALID_IMPRESSION_VALIDATION = impressionValidationParams {
+      endpointUri = "https://impression-query.example.com/"
+      warning = toleranceBand {
+        thresholdFraction = 0.02
+        minimumAbsoluteDeviation = 100
+      }
+      failure = toleranceBand {
+        thresholdFraction = 0.10
+        minimumAbsoluteDeviation = 100
+      }
+    }
+
     private const val DATA_PROVIDER = "dataProviders/edp1"
     private const val MODEL_LINE = "modelProviders/provider/modelSuites/suite/modelLines/model-line"
     private val VALID_K_ANONYMITY_PARAMS =

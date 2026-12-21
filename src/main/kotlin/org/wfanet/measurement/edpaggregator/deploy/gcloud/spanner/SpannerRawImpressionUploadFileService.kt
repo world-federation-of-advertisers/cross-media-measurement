@@ -18,25 +18,33 @@ import com.google.cloud.spanner.ErrorCode
 import com.google.cloud.spanner.Options
 import com.google.cloud.spanner.SpannerException
 import com.google.protobuf.Timestamp
+import com.google.protobuf.util.Timestamps
 import io.grpc.Status
 import java.util.UUID
 import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.EmptyCoroutineContext
-import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.collectIndexed
-import kotlinx.coroutines.flow.map
 import org.wfanet.measurement.common.IdGenerator
 import org.wfanet.measurement.common.generateNewId
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.RawImpressionUploadFileResult
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.findExistingUploadFilesByRequestIds
+import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.findProviderUploadFilePageEnd
+import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.findRetainedReplacementFiles
+import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getApplyingImpressionDeletionFencePolicy
+import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getImpressionDeletionFencePolicy
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getRawImpressionUploadByResourceId
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getRawImpressionUploadFileByResourceId
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getUploadFilesByResourceIds
+import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getVidLabelingEvictionFence
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.insertRawImpressionUploadFile
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.rawImpressionUploadFileExists
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.readRawImpressionUploadFiles
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.softDeleteRawImpressionUploadFile
 import org.wfanet.measurement.edpaggregator.service.internal.DataProviderMismatchException
+import org.wfanet.measurement.edpaggregator.service.internal.Errors
 import org.wfanet.measurement.edpaggregator.service.internal.InvalidFieldValueException
 import org.wfanet.measurement.edpaggregator.service.internal.RawImpressionUploadFileAlreadyExistsException
 import org.wfanet.measurement.edpaggregator.service.internal.RawImpressionUploadFileNotFoundException
@@ -58,6 +66,7 @@ import org.wfanet.measurement.internal.edpaggregator.RawImpressionUpload
 import org.wfanet.measurement.internal.edpaggregator.RawImpressionUploadFile
 import org.wfanet.measurement.internal.edpaggregator.RawImpressionUploadFileServiceGrpcKt.RawImpressionUploadFileServiceCoroutineImplBase
 import org.wfanet.measurement.internal.edpaggregator.RawImpressionUploadState
+import org.wfanet.measurement.internal.edpaggregator.VidLabelingEvictionFenceState.VID_LABELING_EVICTION_FENCE_STATE_EVICTING
 import org.wfanet.measurement.internal.edpaggregator.batchCreateRawImpressionUploadFilesResponse
 import org.wfanet.measurement.internal.edpaggregator.batchDeleteRawImpressionUploadFilesResponse
 import org.wfanet.measurement.internal.edpaggregator.copy
@@ -76,12 +85,22 @@ class SpannerRawImpressionUploadFileService(
   private val databaseClient: AsyncDatabaseClient,
   coroutineContext: CoroutineContext = EmptyCoroutineContext,
   private val idGenerator: IdGenerator = IdGenerator.Default,
+  private val sourceBlobCreateTimeLookup: SourceBlobCreateTimeLookup =
+    SourceBlobCreateTimeLookup { _, _ ->
+      null
+    },
 ) : RawImpressionUploadFileServiceCoroutineImplBase(coroutineContext) {
+
+  fun interface SourceBlobCreateTimeLookup {
+    /** Reads the exact object generation's creation time, or returns null if unconfirmed. */
+    suspend fun get(blobUri: String, generation: Long): Timestamp?
+  }
 
   override suspend fun createRawImpressionUploadFile(
     request: CreateRawImpressionUploadFileRequest
   ): RawImpressionUploadFile {
     val file: RawImpressionUploadFile = request.rawImpressionUploadFile
+    requireValidSourceBlobCreateTime(file, "raw_impression_upload_file.source_blob_create_time")
     if (file.dataProviderResourceId.isEmpty()) {
       throw RequiredFieldNotSetException("raw_impression_upload_file.data_provider_resource_id")
         .asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
@@ -114,6 +133,7 @@ class SpannerRawImpressionUploadFileService(
         .asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
     }
     validateRequestId(requestId, "request_id")
+    val verifiedSourceTime = verifiedSourceBlobCreateTime(file)
 
     val transactionRunner: AsyncDatabaseClient.TransactionRunner =
       databaseClient.readWriteTransaction(Options.tag("action=createRawImpressionUploadFile"))
@@ -133,11 +153,22 @@ class SpannerRawImpressionUploadFileService(
               listOf(requestId),
             )
           if (existingByRequestId.containsKey(requestId)) {
-            val existing = existingByRequestId.getValue(requestId).rawImpressionUploadFile
+            val existing = existingByRequestId.getValue(requestId)
             validateIdempotentCreate(existing, file)
-            return@run existing
+            return@run existing.rawImpressionUploadFile
           }
           requireMutableManifest(uploadResult.rawImpressionUpload)
+          val source =
+            txn
+              .retainedReplacementFiles(uploadResult.rawImpressionUpload, listOf(file))
+              .get(file.replacementKey())
+          val sourceTime =
+            source?.sourceBlobCreateTime?.takeIf { source.hasSourceBlobCreateTime() }
+              ?: verifiedSourceTime.takeIf { source == null }
+          requireSourceAfterRawDeletionCutoff(
+            sourceTime,
+            txn.getRawDeletionRegistrationCutoff(file.dataProviderResourceId),
+          )
           val fileId: Long =
             idGenerator.generateNewId { id ->
               txn.rawImpressionUploadFileExists(
@@ -157,6 +188,8 @@ class SpannerRawImpressionUploadFileService(
             file.eventDate,
             requestId,
             file.blobGeneration,
+            sourceTime,
+            source?.replacementSource,
           )
           rawImpressionUploadFile {
             dataProviderResourceId = file.dataProviderResourceId
@@ -164,6 +197,8 @@ class SpannerRawImpressionUploadFileService(
             this.fileResourceId = fileResourceId
             blobUri = file.blobUri
             blobGeneration = file.blobGeneration
+            if (sourceTime != null) sourceBlobCreateTime = sourceTime
+            if (source != null) replacementSource = source.replacementSource
             sizeBytes = file.sizeBytes
             eventDate = file.eventDate
           }
@@ -204,6 +239,10 @@ class SpannerRawImpressionUploadFileService(
     val requestIdSet = mutableSetOf<String>()
     request.requestsList.forEachIndexed { index, subRequest ->
       val file: RawImpressionUploadFile = subRequest.rawImpressionUploadFile
+      requireValidSourceBlobCreateTime(
+        file,
+        "requests.$index.raw_impression_upload_file.source_blob_create_time",
+      )
       if (
         file.dataProviderResourceId.isNotEmpty() &&
           file.dataProviderResourceId != request.dataProviderResourceId
@@ -258,6 +297,14 @@ class SpannerRawImpressionUploadFileService(
       }
       validateRequestId(subRequestId, "requests.$index.request_id")
     }
+    // Complete external reads before opening the transaction; a Spanner retry must not repeat them.
+    val verifiedSourceTimes = coroutineScope {
+      request.requestsList
+        .map { subRequest ->
+          async { verifiedSourceBlobCreateTime(subRequest.rawImpressionUploadFile) }
+        }
+        .awaitAll()
+    }
 
     val transactionRunner: AsyncDatabaseClient.TransactionRunner =
       databaseClient.readWriteTransaction(Options.tag("action=batchCreateRawImpressionUploadFiles"))
@@ -276,20 +323,32 @@ class SpannerRawImpressionUploadFileService(
               rawImpressionUploadId,
               request.requestsList.map { it.requestId },
             )
-          request.requestsList.map { subRequest ->
+          val retainedFiles =
+            txn.retainedReplacementFiles(
+              uploadResult.rawImpressionUpload,
+              request.requestsList
+                .filter { it.requestId !in existingByRequestId }
+                .map { it.rawImpressionUploadFile },
+            )
+          val deletionCutoff = txn.getRawDeletionRegistrationCutoff(request.dataProviderResourceId)
+          request.requestsList.zip(verifiedSourceTimes).map { (subRequest, verifiedSourceTime) ->
             if (
               subRequest.requestId.isNotEmpty() &&
                 existingByRequestId.containsKey(subRequest.requestId)
             ) {
-              val existing =
-                existingByRequestId.getValue(subRequest.requestId).rawImpressionUploadFile
+              val existing = existingByRequestId.getValue(subRequest.requestId)
               validateIdempotentCreate(existing, subRequest.rawImpressionUploadFile)
-              return@map existing
+              return@map existing.rawImpressionUploadFile
             }
             requireMutableManifest(uploadResult.rawImpressionUpload)
             val blobUri: String = subRequest.rawImpressionUploadFile.blobUri
             val sizeBytes: Long = subRequest.rawImpressionUploadFile.sizeBytes
             val fileProto = subRequest.rawImpressionUploadFile
+            val source = retainedFiles[fileProto.replacementKey()]
+            val sourceTime =
+              source?.sourceBlobCreateTime?.takeIf { source.hasSourceBlobCreateTime() }
+                ?: verifiedSourceTime.takeIf { source == null }
+            requireSourceAfterRawDeletionCutoff(sourceTime, deletionCutoff)
             val fileId: Long =
               idGenerator.generateNewId { id ->
                 txn.rawImpressionUploadFileExists(
@@ -309,6 +368,8 @@ class SpannerRawImpressionUploadFileService(
               fileProto.eventDate,
               subRequest.requestId,
               fileProto.blobGeneration,
+              sourceTime,
+              source?.replacementSource,
             )
             rawImpressionUploadFile {
               dataProviderResourceId = request.dataProviderResourceId
@@ -316,6 +377,8 @@ class SpannerRawImpressionUploadFileService(
               this.fileResourceId = fileResourceId
               this.blobUri = blobUri
               blobGeneration = fileProto.blobGeneration
+              if (sourceTime != null) sourceBlobCreateTime = sourceTime
+              if (source != null) replacementSource = source.replacementSource
               this.sizeBytes = sizeBytes
               eventDate = fileProto.eventDate
             }
@@ -346,15 +409,55 @@ class SpannerRawImpressionUploadFileService(
     }
   }
 
+  private data class ReplacementKey(
+    val uri: String,
+    val generation: Long,
+    val size: Long,
+    val eventDate: com.google.type.Date,
+  )
+
+  private fun RawImpressionUploadFile.replacementKey() =
+    ReplacementKey(blobUri, blobGeneration, sizeBytes, eventDate)
+
+  private suspend fun AsyncDatabaseClient.ReadContext.retainedReplacementFiles(
+    upload: RawImpressionUpload,
+    files: List<RawImpressionUploadFile>,
+  ): Map<ReplacementKey, RawImpressionUploadFile> {
+    if (
+      upload.evictionOperationId.isEmpty() || upload.replacesRawImpressionUploadResourceId.isEmpty()
+    ) {
+      return emptyMap()
+    }
+    return findRetainedReplacementFiles(upload.dataProviderResourceId, upload.doneBlobUri, files)
+      .groupBy { it.replacementKey() }
+      .mapValues { (_, candidates) ->
+        check(candidates.map { it.replacementSource }.distinct().size == 1) {
+          "Retained file has conflicting replacement sources"
+        }
+        candidates.firstOrNull { it.hasSourceBlobCreateTime() } ?: candidates.first()
+      }
+  }
+
+  private suspend fun verifiedSourceBlobCreateTime(file: RawImpressionUploadFile): Timestamp? {
+    if (!file.hasSourceBlobCreateTime()) return null
+    return sourceBlobCreateTimeLookup.get(file.blobUri, file.blobGeneration)?.takeIf {
+      it == file.sourceBlobCreateTime
+    }
+  }
+
   private fun validateIdempotentCreate(
-    existing: RawImpressionUploadFile,
+    existing: RawImpressionUploadFileResult,
     requested: RawImpressionUploadFile,
   ) {
     if (
-      existing.blobUri != requested.blobUri ||
-        existing.blobGeneration != requested.blobGeneration ||
-        existing.sizeBytes != requested.sizeBytes ||
-        existing.eventDate != requested.eventDate
+      existing.createBlobUri != requested.blobUri ||
+        existing.createBlobGeneration != requested.blobGeneration ||
+        (existing.rawImpressionUploadFile.hasSourceBlobCreateTime() &&
+          requested.hasSourceBlobCreateTime() &&
+          existing.rawImpressionUploadFile.sourceBlobCreateTime !=
+            requested.sourceBlobCreateTime) ||
+        existing.createSizeBytes != requested.sizeBytes ||
+        existing.rawImpressionUploadFile.eventDate != requested.eventDate
     ) {
       throw RawImpressionUploadFileAlreadyExistsException()
         .asStatusRuntimeException(Status.Code.ALREADY_EXISTS)
@@ -412,20 +515,36 @@ class SpannerRawImpressionUploadFileService(
       }
     val after: ListRawImpressionUploadFilesPageToken.After? =
       if (request.hasPageToken()) request.pageToken.after else null
-    databaseClient.singleUse().use { txn ->
-      val fileFlow: Flow<RawImpressionUploadFile> =
-        txn
-          .readRawImpressionUploadFiles(
+    val indexedSweep =
+      request.rawImpressionUploadResourceId.isEmpty() && request.filter.blobUriInCount == 0
+    val readContext =
+      if (indexedSweep) databaseClient.readOnlyTransaction() else databaseClient.singleUse()
+    readContext.use { txn ->
+      val pageEnd =
+        if (indexedSweep) {
+          txn.findProviderUploadFilePageEnd(
             request.dataProviderResourceId,
-            request.rawImpressionUploadResourceId,
             request.filter,
             pageSize + 1,
             request.showDeleted,
             after,
-          )
-          .map { it.rawImpressionUploadFile }
+          ) ?: return ListRawImpressionUploadFilesResponse.getDefaultInstance()
+        } else {
+          null
+        }
+      val fileFlow =
+        txn.readRawImpressionUploadFiles(
+          request.dataProviderResourceId,
+          request.rawImpressionUploadResourceId,
+          request.filter,
+          pageSize + 1,
+          request.showDeleted,
+          after,
+          pageEnd,
+        )
       return listRawImpressionUploadFilesResponse {
-        fileFlow.collectIndexed { index, file ->
+        fileFlow.collectIndexed { index, result ->
+          val file = result.rawImpressionUploadFile
           if (index == pageSize) {
             nextPageToken = listRawImpressionUploadFilesPageToken {
               this.after =
@@ -608,6 +727,31 @@ class SpannerRawImpressionUploadFileService(
             deleteTime = commitTimestamp
           }
         }
+    }
+  }
+
+  private suspend fun AsyncDatabaseClient.ReadContext.getRawDeletionRegistrationCutoff(
+    provider: String
+  ): Timestamp? {
+    val fence = getVidLabelingEvictionFence(provider)
+    val policy =
+      if (fence?.state == VID_LABELING_EVICTION_FENCE_STATE_EVICTING) {
+        getImpressionDeletionFencePolicy(provider, fence.evictionOperationId)
+      } else {
+        null
+      }
+    return (policy ?: getApplyingImpressionDeletionFencePolicy(provider))?.cutoff?.toProto()
+  }
+
+  private fun requireSourceAfterRawDeletionCutoff(source: Timestamp?, cutoff: Timestamp?) {
+    if (cutoff != null && (source == null || Timestamps.compare(source, cutoff) <= 0)) {
+      throw Errors.impressionDeletionInProgress(Status.FAILED_PRECONDITION)
+    }
+  }
+
+  private fun requireValidSourceBlobCreateTime(file: RawImpressionUploadFile, field: String) {
+    if (file.hasSourceBlobCreateTime() && !Timestamps.isValid(file.sourceBlobCreateTime)) {
+      throw InvalidFieldValueException(field).asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
     }
   }
 

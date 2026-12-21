@@ -49,7 +49,9 @@ service RawImpressionUploadService {
 
   // Acquires a data-provider-wide fence before evicting VID-labeling output.
   // The same operation ID may reacquire the fence to resume an interrupted
-  // eviction.
+  // eviction. When coordinated impression deletion is enabled, a request with
+  // work_item_attempt_number fails with FAILED_PRECONDITION unless its
+  // deletion is still active.
   rpc AcquireRawImpressionUploadEvictionFence(
       AcquireRawImpressionUploadEvictionFenceRequest)
       returns (AcquireRawImpressionUploadEvictionFenceResponse) {}
@@ -95,6 +97,12 @@ message AcquireRawImpressionUploadEvictionFenceRequest {
     (google.api.field_behavior) = REQUIRED,
     (google.api.field_info).format = UUID4
   ];
+
+  // The WorkItem attempt number for a deletion operation. For the same
+  // operation, a newer attempt takes over and invalidates the previous etag.
+  // Omit for eviction operations that do not run as WorkItems.
+  optional int32 work_item_attempt_number = 5
+      [(google.api.field_behavior) = OPTIONAL];
 }
 
 // Response from acquiring the VID-labeling eviction fence.

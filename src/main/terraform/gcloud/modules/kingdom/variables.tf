@@ -27,6 +27,12 @@ variable "spanner_database_name" {
   nullable    = false
 }
 
+variable "schema_reader_service_account" {
+  description = "Service account email that can read the schema of the Kingdom Spanner database."
+  type        = string
+  default     = null
+}
+
 variable "v2alpha_ip_address" {
   description = "IP address for v2alpha public API"
   type        = string
@@ -45,7 +51,7 @@ variable "dashboard_json_files" {
   description = "List of filenames of dashboard json or templates"
   type        = list(string)
   nullable    = true
-  default     = [
+  default = [
     "kingdom_dashboard_1.json",
     "kingdom_dashboard_2.json",
     "kingdom_dashboard_3.json",

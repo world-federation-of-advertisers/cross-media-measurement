@@ -25,26 +25,30 @@ import com.google.cloud.bigquery.storage.v1.ProtoRows
 import com.google.cloud.bigquery.storage.v1.ProtoSchema
 import com.google.cloud.bigquery.storage.v1.ProtoSchemaConverter
 import com.google.cloud.bigquery.storage.v1.StreamWriter
-import com.google.protobuf.Timestamp
 import com.google.protobuf.util.Timestamps
 import com.google.rpc.Code
 import io.grpc.StatusException
+import java.time.Clock
 import java.time.Duration
+import java.time.Instant
 import java.util.concurrent.ExecutionException
 import java.util.logging.Logger
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.singleOrNull
 import org.jetbrains.annotations.Blocking
 import org.wfanet.measurement.api.Version
 import org.wfanet.measurement.api.v2alpha.MeasurementSpec
-import org.wfanet.measurement.common.identity.apiIdToExternalId
 import org.wfanet.measurement.common.identity.externalIdToApiId
 import org.wfanet.measurement.common.toInstant
+import org.wfanet.measurement.common.toProtoTime
 import org.wfanet.measurement.internal.kingdom.DuchyMeasurementLogEntry
 import org.wfanet.measurement.internal.kingdom.Measurement
 import org.wfanet.measurement.internal.kingdom.MeasurementsGrpcKt
 import org.wfanet.measurement.internal.kingdom.Requisition
 import org.wfanet.measurement.internal.kingdom.RequisitionsGrpcKt
+import org.wfanet.measurement.internal.kingdom.StreamMeasurementsRequest
 import org.wfanet.measurement.internal.kingdom.StreamMeasurementsRequestKt
+import org.wfanet.measurement.internal.kingdom.StreamRequisitionsRequest
 import org.wfanet.measurement.internal.kingdom.StreamRequisitionsRequestKt
 import org.wfanet.measurement.internal.kingdom.bigquerytables.ComputationParticipantStagesTableRow
 import org.wfanet.measurement.internal.kingdom.bigquerytables.LatestComputationReadTableRow
@@ -81,6 +85,7 @@ class OperationalMetricsExport(
   private val computationParticipantStagesTableId: String,
   private val streamWriterFactory: StreamWriterFactory = StreamWriterFactoryImpl(),
   private val batchSize: Int = DEFAULT_BATCH_SIZE,
+  private val clock: Clock = Clock.systemUTC(),
 ) {
   suspend fun execute() {
     exportMeasurements()
@@ -89,7 +94,7 @@ class OperationalMetricsExport(
   }
 
   private suspend fun exportMeasurements() {
-    var measurementsQueryResponseSize: Int
+    val runEnd = clock.instant()
 
     val query =
       """
@@ -154,165 +159,153 @@ class OperationalMetricsExport(
             streamWriterFactory = streamWriterFactory,
           )
           .use { latestMeasurementReadDataWriter ->
-            do {
-              measurementsQueryResponseSize = 0
-
-              val measurementsProtoRowsBuilder: ProtoRows.Builder = ProtoRows.newBuilder()
-              var latestUpdateTime: Timestamp = Timestamp.getDefaultInstance()
-
-              measurementsClient
-                .streamMeasurements(streamMeasurementsRequest)
-                .catch { e ->
-                  if (e is StatusException) {
-                    logger.warning("Failed to retrieved Measurements")
-                    throw e
-                  }
-                }
-                .collect { measurement ->
-                  measurementsQueryResponseSize++
-                  latestUpdateTime = measurement.updateTime
-
-                  val measurementType =
-                    getMeasurementType(
-                      measurement.details.measurementSpec,
-                      measurement.details.apiVersion,
-                    )
-
-                  val measurementConsumerId =
-                    externalIdToApiId(measurement.externalMeasurementConsumerId)
-                  val measurementId = externalIdToApiId(measurement.externalMeasurementId)
-
-                  val measurementCompletionDurationSeconds =
-                    Duration.between(
-                        measurement.createTime.toInstant(),
-                        measurement.updateTime.toInstant(),
-                      )
-                      .seconds
-
-                  val measurementState =
-                    @Suppress("WHEN_ENUM_CAN_BE_NULL_IN_JAVA") // Proto enum fields are never null.
-                    when (measurement.state) {
-                      // StreamMeasurements filter only returns SUCCEEDED and FAILED
-                      // Measurements.
-                      Measurement.State.PENDING_REQUISITION_PARAMS,
-                      Measurement.State.PENDING_REQUISITION_FULFILLMENT,
-                      Measurement.State.PENDING_PARTICIPANT_CONFIRMATION,
-                      Measurement.State.PENDING_COMPUTATION,
-                      Measurement.State.STATE_UNSPECIFIED,
-                      Measurement.State.CANCELLED,
-                      Measurement.State.UNRECOGNIZED -> MeasurementsTableRow.State.UNRECOGNIZED
-                      Measurement.State.SUCCEEDED -> MeasurementsTableRow.State.SUCCEEDED
-                      Measurement.State.FAILED -> MeasurementsTableRow.State.FAILED
-                    }
-
-                  measurementsProtoRowsBuilder.addSerializedRows(
-                    measurementsTableRow {
-                        this.measurementConsumerId = measurementConsumerId
-                        this.measurementId = measurementId
-                        isDirect = measurement.details.protocolConfig.hasDirect()
-                        this.measurementType = measurementType
-                        state = measurementState
-                        createTime = measurement.createTime
-                        updateTime = measurement.updateTime
-                        completionDurationSeconds = measurementCompletionDurationSeconds
-                        completionDurationSecondsSquared =
-                          measurementCompletionDurationSeconds *
-                            measurementCompletionDurationSeconds
-                      }
-                      .toByteString()
-                  )
-                }
-
-              logger.info("Measurements read from the Kingdom Internal Server")
-
-              if (measurementsProtoRowsBuilder.serializedRowsCount > 0) {
-                measurementsDataWriter.appendRows(measurementsProtoRowsBuilder.build())
+            var windowStart =
+              if (streamMeasurementsRequest.filter.hasAfter()) {
+                streamMeasurementsRequest.filter.after.updateTime.toInstant()
               } else {
-                logger.info("No more Measurements to process")
-                break
+                findNextMeasurementTime(streamMeasurementsRequest, runEnd)
               }
-
-              logger.info("Measurement Metrics written to BigQuery")
-
-              val lastMeasurement =
-                MeasurementsTableRow.parseFrom(
-                  measurementsProtoRowsBuilder.serializedRowsList.last()
-                )
-              val latestMeasurementReadTableRow = latestMeasurementReadTableRow {
-                updateTime = Timestamps.toNanos(latestUpdateTime)
-                externalMeasurementConsumerId =
-                  apiIdToExternalId(lastMeasurement.measurementConsumerId)
-                externalMeasurementId = apiIdToExternalId(lastMeasurement.measurementId)
-              }
-
-              latestMeasurementReadDataWriter.appendRows(
-                ProtoRows.newBuilder()
-                  .addSerializedRows(latestMeasurementReadTableRow.toByteString())
-                  .build()
-              )
-
-              streamMeasurementsRequest =
+            while (true) {
+              val start = windowStart ?: break
+              if (start >= runEnd) break
+              val windowEnd = minOf(start.plus(MEASUREMENT_WINDOW), runEnd)
+              val pageRequest =
                 streamMeasurementsRequest.copy {
                   filter =
                     filter.copy {
-                      after =
-                        StreamMeasurementsRequestKt.FilterKt.after {
-                          updateTime = latestUpdateTime
-                          measurement = measurementKey {
-                            externalMeasurementConsumerId =
-                              latestMeasurementReadTableRow.externalMeasurementConsumerId
-                            externalMeasurementId =
-                              latestMeasurementReadTableRow.externalMeasurementId
-                          }
-                        }
+                      // The RPC's lower bound is exclusive; include the start of this window.
+                      updatedAfter = start.minusNanos(1).toProtoTime()
+                      updatedBefore = windowEnd.toProtoTime()
                     }
                 }
-            } while (measurementsQueryResponseSize == batchSize)
+              val measurementsProtoRowsBuilder: ProtoRows.Builder = ProtoRows.newBuilder()
+              var lastMeasurement: Measurement? = null
+
+              measurementsClient.streamMeasurements(pageRequest).collect { measurement ->
+                lastMeasurement = measurement
+
+                val measurementType =
+                  getMeasurementType(
+                    measurement.details.measurementSpec,
+                    measurement.details.apiVersion,
+                  )
+
+                val measurementConsumerId =
+                  externalIdToApiId(measurement.externalMeasurementConsumerId)
+                val measurementId = externalIdToApiId(measurement.externalMeasurementId)
+
+                val measurementCompletionDurationSeconds =
+                  Duration.between(
+                      measurement.createTime.toInstant(),
+                      measurement.updateTime.toInstant(),
+                    )
+                    .seconds
+
+                val measurementState =
+                  @Suppress("WHEN_ENUM_CAN_BE_NULL_IN_JAVA") // Proto enum fields are never null.
+                  when (measurement.state) {
+                    // StreamMeasurements filter only returns SUCCEEDED and FAILED
+                    // Measurements.
+                    Measurement.State.PENDING_REQUISITION_PARAMS,
+                    Measurement.State.PENDING_REQUISITION_FULFILLMENT,
+                    Measurement.State.PENDING_PARTICIPANT_CONFIRMATION,
+                    Measurement.State.PENDING_COMPUTATION,
+                    Measurement.State.STATE_UNSPECIFIED,
+                    Measurement.State.CANCELLED,
+                    Measurement.State.UNRECOGNIZED -> MeasurementsTableRow.State.UNRECOGNIZED
+                    Measurement.State.SUCCEEDED -> MeasurementsTableRow.State.SUCCEEDED
+                    Measurement.State.FAILED -> MeasurementsTableRow.State.FAILED
+                  }
+
+                measurementsProtoRowsBuilder.addSerializedRows(
+                  measurementsTableRow {
+                      this.measurementConsumerId = measurementConsumerId
+                      this.measurementId = measurementId
+                      isDirect = measurement.details.protocolConfig.hasDirect()
+                      this.measurementType = measurementType
+                      state = measurementState
+                      createTime = measurement.createTime
+                      updateTime = measurement.updateTime
+                      completionDurationSeconds = measurementCompletionDurationSeconds
+                      completionDurationSecondsSquared =
+                        measurementCompletionDurationSeconds * measurementCompletionDurationSeconds
+                    }
+                    .toByteString()
+                )
+              }
+
+              logger.info("Measurements read from the Kingdom Internal Server")
+
+              val last = lastMeasurement
+              if (last != null) {
+                measurementsDataWriter.appendRows(measurementsProtoRowsBuilder.build())
+                logger.info("Measurement Metrics written to BigQuery")
+
+                val checkpoint = latestMeasurementReadTableRow {
+                  updateTime = Timestamps.toNanos(last.updateTime)
+                  externalMeasurementConsumerId = last.externalMeasurementConsumerId
+                  externalMeasurementId = last.externalMeasurementId
+                }
+                latestMeasurementReadDataWriter.appendRows(
+                  ProtoRows.newBuilder().addSerializedRows(checkpoint.toByteString()).build()
+                )
+
+                streamMeasurementsRequest =
+                  streamMeasurementsRequest.copy {
+                    filter =
+                      filter.copy {
+                        after =
+                          StreamMeasurementsRequestKt.FilterKt.after {
+                            updateTime = last.updateTime
+                            measurement = measurementKey {
+                              externalMeasurementConsumerId = last.externalMeasurementConsumerId
+                              externalMeasurementId = last.externalMeasurementId
+                            }
+                          }
+                      }
+                  }
+              }
+
+              val fullPage = measurementsProtoRowsBuilder.serializedRowsCount == batchSize
+              if (last == null) {
+                // Skip an entire gap without moving the durable Measurement checkpoint.
+                windowStart =
+                  if (windowEnd < runEnd) {
+                    findNextMeasurementTime(streamMeasurementsRequest, runEnd, windowEnd)
+                  } else {
+                    null
+                  }
+              } else if (!fullPage) {
+                windowStart = windowEnd
+              }
+            }
           }
       }
   }
 
-  private suspend fun exportRequisitions() {
-    var requisitionsQueryResponseSize: Int
-
-    val query =
-      """
-    SELECT update_time, external_data_provider_id, external_requisition_id
-    FROM `$datasetId.$latestRequisitionReadTableId`
-    ORDER BY update_time DESC, external_data_provider_id DESC, external_requisition_id DESC
-    LIMIT 1
-    """
-        .trimIndent()
-
-    val queryJobConfiguration: QueryJobConfiguration =
-      QueryJobConfiguration.newBuilder(query).build()
-
-    val results = bigQuery.query(queryJobConfiguration).iterateAll()
-    logger.info("Retrieved latest requisition read info from BigQuery")
-
-    val latestRequisitionReadFromPreviousJob: FieldValueList? = results.firstOrNull()
-
-    var streamRequisitionsRequest = streamRequisitionsRequest {
-      limit = batchSize
-      filter =
-        StreamRequisitionsRequestKt.filter {
-          states += Requisition.State.FULFILLED
-          states += Requisition.State.REFUSED
-          if (latestRequisitionReadFromPreviousJob != null) {
-            after =
-              StreamRequisitionsRequestKt.FilterKt.after {
-                updateTime =
-                  Timestamps.fromNanos(
-                    latestRequisitionReadFromPreviousJob.get("update_time").longValue
-                  )
-                externalDataProviderId =
-                  latestRequisitionReadFromPreviousJob.get("external_data_provider_id").longValue
-                externalRequisitionId =
-                  latestRequisitionReadFromPreviousJob.get("external_requisition_id").longValue
-              }
+  private suspend fun findNextMeasurementTime(
+    request: StreamMeasurementsRequest,
+    runEnd: Instant,
+    start: Instant? = null,
+  ): Instant? {
+    val seek =
+      request.copy {
+        limit = 1
+        filter =
+          filter.copy {
+            // The previous Measurement cursor is strictly before a gap's end.
+            clearAfter()
+            if (start != null) {
+              updatedAfter = start.minusNanos(1).toProtoTime()
+            }
+            updatedBefore = runEnd.toProtoTime()
           }
-        }
-    }
+      }
+    return measurementsClient.streamMeasurements(seek).singleOrNull()?.updateTime?.toInstant()
+  }
+
+  private suspend fun exportRequisitions() {
+    var checkpoint = readRequisitionCheckpoint(bigQuery, datasetId, latestRequisitionReadTableId)
 
     DataWriter(
         projectId = projectId,
@@ -333,117 +326,32 @@ class OperationalMetricsExport(
             streamWriterFactory = streamWriterFactory,
           )
           .use { latestRequisitionReadDataWriter ->
-            do {
-              requisitionsQueryResponseSize = 0
-
-              val requisitionsProtoRowsBuilder: ProtoRows.Builder = ProtoRows.newBuilder()
-              var latestUpdateTime: Timestamp = Timestamp.getDefaultInstance()
-
-              requisitionsClient
-                .streamRequisitions(streamRequisitionsRequest)
-                .catch { e ->
-                  if (e is StatusException) {
-                    logger.warning("Failed to retrieved Requisitions")
-                    throw e
-                  }
-                }
-                .collect { requisition ->
-                  requisitionsQueryResponseSize++
-                  latestUpdateTime = requisition.updateTime
-
-                  val measurementType =
-                    getMeasurementType(
-                      requisition.parentMeasurement.measurementSpec,
-                      requisition.parentMeasurement.apiVersion,
-                    )
-
-                  val measurementConsumerId =
-                    externalIdToApiId(requisition.externalMeasurementConsumerId)
-                  val measurementId = externalIdToApiId(requisition.externalMeasurementId)
-
-                  val requisitionState =
-                    @Suppress("WHEN_ENUM_CAN_BE_NULL_IN_JAVA") // Proto enum fields are never null.
-                    when (requisition.state) {
-                      Requisition.State.STATE_UNSPECIFIED,
-                      Requisition.State.UNRECOGNIZED,
-                      Requisition.State.PENDING_PARAMS,
-                      Requisition.State.WITHDRAWN,
-                      Requisition.State.UNFULFILLED -> RequisitionsTableRow.State.UNRECOGNIZED
-                      Requisition.State.FULFILLED -> RequisitionsTableRow.State.FULFILLED
-                      Requisition.State.REFUSED -> RequisitionsTableRow.State.REFUSED
-                    }
-
-                  val requisitionCompletionDurationSeconds =
-                    Duration.between(
-                        requisition.parentMeasurement.createTime.toInstant(),
-                        requisition.updateTime.toInstant(),
-                      )
-                      .seconds
-
-                  requisitionsProtoRowsBuilder.addSerializedRows(
-                    requisitionsTableRow {
-                        this.measurementConsumerId = measurementConsumerId
-                        this.measurementId = measurementId
-                        requisitionId = externalIdToApiId(requisition.externalRequisitionId)
-                        dataProviderId = externalIdToApiId(requisition.externalDataProviderId)
-                        isDirect = requisition.parentMeasurement.protocolConfig.hasDirect()
-                        this.measurementType = measurementType
-                        buildLabel = requisition.details.fulfillmentContext.buildLabel
-                        warnings += requisition.details.fulfillmentContext.warningsList
-                        state = requisitionState
-                        createTime = requisition.parentMeasurement.createTime
-                        updateTime = requisition.updateTime
-                        completionDurationSeconds = requisitionCompletionDurationSeconds
-                        completionDurationSecondsSquared =
-                          requisitionCompletionDurationSeconds *
-                            requisitionCompletionDurationSeconds
-                      }
-                      .toByteString()
-                  )
-                }
-
+            while (true) {
+              val page = readRequisitionMetricsPage(requisitionsClient, batchSize, checkpoint)
               logger.info("Requisitions read from the Kingdom Internal Server")
-
-              if (requisitionsProtoRowsBuilder.serializedRowsCount > 0) {
-                requisitionsDataWriter.appendRows(requisitionsProtoRowsBuilder.build())
-              } else {
+              if (page == null) {
                 logger.info("No more Requisitions to process")
                 break
               }
 
+              requisitionsDataWriter.appendRows(page.rows)
               logger.info("Requisition Metrics written to BigQuery")
 
-              val lastRequisition =
-                RequisitionsTableRow.parseFrom(
-                  requisitionsProtoRowsBuilder.serializedRowsList.last()
-                )
               val latestRequisitionReadTableRow = latestRequisitionReadTableRow {
-                updateTime = Timestamps.toNanos(latestUpdateTime)
-                externalDataProviderId = apiIdToExternalId(lastRequisition.dataProviderId)
-                externalRequisitionId = apiIdToExternalId(lastRequisition.requisitionId)
+                updateTime = Timestamps.toNanos(page.lastCursor.updateTime)
+                externalDataProviderId = page.lastCursor.externalDataProviderId
+                externalRequisitionId = page.lastCursor.externalRequisitionId
               }
-
               latestRequisitionReadDataWriter.appendRows(
                 ProtoRows.newBuilder()
                   .addSerializedRows(latestRequisitionReadTableRow.toByteString())
                   .build()
               )
-
-              streamRequisitionsRequest =
-                streamRequisitionsRequest.copy {
-                  filter =
-                    filter.copy {
-                      after =
-                        StreamRequisitionsRequestKt.FilterKt.after {
-                          updateTime = latestUpdateTime
-                          externalDataProviderId =
-                            latestRequisitionReadTableRow.externalDataProviderId
-                          externalRequisitionId =
-                            latestRequisitionReadTableRow.externalRequisitionId
-                        }
-                    }
-                }
-            } while (requisitionsQueryResponseSize == batchSize)
+              if (page.rows.serializedRowsCount != batchSize) {
+                break
+              }
+              checkpoint = page.lastCursor
+            }
           }
       }
   }
@@ -688,6 +596,163 @@ class OperationalMetricsExport(
   companion object {
     private val logger: Logger = Logger.getLogger(this::class.java.name)
     private const val DEFAULT_BATCH_SIZE = 1000
+    private val MEASUREMENT_WINDOW = Duration.ofDays(1)
+
+    private fun readRequisitionCheckpoint(
+      bigQuery: BigQuery,
+      datasetId: String,
+      checkpointTableId: String,
+    ): StreamRequisitionsRequest.Filter.After? {
+      val query =
+        """
+        SELECT update_time, external_data_provider_id, external_requisition_id
+        FROM `$datasetId.$checkpointTableId`
+        ORDER BY update_time DESC, external_data_provider_id DESC, external_requisition_id DESC
+        LIMIT 1
+        """
+          .trimIndent()
+      val results = bigQuery.query(QueryJobConfiguration.newBuilder(query).build()).iterateAll()
+      logger.info("Retrieved latest requisition read info from BigQuery")
+      return results.firstOrNull()?.let { checkpoint ->
+        StreamRequisitionsRequestKt.FilterKt.after {
+          updateTime = Timestamps.fromNanos(checkpoint.get("update_time").longValue)
+          externalDataProviderId = checkpoint.get("external_data_provider_id").longValue
+          externalRequisitionId = checkpoint.get("external_requisition_id").longValue
+        }
+      }
+    }
+
+    /** Checks reading and converting the next export page and its continuation. */
+    suspend fun checkRequisitionReads(
+      requisitionsClient: RequisitionsGrpcKt.RequisitionsCoroutineStub,
+      bigQuery: BigQuery,
+      datasetId: String,
+      checkpointTableId: String,
+      batchSize: Int,
+    ) {
+      require(batchSize > 0) { "Batch size must be positive." }
+      val checkpoint = readRequisitionCheckpoint(bigQuery, datasetId, checkpointTableId)
+      val page = readRequisitionMetricsPage(requisitionsClient, batchSize, checkpoint)
+      val rowCount = page?.rows?.serializedRowsCount ?: 0
+      val start = if (checkpoint == null) "start of export" else "saved checkpoint"
+      logger.info("Requisition metrics page completed from $start ($rowCount rows)")
+
+      if (page != null && rowCount == batchSize) {
+        val nextPage = readRequisitionMetricsPage(requisitionsClient, batchSize, page.lastCursor)
+        val nextPageCount = nextPage?.rows?.serializedRowsCount ?: 0
+        logger.info("Resumed requisition metrics page completed ($nextPageCount rows)")
+      }
+    }
+
+    private data class RequisitionMetricsPage(
+      val rows: ProtoRows,
+      val lastCursor: StreamRequisitionsRequest.Filter.After,
+    )
+
+    private val REQUISITION_CURSOR_ORDER =
+      compareBy(Timestamps.comparator()) { cursor: StreamRequisitionsRequest.Filter.After ->
+          cursor.updateTime
+        }
+        .thenBy { it.externalDataProviderId }
+        .thenBy { it.externalRequisitionId }
+
+    private suspend fun readRequisitionMetricsPage(
+      requisitionsClient: RequisitionsGrpcKt.RequisitionsCoroutineStub,
+      batchSize: Int,
+      after: StreamRequisitionsRequest.Filter.After?,
+    ): RequisitionMetricsPage? {
+      val rows = ProtoRows.newBuilder()
+      var cursor = after
+      requisitionsClient
+        .streamRequisitions(requisitionMetricsRequest(batchSize, after))
+        .catch { e ->
+          if (e is StatusException) {
+            logger.warning("Failed to retrieve requisitions from Kingdom: ${e.status}")
+          }
+          throw e
+        }
+        .collect { requisition ->
+          val nextCursor =
+            StreamRequisitionsRequestKt.FilterKt.after {
+              updateTime = requisition.updateTime
+              externalDataProviderId = requisition.externalDataProviderId
+              externalRequisitionId = requisition.externalRequisitionId
+            }
+          val previousCursor = cursor
+          check(
+            previousCursor == null ||
+              REQUISITION_CURSOR_ORDER.compare(nextCursor, previousCursor) > 0
+          ) {
+            "Requisition metrics rows must advance past the previous cursor."
+          }
+          check(batchSize == 0 || rows.serializedRowsCount < batchSize) {
+            "The requisition metrics page exceeded the requested limit of $batchSize."
+          }
+          rows.addSerializedRows(buildRequisitionMetricsRow(requisition).toByteString())
+          cursor = nextCursor
+        }
+      if (rows.serializedRowsCount == 0) {
+        return null
+      }
+      return RequisitionMetricsPage(rows.build(), checkNotNull(cursor))
+    }
+
+    private fun requisitionMetricsRequest(
+      batchSize: Int,
+      after: StreamRequisitionsRequest.Filter.After? = null,
+    ) = streamRequisitionsRequest {
+      limit = batchSize
+      requisitionView = StreamRequisitionsRequest.View.METRICS
+      filter =
+        StreamRequisitionsRequestKt.filter {
+          states += Requisition.State.FULFILLED
+          states += Requisition.State.REFUSED
+          if (after != null) {
+            this.after = after
+          }
+        }
+    }
+
+    private fun buildRequisitionMetricsRow(requisition: Requisition): RequisitionsTableRow {
+      val measurementType =
+        getMeasurementType(
+          requisition.parentMeasurement.measurementSpec,
+          requisition.parentMeasurement.apiVersion,
+        )
+      val requisitionState =
+        @Suppress("WHEN_ENUM_CAN_BE_NULL_IN_JAVA") // Proto enum fields are never null.
+        when (requisition.state) {
+          Requisition.State.STATE_UNSPECIFIED,
+          Requisition.State.UNRECOGNIZED,
+          Requisition.State.PENDING_PARAMS,
+          Requisition.State.WITHDRAWN,
+          Requisition.State.UNFULFILLED -> RequisitionsTableRow.State.UNRECOGNIZED
+          Requisition.State.FULFILLED -> RequisitionsTableRow.State.FULFILLED
+          Requisition.State.REFUSED -> RequisitionsTableRow.State.REFUSED
+        }
+      val duration =
+        Duration.between(
+            requisition.parentMeasurement.createTime.toInstant(),
+            requisition.updateTime.toInstant(),
+          )
+          .seconds
+
+      return requisitionsTableRow {
+        measurementConsumerId = externalIdToApiId(requisition.externalMeasurementConsumerId)
+        measurementId = externalIdToApiId(requisition.externalMeasurementId)
+        requisitionId = externalIdToApiId(requisition.externalRequisitionId)
+        dataProviderId = externalIdToApiId(requisition.externalDataProviderId)
+        isDirect = requisition.parentMeasurement.protocolConfig.hasDirect()
+        this.measurementType = measurementType
+        buildLabel = requisition.details.fulfillmentContext.buildLabel
+        warnings += requisition.details.fulfillmentContext.warningsList
+        state = requisitionState
+        createTime = requisition.parentMeasurement.createTime
+        updateTime = requisition.updateTime
+        completionDurationSeconds = duration
+        completionDurationSecondsSquared = duration * duration
+      }
+    }
 
     private fun getMeasurementType(
       measurementSpecByteString: com.google.protobuf.ByteString,
@@ -706,8 +771,7 @@ class OperationalMetricsExport(
           MeasurementSpec.MeasurementTypeCase.DURATION -> MeasurementType.DURATION
           MeasurementSpec.MeasurementTypeCase.REACH -> MeasurementType.REACH
           MeasurementSpec.MeasurementTypeCase.POPULATION -> MeasurementType.POPULATION
-          MeasurementSpec.MeasurementTypeCase.MULTI ->
-            error("Multi measurements are not supported.")
+          MeasurementSpec.MeasurementTypeCase.MULTI -> MeasurementType.MULTI
           MeasurementSpec.MeasurementTypeCase.MEASUREMENTTYPE_NOT_SET ->
             MeasurementType.MEASUREMENT_TYPE_UNSPECIFIED
         }

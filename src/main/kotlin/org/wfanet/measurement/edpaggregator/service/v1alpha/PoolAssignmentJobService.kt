@@ -326,7 +326,7 @@ class PoolAssignmentJobService(
 
     validateEtagAndRequestId(request.etag, request.requestId)
 
-    if (!request.hasEncryptedDek()) {
+    if (request.poolOffsetsCount > 0 && !request.hasEncryptedDek()) {
       throw RequiredFieldNotSetException("encrypted_dek")
         .asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
     }
@@ -340,7 +340,7 @@ class PoolAssignmentJobService(
             poolAssignmentJobResourceId = jobKey.poolAssignmentJobId
             etag = request.etag
             requestId = request.requestId
-            encryptedDek = request.encryptedDek.toInternal()
+            if (request.hasEncryptedDek()) encryptedDek = request.encryptedDek.toInternal()
             poolOffsets += request.poolOffsetsList
             if (request.hasMaxEventDate()) {
               maxEventDate = request.maxEventDate
@@ -348,17 +348,25 @@ class PoolAssignmentJobService(
           }
         )
       } catch (e: StatusException) {
+        if (InternalErrors.getReason(e) == InternalErrors.Reason.INVALID_FIELD_VALUE) {
+          throw InvalidFieldValueException("max_event_date", e) { field ->
+              "$field must be present exactly when pool_offsets is nonempty"
+            }
+            .asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
+        }
         throw handleInternalError(e)
       }
 
     return markPoolAssignmentJobSucceededResponse {
       poolAssignmentJob = internalResponse.poolAssignmentJob.toPublic()
-      if (internalResponse.hasLastShardResult()) {
+      val rankingResult = internalResponse.lastShardResult
+      val hasRankedOutput = rankingResult.poolOffsetsCount > 0
+      // Older internal servers expose ranked completions through the result alone.
+      lastShard = internalResponse.lastShard || hasRankedOutput
+      if (hasRankedOutput) {
         this.lastShardResult = lastShardResult {
-          poolOffsets += internalResponse.lastShardResult.poolOffsetsList
-          if (internalResponse.lastShardResult.hasMaxEventDate()) {
-            maxEventDate = internalResponse.lastShardResult.maxEventDate
-          }
+          poolOffsets += rankingResult.poolOffsetsList
+          maxEventDate = rankingResult.maxEventDate
         }
       }
     }
@@ -436,7 +444,6 @@ private fun handleInternalError(e: StatusException): StatusRuntimeException {
     InternalErrors.Reason.REQUISITION_METADATA_ALREADY_EXISTS_BY_CMMS_REQUISITION,
     InternalErrors.Reason.REQUISITION_METADATA_STATE_INVALID,
     InternalErrors.Reason.REQUIRED_FIELD_NOT_SET,
-    InternalErrors.Reason.INVALID_FIELD_VALUE,
     InternalErrors.Reason.RAW_IMPRESSION_UPLOAD_FILE_NOT_FOUND,
     InternalErrors.Reason.RAW_IMPRESSION_UPLOAD_FILE_ALREADY_EXISTS,
     InternalErrors.Reason.VID_LABELING_JOB_NOT_FOUND,
@@ -452,6 +459,7 @@ private fun handleInternalError(e: StatusException): StatusRuntimeException {
     InternalErrors.Reason.RAW_IMPRESSION_UPLOAD_STATE_INVALID,
     InternalErrors.Reason.RAW_IMPRESSION_UPLOAD_MODEL_LINE_CONCURRENT,
     InternalErrors.Reason.RAW_IMPRESSION_UPLOAD_ALREADY_EXISTS,
+    InternalErrors.Reason.POOL_ASSIGNMENT_NOT_READY,
     null -> Status.INTERNAL.withCause(e).asRuntimeException()
     InternalErrors.Reason.RAW_IMPRESSION_UPLOAD_NOT_FOUND,
     InternalErrors.Reason.POOL_ASSIGNMENT_JOB_NOT_FOUND ->
@@ -460,6 +468,8 @@ private fun handleInternalError(e: StatusException): StatusRuntimeException {
       Status.FAILED_PRECONDITION.withCause(e).asRuntimeException()
     InternalErrors.Reason.POOL_ASSIGNMENT_JOB_ALREADY_EXISTS ->
       Status.ALREADY_EXISTS.withCause(e).asRuntimeException()
+    InternalErrors.Reason.INVALID_FIELD_VALUE ->
+      Status.INVALID_ARGUMENT.withCause(e).asRuntimeException(e.trailers)
     InternalErrors.Reason.ETAG_MISMATCH -> Status.ABORTED.withCause(e).asRuntimeException()
   }
 }

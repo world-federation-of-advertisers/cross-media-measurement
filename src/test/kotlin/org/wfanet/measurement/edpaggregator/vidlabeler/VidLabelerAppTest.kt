@@ -32,8 +32,11 @@ import io.grpc.Status
 import io.grpc.StatusException
 import io.grpc.StatusRuntimeException
 import io.opentelemetry.api.GlobalOpenTelemetry
+import io.opentelemetry.api.common.AttributeKey
+import io.opentelemetry.api.common.Attributes
 import io.opentelemetry.sdk.OpenTelemetrySdk
 import io.opentelemetry.sdk.metrics.SdkMeterProvider
+import io.opentelemetry.sdk.metrics.data.MetricData
 import io.opentelemetry.sdk.testing.exporter.InMemoryMetricReader
 import io.opentelemetry.sdk.testing.exporter.InMemorySpanExporter
 import io.opentelemetry.sdk.trace.SdkTracerProvider
@@ -52,6 +55,8 @@ import java.util.logging.Logger
 import java.util.logging.SimpleFormatter
 import kotlin.test.assertFailsWith
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancelAndJoin
@@ -59,10 +64,14 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.ReceiveChannel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.currentTime
+import kotlinx.coroutines.test.runTest
 import org.apache.hadoop.conf.Configuration
 import org.apache.hadoop.fs.Path
+import org.apache.parquet.schema.MessageTypeParser
 import org.junit.After
 import org.junit.Before
 import org.junit.Rule
@@ -72,6 +81,7 @@ import org.junit.runner.RunWith
 import org.junit.runners.JUnit4
 import org.mockito.kotlin.any
 import org.mockito.kotlin.argumentCaptor
+import org.mockito.kotlin.clearInvocations
 import org.mockito.kotlin.doAnswer
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doThrow
@@ -87,6 +97,7 @@ import org.wfanet.measurement.api.v2alpha.event_templates.testing.person
 import org.wfanet.measurement.api.v2alpha.populationSpec
 import org.wfanet.measurement.common.Instrumentation
 import org.wfanet.measurement.common.crypto.tink.testing.FakeKmsClient
+import org.wfanet.measurement.common.crypto.tink.withEnvelopeEncryption
 import org.wfanet.measurement.common.grpc.testing.GrpcTestServerRule
 import org.wfanet.measurement.common.grpc.testing.mockService
 import org.wfanet.measurement.common.pack
@@ -98,9 +109,14 @@ import org.wfanet.measurement.edpaggregator.rawimpressions.RankIndexStore
 import org.wfanet.measurement.edpaggregator.rawimpressions.RawImpressionFileMetadata
 import org.wfanet.measurement.edpaggregator.telemetry.VidLabelingTraceAttributes
 import org.wfanet.measurement.edpaggregator.testing.VidLabelingRpcThrottlersTestHelper
+import org.wfanet.measurement.edpaggregator.v1alpha.BlobDetails
 import org.wfanet.measurement.edpaggregator.v1alpha.DataAvailabilitySyncParams
 import org.wfanet.measurement.edpaggregator.v1alpha.EncryptedDek
+import org.wfanet.measurement.edpaggregator.v1alpha.LabeledImpression
+import org.wfanet.measurement.edpaggregator.v1alpha.LabeledImpressionKt
 import org.wfanet.measurement.edpaggregator.v1alpha.LabelerInputFieldMapping
+import org.wfanet.measurement.edpaggregator.v1alpha.ListRawImpressionUploadModelLinesRequest
+import org.wfanet.measurement.edpaggregator.v1alpha.MarkRawImpressionUploadModelLineAvailabilitySyncingRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.MarkVidLabelingJobSucceededRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.MarkVidLabelingJobSucceededResponseKt
 import org.wfanet.measurement.edpaggregator.v1alpha.RankIndexBlob
@@ -136,6 +152,7 @@ import org.wfanet.measurement.edpaggregator.v1alpha.uploadHealingOperation
 import org.wfanet.measurement.edpaggregator.v1alpha.vidLabelerParams
 import org.wfanet.measurement.edpaggregator.v1alpha.vidLabelingJob
 import org.wfanet.measurement.edpaggregator.vidlabeling.DataAvailabilitySyncWorkItems
+import org.wfanet.measurement.edpaggregator.vidlabeling.RequestIds
 import org.wfanet.measurement.edpaggregator.vidlabeling.WorkItemIds
 import org.wfanet.measurement.queue.MessageConsumer
 import org.wfanet.measurement.queue.QueueSubscriber
@@ -152,12 +169,17 @@ import org.wfanet.measurement.securecomputation.controlplane.v1alpha.copy
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.getWorkItemAttemptRequest
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.workItem
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.workItemAttempt
+import org.wfanet.measurement.storage.MesosRecordIoStorageClient
 import org.wfanet.measurement.storage.ParquetEncryptionConfig
 import org.wfanet.measurement.storage.ParquetStorageClient
 import org.wfanet.measurement.storage.ParquetValue
+import org.wfanet.measurement.storage.SelectedStorageClient
 import org.wfanet.measurement.storage.parquetRow
 import org.wfanet.measurement.storage.parquetValue
 import org.wfanet.measurement.storage.testing.InMemoryStorageClient
+import org.wfanet.virtualpeople.common.LabelerInput
+import org.wfanet.virtualpeople.common.LabelerOutput
+import org.wfanet.virtualpeople.common.VirtualPersonActivity
 
 @RunWith(JUnit4::class)
 class VidLabelerAppTest {
@@ -170,7 +192,11 @@ class VidLabelerAppTest {
     mockService()
   private val rawImpressionUploadModelLinesService:
     RawImpressionUploadModelLineServiceGrpcKt.RawImpressionUploadModelLineServiceCoroutineImplBase =
-    mockService()
+    mockService {
+      // Inline these unary handlers so virtual time cannot advance while a response waits on
+      // Dispatchers.Default.
+      on { context } doReturn Dispatchers.Unconfined
+    }
   private val rankIndexBlobsService:
     RankIndexBlobServiceGrpcKt.RankIndexBlobServiceCoroutineImplBase =
     mockService()
@@ -275,6 +301,14 @@ class VidLabelerAppTest {
     rawImpressionUploadsService.stub {
       onBlocking { getRawImpressionUpload(any()) } doReturn rawImpressionUpload { name = UPLOAD }
     }
+    rawImpressionUploadModelLinesService.stub {
+      onBlocking { markRawImpressionUploadModelLineAvailabilitySyncing(any()) } doReturn
+        rawImpressionUploadModelLine {
+          name = PARENT_NAME
+          cmmsModelLine = MODEL_LINE
+          state = RawImpressionUploadModelLine.State.AVAILABILITY_SYNCING
+        }
+    }
     AeadConfig.register()
     kmsClient =
       FakeKmsClient().apply {
@@ -296,7 +330,7 @@ class VidLabelerAppTest {
     Instrumentation.resetForTest()
   }
 
-  /** Seeds one SNAPSHOT RankIndexBlob and stubs the service to return its row. */
+  /** Seeds one DAY_ONLY RankIndexBlob and stubs the service to return its row. */
   private fun seedRankIndexBlob() = runBlocking {
     val checksum =
       rankStore.writeBlob(
@@ -312,8 +346,9 @@ class VidLabelerAppTest {
         ),
       )
     val row = rankIndexBlob {
+      name = "$UPLOAD/rankIndexBlobs/daily-pool0"
       poolOffset = 0L
-      blobType = RankIndexBlob.BlobType.SNAPSHOT
+      blobType = RankIndexBlob.BlobType.DAY_ONLY
       cmmsModelLine = MODEL_LINE
       blobUri = RANK_BLOB_KEY
       encryptedDek = this@VidLabelerAppTest.encryptedDek
@@ -324,6 +359,18 @@ class VidLabelerAppTest {
       onBlocking { listRankIndexBlobs(any()) } doReturn
         listRankIndexBlobsResponse { rankIndexBlobs += row }
     }
+    rawImpressionUploadModelLinesService.stub {
+      onBlocking { listRawImpressionUploadModelLines(any()) } doReturn
+        listRawImpressionUploadModelLinesResponse {
+          rawImpressionUploadModelLines += rawImpressionUploadModelLine {
+            name = PARENT_NAME
+            cmmsModelLine = MODEL_LINE
+            state = RawImpressionUploadModelLine.State.LABELING
+            poolOffsets += 0L
+            etag = "parent-etag"
+          }
+        }
+    }
   }
 
   private fun createApp(
@@ -333,12 +380,12 @@ class VidLabelerAppTest {
       { _, _ ->
         mockVidAssigner
       },
+    converter: ImpressionConverter = ImpressionConverter { _, _ ->
+      error("impressionConverter should not be invoked")
+    },
     metrics: VidLabelerAppMetrics = VidLabelerAppMetrics(),
     queueSubscriber: QueueSubscriber = mockQueueSubscriber,
     parquetStorageClient: ParquetStorageClient = mockParquetStorageClient,
-    impressionConverter: ImpressionConverter = ImpressionConverter { _, _ ->
-      error("impressionConverter should not be invoked")
-    },
     rpcThrottlers: VidLabelingRpcThrottlers = VidLabelingRpcThrottlersTestHelper.alwaysReady(),
     writeGcsObject: suspend (String?, BlobInfo, ByteArray, Long) -> Long = { _, _, _, _ ->
       error("writeGcsObject should not be invoked")
@@ -368,7 +415,7 @@ class VidLabelerAppTest {
       buildParquetStorageClient = { _, _ -> parquetStorageClient },
       buildVidRankMapStorageClient = { vidRankMapStorageClient },
       loadAssigner = loadAssigner,
-      buildImpressionConverter = { _, _ -> impressionConverter },
+      buildImpressionConverter = { _, _ -> converter },
       rpcThrottlers = rpcThrottlers,
       writeGcsObject = writeGcsObject,
       getGcsObjectGeneration = getGcsObjectGeneration,
@@ -397,9 +444,15 @@ class VidLabelerAppTest {
             .setFieldPath("event_id.id")
             .setScalar(ScalarColumn.newBuilder().setColumn("event_id_column"))
             .build()
+        labelerInputFieldMapping +=
+          LabelerInputFieldMapping.newBuilder()
+            .setFieldPath("profile_info.proprietary_id_space_1_user_info.user_id")
+            .setScalar(ScalarColumn.newBuilder().setColumn("person_id_column"))
+            .build()
       },
     )
     // Shared payload is top-level; MemoizedParams carries only the rank-index storage.
+    rawImpressionUpload = UPLOAD
     vidLabelingJob = VID_LABELING_JOB
     modelLines += MODEL_LINE
     modelBlobPaths.put(MODEL_LINE, "file:///models/model.binpb")
@@ -738,7 +791,7 @@ class VidLabelerAppTest {
       createApp(
         queueSubscriber = subscriber,
         parquetStorageClient = parquet,
-        impressionConverter =
+        converter =
           ImpressionConverter { event, config ->
             converted.set(true)
             assertThat(event.row.getValue("input")).isEqualTo(value)
@@ -828,6 +881,269 @@ class VidLabelerAppTest {
     scalar = scalarColumn { column = "input" }
   }
 
+  private fun stringInputFooter() =
+    ParquetStorageClient.ParquetFooter(
+      keyValueMetadata = mapOf(RawImpressionFileMetadata.EVENT_DATE_KEY to "2026-06-30"),
+      schema =
+        MessageTypeParser.parseMessageType(
+          """
+          message impressions {
+            required binary event_id_column (STRING);
+            required binary person_id_column (STRING);
+          }
+          """
+            .trimIndent()
+        ),
+    )
+
+  private fun stubCollisionParquetInput() {
+    val columns =
+      mapOf(
+        "event_id_column" to parquetValue { stringValue = "event" },
+        "person_id_column" to parquetValue { stringValue = "person" },
+      )
+    val blob =
+      mock<ParquetStorageClient.ParquetBlob> {
+        on { readRows() } doReturn flowOf(columns)
+        onBlocking { readSchema() } doReturn columns.mapValues { it.value.kindCase }
+      }
+    mockParquetStorageClient.stub {
+      onBlocking { getBlob(any()) } doReturn blob
+      onBlocking { readFooter(any()) } doReturn stringInputFooter()
+    }
+  }
+
+  @Test
+  fun `sidecar collisions replay Mark without sibling scans while partial jobs finish`() =
+    runBlocking<Unit> {
+      val expectedRequestId = RequestIds.forMarkVidLabelingJobSucceeded(VID_LABELING_JOB)
+      for (memoized in listOf(false, true)) {
+        clearInvocations(vidLabelingJobsService, workItemsService)
+        if (memoized) seedRankIndexBlob()
+        tempFolder.root.resolve("output-bucket").mkdirs()
+        val fileName = "$UPLOAD/rawImpressionUploadFiles/file1"
+        val eventDate =
+          com.google.type.date {
+            year = 2026
+            month = 6
+            day = 30
+          }
+        stubCollisionParquetInput()
+        rawImpressionUploadFilesService.stub {
+          onBlocking { getRawImpressionUploadFile(any()) } doReturn
+            rawImpressionUploadFile {
+              name = fileName
+              blobUri = "file:///raw-bucket/input.parquet"
+              this.eventDate = eventDate
+            }
+        }
+        val writer =
+          mock<PopulationAttributeWriter> {
+            on { apply(any(), any()) } doReturn
+              com.google.protobuf.Any.pack(TestEvent.getDefaultInstance())
+          }
+        val converter = ImpressionConverter { _, _ ->
+          ConvertedImpression(
+            LabelerInput.newBuilder()
+              .setTimestampUsec(Instant.parse("2026-06-30T00:00:01Z").epochSecond * 1_000_000L)
+              .build(),
+            { TestEvent.getDefaultInstance() },
+            listOf(
+              LabeledImpressionKt.entityKey {
+                entityType = "household"
+                entityId = "h1"
+              }
+            ),
+            writer,
+          )
+        }
+        mockVidAssigner.stub {
+          on { assign(any()) } doReturn
+            LabelerOutput.newBuilder()
+              .addPeople(VirtualPersonActivity.newBuilder().setVirtualPersonId(42L))
+              .build()
+        }
+        fun job(stateValue: VidLabelingJob.State) = vidLabelingJob {
+          name = VID_LABELING_JOB
+          state = stateValue
+          etag = "etag"
+          createTime = com.google.protobuf.util.Timestamps.fromSeconds(10L)
+          updateTime = com.google.protobuf.util.Timestamps.fromSeconds(20L)
+          rawImpressionUploadFiles += fileName
+        }
+        vidLabelingJobsService.stub {
+          onBlocking { getVidLabelingJob(any()) } doReturn job(VidLabelingJob.State.CREATED)
+          onBlocking { markVidLabelingJobSucceeded(any()) } doAnswer
+            {
+              val request = it.getArgument<MarkVidLabelingJobSucceededRequest>(0)
+              check(request.name == VID_LABELING_JOB && request.requestId == expectedRequestId) {
+                "Only the original successful Mark request can be replayed"
+              }
+              markVidLabelingJobSucceededResponse {}
+            }
+        }
+        val params = if (memoized) memoizedParams() else nonMemoizedParams()
+        createApp(converter = converter).runWork(buildMessage(params))
+        val originalMark = argumentCaptor<MarkVidLabelingJobSucceededRequest>()
+        verifyBlocking(vidLabelingJobsService) {
+          markVidLabelingJobSucceeded(originalMark.capture())
+        }
+        val originalRequest = originalMark.firstValue
+        assertThat(originalRequest.requestId).isEqualTo(expectedRequestId)
+        for (completed in listOf(true, false)) {
+          clearInvocations(vidLabelingJobsService)
+          var gets = 0
+          vidLabelingJobsService.stub {
+            onBlocking { getVidLabelingJob(any()) } doAnswer
+              {
+                job(
+                  if (gets++ == 0 || !completed) VidLabelingJob.State.CREATED
+                  else VidLabelingJob.State.SUCCEEDED
+                )
+              }
+          }
+          rawImpressionUploadModelLinesService.stub {
+            onBlocking { listRawImpressionUploadModelLines(any()) } doReturn
+              listRawImpressionUploadModelLinesResponse {
+                rawImpressionUploadModelLines += rawImpressionUploadModelLine {
+                  name = PARENT_NAME
+                  cmmsModelLine = MODEL_LINE
+                  state = RawImpressionUploadModelLine.State.AVAILABILITY_SYNCING
+                  poolOffsets += 0L
+                }
+              }
+          }
+          createApp(converter = converter).runWork(buildMessage(params))
+          val replayMark = argumentCaptor<MarkVidLabelingJobSucceededRequest>()
+          verifyBlocking(vidLabelingJobsService, times(1)) {
+            markVidLabelingJobSucceeded(replayMark.capture())
+          }
+          assertThat(replayMark.firstValue.requestId).isEqualTo(originalRequest.requestId)
+          assertThat(replayMark.firstValue.name).isEqualTo(originalRequest.name)
+          assertThat(gets).isEqualTo(2)
+          verifyBlocking(vidLabelingJobsService, never()) { listVidLabelingJobs(any()) }
+        }
+        // Siblings may finish after the first mark. The saved Mark response remains empty;
+        // the worker must use it without enumerating siblings or guessing from their timestamps.
+        vidLabelingJobsService.stub {
+          onBlocking { listVidLabelingJobs(any()) } doAnswer
+            {
+              error("Collision replay must not list sibling jobs")
+            }
+        }
+        for (completed in listOf(true, false)) {
+          clearInvocations(vidLabelingJobsService)
+          var gets = 0
+          vidLabelingJobsService.stub {
+            onBlocking { getVidLabelingJob(any()) } doAnswer
+              {
+                job(
+                  if (gets++ == 0 || !completed) VidLabelingJob.State.CREATED
+                  else VidLabelingJob.State.SUCCEEDED
+                )
+              }
+          }
+          rawImpressionUploadModelLinesService.stub {
+            onBlocking { listRawImpressionUploadModelLines(any()) } doReturn
+              listRawImpressionUploadModelLinesResponse {
+                rawImpressionUploadModelLines += rawImpressionUploadModelLine {
+                  name = PARENT_NAME
+                  cmmsModelLine = MODEL_LINE
+                  state = RawImpressionUploadModelLine.State.AVAILABILITY_SYNCING
+                  poolOffsets += 0L
+                }
+              }
+          }
+          val collisionConverter = ImpressionConverter { _, _ ->
+            throw org.wfanet.measurement.storage.BlobChangedException("immutable data collision")
+          }
+          if (completed) createApp(converter = collisionConverter).runWork(buildMessage(params))
+          else
+            assertFailsWith<org.wfanet.measurement.storage.BlobChangedException> {
+              createApp(converter = collisionConverter).runWork(buildMessage(params))
+            }
+          verifyBlocking(vidLabelingJobsService, times(if (completed) 1 else 0)) {
+            markVidLabelingJobSucceeded(any())
+          }
+          verifyBlocking(vidLabelingJobsService, never()) { listVidLabelingJobs(any()) }
+          verifyBlocking(vidLabelingJobsService, never()) { markVidLabelingJobFailed(any()) }
+        }
+        // Original last-out responsibility cannot revive a parent that subsequently failed.
+        clearInvocations(
+          vidLabelingJobsService,
+          workItemsService,
+          rawImpressionUploadModelLinesService,
+        )
+        var failedParentGets = 0
+        vidLabelingJobsService.stub {
+          onBlocking { getVidLabelingJob(any()) } doAnswer
+            {
+              job(
+                if (failedParentGets++ == 0) VidLabelingJob.State.CREATED
+                else VidLabelingJob.State.SUCCEEDED
+              )
+            }
+          onBlocking { markVidLabelingJobSucceeded(any()) } doReturn
+            markVidLabelingJobSucceededResponse {
+              vidLabelingJob = job(VidLabelingJob.State.SUCCEEDED)
+              lastVidLabelingJobResult =
+                MarkVidLabelingJobSucceededResponseKt.lastVidLabelingJobResult {
+                  completedModelLines += MODEL_LINE
+                }
+            }
+        }
+        rawImpressionUploadModelLinesService.stub {
+          onBlocking { listRawImpressionUploadModelLines(any()) } doReturn
+            listRawImpressionUploadModelLinesResponse {
+              rawImpressionUploadModelLines += rawImpressionUploadModelLine {
+                name = PARENT_NAME
+                cmmsModelLine = MODEL_LINE
+                etag = "failed-parent-etag"
+                state = RawImpressionUploadModelLine.State.FAILED
+                poolOffsets += 0L
+              }
+            }
+        }
+        createApp(converter = converter).runWork(buildMessage(params))
+        val failedReplay = argumentCaptor<MarkVidLabelingJobSucceededRequest>()
+        verifyBlocking(vidLabelingJobsService) {
+          markVidLabelingJobSucceeded(failedReplay.capture())
+        }
+        assertThat(failedReplay.firstValue.requestId).isEqualTo(originalRequest.requestId)
+        assertThat(failedParentGets).isEqualTo(2)
+        verifyBlocking(vidLabelingJobsService, never()) { listVidLabelingJobs(any()) }
+        verifyBlocking(workItemsService, never()) { createWorkItem(any()) }
+        verifyBlocking(rawImpressionUploadModelLinesService, never()) {
+          markRawImpressionUploadModelLineAvailabilitySyncing(any())
+        }
+        assertThat(
+            tempFolder.root
+              .walkTopDown()
+              .filter { it.isFile && (it.name == "done" || it.name.startsWith("done-")) }
+              .toList()
+          )
+          .isEmpty()
+
+        // A decryptable pair with unusable metadata cannot complete an unfinished job.
+        val metadataFile =
+          tempFolder.root.walkTopDown().single { it.isFile && it.name.endsWith(".metadata.binpb") }
+        val original =
+          org.wfanet.measurement.edpaggregator.v1alpha.BlobDetails.parseFrom(
+            metadataFile.readBytes()
+          )
+        metadataFile.writeBytes(original.toBuilder().clearInterval().build().toByteArray())
+        clearInvocations(vidLabelingJobsService)
+        vidLabelingJobsService.stub {
+          onBlocking { getVidLabelingJob(any()) } doReturn job(VidLabelingJob.State.CREATED)
+        }
+        assertFailsWith<IllegalArgumentException> {
+          createApp(converter = converter).runWork(buildMessage(params))
+        }
+        verifyBlocking(vidLabelingJobsService, never()) { markVidLabelingJobSucceeded(any()) }
+        metadataFile.writeBytes(original.toByteArray())
+      }
+    }
+
   @Test
   fun `runWork marks job succeeded`() = runBlocking {
     seedRankIndexBlob()
@@ -880,6 +1196,276 @@ class VidLabelerAppTest {
   }
 
   @Test
+  fun `runWork accepts completed zero membership labeling without rank indexes`() = runBlocking {
+    rawImpressionUploadModelLinesService.stub {
+      onBlocking { listRawImpressionUploadModelLines(any()) } doReturn
+        listRawImpressionUploadModelLinesResponse {
+          rawImpressionUploadModelLines += rawImpressionUploadModelLine {
+            name = PARENT_NAME
+            cmmsModelLine = MODEL_LINE
+            state = RawImpressionUploadModelLine.State.LABELING
+            poolAssignmentComplete = true
+          }
+        }
+    }
+    vidLabelingJobsService.stub {
+      onBlocking { getVidLabelingJob(any()) } doReturn
+        vidLabelingJob {
+          name = VID_LABELING_JOB
+          state = VidLabelingJob.State.CREATED
+          etag = "etag-1"
+        }
+      onBlocking { markVidLabelingJobSucceeded(any()) } doReturn
+        markVidLabelingJobSucceededResponse {
+          vidLabelingJob = vidLabelingJob { name = VID_LABELING_JOB }
+        }
+    }
+    createApp().runWork(buildMessage(memoizedParams()))
+    verifyBlocking(rankIndexBlobsService, never()) { listRankIndexBlobs(any()) }
+    verifyBlocking(vidLabelingJobsService) { markVidLabelingJobSucceeded(any()) }
+  }
+
+  private fun stubCompletedPhase0(
+    offsets: List<Long> = emptyList(),
+    state: RawImpressionUploadModelLine.State = RawImpressionUploadModelLine.State.LABELING,
+    withDate: Boolean = false,
+    withCompletion: Boolean = true,
+  ) {
+    rawImpressionUploadModelLinesService.stub {
+      onBlocking { listRawImpressionUploadModelLines(any()) } doReturn
+        listRawImpressionUploadModelLinesResponse {
+          rawImpressionUploadModelLines += rawImpressionUploadModelLine {
+            name = PARENT_NAME
+            cmmsModelLine = MODEL_LINE
+            this.state = state
+            poolOffsets += offsets
+            poolAssignmentComplete = withCompletion
+            if (withDate)
+              maxEventDate =
+                com.google.type.date {
+                  year = 2026
+                  month = 6
+                  day = 30
+                }
+          }
+        }
+    }
+    vidLabelingJobsService.stub {
+      onBlocking { getVidLabelingJob(any()) } doReturn
+        vidLabelingJob {
+          name = VID_LABELING_JOB
+          this.state = VidLabelingJob.State.CREATED
+          etag = "etag-1"
+        }
+      onBlocking { markVidLabelingJobSucceeded(any()) } doReturn
+        markVidLabelingJobSucceededResponse {
+          vidLabelingJob = vidLabelingJob { name = VID_LABELING_JOB }
+        }
+    }
+  }
+
+  @Test
+  fun `runWork encrypts ordinary output with the configured labeled-output KEK`() =
+    runBlocking<Unit> {
+      stubCompletedPhase0()
+      val inputFile = "$UPLOAD/files/ordinary"
+      vidLabelingJobsService.stub {
+        onBlocking { getVidLabelingJob(any()) } doReturn
+          vidLabelingJob {
+            name = VID_LABELING_JOB
+            state = VidLabelingJob.State.CREATED
+            etag = "etag-1"
+            rawImpressionUploadFiles += inputFile
+          }
+      }
+      rawImpressionUploadFilesService.stub {
+        onBlocking { getRawImpressionUploadFile(any()) } doReturn
+          rawImpressionUploadFile {
+            name = inputFile
+            blobUri = "gs://raw-bucket/ordinary.parquet"
+            blobGeneration = 1L
+          }
+      }
+      val row = parquetRow {
+        columns["event_id_column"] = parquetValue { stringValue = "ordinary-event" }
+        columns["person_id_column"] = parquetValue { stringValue = "ordinary" }
+      }
+      val blob =
+        mock<ParquetStorageClient.ParquetBlob> {
+          onBlocking { readSchema() } doReturn
+            mapOf(
+              "event_id_column" to ParquetValue.KindCase.STRING_VALUE,
+              "person_id_column" to ParquetValue.KindCase.STRING_VALUE,
+            )
+          onBlocking { readRows() } doReturn flowOf(row.columnsMap)
+        }
+      mockParquetStorageClient.stub {
+        onBlocking { getBlob(any()) } doReturn blob
+        onBlocking { readFooter(any()) } doReturn stringInputFooter()
+      }
+      val attributes =
+        PopulationAttributeWriter(
+          TestEvent.getDescriptor(),
+          populationSpec {
+            subpopulations +=
+              PopulationSpecKt.subPopulation {
+                attributes +=
+                  com.google.protobuf.Any.pack(
+                    person {
+                      gender = Person.Gender.FEMALE
+                      ageGroup = Person.AgeGroup.YEARS_35_TO_54
+                      socialGradeGroup = Person.SocialGradeGroup.C2_D_E
+                    }
+                  )
+                vidRanges +=
+                  PopulationSpecKt.vidRange {
+                    startVid = 1L
+                    endVidInclusive = 100L
+                  }
+              }
+          },
+        )
+      val converter = ImpressionConverter { _, _ ->
+        ConvertedImpression(
+          labelerInput = LabelerInput.newBuilder().setTimestampUsec(1782777600000000L).build(),
+          buildEvent = { TestEvent.getDefaultInstance() },
+          entityKeys =
+            listOf(
+              LabeledImpressionKt.entityKey {
+                entityType = "person"
+                entityId = "ordinary"
+              }
+            ),
+          populationAttributeWriter = attributes,
+        )
+      }
+      val assigner =
+        object : VidAssigner {
+          override fun assign(input: LabelerInput): LabelerOutput {
+            assertThat(input.rankAssignmentsCount).isEqualTo(0)
+            return LabelerOutput.newBuilder()
+              .addPeople(VirtualPersonActivity.newBuilder().setVirtualPersonId(42L))
+              .build()
+          }
+        }
+      tempFolder.root.resolve("output-bucket").mkdirs()
+      createApp(converter = converter, loadAssigner = { _, _ -> assigner })
+        .runWork(buildMessage(memoizedParams()))
+      val metadataFile =
+        tempFolder.root.walkTopDown().single { it.isFile && it.name.endsWith(".metadata.binpb") }
+      val details = BlobDetails.parseFrom(metadataFile.readBytes())
+      assertThat(details.encryptedDek.kekUri).isEqualTo(kekUri)
+      val parsed = SelectedStorageClient.parseBlobUri(details.blobUri)
+      val client =
+        SelectedStorageClient(parsed, tempFolder.root, null)
+          .withEnvelopeEncryption(kmsClient, kekUri, details.encryptedDek.ciphertext)
+      val impressions =
+        MesosRecordIoStorageClient(client).getBlob(parsed.key)!!.read().toList().map {
+          LabeledImpression.parseFrom(it)
+        }
+      assertThat(impressions).hasSize(1)
+      assertThat(impressions.single().vid).isEqualTo(42L)
+      assertThat(impressions.single().entityKeysList.single().entityId).isEqualTo("ordinary")
+      verifyBlocking(rankIndexBlobsService, never()) { listRankIndexBlobs(any()) }
+    }
+
+  @Test
+  fun `runWork completes empty work without merged encryption material`() = runBlocking {
+    stubCompletedPhase0()
+    createApp().runWork(buildMessage(memoizedParams()))
+    verifyBlocking(rankIndexBlobsService, never()) { listRankIndexBlobs(any()) }
+    verifyBlocking(vidLabelingJobsService) { markVidLabelingJobSucceeded(any()) }
+  }
+
+  @Test
+  fun `runWork rejects empty completion with no configured output KEK`() = runBlocking {
+    stubCompletedPhase0()
+    val error =
+      assertFailsWith<IllegalArgumentException> {
+        createApp(encryptKekUris = emptyMap()).runWork(buildMessage(memoizedParams()))
+      }
+    assertThat(error).hasMessageThat().contains("encrypt KEK URI not found")
+    verifyBlocking(vidLabelingJobsService, never()) { markVidLabelingJobSucceeded(any()) }
+  }
+
+  @Test
+  fun `runWork rejects empty configured output KEK`() = runBlocking {
+    stubCompletedPhase0()
+    val error =
+      assertFailsWith<IllegalArgumentException> {
+        createApp(encryptKekUris = mapOf(DATA_PROVIDER_NAME to ""))
+          .runWork(buildMessage(memoizedParams()))
+      }
+    assertThat(error).hasMessageThat().contains("KEK URI")
+    verifyBlocking(vidLabelingJobsService, never()) { markVidLabelingJobSucceeded(any()) }
+  }
+
+  @Test
+  fun `runWork rejects empty completion with an inconsistent ranked date`() = runBlocking {
+    stubCompletedPhase0(withDate = true)
+    val error =
+      assertFailsWith<IllegalStateException> { createApp().runWork(buildMessage(memoizedParams())) }
+    assertThat(error).hasMessageThat().contains("ranked event date")
+    verifyBlocking(vidLabelingJobsService, never()) { markVidLabelingJobSucceeded(any()) }
+  }
+
+  @Test
+  fun `runWork waits for the empty completion parent to enter labeling`() = runBlocking {
+    stubCompletedPhase0(state = RawImpressionUploadModelLine.State.POOL_ASSIGNING)
+    val error =
+      assertFailsWith<IllegalStateException> { createApp().runWork(buildMessage(memoizedParams())) }
+    assertThat(error).hasMessageThat().contains("requires LABELING")
+    verifyBlocking(vidLabelingJobsService, never()) { markVidLabelingJobSucceeded(any()) }
+  }
+
+  @Test
+  fun `runWork does not label a failed empty completion`() = runBlocking {
+    stubCompletedPhase0(state = RawImpressionUploadModelLine.State.FAILED)
+    assertFailsWith<IllegalStateException> { createApp().runWork(buildMessage(memoizedParams())) }
+    verifyBlocking(vidLabelingJobsService, never()) { markVidLabelingJobSucceeded(any()) }
+  }
+
+  @Test
+  fun `runWork does not infer empty completion from absent rank indexes`() = runBlocking {
+    stubCompletedPhase0(withCompletion = false)
+    val error =
+      assertFailsWith<IllegalStateException> { createApp().runWork(buildMessage(memoizedParams())) }
+    assertThat(error).hasMessageThat().contains("No expected ranked subpools")
+    verifyBlocking(vidLabelingJobsService, never()) { markVidLabelingJobSucceeded(any()) }
+  }
+
+  @Test
+  fun `runWork rejects a missing daily index even when another expected subpool is present`() =
+    runBlocking {
+      seedRankIndexBlob()
+      stubCompletedPhase0(offsets = listOf(0L, 7L), withDate = true)
+      val error =
+        assertFailsWith<IllegalStateException> {
+          createApp().runWork(buildMessage(memoizedParams()))
+        }
+      assertThat(error)
+        .hasMessageThat()
+        .contains("Missing DAY_ONLY rank-index blobs for pool offsets [7]")
+      verifyBlocking(vidLabelingJobsService, never()) { markVidLabelingJobSucceeded(any()) }
+    }
+
+  @Test
+  fun `runWork checks required offsets before reusing the cached index`() =
+    runBlocking<Unit> {
+      seedRankIndexBlob()
+      stubCompletedPhase0(offsets = listOf(0L), withDate = true)
+      val app = createApp()
+      app.runWork(buildMessage(memoizedParams()))
+      stubCompletedPhase0(offsets = listOf(0L, 7L), withDate = true)
+      val error =
+        assertFailsWith<IllegalStateException> { app.runWork(buildMessage(memoizedParams())) }
+      assertThat(error)
+        .hasMessageThat()
+        .contains("Missing DAY_ONLY rank-index blobs for pool offsets [7]")
+      verifyBlocking(vidLabelingJobsService, times(1)) { markVidLabelingJobSucceeded(any()) }
+    }
+
+  @Test
   fun `runWork labels the non-memoized path and marks job succeeded`() =
     runBlocking<Unit> {
       // No rank index is seeded: the non-memoized (hash-only) path reads no RankIndexBlob and wraps
@@ -901,8 +1487,17 @@ class VidLabelerAppTest {
       }
       val recordingThrottlers = VidLabelingRpcThrottlersTestHelper.recording()
 
-      val app = createApp(rpcThrottlers = recordingThrottlers.throttlers)
-      app.runWork(buildMessage(nonMemoizedParams()))
+      val reader = InMemoryMetricReader.create()
+      SdkMeterProvider.builder().registerMetricReader(reader).build().use { meterProvider ->
+        val app =
+          createApp(
+            rpcThrottlers = recordingThrottlers.throttlers,
+            metrics = VidLabelerAppMetrics(meterProvider.get("test")),
+          )
+        app.runWork(buildMessage(nonMemoizedParams()))
+
+        assertWorkItemDurationMetrics(reader.collectAllMetrics().associateBy { it.name }, null)
+      }
 
       val captor = argumentCaptor<MarkVidLabelingJobSucceededRequest>()
       verifyBlocking(vidLabelingJobsService) { markVidLabelingJobSucceeded(captor.capture()) }
@@ -967,7 +1562,7 @@ class VidLabelerAppTest {
       markRawImpressionUploadModelLineAvailabilitySyncing(any())
     }
     assertThat(recordingThrottlers.kingdom.invocationCount).isEqualTo(0)
-    assertThat(recordingThrottlers.metadataRead.invocationCount).isEqualTo(5)
+    assertThat(recordingThrottlers.metadataRead.invocationCount).isEqualTo(6)
     assertThat(recordingThrottlers.metadataWrite.invocationCount).isEqualTo(2)
     assertThat(recordingThrottlers.controlPlane.invocationCount).isEqualTo(1)
   }
@@ -1232,7 +1827,7 @@ class VidLabelerAppTest {
     workItemsService.stub {
       onBlocking { createWorkItem(any<CreateWorkItemRequest>()) } doAnswer
         { invocation ->
-          check(!availabilitySyncing.get())
+          check(availabilitySyncing.get())
           val request = invocation.getArgument<CreateWorkItemRequest>(0)
           workItemEnsured.set(true)
           request.workItem
@@ -1246,9 +1841,11 @@ class VidLabelerAppTest {
     rawImpressionUploadModelLinesService.stub {
       onBlocking { markRawImpressionUploadModelLineAvailabilitySyncing(any()) } doAnswer
         {
-          check(workItemEnsured.get())
+          check(capturedBlobInfo.get() != null)
+          check(!workItemEnsured.get())
           availabilitySyncing.set(true)
           rawImpressionUploadModelLine {
+            poolOffsets += 0L
             name = PARENT_NAME
             cmmsModelLine = MODEL_LINE
             state = RawImpressionUploadModelLine.State.AVAILABILITY_SYNCING
@@ -1376,19 +1973,26 @@ class VidLabelerAppTest {
         }
     }
     val workItemRequests = mutableListOf<CreateWorkItemRequest>()
+    val availabilitySyncing = AtomicBoolean(false)
     workItemsService.stub {
       onBlocking { createWorkItem(any<CreateWorkItemRequest>()) } doAnswer
         { invocation ->
           val request = invocation.getArgument<CreateWorkItemRequest>(0)
+          check(availabilitySyncing.get())
           workItemRequests += request
           request.workItem
         }
     }
     rawImpressionUploadModelLinesService.stub {
       onBlocking { markRawImpressionUploadModelLineAvailabilitySyncing(any()) } doAnswer
-        {
-          check(workItemRequests.size == 2)
+        { invocation ->
+          check(workItemRequests.isEmpty())
+          val request =
+            invocation.getArgument<MarkRawImpressionUploadModelLineAvailabilitySyncingRequest>(0)
+          check(request.pendingAvailabilityDatesList.map { it.day } == listOf(29, 30))
+          availabilitySyncing.set(true)
           rawImpressionUploadModelLine {
+            poolOffsets += 0L
             name = PARENT_NAME
             cmmsModelLine = MODEL_LINE
             state = RawImpressionUploadModelLine.State.AVAILABILITY_SYNCING
@@ -1477,6 +2081,7 @@ class VidLabelerAppTest {
     rawImpressionUploadModelLinesService.stub {
       onBlocking { markRawImpressionUploadModelLineAvailabilitySyncing(any()) } doReturn
         rawImpressionUploadModelLine {
+          poolOffsets += 0L
           name = PARENT_NAME
           cmmsModelLine = MODEL_LINE
           state = RawImpressionUploadModelLine.State.AVAILABILITY_SYNCING
@@ -1514,6 +2119,7 @@ class VidLabelerAppTest {
     rawImpressionUploadModelLinesService.stub {
       onBlocking { markRawImpressionUploadModelLineAvailabilitySyncing(any()) } doReturn
         rawImpressionUploadModelLine {
+          poolOffsets += 0L
           name = PARENT_NAME
           cmmsModelLine = MODEL_LINE
           state = RawImpressionUploadModelLine.State.AVAILABILITY_SYNCING
@@ -1525,6 +2131,7 @@ class VidLabelerAppTest {
       onBlocking { listRawImpressionUploadModelLines(any()) } doReturn
         listRawImpressionUploadModelLinesResponse {
           rawImpressionUploadModelLines += rawImpressionUploadModelLine {
+            poolOffsets += 0L
             name = PARENT_NAME
             cmmsModelLine = MODEL_LINE
             state = RawImpressionUploadModelLine.State.LABELING
@@ -1563,6 +2170,7 @@ class VidLabelerAppTest {
     rawImpressionUploadModelLinesService.stub {
       onBlocking { markRawImpressionUploadModelLineAvailabilitySyncing(any()) } doReturn
         rawImpressionUploadModelLine {
+          poolOffsets += 0L
           name = PARENT_NAME
           cmmsModelLine = MODEL_LINE
           state = RawImpressionUploadModelLine.State.AVAILABILITY_SYNCING
@@ -1607,6 +2215,7 @@ class VidLabelerAppTest {
       rawImpressionUploadModelLinesService.stub {
         onBlocking { markRawImpressionUploadModelLineAvailabilitySyncing(any()) } doReturn
           rawImpressionUploadModelLine {
+            poolOffsets += 0L
             name = PARENT_NAME
             cmmsModelLine = MODEL_LINE
             state = RawImpressionUploadModelLine.State.AVAILABILITY_SYNCING
@@ -1664,13 +2273,198 @@ class VidLabelerAppTest {
         .isEqualTo(321L)
     }
 
+  @OptIn(ExperimentalCoroutinesApi::class)
   @Test
-  fun `runWork waits for the original availability retry RPC before advancing its owner`() =
+  fun `runWork times out waiting for ranking and replays finalization without relabeling`() =
+    runTest {
+      stubLastOutWithEventDate()
+      stubRegisteredEventDate()
+      val ranking = RawImpressionUploadModelLine.State.RANKING
+      val labeling = RawImpressionUploadModelLine.State.LABELING
+      val pollTimes = mutableListOf<Long>()
+      val listedParent = rawImpressionUploadModelLine {
+        name = PARENT_NAME
+        cmmsModelLine = MODEL_LINE
+        state = ranking
+        etag = "ranking-etag"
+      }
+      val parent = AtomicReference(listedParent)
+      rawImpressionUploadModelLinesService.stub {
+        onBlocking { listRawImpressionUploadModelLines(any()) } doReturn
+          listRawImpressionUploadModelLinesResponse {
+            rawImpressionUploadModelLines += listedParent
+          }
+        onBlocking { getRawImpressionUploadModelLine(any()) } doAnswer
+          {
+            pollTimes += currentTime
+            parent.get()
+          }
+        onBlocking { markRawImpressionUploadModelLineAvailabilitySyncing(any()) } doAnswer
+          {
+            parent.get().copy { state = RawImpressionUploadModelLine.State.AVAILABILITY_SYNCING }
+          }
+      }
+      val writes = AtomicInteger()
+      val app =
+        createApp(
+          writeGcsObject = { _, _, _, _ ->
+            writes.incrementAndGet()
+            321L
+          }
+        )
+      val work = buildMessage(taskParams())
+
+      val error = assertFailsWith<IllegalStateException> { app.runWork(work) }
+
+      assertThat(error).hasMessageThat().contains("Timed out waiting for model line")
+      assertThat(currentTime).isEqualTo(30_000L)
+      assertThat(pollTimes)
+        .containsExactlyElementsIn(listOf(500L) + (1_500L..29_500L step 2_000L))
+        .inOrder()
+      assertThat(writes.get()).isEqualTo(0)
+      verifyBlocking(workItemsService, never()) { createWorkItem(any()) }
+      verifyBlocking(rawImpressionUploadModelLinesService, never()) {
+        markRawImpressionUploadModelLineAvailabilitySyncing(any())
+      }
+
+      parent.set(
+        parent.get().copy {
+          state = labeling
+          etag = "labeling-etag"
+        }
+      )
+      app.runWork(work)
+
+      assertThat(writes.get()).isEqualTo(1)
+      val transition = argumentCaptor<MarkRawImpressionUploadModelLineAvailabilitySyncingRequest>()
+      verifyBlocking(rawImpressionUploadModelLinesService) {
+        markRawImpressionUploadModelLineAvailabilitySyncing(transition.capture())
+      }
+      assertThat(transition.firstValue.etag).isEqualTo("labeling-etag")
+      verifyBlocking(workItemsService) { createWorkItem(any()) }
+      verifyBlocking(mockParquetStorageClient, never()) { getBlob(any()) }
+    }
+
+  @Test
+  fun `runWork stops polling a failed model line before writing markers`() = runTest {
+    assertNoHandoffAfterStalePoll(RawImpressionUploadModelLine.State.FAILED, "original")
+  }
+
+  @Test
+  fun `runWork stops polling when a new attempt is still ranking`() = runTest {
+    assertNoHandoffAfterStalePoll(RawImpressionUploadModelLine.State.RANKING, "replacement")
+  }
+
+  private suspend fun assertNoHandoffAfterStalePoll(
+    polledState: RawImpressionUploadModelLine.State,
+    polledAttemptId: String,
+  ) {
+    stubLastOutWithEventDate()
+    stubRegisteredEventDate()
+    val listedParent = rawImpressionUploadModelLine {
+      name = PARENT_NAME
+      cmmsModelLine = MODEL_LINE
+      state = RawImpressionUploadModelLine.State.RANKING
+      failureAttemptId = "original"
+    }
+    rawImpressionUploadModelLinesService.stub {
+      onBlocking { listRawImpressionUploadModelLines(any()) } doReturn
+        listRawImpressionUploadModelLinesResponse { rawImpressionUploadModelLines += listedParent }
+      onBlocking { getRawImpressionUploadModelLine(any()) } doReturn
+        listedParent.copy {
+          state = polledState
+          failureAttemptId = polledAttemptId
+        }
+    }
+    val writes = AtomicInteger()
+    val app =
+      createApp(
+        writeGcsObject = { _, _, _, _ ->
+          writes.incrementAndGet()
+          321L
+        }
+      )
+
+    app.runWork(buildMessage(taskParams()))
+
+    assertThat(writes.get()).isEqualTo(0)
+    verifyBlocking(rawImpressionUploadModelLinesService) { getRawImpressionUploadModelLine(any()) }
+    verifyBlocking(rawImpressionUploadModelLinesService, never()) {
+      markRawImpressionUploadModelLineAvailabilitySyncing(any())
+    }
+    verifyBlocking(workItemsService, never()) { createWorkItem(any()) }
+  }
+
+  @Test
+  fun `runWork does not publish when checkpoint replay returns a failed parent`() = runBlocking {
+    assertNoPublicationAfterStaleCheckpoint(RawImpressionUploadModelLine.State.FAILED, "")
+  }
+
+  @Test
+  fun `runWork does not publish when checkpoint replay returns a different completed attempt`() =
+    runBlocking {
+      assertNoPublicationAfterStaleCheckpoint(
+        RawImpressionUploadModelLine.State.COMPLETED,
+        "replacement",
+      )
+    }
+
+  private suspend fun assertNoPublicationAfterStaleCheckpoint(
+    state: RawImpressionUploadModelLine.State,
+    attemptId: String,
+  ) {
+    stubLastOutWithEventDate()
+    rawImpressionUploadModelLinesService.stub {
+      onBlocking { markRawImpressionUploadModelLineAvailabilitySyncing(any()) } doReturn
+        rawImpressionUploadModelLine {
+          name = PARENT_NAME
+          cmmsModelLine = MODEL_LINE
+          this.state = state
+          failureAttemptId = attemptId
+        }
+    }
+
+    createApp(writeGcsObject = { _, _, _, _ -> 321L }).runWork(buildMessage(taskParams()))
+
+    verifyBlocking(rawImpressionUploadModelLinesService) {
+      markRawImpressionUploadModelLineAvailabilitySyncing(any())
+    }
+    verifyBlocking(workItemsService, never()) { createWorkItem(any()) }
+  }
+
+  @Test
+  fun `runWork does not retry the checkpoint write for a different failure attempt`() =
+    runBlocking {
+      stubLastOutWithEventDate()
+      rawImpressionUploadModelLinesService.stub {
+        onBlocking { markRawImpressionUploadModelLineAvailabilitySyncing(any()) } doThrow
+          Status.ABORTED.asRuntimeException()
+        onBlocking { getRawImpressionUploadModelLine(any()) } doReturn
+          rawImpressionUploadModelLine {
+            name = PARENT_NAME
+            cmmsModelLine = MODEL_LINE
+            state = RawImpressionUploadModelLine.State.LABELING
+            etag = "replacement-etag"
+            failureAttemptId = "replacement"
+          }
+      }
+
+      createApp(writeGcsObject = { _, _, _, _ -> 321L }).runWork(buildMessage(taskParams()))
+
+      verifyBlocking(rawImpressionUploadModelLinesService, times(1)) {
+        markRawImpressionUploadModelLineAvailabilitySyncing(any())
+      }
+      verifyBlocking(workItemsService, never()) { createWorkItem(any()) }
+    }
+
+  @Test
+  fun `runWork checkpoints availability before waiting for retry of a failed sync WorkItem`() =
     runBlocking<Unit> {
       stubLastOutWithEventDate()
       rawImpressionUploadModelLinesService.stub {
         onBlocking { markRawImpressionUploadModelLineAvailabilitySyncing(any()) } doReturn
           rawImpressionUploadModelLine {
+            poolOffsets += 0L
             name = PARENT_NAME
             cmmsModelLine = MODEL_LINE
             state = RawImpressionUploadModelLine.State.AVAILABILITY_SYNCING
@@ -1701,17 +2495,17 @@ class VidLabelerAppTest {
       val pending = async {
         createApp(writeGcsObject = { _, _, _, _ -> 321L }).runWork(buildMessage(taskParams()))
       }
-      entered.await()
-      verifyBlocking(rawImpressionUploadModelLinesService, never()) {
-        markRawImpressionUploadModelLineAvailabilitySyncing(any())
+      try {
+        entered.await()
+        verifyBlocking(rawImpressionUploadModelLinesService) {
+          markRawImpressionUploadModelLineAvailabilitySyncing(any())
+        }
+      } finally {
+        release.complete(Unit)
       }
-      release.complete(Unit)
       pending.await()
       assertThat(retries.single().name).isEqualTo(original.name)
       assertThat(retries.single().expectedWorkItemGeneration).isEqualTo(1L)
-      verifyBlocking(rawImpressionUploadModelLinesService) {
-        markRawImpressionUploadModelLineAvailabilitySyncing(any())
-      }
     }
 
   @Test
@@ -1817,6 +2611,7 @@ class VidLabelerAppTest {
       rawImpressionUploadModelLinesService.stub {
         onBlocking { markRawImpressionUploadModelLineAvailabilitySyncing(any()) } doReturn
           rawImpressionUploadModelLine {
+            poolOffsets += 0L
             name = PARENT_NAME
             cmmsModelLine = MODEL_LINE
             state = RawImpressionUploadModelLine.State.AVAILABILITY_SYNCING
@@ -1889,7 +2684,7 @@ class VidLabelerAppTest {
     }
 
   @Test
-  fun `runWork logs availability WorkItem failure before parent completion`() = runBlocking {
+  fun `runWork logs availability WorkItem failure after checkpointing the parent`() = runBlocking {
     stubLastOutWithEventDate()
     workItemsService.stub {
       onBlocking { createWorkItem(any<CreateWorkItemRequest>()) } doThrow
@@ -1900,7 +2695,7 @@ class VidLabelerAppTest {
       createApp(writeGcsObject = { _, _, _, _ -> 321L }).runWork(buildMessage(taskParams()))
     }
 
-    verifyBlocking(rawImpressionUploadModelLinesService, never()) {
+    verifyBlocking(rawImpressionUploadModelLinesService) {
       markRawImpressionUploadModelLineAvailabilitySyncing(any())
     }
     val failureLog =
@@ -1926,6 +2721,7 @@ class VidLabelerAppTest {
       onBlocking { markRawImpressionUploadModelLineAvailabilitySyncing(any()) } doAnswer
         {
           rawImpressionUploadModelLine {
+            poolOffsets += 0L
             name = PARENT_NAME
             cmmsModelLine = MODEL_LINE
             state = RawImpressionUploadModelLine.State.COMPLETED
@@ -1963,6 +2759,7 @@ class VidLabelerAppTest {
         onBlocking { markRawImpressionUploadModelLineAvailabilitySyncing(any()) } doAnswer
           {
             rawImpressionUploadModelLine {
+              poolOffsets += 0L
               name = PARENT_NAME
               cmmsModelLine = MODEL_LINE
               state = RawImpressionUploadModelLine.State.COMPLETED
@@ -2028,7 +2825,7 @@ class VidLabelerAppTest {
       }
 
     assertThat(error).hasMessageThat().contains("does not match the current availability handoff")
-    verifyBlocking(rawImpressionUploadModelLinesService, never()) {
+    verifyBlocking(rawImpressionUploadModelLinesService) {
       markRawImpressionUploadModelLineAvailabilitySyncing(any())
     }
   }
@@ -2172,7 +2969,7 @@ class VidLabelerAppTest {
   }
 
   @Test
-  fun `runWork does not advance the parent when a second dated handoff fails`() = runBlocking {
+  fun `runWork checkpoints every date even when a second dated handoff fails`() = runBlocking {
     stubLastOutWithEventDate()
     val dates = listOf(LocalDate.of(2026, 6, 29), LocalDate.of(2026, 6, 30))
     rawImpressionUploadFilesService.stub {
@@ -2206,7 +3003,7 @@ class VidLabelerAppTest {
       createApp(getGcsObjectGeneration = { _, _, _ -> 321L }).runWork(buildMessage(taskParams()))
     }
     assertThat(requests).hasSize(2)
-    verifyBlocking(rawImpressionUploadModelLinesService, never()) {
+    verifyBlocking(rawImpressionUploadModelLinesService) {
       markRawImpressionUploadModelLineAvailabilitySyncing(any())
     }
   }
@@ -2479,76 +3276,96 @@ class VidLabelerAppTest {
     }
 
   @Test
-  fun `early Phase 2 completion retries until the parent reaches LABELING`() = runBlocking {
-    val parentState = AtomicReference(RawImpressionUploadModelLine.State.RANKING)
-    vidLabelingJobsService.stub {
-      onBlocking { getVidLabelingJob(any()) } doReturn
-        vidLabelingJob {
-          name = VID_LABELING_JOB
-          state = VidLabelingJob.State.SUCCEEDED
-          etag = "etag-1"
+  fun `collision replay finalizes a healthy model line without reviving a failed sibling`() =
+    runBlocking<Unit> {
+      val params =
+        taskParams().copy {
+          clearMemoizedParams()
+          modelLines += SIBLING_MODEL_LINE
+          modelLineConfigs[SIBLING_MODEL_LINE] = modelLineConfigs.getValue(MODEL_LINE)
+          modelBlobPaths[SIBLING_MODEL_LINE] = modelBlobPaths.getValue(MODEL_LINE)
         }
-      onBlocking { markVidLabelingJobSucceeded(any()) } doReturn
-        markVidLabelingJobSucceededResponse {
-          vidLabelingJob = vidLabelingJob {
-            name = VID_LABELING_JOB
-            state = VidLabelingJob.State.SUCCEEDED
+      var gets = 0
+      fun job(stateValue: VidLabelingJob.State) = vidLabelingJob {
+        name = VID_LABELING_JOB
+        state = stateValue
+        etag = "etag"
+        cmmsModelLines += listOf(MODEL_LINE, SIBLING_MODEL_LINE)
+        rawImpressionUploadFiles += "$UPLOAD/rawImpressionUploadFiles/file1"
+      }
+      vidLabelingJobsService.stub {
+        onBlocking { getVidLabelingJob(any()) } doAnswer
+          {
+            job(if (gets++ == 0) VidLabelingJob.State.CREATED else VidLabelingJob.State.SUCCEEDED)
           }
-          lastVidLabelingJobResult =
-            MarkVidLabelingJobSucceededResponseKt.lastVidLabelingJobResult {
-              completedModelLines += MODEL_LINE
+        onBlocking { markVidLabelingJobSucceeded(any()) } doAnswer
+          {
+            val request = it.getArgument<MarkVidLabelingJobSucceededRequest>(0)
+            check(request.requestId == RequestIds.forMarkVidLabelingJobSucceeded(VID_LABELING_JOB))
+            markVidLabelingJobSucceededResponse {
+              vidLabelingJob = job(VidLabelingJob.State.SUCCEEDED)
+              lastVidLabelingJobResult =
+                MarkVidLabelingJobSucceededResponseKt.lastVidLabelingJobResult {
+                  completedModelLines += listOf(MODEL_LINE, SIBLING_MODEL_LINE)
+                }
             }
-        }
+          }
+      }
+      stubCollisionParquetInput()
+      rawImpressionUploadFilesService.stub {
+        onBlocking { getRawImpressionUploadFile(any()) } doReturn
+          rawImpressionUploadFile {
+            name = "$UPLOAD/rawImpressionUploadFiles/file1"
+            blobUri = "file:///raw-bucket/input.parquet"
+          }
+      }
+      stubModelLineList(
+        preMark =
+          listOf(
+            MODEL_LINE to RawImpressionUploadModelLine.State.LABELING,
+            SIBLING_MODEL_LINE to RawImpressionUploadModelLine.State.FAILED,
+          ),
+        postMark =
+          listOf(
+            MODEL_LINE to RawImpressionUploadModelLine.State.AVAILABILITY_SYNCING,
+            SIBLING_MODEL_LINE to RawImpressionUploadModelLine.State.FAILED,
+          ),
+      )
+      stubRegisteredEventDate()
+      val doneKeys = mutableListOf<String>()
+      val app =
+        createApp(
+          converter =
+            ImpressionConverter { _, _ ->
+              throw org.wfanet.measurement.storage.BlobChangedException("immutable data collision")
+            },
+          writeGcsObject = { _, info, _, _ ->
+            doneKeys += info.name
+            321L
+          },
+        )
+      app.runWork(buildMessage(params))
+      assertThat(gets).isEqualTo(2)
+      verifyBlocking(vidLabelingJobsService) { markVidLabelingJobSucceeded(any()) }
+      verifyBlocking(vidLabelingJobsService, never()) { listVidLabelingJobs(any()) }
+      assertThat(doneKeys).hasSize(1)
+      assertThat(doneKeys.single()).contains("/model-line/ml1/")
+      val transition = argumentCaptor<MarkRawImpressionUploadModelLineAvailabilitySyncingRequest>()
+      verifyBlocking(rawImpressionUploadModelLinesService) {
+        markRawImpressionUploadModelLineAvailabilitySyncing(transition.capture())
+      }
+      assertThat(transition.firstValue.name).isEqualTo(PARENT_NAME)
+      val publication = argumentCaptor<CreateWorkItemRequest>()
+      verifyBlocking(workItemsService) { createWorkItem(publication.capture()) }
+      val availabilityParams =
+        publication.firstValue.workItem.workItemParams
+          .unpack(WorkItem.WorkItemParams::class.java)
+          .appParams
+          .unpack(
+            org.wfanet.measurement.edpaggregator.v1alpha.DataAvailabilitySyncParams::class.java
+          )
+      assertThat(availabilityParams.modelLine).isEqualTo(MODEL_LINE)
     }
-    rawImpressionUploadModelLinesService.stub {
-      onBlocking { listRawImpressionUploadModelLines(any()) } doAnswer
-        {
-          listRawImpressionUploadModelLinesResponse {
-            rawImpressionUploadModelLines += rawImpressionUploadModelLine {
-              name = PARENT_NAME
-              cmmsModelLine = MODEL_LINE
-              state = parentState.get()
-              etag = "parent-etag"
-            }
-          }
-        }
-      onBlocking { getRawImpressionUploadModelLine(any()) } doAnswer
-        {
-          rawImpressionUploadModelLine {
-            name = PARENT_NAME
-            cmmsModelLine = MODEL_LINE
-            state = parentState.get()
-            etag = "parent-etag"
-          }
-        }
-      onBlocking { markRawImpressionUploadModelLineAvailabilitySyncing(any()) } doAnswer
-        {
-          if (parentState.get() != RawImpressionUploadModelLine.State.LABELING) {
-            throw StatusRuntimeException(Status.FAILED_PRECONDITION)
-          }
-          parentState.set(RawImpressionUploadModelLine.State.AVAILABILITY_SYNCING)
-          rawImpressionUploadModelLine {
-            name = PARENT_NAME
-            cmmsModelLine = MODEL_LINE
-            state = RawImpressionUploadModelLine.State.AVAILABILITY_SYNCING
-          }
-        }
-    }
-    stubRegisteredEventDate()
-    tempFolder.root.resolve("output-bucket").mkdirs()
-    val app = createApp(writeGcsObject = { _, _, _, _ -> 321L })
-
-    assertFailsWith<StatusException> { app.runWork(buildMessage(taskParams())) }
-    assertThat(parentState.get()).isEqualTo(RawImpressionUploadModelLine.State.RANKING)
-
-    parentState.set(RawImpressionUploadModelLine.State.LABELING)
-    app.runWork(buildMessage(taskParams()))
-
-    assertThat(parentState.get()).isEqualTo(RawImpressionUploadModelLine.State.AVAILABILITY_SYNCING)
-    verifyBlocking(rawImpressionUploadModelLinesService, times(2)) {
-      markRawImpressionUploadModelLineAvailabilitySyncing(any())
-    }
-  }
 
   @Test
   fun `runWork completes the model line even while a sibling is still labeling`() = runBlocking {
@@ -2618,10 +3435,17 @@ class VidLabelerAppTest {
     rawImpressionUploadModelLinesService.stub {
       onBlocking { listRawImpressionUploadModelLines(any()) } doAnswer
         {
-          val rows = if (callCount.getAndIncrement() == 0) preMark else postMark
+          val rankLookup =
+            it
+              .getArgument<ListRawImpressionUploadModelLinesRequest>(0)
+              .filter
+              .cmmsModelLine
+              .isNotEmpty()
+          val rows = if (rankLookup || callCount.getAndIncrement() == 0) preMark else postMark
           listRawImpressionUploadModelLinesResponse {
             for ((modelLine, modelLineState) in rows) {
               rawImpressionUploadModelLines += rawImpressionUploadModelLine {
+                poolOffsets += 0L
                 name = PARENT_NAME
                 cmmsModelLine = modelLine
                 state = modelLineState
@@ -2632,6 +3456,7 @@ class VidLabelerAppTest {
         }
       onBlocking { getRawImpressionUploadModelLine(any()) } doReturn
         rawImpressionUploadModelLine {
+          poolOffsets += 0L
           name = PARENT_NAME
           cmmsModelLine = postMark.first().first
           state = postMark.first().second
@@ -2832,12 +3657,31 @@ class VidLabelerAppTest {
     // The done_blobs_written counter is incremented in VidLabelerApp.writeDoneBlob, which needs the
     // footer event_date; this WorkItem carries no input files so no marker (and no increment) is
     // produced. See the TODO in VidLabelerApp.resolveSharedEventDate.
-    assertThat(
-        collected.getValue("edpa.vid_labeler_app.work_item_duration").histogramData.points.sumOf {
-          it.count
-        }
-      )
-      .isEqualTo(1L)
+    assertWorkItemDurationMetrics(collected, MODEL_LINE)
+  }
+
+  @Test
+  fun `duration telemetry distinguishes three and five hours only in the extended histogram`() {
+    val reader = InMemoryMetricReader.create()
+    SdkMeterProvider.builder().registerMetricReader(reader).build().use { meterProvider ->
+      val metrics = VidLabelerAppMetrics(meterProvider.get("test"))
+      metrics.recordWorkItemDuration(10_800.0, Attributes.empty())
+      metrics.recordWorkItemDuration(18_000.0, Attributes.empty())
+
+      val collected = reader.collectAllMetrics().associateBy { it.name }
+      val legacy = collected.getValue("edpa.vid_labeler_app.work_item_duration")
+      val oldPoint = legacy.histogramData.points.single()
+      assertThat(oldPoint.boundaries.last()).isEqualTo(10_000.0)
+      assertThat(oldPoint.counts.last()).isEqualTo(2L)
+
+      val extended = collected.getValue("edpa.vid_labeler_app.work_item_duration_v2")
+      val newPoint = extended.histogramData.points.single()
+      val thresholdBucket = newPoint.boundaries.indexOf(14_400.0)
+      assertThat(thresholdBucket).isAtLeast(0)
+      assertThat(newPoint.counts.take(thresholdBucket + 1).sum()).isEqualTo(1L)
+      assertThat(newPoint.counts.drop(thresholdBucket + 1).sum()).isEqualTo(1L)
+      assertThat(newPoint.counts.last()).isEqualTo(0L)
+    }
   }
 
   @Test
@@ -2877,12 +3721,7 @@ class VidLabelerAppTest {
           } ?: 0L
         )
         .isEqualTo(0L)
-      assertThat(
-          collected.getValue("edpa.vid_labeler_app.work_item_duration").histogramData.points.sumOf {
-            it.count
-          }
-        )
-        .isEqualTo(1L)
+      assertWorkItemDurationMetrics(collected, MODEL_LINE)
       val failureLog =
         logRecords.single {
           it.message.contains("event=edpa.vid_labeling.label.job_succeeded ") &&
@@ -2896,7 +3735,52 @@ class VidLabelerAppTest {
     }
 
   @Test
-  fun `runWork records mark-completed failure metric on a non-benign error`() = runBlocking {
+  fun `runWork counts a direct availability syncing failure`() = runBlocking {
+    checkAvailabilitySyncingMetric(
+      writeErrors = listOf(Status.INTERNAL),
+      refreshedState = RawImpressionUploadModelLine.State.LABELING,
+      expectedFailure = Status.Code.INTERNAL,
+      expectedWrites = 1,
+    )
+  }
+
+  @Test
+  fun `runWork counts a failed availability syncing retry once`() = runBlocking {
+    checkAvailabilitySyncingMetric(
+      writeErrors = listOf(Status.ABORTED, Status.INTERNAL),
+      refreshedState = RawImpressionUploadModelLine.State.LABELING,
+      expectedFailure = Status.Code.INTERNAL,
+      expectedWrites = 2,
+    )
+  }
+
+  @Test
+  fun `runWork does not count a successful availability syncing retry`() = runBlocking {
+    checkAvailabilitySyncingMetric(
+      writeErrors = listOf(Status.ABORTED),
+      refreshedState = RawImpressionUploadModelLine.State.LABELING,
+      expectedFailure = null,
+      expectedWrites = 2,
+    )
+  }
+
+  @Test
+  fun `runWork does not count an availability syncing conflict resolved by rereading`() =
+    runBlocking {
+      checkAvailabilitySyncingMetric(
+        writeErrors = listOf(Status.ABORTED),
+        refreshedState = RawImpressionUploadModelLine.State.AVAILABILITY_SYNCING,
+        expectedFailure = null,
+        expectedWrites = 1,
+      )
+    }
+
+  private suspend fun checkAvailabilitySyncingMetric(
+    writeErrors: List<Status>,
+    refreshedState: RawImpressionUploadModelLine.State,
+    expectedFailure: Status.Code?,
+    expectedWrites: Int,
+  ) {
     seedRankIndexBlob()
     vidLabelingJobsService.stub {
       onBlocking { getVidLabelingJob(any()) } doReturn
@@ -2922,36 +3806,152 @@ class VidLabelerAppTest {
       postMark = listOf(MODEL_LINE to RawImpressionUploadModelLine.State.COMPLETED),
     )
     stubRegisteredEventDate()
-    // A non-benign error (not FAILED_PRECONDITION/ABORTED) propagates and is counted.
+    val writes = AtomicInteger()
     rawImpressionUploadModelLinesService.stub {
-      onBlocking { markRawImpressionUploadModelLineAvailabilitySyncing(any()) } doThrow
-        StatusRuntimeException(Status.INTERNAL)
+      onBlocking { getRawImpressionUploadModelLine(any()) } doReturn
+        rawImpressionUploadModelLine {
+          name = PARENT_NAME
+          cmmsModelLine = MODEL_LINE
+          state = refreshedState
+          etag = "refreshed-etag"
+        }
+      onBlocking { markRawImpressionUploadModelLineAvailabilitySyncing(any()) } doAnswer
+        {
+          val error = writeErrors.getOrNull(writes.getAndIncrement())
+          if (error != null) throw error.asRuntimeException()
+          rawImpressionUploadModelLine {
+            name = PARENT_NAME
+            cmmsModelLine = MODEL_LINE
+            state = RawImpressionUploadModelLine.State.AVAILABILITY_SYNCING
+          }
+        }
     }
 
     val reader = InMemoryMetricReader.create()
     val meter = SdkMeterProvider.builder().registerMetricReader(reader).build().get("test")
-    val app =
-      createApp(writeGcsObject = { _, _, _, _ -> 321L }, metrics = VidLabelerAppMetrics(meter))
+    val metrics = VidLabelerAppMetrics(meter)
+    val app = createApp(writeGcsObject = { _, _, _, _ -> 321L }, metrics = metrics)
+    val message = buildMessage(taskParams())
 
-    assertFailsWith<StatusException> { app.runWork(buildMessage(taskParams())) }
+    if (expectedFailure == null) {
+      app.runWork(message)
+    } else {
+      val error = assertFailsWith<StatusException> { app.runWork(message) }
+      assertThat(error.status.code).isEqualTo(expectedFailure)
+      val failureLog =
+        logRecords.single {
+          it.message.contains("event=edpa.vid_labeling.label.parent_transition ") &&
+            it.message.contains("xmm.outcome=failed")
+        }
+      assertThat(failureLog.message).contains("xmm.lifecycle.stage=label_finalize")
+      assertThat(failureLog.message).contains("xmm.error.code=grpc.${expectedFailure.name}")
+    }
+
+    val transitions = argumentCaptor<MarkRawImpressionUploadModelLineAvailabilitySyncingRequest>()
+    verifyBlocking(rawImpressionUploadModelLinesService, times(expectedWrites)) {
+      markRawImpressionUploadModelLineAvailabilitySyncing(transitions.capture())
+    }
+    if (expectedWrites == 2) {
+      assertThat(transitions.lastValue.etag).isEqualTo("refreshed-etag")
+      assertThat(transitions.lastValue.requestId).isEqualTo(transitions.firstValue.requestId)
+      assertThat(transitions.lastValue.pendingAvailabilityDatesList)
+        .isEqualTo(transitions.firstValue.pendingAvailabilityDatesList)
+    }
 
     val collected = reader.collectAllMetrics().associateBy { it.name }
-    assertThat(
-        collected
-          .getValue("edpa.vid_labeler_app.mark_completed_failures")
-          .longSumData
-          .points
-          .single()
-          .value
-      )
-      .isEqualTo(1L)
-    val failureLog =
-      logRecords.single {
-        it.message.contains("event=edpa.vid_labeling.label.parent_transition ") &&
-          it.message.contains("xmm.outcome=failed")
+    assertThat(collected.keys).doesNotContain("edpa.vid_labeler_app.mark_completed_failures")
+    val failurePoints =
+      collected["edpa.vid_labeler_app.mark_availability_syncing_failures"]
+        ?.longSumData
+        ?.points
+        .orEmpty()
+    if (expectedFailure == null) {
+      assertThat(failurePoints).isEmpty()
+    } else {
+      val point = failurePoints.single()
+      assertThat(point.value).isEqualTo(1L)
+      assertThat(point.attributes.get(metrics.DATA_PROVIDER_ATTR)).isEqualTo(DATA_PROVIDER_NAME)
+      assertThat(point.attributes.get(metrics.MODEL_LINE_ATTR)).isEqualTo(MODEL_LINE)
+    }
+  }
+
+  @Test
+  fun `runWork rejects a memoized WorkItem with no upload`() = runBlocking {
+    assertMemoizedUploadRejected(taskParams().copy { clearRawImpressionUpload() })
+  }
+
+  @Test
+  fun `runWork rejects a different upload before finalizing a succeeded memoized job`() =
+    runBlocking {
+      vidLabelingJobsService.stub {
+        onBlocking { getVidLabelingJob(any()) } doReturn
+          vidLabelingJob {
+            name = VID_LABELING_JOB
+            state = VidLabelingJob.State.SUCCEEDED
+            etag = "job-etag"
+          }
       }
-    assertThat(failureLog.message).contains("xmm.lifecycle.stage=label_finalize")
-    assertThat(failureLog.message).contains("xmm.error.code=grpc.INTERNAL")
+
+      assertMemoizedUploadRejected(taskParams().copy { rawImpressionUpload = "$UPLOAD-other" })
+    }
+
+  private fun assertWorkItemDurationMetrics(
+    collected: Map<String, MetricData>,
+    modelLine: String?,
+  ) {
+    val legacy = collected.getValue("edpa.vid_labeler_app.work_item_duration")
+    val extended = collected.getValue("edpa.vid_labeler_app.work_item_duration_v2")
+    assertThat(legacy.unit).isEqualTo("s")
+    assertThat(extended.unit).isEqualTo("s")
+
+    val oldPoint = legacy.histogramData.points.single()
+    val newPoint = extended.histogramData.points.single()
+    assertThat(oldPoint.count).isEqualTo(1L)
+    assertThat(newPoint.count).isEqualTo(1L)
+    assertThat(newPoint.sum).isEqualTo(oldPoint.sum)
+    assertThat(newPoint.attributes).isEqualTo(oldPoint.attributes)
+    assertThat(
+        oldPoint.attributes.get(AttributeKey.stringKey("edpa.vid_labeler_app.data_provider"))
+      )
+      .isEqualTo(DATA_PROVIDER_NAME)
+    assertThat(oldPoint.attributes.get(AttributeKey.stringKey("edpa.vid_labeler_app.model_line")))
+      .isEqualTo(modelLine)
+  }
+
+  private suspend fun assertMemoizedUploadRejected(params: VidLabelerParams) {
+    val error =
+      assertFailsWith<IllegalArgumentException> { createApp().runWork(buildMessage(params)) }
+
+    assertThat(error).hasMessageThat().contains("raw_impression_upload")
+    verifyBlocking(vidLabelingJobsService, never()) { getVidLabelingJob(any()) }
+    verifyBlocking(vidLabelingJobsService, never()) { markVidLabelingJobSucceeded(any()) }
+    verifyBlocking(rankIndexBlobsService, never()) { listRankIndexBlobs(any()) }
+  }
+
+  @Test
+  fun `runWork rejects a labeling job from another data provider`() = runBlocking {
+    seedRankIndexBlob()
+    vidLabelingJobsService.stub {
+      onBlocking { getVidLabelingJob(any()) } doReturn
+        vidLabelingJob {
+          name = VID_LABELING_JOB
+          state = VidLabelingJob.State.CREATED
+          etag = "job-etag"
+        }
+    }
+    val error =
+      assertFailsWith<IllegalArgumentException> {
+        createApp()
+          .runWork(
+            buildMessage(
+              taskParams().copy {
+                rawImpressionUpload = "dataProviders/other/rawImpressionUploads/up1"
+                vidLabelingJob = "dataProviders/other/rawImpressionUploads/up1/vidLabelingJobs/job"
+              }
+            )
+          )
+      }
+    assertThat(error.message).contains("does not belong")
   }
 
   companion object {
@@ -2969,7 +3969,7 @@ class VidLabelerAppTest {
     private const val HEALING_OPERATION_ID = "healing-1"
     private const val HEALING_OPERATION =
       "dataProviders/edp123/uploadHealingOperations/$HEALING_OPERATION_ID"
-    private const val RANK_BLOB_KEY = "rank-index/snapshot/pool0"
+    private const val RANK_BLOB_KEY = "rank-index/dayOnly/pool0"
     private val DONE_OBJECT_CREATE_TIME: Instant = Instant.parse("2026-06-30T00:00:00Z")
   }
 }
