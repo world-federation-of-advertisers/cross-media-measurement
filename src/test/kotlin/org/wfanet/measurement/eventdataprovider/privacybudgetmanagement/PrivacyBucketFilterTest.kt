@@ -506,4 +506,24 @@ class PrivacyBucketFilterTest {
         ),
       )
   }
+
+  @Test
+  fun `Template presence checks do not reduce the charged buckets`() {
+    fun groups(filter: String) =
+      privacyBucketFilter.getPrivacyBucketGroups(
+        MEASUREMENT_CONSUMER_ID,
+        LandscapeMask(
+          listOf(EventGroupSpec(filter, timeRange)),
+          0.0f,
+          PrivacyLandscape.PRIVACY_BUCKET_VID_SAMPLE_WIDTH,
+        ),
+      )
+
+    val expected = groups("common.age_group in [1] && common.gender == 2")
+    assertThat(expected).isNotEmpty()
+    assertThat(groups("video != null && common.age_group in [1] && common.gender == 2"))
+      .containsExactlyElementsIn(expected)
+    assertThat(groups("video == null && common.age_group in [1] && common.gender == 2"))
+      .containsExactlyElementsIn(expected)
+  }
 }

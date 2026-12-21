@@ -337,4 +337,32 @@ class EventFilterValidatorTest {
     assertIgnoringId(compileToNormalForm(expression, env, OPERATIVE_FIELDS))
       .isEqualTo(compile(expectedNormalizedExpression, env))
   }
+
+  @Test
+  fun `compiles to Normal Form with template presence checks replaced by true`() {
+    val env = envWithTestTemplateVars(videoTemplateVar(), personTemplateVar())
+    val expectedNormalizedExpression = "true && person.age_group == 1"
+
+    for (expression in
+      listOf(
+        "video != null && person.age_group == 1",
+        "video == null && person.age_group == 1",
+        "!(video != null) && person.age_group == 1",
+        "null != video && person.age_group == 1",
+      )) {
+      assertIgnoringId(compileToNormalForm(expression, env, OPERATIVE_FIELDS))
+        .isEqualTo(compile(expectedNormalizedExpression, env))
+    }
+  }
+
+  @Test
+  fun `compile fails on comprehension macros`() {
+    val env = envWithTestTemplateVars(videoTemplateVar(), personTemplateVar())
+
+    for (expression in
+      listOf("[1].exists(x, video != null)", "person.age_group == 1 && [1].all(x, x == 1)")) {
+      val e = assertFailsWith(EventFilterValidationException::class) { compile(expression, env) }
+      assertThat(e.code).isEqualTo(Code.INVALID_CEL_EXPRESSION)
+    }
+  }
 }
