@@ -1221,10 +1221,14 @@ The ResultsFulfiller calls it to compare its impression count with the count Met
   other filter, such as MRC's viewability, is sent unchanged, and the function skips it with
   `FILTER_NOT_SUPPORTED`.
 * **Validation cases.** The EDPA reporting integration test's `impression-validation` suite runs
-  one ungrouped BasicReport per verdict for the same campaign, from synthetic impressions it writes
-  with the campaign's count, a count in the warning band, and a count past the failure band. Each
-  run therefore records a `PASS`, a `WARNING`, and a `FAIL` impression validation for Meta's AMI
-  requisitions, and the `FAIL` refuses a requisition. In environments that run it, such as head nightly, leave the
+  one ungrouped BasicReport per verdict for the same campaign. The Seed Impression Validation
+  Fixtures workflow prepares its synthetic impressions offline, with the campaign's count, a count
+  in the warning band, and a count past the failure band, and creates or updates the campaign's
+  EventGroup with the campaign's interval. Run it once per environment, and again after the
+  campaign, its count, or the bands change. The suite itself reads only the campaign's
+  `entity_id`; the EventGroup supplies the interval. Each run therefore records a `PASS`, a
+  `WARNING`, and a `FAIL` impression validation for Meta's AMI requisitions, and the `FAIL`
+  refuses a requisition. In environments that run it, such as head nightly, leave the
   impression validation alerts off or route them to a channel only the team watches, so the run
   does not open incidents every night.
 
