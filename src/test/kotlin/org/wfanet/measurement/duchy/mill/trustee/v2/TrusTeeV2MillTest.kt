@@ -20,8 +20,10 @@ import com.google.common.truth.Truth.assertThat
 import com.google.protobuf.Any as ProtoAny
 import com.google.protobuf.ByteString
 import com.google.protobuf.kotlin.toByteString
+import java.io.ByteArrayInputStream
 import java.time.Clock
 import java.time.Duration
+import kotlin.test.assertFailsWith
 import kotlin.io.path.Path
 import kotlinx.coroutines.runBlocking
 import org.junit.Rule
@@ -373,6 +375,29 @@ class TrusTeeV2MillTest {
     assertFailed()
   }
 
+  @Test
+  fun `vector source closes every stream when the evaluator rejects a chunk`() {
+    val streams = mutableListOf<CloseTrackingInputStream>()
+    val sources: List<TrusTeeRequisitionDecryptor.FrequencyVectorSource> =
+      VECTORS.map { vector ->
+        TrusTeeRequisitionDecryptor.FrequencyVectorSource {
+          CloseTrackingInputStream(vector).also { streams += it }
+        }
+      }
+
+    assertFailsWith<IllegalArgumentException> {
+      TrusTeeV2Mill.StreamingVectorSource(sources, VECTORS.first().size, "test").use {
+        vectorSource ->
+        // The evaluator stops reading at the first chunk it rejects.
+        vectorSource.chunks().first()
+        throw IllegalArgumentException("Chunk rejected")
+      }
+    }
+
+    assertThat(streams).hasSize(VECTORS.size)
+    assertThat(streams.map { it.closed }).containsExactly(true, true)
+  }
+
   /** Returns the single query result of the result the Mill set. */
   private suspend fun capturedQueryResult(): Measurement.Result.MultimeasurementResult.QueryResult {
     val requestCaptor = argumentCaptor<SetComputationResultRequest>()
@@ -512,5 +537,16 @@ class TrusTeeV2MillTest {
         path = RequisitionBlobContext(GLOBAL_ID, requisitionId).blobKey
       }
     }
+  }
+}
+
+/** An [InputStream][java.io.InputStream] over [bytes] that records whether it was closed. */
+private class CloseTrackingInputStream(bytes: ByteArray) : ByteArrayInputStream(bytes) {
+  var closed = false
+    private set
+
+  override fun close() {
+    closed = true
+    super.close()
   }
 }

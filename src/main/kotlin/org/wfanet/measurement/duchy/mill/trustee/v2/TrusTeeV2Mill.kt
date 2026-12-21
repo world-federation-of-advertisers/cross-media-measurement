@@ -157,20 +157,21 @@ class TrusTeeV2Mill(
     //  records, is below min_users before the first pass. The slice test removes them regardless,
     //  so this only saves work.
     val multimeasurementResult: MultimeasurementResult =
-      MultimeasurementEvaluator(
-          queries = details.queriesList,
-          dataProviders = vectorsByIndex.map { it.dataProvider },
-          reportedImpressions = vectorsByIndex.map { it.reportedImpressions },
-          subpopulations = subpopulations,
-          privacyParams = privacyParams,
+      StreamingVectorSource(
+          vectorsByIndex.map { it.source },
+          subpopulations.vectorSize,
+          logPrefix,
         )
-        .evaluate(
-          StreamingVectorSource(
-            vectorsByIndex.map { it.source },
-            subpopulations.vectorSize,
-            logPrefix,
-          )
-        )
+        .use { vectorSource ->
+          MultimeasurementEvaluator(
+              queries = details.queriesList,
+              dataProviders = vectorsByIndex.map { it.dataProvider },
+              reportedImpressions = vectorsByIndex.map { it.reportedImpressions },
+              subpopulations = subpopulations,
+              privacyParams = privacyParams,
+            )
+            .evaluate(vectorSource)
+        }
 
     sendUnencryptedResultToKingdom(
       token,
@@ -304,24 +305,30 @@ class TrusTeeV2Mill(
    * The base vectors read from [sources] in aligned chunks, reopened for each evaluation pass, so
    * that no vector is decrypted whole.
    *
+   * A pass whose consumer stops early, for example because the evaluator rejects a chunk, leaves
+   * its streams open, so closing this source closes every stream still open.
+   *
    * @param sources the source of each base vector, indexed by vector index
    * @param vectorSize the number of positions every vector must hold
    * @param logPrefix identifies the computation in progress logs
    */
-  private class StreamingVectorSource(
+  internal class StreamingVectorSource(
     private val sources: List<TrusTeeRequisitionDecryptor.FrequencyVectorSource>,
     private val vectorSize: Int,
     private val logPrefix: String,
-  ) : MultimeasurementEvaluator.VectorSource {
+  ) : MultimeasurementEvaluator.VectorSource, AutoCloseable {
     /** The number of passes started. */
     private var passCount = 0
+
+    /** The streams opened and not yet closed. */
+    private val openStreams: MutableSet<InputStream> = mutableSetOf()
 
     /** @throws IllegalArgumentException if a vector does not hold exactly [vectorSize] positions */
     override fun chunks(): Sequence<QueryEvaluator.VectorChunk> = sequence {
       val pass: Int = ++passCount
       var nextPercent = PROGRESS_LOG_PERCENT
       logger.info { "$logPrefix: Pass $pass started" }
-      val streams: List<InputStream> = sources.map { it.open() }
+      val streams: List<InputStream> = sources.map { source -> open(source) }
       try {
         var start = 0
         while (start < vectorSize) {
@@ -344,9 +351,24 @@ class TrusTeeV2Mill(
           require(stream.read() == -1) { wrongSizeMessage(vector) }
         }
       } finally {
-        for (stream in streams) {
-          stream.close()
-        }
+        closeAll(streams)
+      }
+    }
+
+    override fun close() {
+      closeAll(synchronized(openStreams) { openStreams.toList() })
+    }
+
+    private fun open(source: TrusTeeRequisitionDecryptor.FrequencyVectorSource): InputStream {
+      val stream: InputStream = source.open()
+      synchronized(openStreams) { openStreams.add(stream) }
+      return stream
+    }
+
+    private fun closeAll(streams: List<InputStream>) {
+      for (stream in streams) {
+        synchronized(openStreams) { openStreams.remove(stream) }
+        stream.close()
       }
     }
 
