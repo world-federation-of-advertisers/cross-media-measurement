@@ -5598,7 +5598,7 @@ class EventGroupSyncTest {
           listOf(source).asFlow(),
           MinimumIntervalThrottler(Clock.systemUTC(), Duration.ofMillis(1000)),
           100,
-          entityKeyTypes = emptyList(),
+          entityKeyTypes = listOf("campaign", edpEntityType),
           eventGroupReferenceIdEntityKeyMapping = null,
         )
         .sync()
