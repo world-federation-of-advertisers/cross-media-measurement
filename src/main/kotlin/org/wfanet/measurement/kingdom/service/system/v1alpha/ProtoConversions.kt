@@ -91,18 +91,7 @@ fun InternalRequisition.toSystemRequisition(): Requisition {
         )
         .toName()
     if (source.hasVectorIndex()) {
-      // The RequisitionSpec is in plaintext and carries no nonce.
-      requisitionSpecHash =
-        when (Version.fromString(source.parentMeasurement.apiVersion)) {
-          Version.V2_ALPHA ->
-            Hashing.hashSha256(
-              MultiMeasurementSpecs.buildRequisitionSpec(
-                  source.externalDataProviderId,
-                  source.details.baseVectorSpec,
-                )
-                .toByteString()
-            )
-        }
+      // A TrusTEE v2 Requisition is fulfilled by name, so it has no RequisitionSpec hash.
       vectorIndex = source.vectorIndex
     } else {
       requisitionSpecHash = Hashing.hashSha256(source.details.encryptedRequisitionSpec)

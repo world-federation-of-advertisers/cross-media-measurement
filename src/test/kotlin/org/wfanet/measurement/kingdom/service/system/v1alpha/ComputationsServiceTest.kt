@@ -52,15 +52,12 @@ import org.wfanet.measurement.api.v2alpha.MeasurementKt.result as measurementRes
 import org.wfanet.measurement.api.v2alpha.MeasurementSpec
 import org.wfanet.measurement.api.v2alpha.MeasurementSpecKt
 import org.wfanet.measurement.api.v2alpha.ProtocolConfig.NoiseMechanism as PublicNoiseMechanism
-import org.wfanet.measurement.api.v2alpha.RequisitionSpecKt
 import org.wfanet.measurement.api.v2alpha.TrusTeeV2Methodology
 import org.wfanet.measurement.api.v2alpha.copy
 import org.wfanet.measurement.api.v2alpha.measurementSpec
 import org.wfanet.measurement.api.v2alpha.populationAttributeValue as publicPopulationAttributeValue
-import org.wfanet.measurement.api.v2alpha.requisitionSpec
 import org.wfanet.measurement.common.HexString
 import org.wfanet.measurement.common.Instrumentation
-import org.wfanet.measurement.common.crypto.Hashing
 import org.wfanet.measurement.common.grpc.testing.GrpcTestServerRule
 import org.wfanet.measurement.common.grpc.testing.mockService
 import org.wfanet.measurement.common.identity.DuchyIdentity
@@ -456,22 +453,6 @@ private val MULTI_MEASUREMENT_SPEC = measurementSpec {
   multi = MeasurementSpec.MultiMeasurementSpec.getDefaultInstance()
   vidSamplingInterval = MeasurementSpecKt.vidSamplingInterval { width = 1.0f }
   modelLine = MODEL_LINE_NAME
-}
-private val PLAINTEXT_REQUISITION_SPEC = requisitionSpec {
-  events =
-    RequisitionSpecKt.events {
-      eventGroups +=
-        RequisitionSpecKt.eventGroupEntry {
-          key =
-            "dataProviders/${externalIdToApiId(EXTERNAL_DATA_PROVIDER_ID)}/" +
-              "eventGroups/${externalIdToApiId(EXTERNAL_EVENT_GROUP_ID)}"
-          value =
-            RequisitionSpecKt.EventGroupEntryKt.value {
-              collectionInterval = COLLECTION_INTERVAL
-              filter = RequisitionSpecKt.eventFilter { expression = EVENT_FILTER }
-            }
-        }
-    }
 }
 
 private val POPULATION_ATTRIBUTE: ProtoAny = ProtoAny.pack(timestamp { seconds = 42 })
@@ -874,7 +855,6 @@ class ComputationsServiceTest {
           requisition {
             name = SYSTEM_REQUISITION_NAME
             state = Requisition.State.FULFILLED
-            requisitionSpecHash = Hashing.hashSha256(PLAINTEXT_REQUISITION_SPEC.toByteString())
             fulfillingComputationParticipant = SYSTEM_COMPUTATION_PARTICIPATE_NAME
             vectorIndex = 1
           }
