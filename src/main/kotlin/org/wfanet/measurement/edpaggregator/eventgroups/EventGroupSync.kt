@@ -245,6 +245,8 @@ class EventGroupSync(
           listOf(LEGACY_EVENT_GROUP_ENTITY_TYPE, eventGroupReferenceIdEntityKeyMapping.entityType))
         .distinct()
     }
+  private val effectiveEntityKeyTypes: Set<String> =
+    listedEntityKeyTypes.ifEmpty { listOf(LEGACY_EVENT_GROUP_ENTITY_TYPE) }.toSet()
 
   /**
    * Cache for ClientAccount lookups to avoid repeated API calls within a sync batch.
@@ -296,6 +298,9 @@ class EventGroupSync(
     val failureReason: InvalidEventGroupFailureReason,
     message: String,
   ) : IllegalArgumentException(message)
+
+  private class UnconfiguredEntityTypeException(message: String) :
+    IllegalArgumentException(message)
 
   /** Creates metric attributes with data provider name. */
   private fun metricAttributes() =
@@ -482,14 +487,43 @@ class EventGroupSync(
             )
             return@collect
           }
-        if (eventGroup.state == EventGroup.State.DELETED) {
+        val deleting = eventGroup.state == EventGroup.State.DELETED
+        try {
+          EventGroupValidator.validate(eventGroup)
+        } catch (e: Exception) {
+          logger.log(Level.SEVERE, e) {
+            val kind = if (deleting) "deleted Event Group" else "Event Group"
+            "Skipping $kind ${eventGroup.eventGroupReferenceId}" +
+              (if (eventGroup.hasEntityKey())
+                " (entityType=${eventGroup.entityKey.entityType}," +
+                  " entityId=${eventGroup.entityKey.entityId})"
+              else "") +
+              ": Validation failed"
+          }
+          metrics.invalidEventGroupFailure.add(
+            1,
+            invalidEventGroupMetricAttributes(InvalidEventGroupFailureReason.VALIDATION_FAILURE),
+          )
+          return@collect
+        }
+
+        val entityType =
+          if (eventGroup.hasEntityKey()) eventGroup.entityKey.entityType
+          else LEGACY_EVENT_GROUP_ENTITY_TYPE
+        if (entityType !in effectiveEntityKeyTypes) {
+          val message =
+            "EventGroupSync configuration for $edpName must include entity type '$entityType' in entity_key_types"
+          logger.severe { message }
+          throw UnconfiguredEntityTypeException(message)
+        }
+
+        if (deleting) {
           // A delete acts on an entity-keyed EventGroup, and only needs to act as a barrier when a
           // queued create/update targets that same EventGroup: flushing first keeps the buffered
           // write from being reordered after the delete (which would NOT_FOUND or leave CMMS
           // inconsistent with the input order). Unrelated deletes skip the flush so they don't
           // collapse batch sizes. Buffers are bounded by MAX_BATCH_SIZE, so the scan is cheap.
           if (eventGroup.hasEntityKey() && eventGroup.entityKey.entityId.isNotBlank()) {
-            val entityType = eventGroup.entityKey.entityType
             val entityId = eventGroup.entityKey.entityId
             val measurementConsumer = eventGroup.measurementConsumer
             val targetsBufferedWrite =
@@ -508,24 +542,6 @@ class EventGroupSync(
               flushUpdates(pendingUpdates, counts.updates)
             }
           }
-          try {
-            EventGroupValidator.validate(eventGroup)
-          } catch (e: Exception) {
-            logger.log(Level.SEVERE, e) {
-              "Skipping deleted Event Group ${eventGroup.eventGroupReferenceId}" +
-                (if (eventGroup.hasEntityKey())
-                  " (entityType=${eventGroup.entityKey.entityType}," +
-                    " entityId=${eventGroup.entityKey.entityId})"
-                else "") +
-                ": Validation failed"
-            }
-            metrics.invalidEventGroupFailure.add(
-              1,
-              invalidEventGroupMetricAttributes(InvalidEventGroupFailureReason.VALIDATION_FAILURE),
-            )
-            return@collect
-          }
-
           if (eventGroup.hasEntityKey() && eventGroup.entityKey.entityId.isNotBlank()) {
             val cmmsEventGroup =
               if (eventGroup.hasMappedReferenceId()) {
@@ -545,24 +561,6 @@ class EventGroupSync(
               metrics.syncDeleted.add(1, metricAttributes())
             }
           }
-          return@collect
-        }
-
-        try {
-          EventGroupValidator.validate(eventGroup)
-        } catch (e: Exception) {
-          logger.log(Level.SEVERE, e) {
-            "Skipping Event Group ${eventGroup.eventGroupReferenceId}" +
-              (if (eventGroup.hasEntityKey())
-                " (entityType=${eventGroup.entityKey.entityType}," +
-                  " entityId=${eventGroup.entityKey.entityId})"
-              else "") +
-              ": Validation failed"
-          }
-          metrics.invalidEventGroupFailure.add(
-            1,
-            invalidEventGroupMetricAttributes(InvalidEventGroupFailureReason.VALIDATION_FAILURE),
-          )
           return@collect
         }
 

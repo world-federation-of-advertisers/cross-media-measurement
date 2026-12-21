@@ -512,26 +512,14 @@ class EventGroupSyncTest {
     }
 
   @Test
-  fun `syncWithCompleteEventGroupMap retains a newly created group outside the listing scope`() =
+  fun `syncWithCompleteEventGroupMap rejects an uploaded entity type outside the listing scope`() =
     runBlocking {
       val source =
         CAMPAIGNS.first().copy {
           clearEventGroupReferenceId()
           entityKey = entityKey {
-            entityType = "creative"
+            entityType = "adset"
             entityId = "new-entity"
-          }
-        }
-      val resourceName = "dataProviders/data-provider-1/eventGroups/created"
-      wheneverBlocking { eventGroupsServiceMock.listEventGroups(any()) }
-        .thenReturn(listEventGroupsResponse {})
-      wheneverBlocking { eventGroupsServiceMock.batchCreateEventGroups(any()) }
-        .thenAnswer { invocation ->
-          batchCreateEventGroupsResponse {
-            eventGroups +=
-              invocation.getArgument<BatchCreateEventGroupsRequest>(0).requestsList.map {
-                it.eventGroup.copy { name = resourceName }
-              }
           }
         }
       val sync =
@@ -540,28 +528,72 @@ class EventGroupSyncTest {
           eventGroupsStub = eventGroupsStub,
           clientAccountsStub = clientAccountsStub,
           unlinkedClientAccountsStub = unlinkedClientAccountsStub,
-          eventGroups = listOf(source).asFlow(),
+          eventGroups = listOf(CAMPAIGNS.first(), source).asFlow(),
           throttler = MinimumIntervalThrottler(Clock.systemUTC(), Duration.ZERO),
           listEventGroupPageSize = 100,
-          entityKeyTypes = listOf("campaign"),
+          entityKeyTypes = listOf("ad", "campaign"),
           eventGroupReferenceIdEntityKeyMapping = null,
         )
 
-      assertThat(sync.syncWithCompleteEventGroupMap().toList())
-        .containsExactly(
-          mappedEventGroup {
-            eventGroupResource = resourceName
-            entityKey = entityKey {
-              entityType = "creative"
-              entityId = "new-entity"
-            }
-          }
+      val error =
+        assertFailsWith<IllegalArgumentException> { sync.syncWithCompleteEventGroupMap().collect() }
+      assertThat(error)
+        .hasMessageThat()
+        .contains(
+          "dataProviders/data-provider-1 must include entity type 'adset' in entity_key_types"
         )
-      val listCaptor = argumentCaptor<ListEventGroupsRequest>()
-      verifyBlocking(eventGroupsServiceMock, times(1)) { listEventGroups(listCaptor.capture()) }
-      assertThat(listCaptor.allValues.single().filter.entityTypeInList).containsExactly("campaign")
-      verifyBlocking(eventGroupsServiceMock, times(1)) { batchCreateEventGroups(any()) }
+      verifyBlocking(eventGroupsServiceMock, times(0)) { batchCreateEventGroups(any()) }
+      verifyBlocking(eventGroupsServiceMock, times(0)) { batchUpdateEventGroups(any()) }
     }
+
+  @Test
+  fun `sync rejects a delete for an unlisted entity type`() = runBlocking {
+    val source = eventGroup {
+      state = EdpaEventGroup.State.DELETED
+      measurementConsumer = CAMPAIGNS.first().measurementConsumer
+      entityKey = entityKey {
+        entityType = "adset"
+        entityId = "deleted-entity"
+      }
+    }
+    val sync =
+      EventGroupSync(
+        edpName = "dataProviders/data-provider-1",
+        eventGroupsStub = eventGroupsStub,
+        clientAccountsStub = clientAccountsStub,
+        unlinkedClientAccountsStub = unlinkedClientAccountsStub,
+        eventGroups = listOf(source).asFlow(),
+        throttler = MinimumIntervalThrottler(Clock.systemUTC(), Duration.ZERO),
+        listEventGroupPageSize = 100,
+        entityKeyTypes = emptyList(),
+        eventGroupReferenceIdEntityKeyMapping = null,
+      )
+
+    val error = assertFailsWith<IllegalArgumentException> { sync.sync().collect() }
+    assertThat(error).hasMessageThat().contains("entity type 'adset' in entity_key_types")
+    verifyBlocking(eventGroupsServiceMock, times(0)) { deleteEventGroup(any()) }
+  }
+
+  @Test
+  fun `sync requires the campaign type for a reference-ID-only upload`() = runBlocking {
+    val source = CAMPAIGNS.first().copy { clearEntityKey() }
+    val sync =
+      EventGroupSync(
+        edpName = "dataProviders/data-provider-1",
+        eventGroupsStub = eventGroupsStub,
+        clientAccountsStub = clientAccountsStub,
+        unlinkedClientAccountsStub = unlinkedClientAccountsStub,
+        eventGroups = listOf(source).asFlow(),
+        throttler = MinimumIntervalThrottler(Clock.systemUTC(), Duration.ZERO),
+        listEventGroupPageSize = 100,
+        entityKeyTypes = listOf("ad"),
+        eventGroupReferenceIdEntityKeyMapping = null,
+      )
+
+    val error = assertFailsWith<IllegalArgumentException> { sync.sync().collect() }
+    assertThat(error).hasMessageThat().contains("entity type 'campaign' in entity_key_types")
+    verifyBlocking(eventGroupsServiceMock, times(0)) { batchCreateEventGroups(any()) }
+  }
 
   @Test
   fun `sync registersUnregisteredEventGroups`() {
@@ -1027,7 +1059,7 @@ class EventGroupSyncTest {
         listOf(newStyleEventGroup).asFlow(),
         MinimumIntervalThrottler(Clock.systemUTC(), Duration.ofMillis(1000)),
         100,
-        entityKeyTypes = emptyList(),
+        entityKeyTypes = listOf("campaign", "creative"),
         eventGroupReferenceIdEntityKeyMapping = null,
       )
     runBlocking { eventGroupSync.sync().collect() }
@@ -1139,7 +1171,7 @@ class EventGroupSyncTest {
         listOf(legacyEventGroup, newStyleEventGroup).asFlow(),
         MinimumIntervalThrottler(Clock.systemUTC(), Duration.ofMillis(1000)),
         100,
-        entityKeyTypes = emptyList(),
+        entityKeyTypes = listOf("campaign", "creative"),
         eventGroupReferenceIdEntityKeyMapping = null,
       )
     runBlocking { eventGroupSync.sync().collect() }
@@ -1212,7 +1244,7 @@ class EventGroupSyncTest {
         listOf(sourceEventGroup).asFlow(),
         MinimumIntervalThrottler(Clock.systemUTC(), Duration.ofMillis(1000)),
         100,
-        entityKeyTypes = emptyList(),
+        entityKeyTypes = listOf("campaign", "creative"),
         eventGroupReferenceIdEntityKeyMapping = null,
       )
     runBlocking { eventGroupSync.sync().collect() }
@@ -1288,7 +1320,7 @@ class EventGroupSyncTest {
         listOf(sourceEventGroup).asFlow(),
         MinimumIntervalThrottler(Clock.systemUTC(), Duration.ofMillis(1000)),
         100,
-        entityKeyTypes = emptyList(),
+        entityKeyTypes = listOf("campaign", "creative"),
         eventGroupReferenceIdEntityKeyMapping = null,
       )
     runBlocking { eventGroupSync.sync().collect() }
@@ -1394,7 +1426,7 @@ class EventGroupSyncTest {
               listOf(sourceEventGroup).asFlow(),
               MinimumIntervalThrottler(Clock.systemUTC(), Duration.ofMillis(1000)),
               100,
-              entityKeyTypes = emptyList(),
+              entityKeyTypes = listOf("campaign", "creative"),
               eventGroupReferenceIdEntityKeyMapping = null,
             )
 
@@ -1514,7 +1546,7 @@ class EventGroupSyncTest {
               listOf(sourceEventGroup).asFlow(),
               MinimumIntervalThrottler(Clock.systemUTC(), Duration.ofMillis(1000)),
               100,
-              entityKeyTypes = emptyList(),
+              entityKeyTypes = listOf("campaign", "creative"),
               eventGroupReferenceIdEntityKeyMapping = null,
             )
           runBlocking { eventGroupSync.sync().collect() }
@@ -1626,7 +1658,7 @@ class EventGroupSyncTest {
               listOf(sourceEventGroup).asFlow(),
               MinimumIntervalThrottler(Clock.systemUTC(), Duration.ofMillis(1000)),
               100,
-              entityKeyTypes = emptyList(),
+              entityKeyTypes = listOf("campaign", "creative"),
               eventGroupReferenceIdEntityKeyMapping = null,
             )
           runBlocking { eventGroupSync.sync().collect() }
@@ -1745,7 +1777,7 @@ class EventGroupSyncTest {
               listOf(sourceEventGroup).asFlow(),
               MinimumIntervalThrottler(Clock.systemUTC(), Duration.ofMillis(1000)),
               100,
-              entityKeyTypes = emptyList(),
+              entityKeyTypes = listOf("campaign", "creative"),
               eventGroupReferenceIdEntityKeyMapping = null,
             )
           runBlocking { eventGroupSync.sync().collect() }
@@ -1866,7 +1898,7 @@ class EventGroupSyncTest {
               listOf(sourceEventGroup).asFlow(),
               MinimumIntervalThrottler(Clock.systemUTC(), Duration.ofMillis(1000)),
               100,
-              entityKeyTypes = emptyList(),
+              entityKeyTypes = listOf("campaign", "creative"),
               eventGroupReferenceIdEntityKeyMapping = null,
             )
           runBlocking { eventGroupSync.sync().collect() }
@@ -3804,7 +3836,7 @@ class EventGroupSyncTest {
   }
 
   @Test
-  fun `sync fails silently when entity key types not populated properly`() {
+  fun `sync records an individual create failure after a batch conflict`() {
     wheneverBlocking {
         eventGroupsServiceMock.batchCreateEventGroups(any<BatchCreateEventGroupsRequest>())
       }
@@ -3856,7 +3888,7 @@ class EventGroupSyncTest {
         listOf(sourceEventGroup).asFlow(),
         MinimumIntervalThrottler(Clock.systemUTC(), Duration.ofMillis(1000)),
         100,
-        entityKeyTypes = emptyList(),
+        entityKeyTypes = listOf("campaign", "creative-id"),
         eventGroupReferenceIdEntityKeyMapping = null,
       )
 
@@ -3877,7 +3909,8 @@ class EventGroupSyncTest {
 
     val listCaptor = argumentCaptor<ListEventGroupsRequest>()
     verifyBlocking(eventGroupsServiceMock, times(1)) { listEventGroups(listCaptor.capture()) }
-    assertThat(listCaptor.firstValue.hasFilter()).isFalse()
+    assertThat(listCaptor.firstValue.filter.entityTypeInList)
+      .containsExactly("campaign", "creative-id")
 
     val metrics = getMetrics()
     val failureMetric = metrics.firstOrNull { it.name == "edpa.event_group.sync_failure" }
@@ -4660,7 +4693,7 @@ class EventGroupSyncTest {
           listOf(updateSource, deletedEventGroup).asFlow(),
           MinimumIntervalThrottler(Clock.systemUTC(), Duration.ofMillis(1000)),
           100,
-          entityKeyTypes = emptyList(),
+          entityKeyTypes = listOf("campaign", "creative"),
           eventGroupReferenceIdEntityKeyMapping = null,
         )
       assertThat(eventGroupSync.syncWithCompleteEventGroupMap().toList()).isEmpty()
@@ -4757,7 +4790,7 @@ class EventGroupSyncTest {
           listOf(newCreate, deletedEventGroup).asFlow(),
           MinimumIntervalThrottler(Clock.systemUTC(), Duration.ofMillis(1000)),
           100,
-          entityKeyTypes = emptyList(),
+          entityKeyTypes = listOf("campaign", "creative"),
           eventGroupReferenceIdEntityKeyMapping = null,
         )
       eventGroupSync.sync().toList()
@@ -5050,7 +5083,7 @@ class EventGroupSyncTest {
         listOf(sourceA, sourceB).asFlow(),
         MinimumIntervalThrottler(Clock.systemUTC(), Duration.ofMillis(1000)),
         100,
-        entityKeyTypes = emptyList(),
+        entityKeyTypes = listOf("campaign", "creative"),
         eventGroupReferenceIdEntityKeyMapping = null,
       )
     val mappings = runBlocking { eventGroupSync.sync().toList() }
@@ -5134,7 +5167,7 @@ class EventGroupSyncTest {
         listOf(refIdOnly, entityKeyOnly).asFlow(),
         MinimumIntervalThrottler(Clock.systemUTC(), Duration.ofMillis(1000)),
         100,
-        entityKeyTypes = emptyList(),
+        entityKeyTypes = listOf("campaign", "creative"),
         eventGroupReferenceIdEntityKeyMapping = null,
       )
     val mappings = runBlocking { eventGroupSync.sync().toList() }
@@ -5220,7 +5253,7 @@ class EventGroupSyncTest {
         listOf(legacyRefIdOfShapedName, entityKeyOfSameShape).asFlow(),
         MinimumIntervalThrottler(Clock.systemUTC(), Duration.ofMillis(1000)),
         100,
-        entityKeyTypes = emptyList(),
+        entityKeyTypes = listOf("campaign", "creative"),
         eventGroupReferenceIdEntityKeyMapping = null,
       )
     val mappings = runBlocking { eventGroupSync.sync().toList() }
@@ -5301,7 +5334,7 @@ class EventGroupSyncTest {
         listOf(duplicateEntityKeyA, duplicateEntityKeyB).asFlow(),
         MinimumIntervalThrottler(Clock.systemUTC(), Duration.ofMillis(1000)),
         100,
-        entityKeyTypes = emptyList(),
+        entityKeyTypes = listOf("campaign", "creative"),
         eventGroupReferenceIdEntityKeyMapping = null,
       )
     val mappings = runBlocking { eventGroupSync.sync().toList() }
@@ -5387,7 +5420,7 @@ class EventGroupSyncTest {
         listOf(newSourceRow).asFlow(),
         MinimumIntervalThrottler(Clock.systemUTC(), Duration.ofMillis(1000)),
         100,
-        entityKeyTypes = emptyList(),
+        entityKeyTypes = listOf("campaign", "creative"),
         eventGroupReferenceIdEntityKeyMapping = null,
       )
     runBlocking { eventGroupSync.sync().collect() }
@@ -5455,7 +5488,7 @@ class EventGroupSyncTest {
         listOf(rowA, rowB).asFlow(),
         MinimumIntervalThrottler(Clock.systemUTC(), Duration.ofMillis(1000)),
         100,
-        entityKeyTypes = emptyList(),
+        entityKeyTypes = listOf("campaign", "creative"),
         eventGroupReferenceIdEntityKeyMapping = null,
       )
     val mappings = runBlocking { eventGroupSync.sync().toList() }
@@ -5769,7 +5802,7 @@ class EventGroupSyncTest {
           sources.toList().asFlow(),
           MinimumIntervalThrottler(Clock.systemUTC(), Duration.ofMillis(1000)),
           100,
-          entityKeyTypes = emptyList(),
+          entityKeyTypes = listOf("campaign", "creative"),
           eventGroupReferenceIdEntityKeyMapping = null,
         )
         .sync()

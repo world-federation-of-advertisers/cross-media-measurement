@@ -1576,6 +1576,13 @@ configs {
 }
 ```
 
+Configure `entity_key_types` for every entity type in the provider's uploads.
+An empty list uses the Kingdom default of `campaign`, which also covers
+reference-ID-only rows. A reference-ID mapping adds `campaign` and its mapped
+type to the lookup. A valid row outside the resulting filter fails the sync.
+The error log identifies the data provider and the missing type. Update the
+provider's config before rerunning the upload.
+
 Set `event_group_reference_id_entity_key_mapping` only when one entity type's
 IDs are equivalent to legacy event-group reference IDs. Both
 `event_group_reference_id_prefix` and `entity_id_prefix` are optional and are
