@@ -12,10 +12,12 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+from contextlib import redirect_stdout
 import io
 import json
 from pathlib import Path
 import sys
+import tempfile
 import unittest
 from unittest import mock
 from urllib.error import HTTPError
@@ -77,10 +79,10 @@ class FakeMonitoring:
         self.readings = list(readings)
         self.calls = 0
 
-    def counts(self, metric, group_by, start, end, data_provider=None):
+    def counts(self, metric, group_by, start, end, data_provider=None, *, exports=None):
         return self.read(metric)[0]
 
-    def deviation_summary(self, start, end, data_provider):
+    def deviation_summary(self, start, end, data_provider, *, exports=None):
         return self.read("deviation_fraction", "nonzero_deviation")
 
     def read(self, *keys):
@@ -359,9 +361,7 @@ class MonitoringTest(unittest.TestCase):
                 # Reproduce Cloud Monitoring's zero aligned delta for this incident: the
                 # worker already existed when a verdict's first nonzero point appeared.
                 response = {
-                    "timeSeries": [
-                        series(check.VERDICT_LABEL, "FAIL", 2, START + 180, (240, 1))
-                    ]
+                    "timeSeries": [series(check.VERDICT_LABEL, "FAIL", 2, START + 180, (240, 1))]
                 }
             else:
                 key = (query["interval.endTime"][0], query.get("pageToken", [""])[0])
@@ -370,7 +370,7 @@ class MonitoringTest(unittest.TestCase):
 
         return mock.patch.object(check, "urlopen", urlopen)
 
-    def test_counts_first_verdict_on_a_worker_that_started_before_the_test(self):
+    def test_does_not_subtract_zero_from_a_warm_worker(self):
         end = START + 600
         warm = START - 120
         pages = {
@@ -386,11 +386,16 @@ class MonitoringTest(unittest.TestCase):
         }
         monitoring = self.monitoring()
         with self.serve(pages):
+            exports = {}
             counts = monitoring.counts(
-                "queries_total", check.VERDICT_LABEL, START, end, DATA_PROVIDER
+                "queries_total", check.VERDICT_LABEL, START, end, DATA_PROVIDER, exports=exports
             )
 
-        self.assertEqual(counts, {"PASS": 1, "WARNING": 1, "FAIL": 1})
+        self.assertEqual(counts, {"FAIL": 1})
+        self.assertEqual(
+            [(sample.label, sample.count) for sample in exports["queries_total"]],
+            [("PASS", None), ("WARNING", None), ("FAIL", 1)],
+        )
         query = parse_qs(urlparse(self.requests[0].full_url).query)
         self.assertEqual(
             query["filter"],
@@ -402,10 +407,7 @@ class MonitoringTest(unittest.TestCase):
         self.assertEqual(query["interval.startTime"], [check.rfc3339(START)])
         self.assertEqual(query["interval.endTime"], [check.rfc3339(end)])
         self.assertEqual(self.requests[0].get_header("Authorization"), "Bearer token")
-        baseline = parse_qs(urlparse(self.requests[1].full_url).query)
-        self.assertEqual(baseline["filter"], query["filter"])
-        self.assertEqual(baseline["interval.startTime"], [check.rfc3339(warm)])
-        self.assertEqual(baseline["interval.endTime"], [check.rfc3339(START)])
+        self.assertEqual(len(self.requests), 1)
 
     def test_counts_only_new_observations_across_pages_workers_and_resets(self):
         end = START + 600
@@ -443,19 +445,23 @@ class MonitoringTest(unittest.TestCase):
         }
         monitoring = self.monitoring()
         with self.serve(pages):
+            monitoring.baseline = monitoring.capture_baseline(DATA_PROVIDER, START)
             counts = monitoring.counts("skipped_queries", r, START, end, DATA_PROVIDER)
-        # Worker 1: 5 - 4, then 1 after reset. Worker 2: 12 - 10.
-        self.assertEqual(counts, {"FILTER_NOT_SUPPORTED": 4, "validation_error": 1})
+        # Worker 1: 5 - 4, then 1 after reset. Worker 2: 12 - 10. The unknown error
+        # is never subtracted from zero.
+        self.assertEqual(counts, {"FILTER_NOT_SUPPORTED": 4})
+        self.assertEqual(len(self.requests), 2 * len(check.METRIC_LABELS) + 2)
         self.assertEqual(
-            parse_qs(urlparse(self.requests[1].full_url).query)["pageToken"], ["next"]
+            parse_qs(urlparse(self.requests[-1].full_url).query)["pageToken"], ["next"]
         )
-        self.assertEqual(
-            parse_qs(urlparse(self.requests[3].full_url).query)["pageToken"], ["baseline"]
-        )
+        for request in self.requests[:-2]:
+            query = parse_qs(urlparse(request.full_url).query)
+            self.assertEqual(query["interval.startTime"], [check.rfc3339(START - 900)])
+            self.assertEqual(query["interval.endTime"], [check.rfc3339(START)])
 
     def test_collect_reads_the_same_deviation_snapshot_for_both_checks(self):
         end = START + 60
-        warm = START - 120
+        epoch = START + 5
         verdict = check.VERDICT_LABEL
         in_window_reads = []
         baseline_reads = []
@@ -469,7 +475,7 @@ class MonitoringTest(unittest.TestCase):
             in_window_reads.append(params["interval.endTime"])
             # The next query sees a second observation which was exported late.
             sample = (1, 0, 0) if len(in_window_reads) == 1 else (2, 0.03125, 1)
-            return {"timeSeries": [series(verdict, "PASS", 1, warm, (25, sample))]}
+            return {"timeSeries": [series(verdict, "PASS", 1, epoch, (25, sample))]}
 
         monitoring = self.monitoring()
         with mock.patch.object(monitoring, "list_time_series", list_time_series):
@@ -482,7 +488,7 @@ class MonitoringTest(unittest.TestCase):
             self.assertEqual(second["nonzero_deviation"], {"PASS": [0.03125]})
 
         self.assertEqual(in_window_reads, [check.rfc3339(end), check.rfc3339(end + 30)])
-        self.assertEqual(baseline_reads, [check.rfc3339(warm)] * 2)
+        self.assertEqual(baseline_reads, [])
 
     def test_collect_catches_deviation_exported_while_waiting_for_verdict_count(self):
         verdict = check.VERDICT_LABEL
@@ -533,6 +539,7 @@ class MonitoringTest(unittest.TestCase):
         }
         monitoring = self.monitoring()
         with self.serve(pages):
+            monitoring.baseline = monitoring.capture_baseline(DATA_PROVIDER, START)
             counts, means = monitoring.deviation_summary(START, end, DATA_PROVIDER)
         self.assertEqual(counts, {"PASS": 3, "WARNING": 2})
         self.assertCountEqual(means.pop("PASS"), [0.0625, "positive observation; mean unavailable"])
@@ -555,9 +562,7 @@ class MonitoringTest(unittest.TestCase):
                 }
                 with self.serve(pages):
                     with self.assertRaisesRegex(RuntimeError, "partial time series results"):
-                        self.monitoring().counts(
-                            "queries_total", check.VERDICT_LABEL, START, end, DATA_PROVIDER
-                        )
+                        self.monitoring().capture_baseline(DATA_PROVIDER, START)
 
     def test_unregistered_metric_counts_nothing(self):
         def urlopen(request, timeout):
@@ -622,6 +627,306 @@ class MonitoringTest(unittest.TestCase):
         monitoring = self.monitoring()
         with self.assertRaises(ValueError):
             monitoring.counts("cf_errors", "edp_validation_error_type", START, START + 59)
+
+
+class CheckerCliTest(unittest.TestCase):
+    REQUISITION = f"{DATA_PROVIDER}/requisitions/this-test"
+    WRONG_REQUISITION = f"{DATA_PROVIDER}/requisitions/older-run"
+
+    def event(self, requisition, *, offset=45, worker=1, verdict="PASS", reason=None):
+        event = {"requisition": requisition, "data_provider": DATA_PROVIDER, "verdict": verdict}
+        if reason:
+            event["skip_reason"] = reason
+        return {
+            "timestamp": check.rfc3339(START + offset),
+            "resource": {"type": "gce_instance", "labels": {"instance_id": str(worker)}},
+            "textPayload": "Dec 21 application log\nINFO: "
+            + check.OUTCOME_MARKER
+            + json.dumps(event),
+        }
+
+    def run_check(
+        self,
+        events,
+        *,
+        sample_time=50,
+        sample_worker=1,
+        pass_histogram=True,
+        known_baseline=False,
+        mean=0,
+        skip_only=False,
+        extra_anchored_mismatch=False,
+    ):
+        clock = Clock()
+        queries = []
+        log_queries = []
+        project = "halo-cmm-dev"
+        start = check.rfc3339(START)
+        skip = "FILTER_NOT_SUPPORTED"
+
+        def serve(request, timeout):
+            url = urlparse(request.full_url)
+            if url.hostname == "logging.googleapis.com":
+                options = json.loads(request.data)
+                log_queries.append(options)
+                visible = events(clock.now - START)
+                if "pageToken" not in options:
+                    response = {"entries": visible[:1]}
+                    if len(visible) > 1:
+                        response["nextPageToken"] = "second"
+                else:
+                    self.assertEqual(options["pageToken"], "second")
+                    response = {"entries": visible[1:]}
+            else:
+                self.assertEqual(url.hostname, "monitoring.googleapis.com")
+                query = parse_qs(url.query)
+                queries.append(query)
+                metric = query["filter"][0].split(check.METRIC_PREFIX)[1].split('"')[0]
+                label = check.METRIC_LABELS[metric]
+                if skip_only:
+                    metric_values = {
+                        "report_results": ("SKIPPED", 3, 2),
+                        "skipped_queries": (skip, 3, 2),
+                    }
+                else:
+                    metric_values = {
+                        "report_results": ("PASSED", 3, 2),
+                        "queries_total": ("PASS", 3, 2),
+                    }
+                    if pass_histogram:
+                        metric_values["deviation_fraction"] = (
+                            "PASS",
+                            (3, mean, 1 if mean else 0),
+                            (2, 0, 0),
+                        )
+                response = {}
+                if metric in metric_values:
+                    value, post, prior = metric_values[metric]
+                    is_baseline = query["interval.endTime"] == [start]
+                    if not is_baseline or known_baseline:
+                        response = {
+                            "timeSeries": [
+                                series(
+                                    label,
+                                    value,
+                                    sample_worker,
+                                    START - 2000,
+                                    (-10, prior) if is_baseline else (sample_time, post),
+                                ),
+                            ]
+                        }
+                if extra_anchored_mismatch and metric in {"queries_total", "deviation_fraction"}:
+                    if metric == "queries_total":
+                        value = 2 if is_baseline else 4
+                    else:
+                        value = (2 if is_baseline else 3, 0, 0)
+                    response.setdefault("timeSeries", []).append(
+                        series(
+                            label,
+                            "PASS",
+                            9,
+                            START - 120,
+                            (-10 if is_baseline else sample_time, value),
+                        )
+                    )
+            return io.BytesIO(json.dumps(response).encode())
+
+        real_wait = check.wait_for_outcomes
+
+        def wait_with_clock(*args, **kwargs):
+            return real_wait(*args, **kwargs, clock=clock, sleep=clock.sleep)
+
+        argv = [f"--project={project}", f"--data-provider={DATA_PROVIDER}", f"--start={START}"]
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            mock.patch.object(check, "urlopen", serve),
+            mock.patch.object(check.subprocess, "check_output", return_value="token"),
+            mock.patch.object(check, "wait_for_outcomes", wait_with_clock),
+        ):
+            baseline = Path(tmp) / "baseline.json"
+            with baseline.open("w") as stream, redirect_stdout(stream):
+                self.assertEqual(check.main([*argv, "--capture-baseline"]), 0)
+            argv.extend([f"--baseline={baseline}", "--timeout=120", "--settle=30"])
+            if skip_only:
+                argv.extend(["--expect-result=SKIPPED", f"--expect-skip-reason={skip}"])
+            else:
+                manifest = Path(tmp) / "expected.json"
+                manifest.write_text(
+                    json.dumps({"outcomes": [{"requisition": self.REQUISITION, "verdict": "PASS"}]})
+                )
+                argv.extend(
+                    [
+                        f"--expected-outcomes={manifest}",
+                        "--expect-result=PASSED",
+                        "--expect-verdict=PASS",
+                        "--expect-zero-deviation=PASS",
+                    ]
+                )
+            stream = io.StringIO()
+            with redirect_stdout(stream):
+                status = check.main(argv)
+
+        self.assertEqual(len(queries[:5]), len(check.METRIC_LABELS))
+        for query in queries[:5]:
+            self.assertEqual(query["interval.startTime"], [check.rfc3339(START - 900)])
+            self.assertEqual(query["interval.endTime"], [start])
+        for query in queries[5:]:
+            self.assertEqual(query["interval.startTime"], [start])
+        for query in log_queries:
+            self.assertEqual(
+                query["resourceNames"],
+                [
+                    f"projects/{project}/locations/global/buckets/_Default/views/impression-validation-test"
+                ],
+            )
+        return status, stream.getvalue(), clock.now - START
+
+    def test_snapshot_fails_before_any_monitoring_reads_when_the_log_view_is_unavailable(self):
+        requests = []
+
+        def deny_view(request, timeout):
+            requests.append(request.full_url)
+            body = io.BytesIO(b'{"error":{"message":"Log view not found"}}')
+            raise HTTPError(request.full_url, 404, "Not Found", {}, body)
+
+        with (
+            mock.patch.object(check, "urlopen", deny_view),
+            mock.patch.object(check.subprocess, "check_output", return_value="token"),
+            self.assertRaisesRegex(
+                RuntimeError, "Apply CMMS Terraform and roll out Results Fulfiller"
+            ),
+        ):
+            check.main(
+                [
+                    "--project=halo-cmm-dev",
+                    f"--data-provider={DATA_PROVIDER}",
+                    f"--start={START}",
+                    "--capture-baseline",
+                ]
+            )
+
+        self.assertEqual(requests, ["https://logging.googleapis.com/v2/entries:list"])
+
+    def test_waits_for_the_exact_requisition_even_if_another_pass_is_already_visible(self):
+        def events(now):
+            result = [self.event(self.WRONG_REQUISITION)]
+            if now >= 90:
+                result.append(self.event(self.REQUISITION))
+            return result
+
+        status, output, ended = self.run_check(events)
+        self.assertEqual(status, 0, output)
+        self.assertEqual(ended, 120)
+        self.assertIn('"queries_total": {}', output)  # An unanchored count is not a delta.
+
+    def test_in_window_metrics_and_another_requisitions_pass_do_not_satisfy_the_test(self):
+        status, output, _ = self.run_check(
+            lambda _: [self.event(self.WRONG_REQUISITION), self.event(self.REQUISITION, offset=-5)]
+        )
+        self.assertEqual(status, 1)
+        self.assertIn(f"No validation event for {self.REQUISITION}", output)
+
+    def test_retry_can_export_the_same_requisitions_outcome_on_another_worker(self):
+        first_attempt = self.event(self.REQUISITION, worker=2, offset=30)
+        retry = self.event(self.REQUISITION, worker=1, offset=45)
+        status, output, _ = self.run_check(lambda _: [first_attempt, retry])
+        self.assertEqual(status, 0, output)
+
+    def test_a_retry_with_a_conflicting_verdict_still_fails(self):
+        first_attempt = self.event(self.REQUISITION, worker=2, offset=30, verdict="WARNING")
+        retry = self.event(self.REQUISITION, worker=1, offset=45)
+        status, output, _ = self.run_check(lambda _: [first_attempt, retry])
+        self.assertEqual(status, 1)
+        self.assertIn("Conflicting validation outcomes", output)
+
+    def test_matching_log_still_requires_independent_exports_from_its_worker(self):
+        for overrides, problem in (
+            ({"pass_histogram": False}, "deviation_fraction has no PASS"),
+            ({"sample_time": 30}, "queries_total has no PASS export after the validation event"),
+            ({"sample_worker": 2}, "queries_total has no PASS export after the validation event"),
+        ):
+            with self.subTest(overrides=overrides):
+                status, output, _ = self.run_check(
+                    lambda _: [self.event(self.REQUISITION)], **overrides
+                )
+                self.assertEqual(status, 1)
+                self.assertIn(problem, output)
+
+    def test_histogram_must_prove_exact_zero(self):
+        for known in (True, False):
+            with self.subTest(known_baseline=known):
+                status, output, _ = self.run_check(
+                    lambda _: [self.event(self.REQUISITION)], mean=0.01, known_baseline=known
+                )
+                self.assertEqual(status, 1)
+                self.assertIn("deviation_fraction", output)
+                self.assertRegex(output, r"not 0|cannot prove exact zero")
+
+    def test_unanchored_worker_does_not_hide_mismatched_deltas_on_another_worker(self):
+        status, output, _ = self.run_check(
+            lambda _: [self.event(self.REQUISITION)], extra_anchored_mismatch=True
+        )
+        self.assertEqual(status, 1)
+        self.assertIn(
+            "deviation_fraction export count does not match queries_total for PASS", output
+        )
+
+    def test_dedicated_cli_rejects_a_manifest_missing_an_mrc_requisition(self):
+        project = "halo-cmm-dev"
+        skip = "FILTER_NOT_SUPPORTED"
+        expected = [
+            {"requisition": f"{DATA_PROVIDER}/requisitions/{label}", "verdict": label}
+            for label in ("PASS", "WARNING", "FAIL")
+        ] + [
+            {
+                "requisition": f"{DATA_PROVIDER}/requisitions/skip-{i}",
+                "verdict": "SKIPPED",
+                "skip_reason": skip,
+            }
+            for i in range(2)
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            manifest = Path(tmp) / "expected.json"
+            manifest.write_text(json.dumps({"outcomes": expected}))
+            snapshot = Path(tmp) / "baseline.json"
+            snapshot.write_text(
+                json.dumps(
+                    {
+                        "project": project,
+                        "start": START,
+                        "data_provider": DATA_PROVIDER,
+                        "metrics": {metric: {} for metric in check.METRIC_LABELS},
+                    }
+                )
+            )
+            with self.assertRaisesRegex(ValueError, "Incomplete or inconsistent"):
+                check.main(
+                    [
+                        f"--project={project}",
+                        f"--data-provider={DATA_PROVIDER}",
+                        f"--start={START}",
+                        f"--baseline={snapshot}",
+                        f"--expected-outcomes={manifest}",
+                        "--expect-result=PASSED",
+                        "--expect-result=FAILED",
+                        "--expect-result=SKIPPED",
+                        "--expect-verdict=PASS",
+                        "--expect-verdict=WARNING",
+                        "--expect-verdict=FAIL",
+                        f"--expect-skip-reason={skip}",
+                    ]
+                )
+
+    def test_skip_only_still_checks_metrics_and_rejects_a_cloud_function_error(self):
+        skip = self.event(self.REQUISITION, verdict="SKIPPED", reason="FILTER_NOT_SUPPORTED")
+        status, output, _ = self.run_check(lambda _: [skip], skip_only=True, known_baseline=True)
+        self.assertEqual(status, 0, output)
+        error = self.event(self.WRONG_REQUISITION, verdict="SKIPPED", reason="cf_error")
+        status, output, _ = self.run_check(
+            lambda _: [skip, error], skip_only=True, known_baseline=True
+        )
+        self.assertEqual(status, 1)
+        self.assertIn("cf_error", output)
 
 
 if __name__ == "__main__":

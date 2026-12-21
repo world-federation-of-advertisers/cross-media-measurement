@@ -17,7 +17,11 @@
 package org.wfanet.measurement.edpaggregator.resultsfulfiller
 
 import com.google.protobuf.Descriptors
+import com.google.protobuf.Struct
+import com.google.protobuf.Value
+import com.google.protobuf.util.JsonFormat
 import io.opentelemetry.api.common.Attributes
+import java.util.logging.Logger
 import kotlinx.coroutines.CancellationException
 import org.wfanet.measurement.api.v2alpha.EventGroupKey
 import org.wfanet.measurement.api.v2alpha.MeasurementSpec
@@ -32,6 +36,7 @@ import org.wfanet.measurement.config.edpaggregator.toleranceConfig
 import org.wfanet.measurement.edpaggregator.v1alpha.ResultsFulfillerParams.ImpressionValidationParams
 import org.wfanet.measurement.edpaggregator.validation.EdpValidationMetrics
 import org.wfanet.measurement.edpaggregator.validation.EdpValidationPostProcessor
+import org.wfanet.measurement.edpaggregator.validation.EdpValidationPostProcessor.QueryOutcome
 import org.wfanet.measurement.edpaggregator.validation.ValidationCloudFunctionClient
 
 /**
@@ -64,6 +69,7 @@ class RequisitionImpressionValidator(
    * checks covering every media type the `EventGroup`s declare is sent as an unfiltered query; see
    * [ImpressionValidationFilter].
    *
+   * @param requisitionName canonical name used to correlate the outcome with the requisition.
    * @param dataProvider resource name of the `DataProvider` fulfilling the requisition.
    * @param measurementSpec the requisition's `MeasurementSpec`.
    * @param requisitionSpec the requisition's decrypted `RequisitionSpec`. The Results Fulfiller
@@ -77,6 +83,7 @@ class RequisitionImpressionValidator(
    * @throws Exception if validation fails unexpectedly; it is recorded as a `validation_error` skip
    */
   fun validate(
+    requisitionName: String,
     dataProvider: String,
     measurementSpec: MeasurementSpec,
     requisitionSpec: RequisitionSpec,
@@ -102,7 +109,7 @@ class RequisitionImpressionValidator(
         if (resolved == null || entityKey == null) {
           // The publisher query needs an entity key, which an EventGroup selected only by its
           // reference ID lacks unless a reference-ID mapping supplies one.
-          return skip(dataProvider, SKIP_REASON_MISSING_ENTITY_KEY)
+          return skip(requisitionName, dataProvider, SKIP_REASON_MISSING_ENTITY_KEY)
         }
         eventGroupMediaTypes += resolved.mediaTypes
         EdpValidationPostProcessor.Entity(
@@ -117,7 +124,7 @@ class RequisitionImpressionValidator(
     val eventGroupEntry = eventGroups.first().value
     val interval = eventGroupEntry.collectionInterval
     if (interval.startTime.nanos != 0 || interval.endTime.nanos != 0) {
-      return skip(dataProvider, SKIP_REASON_SUBSECOND_INTERVAL)
+      return skip(requisitionName, dataProvider, SKIP_REASON_SUBSECOND_INTERVAL)
     }
     val row =
       EdpValidationPostProcessor.ImpressionDataRow(
@@ -136,11 +143,11 @@ class RequisitionImpressionValidator(
           ),
       )
     return try {
-      postProcessor.validate(listOf(row))
+      postProcessor.validate(listOf(row)) { logOutcome(requisitionName, dataProvider, it) }
     } catch (e: CancellationException) {
       throw e
     } catch (e: Exception) {
-      skip(dataProvider, SKIP_REASON_VALIDATION_ERROR)
+      skip(requisitionName, dataProvider, SKIP_REASON_VALIDATION_ERROR)
       throw e
     }
   }
@@ -149,6 +156,7 @@ class RequisitionImpressionValidator(
    * Records a skip for [reason] and returns [EdpValidationPostProcessor.ReportValidationResult].
    */
   private fun skip(
+    requisitionName: String,
     dataProvider: String,
     reason: String,
   ): EdpValidationPostProcessor.ReportValidationResult {
@@ -163,10 +171,25 @@ class RequisitionImpressionValidator(
     )
     val result = EdpValidationPostProcessor.ReportValidationResult.SKIPPED
     metrics.reportResultsCounter.add(1, Attributes.of(EdpValidationMetrics.RESULT_KEY, result.name))
+    logOutcome(requisitionName, dataProvider, QueryOutcome("SKIPPED", skipReason = reason))
     return result
   }
 
+  private fun logOutcome(requisitionName: String, dataProvider: String, outcome: QueryOutcome) {
+    val fields = Struct.newBuilder()
+    fields.putFields("requisition", Value.newBuilder().setStringValue(requisitionName).build())
+    fields.putFields("data_provider", Value.newBuilder().setStringValue(dataProvider).build())
+    fields.putFields("verdict", Value.newBuilder().setStringValue(outcome.verdict).build())
+    outcome.skipReason?.let {
+      fields.putFields("skip_reason", Value.newBuilder().setStringValue(it).build())
+    }
+    logger.info("EDPA_IMPRESSION_VALIDATION_OUTCOME " + jsonPrinter.print(fields.build()))
+  }
+
   companion object {
+    private val logger = Logger.getLogger(RequisitionImpressionValidator::class.java.name)
+    private val jsonPrinter = JsonFormat.printer().omittingInsignificantWhitespace()
+
     /** Skip reason when an `EventGroup` of the requisition has no entity key. */
     const val SKIP_REASON_MISSING_ENTITY_KEY = "missing_entity_key"
 

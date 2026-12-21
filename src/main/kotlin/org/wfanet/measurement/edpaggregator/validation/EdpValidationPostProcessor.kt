@@ -99,6 +99,9 @@ class EdpValidationPostProcessor(
   /** Whether [dataProviderName] has a validation configuration. */
   fun isConfigured(dataProviderName: String): Boolean = dataProviderName in configuredDataProviders
 
+  /** A recorded query outcome, without publisher or report impression counts. */
+  data class QueryOutcome(val verdict: String, val skipReason: String? = null)
+
   /** Aggregate validation result for a report. */
   enum class ReportValidationResult {
     /** At least one query produced a verdict and none failed. */
@@ -117,9 +120,13 @@ class EdpValidationPostProcessor(
    * Validates impression data for all opted-in DataProviders.
    *
    * @param rows per-DataProvider impression data from the report.
+   * @param onOutcome called once for each recorded verdict or skip.
    * @return aggregate validation result.
    */
-  fun validate(rows: List<ImpressionDataRow>): ReportValidationResult {
+  fun validate(
+    rows: List<ImpressionDataRow>,
+    onOutcome: (QueryOutcome) -> Unit = {},
+  ): ReportValidationResult {
     val rowsByDataProvider = rows.groupBy { it.dataProviderName }
     val configByDataProvider = configs.configsList.associateBy { it.dataProvider }
     var anyFailed = false
@@ -130,7 +137,7 @@ class EdpValidationPostProcessor(
       val config = configByDataProvider[dataProviderName] ?: continue
       anyConfigured = true
 
-      when (validateDataProvider(dataProviderName, config, dataProviderRows)) {
+      when (validateDataProvider(dataProviderName, config, dataProviderRows, onOutcome)) {
         ReportValidationResult.FAILED -> anyFailed = true
         ReportValidationResult.PASSED -> anyPassed = true
         ReportValidationResult.SKIPPED -> {}
@@ -182,6 +189,7 @@ class EdpValidationPostProcessor(
     dataProviderName: String,
     config: DataProviderValidationConfig,
     rows: List<ImpressionDataRow>,
+    onOutcome: (QueryOutcome) -> Unit,
   ): ReportValidationResult {
     var anyFailed = false
     var anyVerdict = false
@@ -247,6 +255,7 @@ class EdpValidationPostProcessor(
               "cf_error",
             ),
           )
+          onOutcome(QueryOutcome("SKIPPED", skipReason = "cf_error"))
           continue
         }
 
@@ -273,6 +282,7 @@ class EdpValidationPostProcessor(
               response.skipped.reason.name,
             ),
           )
+          onOutcome(QueryOutcome("SKIPPED", skipReason = response.skipped.reason.name))
         }
         response.hasResult() -> {
           val publisherCount = response.result.value
@@ -302,6 +312,7 @@ class EdpValidationPostProcessor(
                 "below_minimum_count",
               ),
             )
+            onOutcome(QueryOutcome("SKIPPED", skipReason = "below_minimum_count"))
           } else {
             // Scale the publisher count to the EDPA's measured population before comparing.
             val expectedCount = (publisherCount * row.vidSamplingWidth).toLong()
@@ -332,6 +343,7 @@ class EdpValidationPostProcessor(
                     "no_expected_impressions",
                   ),
                 )
+                onOutcome(QueryOutcome("SKIPPED", skipReason = "no_expected_impressions"))
               }
               ToleranceEvaluator.Verdict.PASS,
               ToleranceEvaluator.Verdict.WARNING,
@@ -349,6 +361,7 @@ class EdpValidationPostProcessor(
                   )
                 metrics.deviationFractionHistogram.record(deviation, verdictAttrs)
                 metrics.queriesCounter.add(1, verdictAttrs)
+                onOutcome(QueryOutcome(evaluation.verdict.name))
                 anyVerdict = true
 
                 when (evaluation.verdict) {
