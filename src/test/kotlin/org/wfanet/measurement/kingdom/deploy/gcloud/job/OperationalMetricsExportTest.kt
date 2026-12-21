@@ -232,8 +232,14 @@ class OperationalMetricsExportTest {
 
   @Test
   fun `requisition metrics check reads a page and resumes using the last row`() = runBlocking {
+    val nextProvider =
+      REQUISITION.copy {
+        externalDataProviderId += 1
+        externalRequisitionId -= 1
+      }
+    val nextRequisition = nextProvider.copy { externalRequisitionId += 1 }
     whenever(requisitionsMock.streamRequisitions(any()))
-      .thenReturn(flowOf(REQUISITION, REQUISITION_2), flowOf())
+      .thenReturn(flowOf(REQUISITION, nextProvider), flowOf(nextRequisition))
 
     checkRequisitionReads()
 
@@ -258,9 +264,9 @@ class OperationalMetricsExportTest {
             filter.copy {
               after =
                 StreamRequisitionsRequestKt.FilterKt.after {
-                  updateTime = REQUISITION_2.updateTime
-                  externalDataProviderId = REQUISITION_2.externalDataProviderId
-                  externalRequisitionId = REQUISITION_2.externalRequisitionId
+                  updateTime = nextProvider.updateTime
+                  externalDataProviderId = nextProvider.externalDataProviderId
+                  externalRequisitionId = nextProvider.externalRequisitionId
                 }
             }
         }
@@ -294,7 +300,7 @@ class OperationalMetricsExportTest {
         .thenReturn(
           flowOf(REQUISITION, REQUISITION_2),
           flow {
-            emit(REQUISITION)
+            emit(REQUISITION_2.copy { externalRequisitionId += 1 })
             throw failure.asException()
           },
         )
@@ -308,7 +314,8 @@ class OperationalMetricsExportTest {
   fun `requisition metrics check rejects an invalid measurement spec on the resumed page`() =
     runBlocking<Unit> {
       val invalidRequisition =
-        REQUISITION.copy {
+        REQUISITION_2.copy {
+          externalRequisitionId += 1
           parentMeasurement =
             parentMeasurement.copy { measurementSpec = ByteString.copyFrom(byteArrayOf(0)) }
         }
@@ -317,6 +324,16 @@ class OperationalMetricsExportTest {
 
       assertFailsWith<InvalidProtocolBufferException> { checkRequisitionReads() }
     }
+
+  @Test
+  fun `requisition metrics check rejects a repeated page`() = runBlocking {
+    val firstPage = flowOf(REQUISITION, REQUISITION_2)
+    whenever(requisitionsMock.streamRequisitions(any())).thenReturn(firstPage, firstPage)
+
+    val error = assertFailsWith<IllegalStateException> { checkRequisitionReads() }
+
+    assertThat(error).hasMessageThat().contains("must advance past the previous cursor")
+  }
 
   private suspend fun checkRequisitionReads(checkpoint: Requisition? = null) {
     val checkpointRow =
@@ -1709,6 +1726,41 @@ class OperationalMetricsExportTest {
       assertFailsWith<StatusException> { operationalMetricsExport.execute() }
     }
   }
+
+  @Test
+  fun `job leaves the last complete requisition page intact after a repeated page`() =
+    runBlocking<Unit> {
+      val tableResult: TableResult = mock { whenever(it.iterateAll()).thenReturn(emptyList()) }
+      val bigQuery: BigQuery = mock { whenever(it.query(any())).thenReturn(tableResult) }
+      whenever(measurementsMock.streamMeasurements(any())).thenReturn(flowOf())
+      val firstPage = flowOf(REQUISITION, REQUISITION_2)
+      whenever(requisitionsMock.streamRequisitions(any())).thenReturn(firstPage, firstPage)
+
+      val operationalMetricsExport =
+        OperationalMetricsExport(
+          measurementsClient = measurementsClient,
+          requisitionsClient = requisitionsClient,
+          bigQuery = bigQuery,
+          bigQueryWriteClient = bigQueryWriteClientMock,
+          projectId = PROJECT_ID,
+          datasetId = DATASET_ID,
+          latestMeasurementReadTableId = LATEST_MEASUREMENT_READ_TABLE_ID,
+          measurementsTableId = MEASUREMENTS_TABLE_ID,
+          latestRequisitionReadTableId = LATEST_REQUISITION_READ_TABLE_ID,
+          requisitionsTableId = REQUISITIONS_TABLE_ID,
+          latestComputationReadTableId = LATEST_COMPUTATION_READ_TABLE_ID,
+          computationParticipantStagesTableId = COMPUTATION_PARTICIPANT_STAGES_TABLE_ID,
+          streamWriterFactory = streamWriterFactoryTestImpl,
+          clock = MEASUREMENT_TEST_CLOCK,
+          batchSize = 2,
+        )
+
+      val error = assertFailsWith<IllegalStateException> { operationalMetricsExport.execute() }
+
+      assertThat(error).hasMessageThat().contains("must advance past the previous cursor")
+      verify(requisitionsStreamWriterMock).append(any())
+      verify(latestRequisitionReadStreamWriterMock).append(any())
+    }
 
   @Test
   fun `job fails when bigquery append fails with internal too many times`() {

@@ -25,7 +25,6 @@ import com.google.cloud.bigquery.storage.v1.ProtoRows
 import com.google.cloud.bigquery.storage.v1.ProtoSchema
 import com.google.cloud.bigquery.storage.v1.ProtoSchemaConverter
 import com.google.cloud.bigquery.storage.v1.StreamWriter
-import com.google.protobuf.Timestamp
 import com.google.protobuf.util.Timestamps
 import com.google.rpc.Code
 import io.grpc.StatusException
@@ -35,13 +34,10 @@ import java.time.Instant
 import java.util.concurrent.ExecutionException
 import java.util.logging.Logger
 import kotlinx.coroutines.flow.catch
-import kotlinx.coroutines.flow.count
-import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.singleOrNull
 import org.jetbrains.annotations.Blocking
 import org.wfanet.measurement.api.Version
 import org.wfanet.measurement.api.v2alpha.MeasurementSpec
-import org.wfanet.measurement.common.identity.apiIdToExternalId
 import org.wfanet.measurement.common.identity.externalIdToApiId
 import org.wfanet.measurement.common.toInstant
 import org.wfanet.measurement.common.toProtoTime
@@ -309,10 +305,7 @@ class OperationalMetricsExport(
   }
 
   private suspend fun exportRequisitions() {
-    var requisitionsQueryResponseSize: Int
-
-    val checkpoint = readRequisitionCheckpoint(bigQuery, datasetId, latestRequisitionReadTableId)
-    var streamRequisitionsRequest = requisitionMetricsRequest(batchSize, checkpoint)
+    var checkpoint = readRequisitionCheckpoint(bigQuery, datasetId, latestRequisitionReadTableId)
 
     DataWriter(
         projectId = projectId,
@@ -333,66 +326,32 @@ class OperationalMetricsExport(
             streamWriterFactory = streamWriterFactory,
           )
           .use { latestRequisitionReadDataWriter ->
-            do {
-              requisitionsQueryResponseSize = 0
-
-              val requisitionsProtoRowsBuilder: ProtoRows.Builder = ProtoRows.newBuilder()
-              var latestUpdateTime: Timestamp = Timestamp.getDefaultInstance()
-
-              requisitionsClient
-                .streamRequisitions(streamRequisitionsRequest)
-                .catch { e ->
-                  if (e is StatusException) {
-                    logger.warning("Failed to retrieved Requisitions")
-                    throw e
-                  }
-                }
-                .collect { requisition ->
-                  requisitionsQueryResponseSize++
-                  latestUpdateTime = requisition.updateTime
-
-                  requisitionsProtoRowsBuilder.addSerializedRows(
-                    buildRequisitionMetricsRow(requisition).toByteString()
-                  )
-                }
-
+            while (true) {
+              val page = readRequisitionMetricsPage(requisitionsClient, batchSize, checkpoint)
               logger.info("Requisitions read from the Kingdom Internal Server")
-
-              if (requisitionsProtoRowsBuilder.serializedRowsCount > 0) {
-                requisitionsDataWriter.appendRows(requisitionsProtoRowsBuilder.build())
-              } else {
+              if (page == null) {
                 logger.info("No more Requisitions to process")
                 break
               }
 
+              requisitionsDataWriter.appendRows(page.rows)
               logger.info("Requisition Metrics written to BigQuery")
 
-              val lastRequisition =
-                RequisitionsTableRow.parseFrom(
-                  requisitionsProtoRowsBuilder.serializedRowsList.last()
-                )
               val latestRequisitionReadTableRow = latestRequisitionReadTableRow {
-                updateTime = Timestamps.toNanos(latestUpdateTime)
-                externalDataProviderId = apiIdToExternalId(lastRequisition.dataProviderId)
-                externalRequisitionId = apiIdToExternalId(lastRequisition.requisitionId)
+                updateTime = Timestamps.toNanos(page.lastCursor.updateTime)
+                externalDataProviderId = page.lastCursor.externalDataProviderId
+                externalRequisitionId = page.lastCursor.externalRequisitionId
               }
-
               latestRequisitionReadDataWriter.appendRows(
                 ProtoRows.newBuilder()
                   .addSerializedRows(latestRequisitionReadTableRow.toByteString())
                   .build()
               )
-
-              streamRequisitionsRequest =
-                requisitionMetricsRequest(
-                  batchSize,
-                  StreamRequisitionsRequestKt.FilterKt.after {
-                    updateTime = latestUpdateTime
-                    externalDataProviderId = latestRequisitionReadTableRow.externalDataProviderId
-                    externalRequisitionId = latestRequisitionReadTableRow.externalRequisitionId
-                  },
-                )
-            } while (requisitionsQueryResponseSize == batchSize)
+              if (page.rows.serializedRowsCount != batchSize) {
+                break
+              }
+              checkpoint = page.lastCursor
+            }
           }
       }
   }
@@ -673,37 +632,69 @@ class OperationalMetricsExport(
     ) {
       require(batchSize > 0) { "Batch size must be positive." }
       val checkpoint = readRequisitionCheckpoint(bigQuery, datasetId, checkpointTableId)
-      var rowCount = 0
-      var last: Requisition? = null
-      requisitionsClient
-        .streamRequisitions(requisitionMetricsRequest(batchSize, checkpoint))
-        .collect {
-          buildRequisitionMetricsRow(it)
-          rowCount++
-          last = it
-        }
-      check(rowCount <= batchSize) { "The initial requisition metrics page exceeded the limit." }
+      val page = readRequisitionMetricsPage(requisitionsClient, batchSize, checkpoint)
+      val rowCount = page?.rows?.serializedRowsCount ?: 0
       val start = if (checkpoint == null) "start of export" else "saved checkpoint"
       logger.info("Requisition metrics page completed from $start ($rowCount rows)")
 
-      if (rowCount == batchSize) {
-        val lastRequisition = checkNotNull(last)
-        val after =
-          StreamRequisitionsRequestKt.FilterKt.after {
-            updateTime = lastRequisition.updateTime
-            externalDataProviderId = lastRequisition.externalDataProviderId
-            externalRequisitionId = lastRequisition.externalRequisitionId
-          }
-        val nextPageCount =
-          requisitionsClient
-            .streamRequisitions(requisitionMetricsRequest(batchSize, after))
-            .onEach { buildRequisitionMetricsRow(it) }
-            .count()
-        check(nextPageCount <= batchSize) {
-          "The resumed requisition metrics page exceeded the limit."
-        }
+      if (page != null && rowCount == batchSize) {
+        val nextPage = readRequisitionMetricsPage(requisitionsClient, batchSize, page.lastCursor)
+        val nextPageCount = nextPage?.rows?.serializedRowsCount ?: 0
         logger.info("Resumed requisition metrics page completed ($nextPageCount rows)")
       }
+    }
+
+    private data class RequisitionMetricsPage(
+      val rows: ProtoRows,
+      val lastCursor: StreamRequisitionsRequest.Filter.After,
+    )
+
+    private val REQUISITION_CURSOR_ORDER =
+      compareBy(Timestamps.comparator()) { cursor: StreamRequisitionsRequest.Filter.After ->
+          cursor.updateTime
+        }
+        .thenBy { it.externalDataProviderId }
+        .thenBy { it.externalRequisitionId }
+
+    private suspend fun readRequisitionMetricsPage(
+      requisitionsClient: RequisitionsGrpcKt.RequisitionsCoroutineStub,
+      batchSize: Int,
+      after: StreamRequisitionsRequest.Filter.After?,
+    ): RequisitionMetricsPage? {
+      val rows = ProtoRows.newBuilder()
+      var cursor = after
+      requisitionsClient
+        .streamRequisitions(requisitionMetricsRequest(batchSize, after))
+        .catch { e ->
+          if (e is StatusException) {
+            logger.warning("Failed to retrieve requisitions from Kingdom: ${e.status}")
+          }
+          throw e
+        }
+        .collect { requisition ->
+          val nextCursor =
+            StreamRequisitionsRequestKt.FilterKt.after {
+              updateTime = requisition.updateTime
+              externalDataProviderId = requisition.externalDataProviderId
+              externalRequisitionId = requisition.externalRequisitionId
+            }
+          val previousCursor = cursor
+          check(
+            previousCursor == null ||
+              REQUISITION_CURSOR_ORDER.compare(nextCursor, previousCursor) > 0
+          ) {
+            "Requisition metrics rows must advance past the previous cursor."
+          }
+          check(batchSize == 0 || rows.serializedRowsCount < batchSize) {
+            "The requisition metrics page exceeded the requested limit of $batchSize."
+          }
+          rows.addSerializedRows(buildRequisitionMetricsRow(requisition).toByteString())
+          cursor = nextCursor
+        }
+      if (rows.serializedRowsCount == 0) {
+        return null
+      }
+      return RequisitionMetricsPage(rows.build(), checkNotNull(cursor))
     }
 
     private fun requisitionMetricsRequest(

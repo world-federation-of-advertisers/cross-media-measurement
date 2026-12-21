@@ -124,14 +124,15 @@ private fun run(
 fun main(args: Array<String>) = commandLineMain(::run, args)
 
 class OperationalMetricsFlags {
-  @CommandLine.Option(
+  @set:CommandLine.Option(
     names = ["--check-requisition-reads"],
     description =
       [
         "Read and convert the next requisition metrics pages from the saved checkpoint without writing."
       ],
+    defaultValue = "false",
   )
-  var checkRequisitionReads: Boolean = false
+  var checkRequisitionReads by Delegates.notNull<Boolean>()
     private set
 
   @set:CommandLine.Option(
