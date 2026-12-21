@@ -17,8 +17,9 @@
 
 A succeeded report does not show that impression validation compared counts: the
 Results Fulfiller fulfills a requisition whose query the publisher skipped or whose
-request failed. This reads the edp_validation metrics exported since a test started
-and fails unless they show exactly the expected outcomes.
+request failed. When the test supplies its requisitions, their outcome logs establish
+the verdicts and Cloud Monitoring confirms the expected exports. The skip-only test
+also rejects unexpected telemetry in its DataProvider's test window.
 """
 
 import argparse
@@ -42,6 +43,7 @@ VERDICT_LABEL = "edp_validation_verdict"
 SKIP_REASON_LABEL = "edp_validation_skip_reason"
 ERROR_TYPE_LABEL = "edp_validation_error_type"
 OUTCOME_MARKER = "EDPA_IMPRESSION_VALIDATION_OUTCOME "
+OUTCOME_LOG_BUCKET = "impression-validation-outcomes"
 METRIC_LABELS = {
     "report_results": RESULT_LABEL,
     "queries_total": VERDICT_LABEL,
@@ -89,7 +91,9 @@ class Monitoring:
         metric counts its observations.
         """
         counts = {}
-        for sample in self._changes(metric, group_by, start, end, data_provider):
+        for sample in self._changes(
+            metric, group_by, start, end, data_provider, check_deviation=False
+        ):
             if exports is not None:
                 exports.setdefault(metric, []).append(sample)
             if sample.count:
@@ -131,7 +135,9 @@ class Monitoring:
             metric_filter += f" AND metric.labels.{DATA_PROVIDER_LABEL}={json.dumps(data_provider)}"
         return metric_filter
 
-    def _changes(self, metric, group_by, start, end, data_provider=None):
+    def _changes(
+        self, metric, group_by, start, end, data_provider=None, *, check_deviation=True
+    ):
         """Yields proven deltas or an unknown count for positive, unanchored readings."""
         if end - start < MIN_WINDOW_SECONDS:
             raise ValueError("The window must be at least 60 seconds")
@@ -152,7 +158,12 @@ class Monitoring:
                 # event, and an all-zero cumulative histogram also proves exact zero.
                 if total > 0 or paired:
                     distribution = value.get("distributionValue")
-                    has_positive = distribution and total > 0 and zero_count(distribution) != total
+                    has_positive = (
+                        check_deviation
+                        and distribution
+                        and total > 0
+                        and zero_count(distribution) != total
+                    )
                     evidence = "positive cumulative observation" if has_positive else None
                     yield MetricExport(label, instance, epoch, at, None, total, evidence, None)
                 continue
@@ -170,7 +181,7 @@ class Monitoring:
                     at,
                     count,
                     total,
-                    added_nonzero_mean(value, previous, count) if count else None,
+                    added_nonzero_mean(value, previous, count) if count and check_deviation else None,
                     (previous_end, previous_count),
                 )
 
@@ -223,7 +234,7 @@ class Monitoring:
 
     def _list_outcome_entries(self, start, end, page_size, page_token=None):
         view = (
-            f"projects/{self.project}/locations/global/buckets/_Default"
+            f"projects/{self.project}/locations/global/buckets/{OUTCOME_LOG_BUCKET}"
             "/views/impression-validation-test"
         )
         params = {
@@ -374,16 +385,28 @@ def point_count(value):
     return round(value.get("doubleValue", 0))
 
 
-def collect(monitoring, data_provider, start, end, *, exports=None):
+def collect(monitoring, data_provider, start, end, *, exports=None, export_only=False):
     """Returns proven metric changes, optionally retaining the associated export times."""
     # report_results has no DataProvider label. Only Meta has validation configured.
     report_results = monitoring.counts("report_results", RESULT_LABEL, start, end, exports=exports)
     queries_total = monitoring.counts(
         "queries_total", VERDICT_LABEL, start, end, data_provider, exports=exports
     )
-    deviation_counts, nonzero_deviation = monitoring.deviation_summary(
-        start, end, data_provider, exports=exports
-    )
+    if export_only:
+        # This histogram is shared. Its count confirms export; its values cannot
+        # be attributed to any one requisition.
+        deviation_counts = monitoring.counts(
+            "deviation_fraction", VERDICT_LABEL, start, end, data_provider, exports=exports
+        )
+        nonzero_deviation = {}
+        cf_errors = {}
+    else:
+        deviation_counts, nonzero_deviation = monitoring.deviation_summary(
+            start, end, data_provider, exports=exports
+        )
+        cf_errors = monitoring.counts(
+            "cf_errors", ERROR_TYPE_LABEL, start, end, data_provider, exports=exports
+        )
     return {
         "report_results": report_results,
         "queries_total": queries_total,
@@ -391,9 +414,7 @@ def collect(monitoring, data_provider, start, end, *, exports=None):
         "skipped_queries": monitoring.counts(
             "skipped_queries", SKIP_REASON_LABEL, start, end, data_provider, exports=exports
         ),
-        "cf_errors": monitoring.counts(
-            "cf_errors", ERROR_TYPE_LABEL, start, end, data_provider, exports=exports
-        ),
+        "cf_errors": cf_errors,
         "nonzero_deviation": nonzero_deviation,
     }
 
@@ -685,19 +706,22 @@ def wait_for_outcomes(
     """Waits for the expected outcomes and returns the final reading and its problems.
 
     Points are exported every minute and become queryable a few minutes later. Fails as soon
-    as an unexpected outcome appears. Once every expected outcome is visible, waits `settle`
-    seconds more so that a late export of an unexpected outcome, such as a cloud function
-    error, is still caught.
+    as an unexpected outcome appears in the test's scope. Once every expected outcome is
+    visible, waits a little longer to catch late logs or, in skip-only mode, unexpected metrics.
     """
     # Allow at least one export period after the test started.
     if (wait := start + MIN_WINDOW_SECONDS - clock()) > 0:
         sleep(wait)
     deadline = clock() + timeout
     settled = False
+    export_only = expected_requisitions is not None
+    require_outcome_events = require_outcome_events or export_only
     while True:
         end = int(clock())
         exports = {} if require_outcome_events else None
-        observed = collect(monitoring, data_provider, start, end, exports=exports)
+        observed = collect(
+            monitoring, data_provider, start, end, exports=exports, export_only=export_only
+        )
         corroborated_exports = None
         event_missing, event_unexpected = [], []
         if require_outcome_events:
@@ -726,32 +750,38 @@ def wait_for_outcomes(
                     "deviation_fraction": expected_verdicts,
                     "skipped_queries": expected_skip_reasons,
                 },
-                zero_deviation_verdicts,
+                () if export_only else zero_deviation_verdicts,
             )
             event_missing.extend(export_missing)
-            deviation_missing, deviation_unexpected = deviation_export_problems(
-                exports, zero_deviation_verdicts
-            )
-            event_missing.extend(deviation_missing)
-            event_unexpected.extend(deviation_unexpected)
-            event_missing.extend(
-                unanchored_metric_problems(
-                    exports,
-                    expected_results,
-                    expected_verdicts,
-                    expected_skip_reasons,
-                    allowed_skip_reasons,
+            if not export_only:
+                deviation_missing, deviation_unexpected = deviation_export_problems(
+                    exports, zero_deviation_verdicts
                 )
+                event_missing.extend(deviation_missing)
+                event_unexpected.extend(deviation_unexpected)
+                event_missing.extend(
+                    unanchored_metric_problems(
+                        exports,
+                        expected_results,
+                        expected_verdicts,
+                        expected_skip_reasons,
+                        allowed_skip_reasons,
+                    )
+                )
+        if export_only:
+            # Only these requisitions' events can establish an unexpected outcome.
+            # Shared Monitoring points can corroborate exports, not individual verdicts.
+            missing, unexpected = [], []
+        else:
+            missing, unexpected = problems(
+                observed,
+                expected_results,
+                expected_verdicts,
+                expected_skip_reasons,
+                () if require_outcome_events else zero_deviation_verdicts,
+                allowed_skip_reasons,
+                corroborated_exports=corroborated_exports,
             )
-        missing, unexpected = problems(
-            observed,
-            expected_results,
-            expected_verdicts,
-            expected_skip_reasons,
-            () if require_outcome_events else zero_deviation_verdicts,
-            allowed_skip_reasons,
-            corroborated_exports=corroborated_exports,
-        )
         missing.extend(event_missing)
         unexpected.extend(event_unexpected)
         if unexpected or (settled and not missing):
@@ -800,12 +830,6 @@ def main(argv=None):
         default=[],
         help="skipped_queries reason that may be observed but is not required; repeat for each",
     )
-    parser.add_argument(
-        "--expect-zero-deviation",
-        action="append",
-        default=[],
-        help="Verdict whose deviation_fraction must be exactly 0; repeat for each verdict",
-    )
     parser.add_argument("--capture-baseline", action="store_true")
     parser.add_argument("--baseline", type=Path)
     parser.add_argument("--expected-outcomes", type=Path)
@@ -836,8 +860,6 @@ def main(argv=None):
         parser.error("--expected-outcomes is required when expecting verdicts")
     if not args.expect_result:
         parser.error("at least one --expect-result is required")
-    if extra := sorted(set(args.expect_zero_deviation) - set(args.expect_verdict)):
-        parser.error(f"--expect-zero-deviation needs a matching --expect-verdict: {extra}")
 
     snapshot = json.loads(args.baseline.read_text())
     if (
@@ -864,7 +886,6 @@ def main(argv=None):
         args.expect_result,
         args.expect_verdict,
         args.expect_skip_reason,
-        zero_deviation_verdicts=args.expect_zero_deviation,
         allowed_skip_reasons=args.allow_skip_reason,
         timeout=args.timeout,
         poll_interval=args.poll_interval,

@@ -1,0 +1,4 @@
+EDPA_IMPRESSION_VALIDATION_OUTCOME {"requisition":"dataProviders/meta/requisitions/this-test","data_provider":"dataProviders/meta","verdict":"PASS"}
+EDPA_IMPRESSION_VALIDATION_OUTCOME {"requisition":"dataProviders/meta/requisitions/this-test","data_provider":"dataProviders/meta","verdict":"WARNING"}
+EDPA_IMPRESSION_VALIDATION_OUTCOME {"requisition":"dataProviders/meta/requisitions/this-test","data_provider":"dataProviders/meta","verdict":"FAIL"}
+EDPA_IMPRESSION_VALIDATION_OUTCOME {"requisition":"dataProviders/meta/requisitions/this-test","data_provider":"dataProviders/meta","verdict":"SKIPPED","skip_reason":"FILTER_NOT_SUPPORTED"}

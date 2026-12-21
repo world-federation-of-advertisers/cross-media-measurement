@@ -142,14 +142,19 @@ class RequisitionImpressionValidator(
             eventDescriptor,
           ),
       )
-    return try {
-      postProcessor.validate(listOf(row)) { logOutcome(requisitionName, dataProvider, it) }
-    } catch (e: CancellationException) {
-      throw e
-    } catch (e: Exception) {
-      skip(requisitionName, dataProvider, SKIP_REASON_VALIDATION_ERROR)
-      throw e
-    }
+    var outcome: QueryOutcome? = null
+    val result =
+      try {
+        postProcessor.validate(listOf(row)) { outcome = it }
+      } catch (e: CancellationException) {
+        throw e
+      } catch (e: Exception) {
+        skip(requisitionName, dataProvider, SKIP_REASON_VALIDATION_ERROR)
+        throw e
+      }
+
+    outcome?.let { logOutcomeBestEffort(requisitionName, dataProvider, it) }
+    return result
   }
 
   /**
@@ -171,8 +176,24 @@ class RequisitionImpressionValidator(
     )
     val result = EdpValidationPostProcessor.ReportValidationResult.SKIPPED
     metrics.reportResultsCounter.add(1, Attributes.of(EdpValidationMetrics.RESULT_KEY, result.name))
-    logOutcome(requisitionName, dataProvider, QueryOutcome("SKIPPED", skipReason = reason))
+    logOutcomeBestEffort(
+      requisitionName,
+      dataProvider,
+      QueryOutcome("SKIPPED", skipReason = reason),
+    )
     return result
+  }
+
+  private fun logOutcomeBestEffort(
+    requisitionName: String,
+    dataProvider: String,
+    outcome: QueryOutcome,
+  ) {
+    try {
+      logOutcome(requisitionName, dataProvider, outcome)
+    } catch (_: Exception) {
+      // Correlation is diagnostic. A failed log write must not affect fulfillment.
+    }
   }
 
   private fun logOutcome(requisitionName: String, dataProvider: String, outcome: QueryOutcome) {

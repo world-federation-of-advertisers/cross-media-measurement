@@ -23,7 +23,8 @@ from unittest import mock
 from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlparse
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[5] / ".github/workflows/scripts"))
+REPO_ROOT = Path(__file__).resolve().parents[5]
+sys.path.insert(0, str(REPO_ROOT / ".github/workflows/scripts"))
 import check_impression_validation_metrics as check
 
 DATA_PROVIDER = "dataProviders/meta"
@@ -659,6 +660,10 @@ class CheckerCliTest(unittest.TestCase):
         extra_anchored_mismatch=False,
         delayed_histogram_baseline=False,
         unlogged_warm_metric=None,
+        manifest_outcomes=None,
+        missing_metric=None,
+        unrelated_cf_error=False,
+        allow_entity_not_found=False,
     ):
         clock = Clock()
         queries = []
@@ -666,6 +671,9 @@ class CheckerCliTest(unittest.TestCase):
         project = "halo-cmm-dev"
         start = check.rfc3339(START)
         skip = "FILTER_NOT_SUPPORTED"
+        if manifest_outcomes is None:
+            manifest_outcomes = [{"requisition": self.REQUISITION, "verdict": "PASS"}]
+        all_cases = len(manifest_outcomes) > 1
 
         def serve(request, timeout):
             url = urlparse(request.full_url)
@@ -702,26 +710,36 @@ class CheckerCliTest(unittest.TestCase):
                             (histogram_count, mean, 1 if mean else 0),
                             (2, 0, 0),
                         )
+                samples = [metric_values[metric]] if metric in metric_values else []
+                if allow_entity_not_found and metric == "skipped_queries":
+                    samples.append(("ENTITY_NOT_FOUND", 3, 2))
+                if all_cases:
+                    samples += {
+                        "report_results": [("FAILED", 3, 2), ("SKIPPED", 5, 2)],
+                        "queries_total": [("WARNING", 3, 2), ("FAIL", 3, 2)],
+                        "deviation_fraction": [
+                            ("WARNING", (3, 0.01, 1), (2, 0, 0)),
+                            ("FAIL", (3, 0.10, 1), (2, 0, 0)),
+                        ],
+                        "skipped_queries": [(skip, 5, 2)],
+                    }.get(metric, [])
                 response = {}
-                if metric in metric_values:
-                    value, post, prior = metric_values[metric]
-                    baseline_time = -10
-                    if delayed_histogram_baseline and metric == "deviation_fraction":
-                        # The paired histogram export at -10 has not arrived yet.
-                        baseline_time, prior = -30, (1, 0, 0)
-                    is_baseline = query["interval.endTime"] == [start]
-                    if not is_baseline or known_baseline:
-                        response = {
-                            "timeSeries": [
-                                series(
-                                    label,
-                                    value,
-                                    sample_worker,
-                                    START - 2000,
-                                    (baseline_time, prior) if is_baseline else (sample_time, post),
-                                ),
-                            ]
-                        }
+                is_baseline = query["interval.endTime"] == [start]
+                if metric != missing_metric and (not is_baseline or known_baseline):
+                    for value, post, prior in samples:
+                        baseline_time = -10
+                        if delayed_histogram_baseline and metric == "deviation_fraction":
+                            # The paired histogram export at -10 has not arrived yet.
+                            baseline_time, prior = -30, (1, 0, 0)
+                        response.setdefault("timeSeries", []).append(
+                            series(
+                                label,
+                                value,
+                                sample_worker,
+                                START - 2000,
+                                (baseline_time, prior) if is_baseline else (sample_time, post),
+                            )
+                        )
                 if extra_anchored_mismatch and metric in {"queries_total", "deviation_fraction"}:
                     if metric == "queries_total":
                         value = 2 if is_baseline else 4
@@ -736,7 +754,19 @@ class CheckerCliTest(unittest.TestCase):
                             (-10 if is_baseline else sample_time, value),
                         )
                     )
-                if unlogged_warm_metric == metric and query["interval.endTime"] != [start]:
+                if unrelated_cf_error and metric in {"skipped_queries", "cf_errors"}:
+                    value = "cf_error" if metric == "skipped_queries" else "http_503"
+                    if not is_baseline or known_baseline:
+                        response.setdefault("timeSeries", []).append(
+                            series(
+                                label,
+                                value,
+                                2,
+                                START - 2000,
+                                (-10, 2) if is_baseline else (sample_time, 3),
+                            )
+                        )
+                if unlogged_warm_metric == metric and not is_baseline:
                     value, observation = {
                         "cf_errors": ("http_503", 1),
                         "queries_total": ("WARNING", 1),
@@ -764,20 +794,29 @@ class CheckerCliTest(unittest.TestCase):
                 self.assertEqual(check.main([*argv, "--capture-baseline"]), 0)
             argv.extend([f"--baseline={baseline}", "--timeout=120", "--settle=30"])
             if skip_only:
-                argv.extend(["--expect-result=SKIPPED", f"--expect-skip-reason={skip}"])
+                argv += [
+                    "--expect-result=SKIPPED",
+                    f"--expect-skip-reason={skip}",
+                    "--allow-skip-reason=ENTITY_NOT_FOUND",
+                ]
             else:
                 manifest = Path(tmp) / "expected.json"
-                manifest.write_text(
-                    json.dumps({"outcomes": [{"requisition": self.REQUISITION, "verdict": "PASS"}]})
-                )
+                manifest.write_text(json.dumps({"outcomes": manifest_outcomes}))
                 argv.extend(
                     [
                         f"--expected-outcomes={manifest}",
                         "--expect-result=PASSED",
                         "--expect-verdict=PASS",
-                        "--expect-zero-deviation=PASS",
                     ]
                 )
+                if all_cases:
+                    argv += [
+                        "--expect-result=FAILED",
+                        "--expect-result=SKIPPED",
+                        "--expect-verdict=WARNING",
+                        "--expect-verdict=FAIL",
+                        f"--expect-skip-reason={skip}",
+                    ]
             stream = io.StringIO()
             with redirect_stdout(stream):
                 status = check.main(argv)
@@ -792,7 +831,7 @@ class CheckerCliTest(unittest.TestCase):
             self.assertEqual(
                 query["resourceNames"],
                 [
-                    f"projects/{project}/locations/global/buckets/_Default/views/impression-validation-test"
+                    f"projects/{project}/locations/global/buckets/impression-validation-outcomes/views/impression-validation-test"
                 ],
             )
         return status, stream.getvalue(), clock.now - START
@@ -868,78 +907,113 @@ class CheckerCliTest(unittest.TestCase):
                 self.assertEqual(status, 1)
                 self.assertIn(problem, output)
 
-    def test_histogram_must_prove_exact_zero(self):
+    def test_dedicated_pass_uses_the_verdict_even_with_positive_deviation(self):
         for known in (True, False):
             with self.subTest(known_baseline=known):
                 status, output, _ = self.run_check(
                     lambda _: [self.event(self.REQUISITION)], mean=0.01, known_baseline=known
                 )
-                self.assertEqual(status, 1)
-                self.assertIn("deviation_fraction", output)
-                self.assertRegex(output, r"not 0|cannot prove exact zero")
+                self.assertEqual(status, 0, output)
 
-    def test_unanchored_worker_does_not_hide_mismatched_deltas_on_another_worker(self):
+    def test_dedicated_ignores_a_counter_histogram_mismatch_for_another_worker(self):
         status, output, _ = self.run_check(
             lambda _: [self.event(self.REQUISITION)], extra_anchored_mismatch=True
         )
-        self.assertEqual(status, 1)
-        self.assertIn(
-            "deviation_fraction export count does not match queries_total for PASS", output
-        )
-
-    def test_delayed_histogram_at_snapshot_does_not_create_a_permanent_parity_mismatch(self):
-        status, output, _ = self.run_check(
-            lambda _: [self.event(self.REQUISITION)],
-            known_baseline=True,
-            delayed_histogram_baseline=True,
-        )
         self.assertEqual(status, 0, output)
 
-    def test_delayed_baseline_cannot_hide_a_missing_current_histogram_observation(self):
+    def test_dedicated_accepts_a_histogram_export_with_a_different_baseline(self):
         status, output, _ = self.run_check(
             lambda _: [self.event(self.REQUISITION)],
             known_baseline=True,
             delayed_histogram_baseline=True,
             histogram_count=2,
         )
-        self.assertEqual(status, 1)
-        self.assertIn(
-            "deviation_fraction export count does not match queries_total for PASS", output
-        )
+        self.assertEqual(status, 0, output)
 
-    def test_warm_worker_without_baselines_still_requires_paired_export_counts(self):
-        for histogram_count, expected_status in ((3, 0), (2, 1), (0, 1)):
-            with self.subTest(histogram_count=histogram_count):
+    def test_dedicated_does_not_accept_an_empty_warm_histogram(self):
+        status, output, _ = self.run_check(
+            lambda _: [self.event(self.REQUISITION)], histogram_count=0
+        )
+        self.assertEqual(status, 1, output)
+        self.assertIn("deviation_fraction has no PASS export", output)
+
+    def test_dedicated_checks_all_four_exports_and_ignores_an_unrelated_cf_error(self):
+        manifest = [
+            {"requisition": f"{DATA_PROVIDER}/requisitions/{verdict}", "verdict": verdict}
+            for verdict in ("PASS", "WARNING", "FAIL")
+        ] + [
+            {
+                "requisition": f"{DATA_PROVIDER}/requisitions/skip-{i}",
+                "verdict": "SKIPPED",
+                "skip_reason": "FILTER_NOT_SUPPORTED",
+            }
+            for i in range(3)
+        ]
+        correct_events = [
+            self.event(row["requisition"], verdict=row["verdict"], reason=row.get("skip_reason"))
+            for row in manifest
+        ]
+        unrelated = self.event(self.WRONG_REQUISITION, verdict="SKIPPED", reason="cf_error")
+        for missing in (
+            None, "report_results", "queries_total", "deviation_fraction", "skipped_queries"
+        ):
+            with self.subTest(missing_metric=missing):
                 status, output, _ = self.run_check(
-                    lambda _: [self.event(self.REQUISITION)],
-                    histogram_count=histogram_count,
+                    lambda _: [*correct_events, unrelated],
+                    manifest_outcomes=manifest,
+                    known_baseline=True,
+                    unrelated_cf_error=True,
+                    missing_metric=missing,
                 )
-                self.assertEqual(status, expected_status, output)
-                if expected_status:
-                    self.assertIn(
-                        "deviation_fraction export count does not match queries_total for PASS",
-                        output,
-                    )
+                self.assertEqual(status, int(missing is not None), output)
+                if missing is not None:
+                    self.assertRegex(output, rf"{missing} has no .* export")
 
-    def test_delayed_histogram_with_positive_value_cannot_prove_exact_zero(self):
-        status, output, _ = self.run_check(
-            lambda _: [self.event(self.REQUISITION)],
-            known_baseline=True,
-            delayed_histogram_baseline=True,
-            mean=0.01 / 3,
-        )
-        self.assertEqual(status, 1)
-        self.assertIn("cannot prove exact zero", output)
-        self.assertNotIn("is not 0", output)
+    def test_dedicated_rejects_an_error_for_its_own_requisition_even_after_pass(self):
+        correct = self.event(self.REQUISITION)
+        error = self.event(self.REQUISITION, verdict="SKIPPED", reason="cf_error")
+        status, output, _ = self.run_check(lambda _: [correct, error])
+        self.assertEqual(status, 1, output)
+        self.assertIn("Unexpected validation event for " + self.REQUISITION, output)
+        self.assertIn("cf_error", output)
 
-    def test_dedicated_cannot_ignore_an_unlogged_cloud_function_error(self):
-        status, output, _ = self.run_check(
-            lambda _: [self.event(self.REQUISITION)],
-            known_baseline=True,
-            unlogged_warm_metric="cf_errors",
+    def test_outcome_parser_accepts_the_shared_results_fulfiller_log_contract(self):
+        fixture = (
+            REPO_ROOT
+            / "src/test/kotlin/org/wfanet/measurement/edpaggregator/resultsfulfiller"
+            / "impression_validation_outcomes.txt"
         )
-        self.assertEqual(status, 1)
-        self.assertIn("cf_errors cannot rule out unexpected http_503", output)
+        entries = []
+        for message in fixture.read_text().splitlines():
+            entry = self.event(self.REQUISITION)
+            entry["textPayload"] = "Dec 21 application log\nINFO: " + message
+            entries.append(entry)
+        with (
+            mock.patch.object(check.subprocess, "check_output", return_value="token"),
+            mock.patch.object(
+                check, "urlopen", return_value=io.BytesIO(json.dumps({"entries": entries}).encode())
+            ),
+        ):
+            events = [
+                event
+                for event, _, _ in check.Monitoring("test-project").outcome_events(
+                    DATA_PROVIDER, START, START + 60
+                )
+            ]
+        self.assertEqual(
+            events,
+            [
+                {"requisition": self.REQUISITION, "data_provider": DATA_PROVIDER, "verdict": verdict}
+                for verdict in ("PASS", "WARNING", "FAIL")
+            ] + [
+                {
+                    "requisition": self.REQUISITION,
+                    "data_provider": DATA_PROVIDER,
+                    "verdict": "SKIPPED",
+                    "skip_reason": "FILTER_NOT_SUPPORTED",
+                },
+            ],
+        )
 
     def test_skip_only_cannot_ignore_an_unlogged_unexpected_metric_on_a_warm_worker(self):
         skip = self.event(self.REQUISITION, verdict="SKIPPED", reason="FILTER_NOT_SUPPORTED")
@@ -1006,12 +1080,19 @@ class CheckerCliTest(unittest.TestCase):
 
     def test_skip_only_still_checks_metrics_and_rejects_a_cloud_function_error(self):
         skip = self.event(self.REQUISITION, verdict="SKIPPED", reason="FILTER_NOT_SUPPORTED")
-        status, output, _ = self.run_check(lambda _: [skip], skip_only=True, known_baseline=True)
+        allowed = self.event(self.WRONG_REQUISITION, verdict="SKIPPED", reason="ENTITY_NOT_FOUND")
+        options = {"skip_only": True, "known_baseline": True, "allow_entity_not_found": True}
+        status, output, _ = self.run_check(lambda _: [skip, allowed], **options)
         self.assertEqual(status, 0, output)
-        error = self.event(self.WRONG_REQUISITION, verdict="SKIPPED", reason="cf_error")
-        status, output, _ = self.run_check(
-            lambda _: [skip, error], skip_only=True, known_baseline=True
+
+        status, output, _ = self.run_check(lambda _: [allowed], **options)
+        self.assertEqual(status, 1, output)
+        self.assertIn("has no FILTER_NOT_SUPPORTED", output)
+
+        error = self.event(
+            f"{DATA_PROVIDER}/requisitions/errored", verdict="SKIPPED", reason="cf_error"
         )
+        status, output, _ = self.run_check(lambda _: [skip, allowed, error], **options)
         self.assertEqual(status, 1)
         self.assertIn("cf_error", output)
 
