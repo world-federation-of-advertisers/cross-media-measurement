@@ -38,14 +38,14 @@ RESULT_LABEL = "edp_validation_result"
 VERDICT_LABEL = "edp_validation_verdict"
 SKIP_REASON_LABEL = "edp_validation_skip_reason"
 ERROR_TYPE_LABEL = "edp_validation_error_type"
-# Cloud Monitoring's shortest alignment period.
+# Allow at least one export period before checking the outcome metrics.
 MIN_WINDOW_SECONDS = 60
 # Retried responses: quota and transient server errors.
 RETRIED_STATUS_CODES = frozenset({429, 500, 502, 503, 504})
 
 
 class Monitoring:
-    """Sums Cloud Monitoring counters over one window."""
+    """Reads changes to cumulative Cloud Monitoring series during the test."""
 
     def __init__(self, project, *, attempts=4, retry_delay=10, sleep=time.sleep):
         self.project = project
@@ -65,54 +65,90 @@ class Monitoring:
         metric counts its observations.
         """
         counts = {}
-        for label, value in self.points(metric, group_by, start, end, data_provider):
-            counts[label] = counts.get(label, 0) + point_count(value)
-        return {label: count for label, count in counts.items() if count > 0}
+        for label, count, _ in self._changes(metric, group_by, start, end, data_provider):
+            counts[label] = counts.get(label, 0) + count
+        return counts
 
     def nonzero_means(self, metric, group_by, start, end, data_provider=None):
-        """Returns the nonzero means of distribution `metric` by `group_by` label.
+        """Returns diagnostics for nonzero observations in the window by label.
 
-        A label is absent when every observation in the window had a mean of zero.
+        A label is absent when all its observations were zero. The mean is diagnostic:
+        the cumulative bucket counts distinguish zero from positive values exactly.
         """
         means = {}
-        for label, value in self.points(metric, group_by, start, end, data_provider):
-            mean = value.get("distributionValue", {}).get("mean", 0)
-            if mean != 0:
+        for label, _, mean in self._changes(metric, group_by, start, end, data_provider):
+            if mean is not None:
                 means.setdefault(label, []).append(mean)
         return means
 
-    def points(self, metric, group_by, start, end, data_provider=None):
-        """Yields the label and value of each aligned point of `metric` in the window."""
+    def _changes(self, metric, group_by, start, end, data_provider=None):
+        """Yields the count and mean added to each cumulative series during the test."""
         if end - start < MIN_WINDOW_SECONDS:
             raise ValueError(f"The window must be at least {MIN_WINDOW_SECONDS} seconds")
         metric_filter = f'metric.type="{METRIC_PREFIX}{metric}"'
         if data_provider is not None:
             metric_filter += f' AND metric.labels.{DATA_PROVIDER_LABEL}="{data_provider}"'
+        start = rfc3339(start)
+        end = rfc3339(end)
+        latest = self._latest_snapshots(metric_filter, start, end)
+        # The exporter uses the worker's initialization time even for labels first used
+        # during the test. ALIGN_DELTA can treat their first nonzero point as a baseline.
+        # Look for an actual pre-test value only for worker lifetimes seen in the window.
+        first = timestamp_key(start)
+        earlier = {series for series in latest if timestamp_key(series[-1]) < first}
+        baseline = {}
+        if earlier:
+            oldest = min((series[-1] for series in earlier), key=timestamp_key)
+            baseline = self._latest_snapshots(metric_filter, oldest, start, only=earlier)
+
+        for series, (_, value, label) in latest.items():
+            previous = baseline[series][1] if series in baseline else {}
+            count = point_count(value) - point_count(previous)
+            if count < 0:
+                raise RuntimeError(f"Cumulative metric {metric} decreased within one series")
+            if count > 0:
+                mean = added_nonzero_mean(value, previous, count)
+                yield label.get(group_by, ""), count, mean
+
+    def _latest_snapshots(self, metric_filter, start, end, only=None):
+        """Keeps the newest point per metric, resource, and cumulative start time."""
         params = {
             "filter": metric_filter,
-            "interval.startTime": rfc3339(start),
-            "interval.endTime": rfc3339(end),
-            # One aligned point spanning the whole window: its delta is the increase since
-            # `start`, including series created after it.
-            "aggregation.alignmentPeriod": f"{end - start}s",
-            "aggregation.perSeriesAligner": "ALIGN_DELTA",
-            "aggregation.crossSeriesReducer": "REDUCE_SUM",
-            "aggregation.groupByFields": f"metric.labels.{group_by}",
+            "interval.startTime": start,
+            "interval.endTime": end,
         }
-        page_token = None
+        snapshots = {}
+        first = timestamp_key(start)
+        last = timestamp_key(end)
         while True:
-            if page_token:
-                params["pageToken"] = page_token
             response = self.list_time_series(params)
             if response is None:
-                return
+                return snapshots
+            if response.get("executionErrors") or response.get("unreachable"):
+                # Missing parts of a pre-test response must not become zero baselines.
+                raise RuntimeError("Cloud Monitoring returned partial time series results")
             for series in response.get("timeSeries", []):
-                label = series.get("metric", {}).get("labels", {}).get(group_by, "")
-                for point in series.get("points", []):
-                    yield label, point["value"]
+                labels = series["metric"].get("labels", {})
+                resource = series["resource"]
+                identity = (
+                    tuple(sorted(labels.items())),
+                    resource["type"],
+                    tuple(sorted(resource.get("labels", {}).items())),
+                )
+                for point in series["points"]:
+                    interval = point["interval"]
+                    time_key = timestamp_key(interval["endTime"])
+                    if not first < time_key <= last:
+                        continue
+                    key = (*identity, interval["startTime"])
+                    if only is not None and key not in only:
+                        continue
+                    if key not in snapshots or snapshots[key][0] < time_key:
+                        snapshots[key] = (time_key, point["value"], labels)
             page_token = response.get("nextPageToken")
             if not page_token:
-                return
+                return snapshots
+            params["pageToken"] = page_token
 
     def list_time_series(self, params):
         """Returns one page of time series, or None while the metric is not yet registered."""
@@ -148,6 +184,43 @@ def error_message(error):
 
 def rfc3339(epoch_seconds):
     return datetime.fromtimestamp(epoch_seconds, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def timestamp_key(value):
+    """Orders UTC RFC 3339 timestamps, including the API's optional fractional seconds."""
+    seconds, _, fraction = value.removesuffix("Z").partition(".")
+    return seconds, fraction.ljust(9, "0")
+
+
+def added_nonzero_mean(value, previous, count):
+    """Detects positive deviation from bucket counts; reconstructs its mean for display."""
+    if "distributionValue" not in value:
+        return None
+    current = value["distributionValue"]
+    baseline = previous.get("distributionValue", {})
+    # Deviations are absolute. The OpenTelemetry export puts exact zero in its
+    # first bucket (bound 0), and positive observations in the later buckets.
+    zeroes = zero_count(current) - zero_count(baseline)
+    if not 0 <= zeroes <= count:
+        raise RuntimeError("Inconsistent cumulative deviation histogram")
+    if zeroes == count:
+        return None
+
+    current_sum = int(current["count"]) * current.get("mean", 0)
+    baseline_sum = int(baseline.get("count", 0)) * baseline.get("mean", 0)
+    mean = (current_sum - baseline_sum) / count
+    # A real positive observation need not change the rounded cumulative mean.
+    return mean if mean > 0 else "positive observation; mean unavailable"
+
+
+def zero_count(distribution):
+    if not distribution:
+        return 0
+    bounds = distribution.get("bucketOptions", {}).get("explicitBuckets", {}).get("bounds", [])
+    counts = distribution.get("bucketCounts", [])
+    if not bounds or bounds[0] != 0 or not counts:
+        raise RuntimeError("Deviation histogram does not have the expected zero bucket")
+    return int(counts[0])
 
 
 def point_count(value):
@@ -255,8 +328,7 @@ def wait_for_outcomes(
     seconds more so that a late export of an unexpected outcome, such as a cloud function
     error, is still caught.
     """
-    # Points from before `start` stay out of the window only once it spans the shortest
-    # alignment period.
+    # Allow at least one export period after the test started.
     if (wait := start + MIN_WINDOW_SECONDS - clock()) > 0:
         sleep(wait)
     deadline = clock() + timeout

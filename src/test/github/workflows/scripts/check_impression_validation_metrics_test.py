@@ -28,6 +28,35 @@ DATA_PROVIDER = "dataProviders/meta"
 START = 1_000_000
 
 
+def series(label_key, label, worker, epoch, *samples):
+    return {
+        "metric": {"labels": {label_key: label}},
+        "resource": {"type": "gce_instance", "labels": {"instance_id": str(worker)}},
+        "metricKind": "CUMULATIVE",
+        "points": [
+            {
+                "interval": {
+                    "startTime": check.rfc3339(epoch),
+                    "endTime": check.rfc3339(START + seconds),
+                },
+                "value": (
+                    {
+                        "distributionValue": {
+                            "count": str(value[0]),
+                            "mean": value[1],
+                            "bucketOptions": {"explicitBuckets": {"bounds": [0, 5, 10]}},
+                            "bucketCounts": [str(value[0] - value[2]), str(value[2])],
+                        }
+                    }
+                    if isinstance(value, tuple)
+                    else {"int64Value": str(value)}
+                ),
+            }
+            for seconds, value in samples
+        ],
+    }
+
+
 def reading(**overrides):
     observed = {
         "report_results": {"SKIPPED": 3},
@@ -319,101 +348,163 @@ class MonitoringTest(unittest.TestCase):
         with mock.patch.object(check.subprocess, "check_output", return_value="token\n"):
             return check.Monitoring("halo-cmm-dev", sleep=self.sleeps.append)
 
-    def test_counts_sums_deltas_by_label_for_the_data_provider(self):
-        pages = [
-            {
-                "timeSeries": [
-                    {
-                        "metric": {"labels": {"edp_validation_skip_reason": "FILTER_NOT_SUPPORTED"}},
-                        "points": [{"value": {"int64Value": "2"}}],
-                    }
-                ],
-                "nextPageToken": "next",
-            },
-            {
-                "timeSeries": [
-                    {
-                        "metric": {"labels": {"edp_validation_skip_reason": "FILTER_NOT_SUPPORTED"}},
-                        "points": [{"value": {"int64Value": "1"}}],
-                    },
-                    {
-                        "metric": {"labels": {"edp_validation_skip_reason": "cf_error"}},
-                        "points": [{"value": {"int64Value": "0"}}],
-                    },
-                ]
-            },
-        ]
-        requests = []
+    def serve(self, pages):
+        self.requests = []
 
         def urlopen(request, timeout):
-            requests.append(request)
-            return io.BytesIO(json.dumps(pages[len(requests) - 1]).encode())
+            self.requests.append(request)
+            query = parse_qs(urlparse(request.full_url).query)
+            if "aggregation.perSeriesAligner" in query:
+                # Reproduce Cloud Monitoring's zero aligned delta for this incident: the
+                # worker already existed when a verdict's first nonzero point appeared.
+                response = {
+                    "timeSeries": [
+                        series(check.VERDICT_LABEL, "FAIL", 2, START + 180, (240, 1))
+                    ]
+                }
+            else:
+                key = (query["interval.endTime"][0], query.get("pageToken", [""])[0])
+                response = pages[key]
+            return io.BytesIO(json.dumps(response).encode())
 
+        return mock.patch.object(check, "urlopen", urlopen)
+
+    def test_counts_first_verdict_on_a_worker_that_started_before_the_test(self):
+        end = START + 600
+        warm = START - 120
+        pages = {
+            (check.rfc3339(end), ""): {
+                "timeSeries": [
+                    series(check.VERDICT_LABEL, "PASS", 1, warm, (100, 1), (60, 1)),
+                    series(check.VERDICT_LABEL, "WARNING", 1, warm, (130, 1)),
+                    series(check.VERDICT_LABEL, "FAIL", 2, START + 180, (240, 1)),
+                ],
+            },
+            # The warm worker emitted neither PASS nor WARNING before the test.
+            (check.rfc3339(START), ""): {},
+        }
         monitoring = self.monitoring()
-        with mock.patch.object(check, "urlopen", urlopen):
+        with self.serve(pages):
             counts = monitoring.counts(
-                "skipped_queries", "edp_validation_skip_reason", START, START + 600, DATA_PROVIDER
+                "queries_total", check.VERDICT_LABEL, START, end, DATA_PROVIDER
             )
 
-        self.assertEqual(counts, {"FILTER_NOT_SUPPORTED": 3})
-        query = parse_qs(urlparse(requests[0].full_url).query)
+        self.assertEqual(counts, {"PASS": 1, "WARNING": 1, "FAIL": 1})
+        query = parse_qs(urlparse(self.requests[0].full_url).query)
         self.assertEqual(
             query["filter"],
             [
-                'metric.type="workload.googleapis.com/edp_validation.skipped_queries"'
+                'metric.type="workload.googleapis.com/edp_validation.queries_total"'
                 ' AND metric.labels.edp_validation_data_provider="dataProviders/meta"'
             ],
         )
-        self.assertEqual(query["interval.startTime"], ["1970-01-12T13:46:40Z"])
-        self.assertEqual(query["aggregation.alignmentPeriod"], ["600s"])
-        self.assertEqual(query["aggregation.perSeriesAligner"], ["ALIGN_DELTA"])
+        self.assertEqual(query["interval.startTime"], [check.rfc3339(START)])
+        self.assertEqual(query["interval.endTime"], [check.rfc3339(end)])
+        self.assertEqual(self.requests[0].get_header("Authorization"), "Bearer token")
+        baseline = parse_qs(urlparse(self.requests[1].full_url).query)
+        self.assertEqual(baseline["filter"], query["filter"])
+        self.assertEqual(baseline["interval.startTime"], [check.rfc3339(warm)])
+        self.assertEqual(baseline["interval.endTime"], [check.rfc3339(START)])
+
+    def test_counts_only_new_observations_across_pages_workers_and_resets(self):
+        end = START + 600
+        old = START - 120
+        r = check.SKIP_REASON_LABEL
+        pages = {
+            (check.rfc3339(end), ""): {
+                "timeSeries": [
+                    series(r, "FILTER_NOT_SUPPORTED", 1, old, (30, 5)),
+                    series(r, "cf_error", 2, old, (70, 3)),
+                ],
+                "nextPageToken": "next",
+            },
+            (check.rfc3339(end), "next"): {
+                "timeSeries": [
+                    series(r, "FILTER_NOT_SUPPORTED", 1, old, (20, 4)),
+                    series(r, "FILTER_NOT_SUPPORTED", 1, START + 40, (50, 1)),
+                    series(r, "FILTER_NOT_SUPPORTED", 2, old, (50, 12)),
+                    series(r, "validation_error", 2, old, (60, 1)),
+                ],
+            },
+            (check.rfc3339(START), ""): {
+                "timeSeries": [
+                    series(r, "FILTER_NOT_SUPPORTED", 1, old, (0, 4)),
+                    series(r, "cf_error", 2, old, (-30, 3)),
+                ],
+                "nextPageToken": "baseline",
+            },
+            (check.rfc3339(START), "baseline"): {
+                "timeSeries": [
+                    series(r, "FILTER_NOT_SUPPORTED", 2, old, (-10, 10)),
+                    series(r, "validation_error", 1, old, (-10, 4)),
+                ],
+            },
+        }
+        monitoring = self.monitoring()
+        with self.serve(pages):
+            counts = monitoring.counts("skipped_queries", r, START, end, DATA_PROVIDER)
+        # Worker 1: 5 - 4, then 1 after reset. Worker 2: 12 - 10.
+        self.assertEqual(counts, {"FILTER_NOT_SUPPORTED": 4, "validation_error": 1})
         self.assertEqual(
-            query["aggregation.groupByFields"], ["metric.labels.edp_validation_skip_reason"]
+            parse_qs(urlparse(self.requests[1].full_url).query)["pageToken"], ["next"]
         )
-        self.assertEqual(requests[0].get_header("Authorization"), "Bearer token")
-        self.assertEqual(parse_qs(urlparse(requests[1].full_url).query)["pageToken"], ["next"])
+        self.assertEqual(
+            parse_qs(urlparse(self.requests[3].full_url).query)["pageToken"], ["baseline"]
+        )
 
-    def test_counts_distribution_observations(self):
-        page = {
-            "timeSeries": [
-                {
-                    "metric": {"labels": {"edp_validation_verdict": "WARNING"}},
-                    "points": [{"value": {"distributionValue": {"count": "1", "mean": 0.05}}}],
+    def test_uses_only_in_window_distribution_observations_and_their_means(self):
+        end = START + 60
+        old = START - 120
+        v = check.VERDICT_LABEL
+        pages = {
+            (check.rfc3339(end), ""): {
+                "timeSeries": [
+                    # The only new PASS observation was zero; the older two had mean .125.
+                    series(v, "PASS", 1, old, (25, (3, 0.25 / 3, 2))),
+                    series(v, "WARNING", 1, old, (26, (4, 0.125, 4))),
+                    # A second worker records a genuine nonzero PASS in the window.
+                    series(v, "PASS", 2, START + 20, (25, (1, 0.0625, 1))),
+                    # A tiny new positive observation is visible in the bucket counts
+                    # even though the cumulative sum rounds to the same value (0.25).
+                    series(v, "PASS", 3, old, (25, (3, 0.25 / 3, 3))),
+                ],
+            },
+            (check.rfc3339(START), ""): {
+                "timeSeries": [
+                    series(v, "PASS", 1, old, (-20, (2, 0.125, 2))),
+                    series(v, "WARNING", 1, old, (-20, (2, 0.125, 2))),
+                    series(v, "PASS", 3, old, (-20, (2, 0.125, 2))),
+                ],
+            },
+        }
+        monitoring = self.monitoring()
+        with self.serve(pages):
+            counts = monitoring.counts("deviation_fraction", v, START, end, DATA_PROVIDER)
+            means = monitoring.nonzero_means("deviation_fraction", v, START, end, DATA_PROVIDER)
+        self.assertEqual(counts, {"PASS": 3, "WARNING": 2})
+        self.assertCountEqual(means.pop("PASS"), [0.0625, "positive observation; mean unavailable"])
+        self.assertEqual(means, {"WARNING": [0.125]})
+
+    def test_partial_pretest_read_cannot_make_a_stale_verdict_count_as_new(self):
+        end = START + 60
+        for incomplete in (
+            {"executionErrors": [{"code": 13, "message": "incomplete response"}]},
+            {"unreachable": ["us-east1"]},
+        ):
+            with self.subTest(incomplete=incomplete):
+                pages = {
+                    (check.rfc3339(end), ""): {
+                        "timeSeries": [
+                            series(check.VERDICT_LABEL, "PASS", 1, START - 120, (25, 1)),
+                        ],
+                    },
+                    (check.rfc3339(START), ""): incomplete,
                 }
-            ]
-        }
-        monitoring = self.monitoring()
-        with mock.patch.object(
-            check, "urlopen", lambda request, timeout: io.BytesIO(json.dumps(page).encode())
-        ):
-            counts = monitoring.counts(
-                "deviation_fraction", "edp_validation_verdict", START, START + 60, DATA_PROVIDER
-            )
-
-        self.assertEqual(counts, {"WARNING": 1})
-
-    def test_nonzero_means_returns_only_nonzero_distribution_means(self):
-        page = {
-            "timeSeries": [
-                {
-                    "metric": {"labels": {"edp_validation_verdict": "PASS"}},
-                    "points": [{"value": {"distributionValue": {"count": "2"}}}],
-                },
-                {
-                    "metric": {"labels": {"edp_validation_verdict": "WARNING"}},
-                    "points": [{"value": {"distributionValue": {"count": "1", "mean": 0.05}}}],
-                },
-            ]
-        }
-        monitoring = self.monitoring()
-        with mock.patch.object(
-            check, "urlopen", lambda request, timeout: io.BytesIO(json.dumps(page).encode())
-        ):
-            means = monitoring.nonzero_means(
-                "deviation_fraction", "edp_validation_verdict", START, START + 60, DATA_PROVIDER
-            )
-
-        self.assertEqual(means, {"WARNING": [0.05]})
+                with self.serve(pages):
+                    with self.assertRaisesRegex(RuntimeError, "partial time series results"):
+                        self.monitoring().counts(
+                            "queries_total", check.VERDICT_LABEL, START, end, DATA_PROVIDER
+                        )
 
     def test_unregistered_metric_counts_nothing(self):
         def urlopen(request, timeout):
