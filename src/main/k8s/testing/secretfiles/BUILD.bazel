@@ -298,6 +298,17 @@ filegroup(
 )
 
 filegroup(
+    name = "impression_validation_test_credentials",
+    testonly = True,
+    srcs = [
+        "edpa_meta_tls.key",
+        "edpa_meta_tls.pem",
+        "kingdom_root.pem",
+    ],
+    visibility = ["//src/test/kotlin/org/wfanet/measurement/integration/k8s:__pkg__"],
+)
+
+filegroup(
     name = "entity_key_report_test_credentials",
     testonly = True,
     srcs = [

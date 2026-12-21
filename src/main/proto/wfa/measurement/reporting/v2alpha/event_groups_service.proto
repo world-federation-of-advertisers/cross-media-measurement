@@ -75,8 +75,10 @@ message ListEventGroupsRequest {
 
   // The maximum number of `EventGroup`s to return. The service may return fewer
   // than this value. If unspecified, at most 50 `EventGroup`s will be
-  // returned. The maximum value is 1000; values above 1000 will be coerced to
-  // 1000.
+  // returned. The maximum value is 2000; values above 2000 will be coerced to
+  // 2000.
+  // If a page is too large to receive, retry with a smaller `page_size`
+  // and the same `page_token`.
   int32 page_size = 2 [(google.api.field_behavior) = OPTIONAL];
 
   // A token from a previous call, specified to retrieve the next page. See
@@ -179,6 +181,7 @@ message ListEventGroupsRequest {
 
   // If false or omitted, only `ACTIVE` EventGroups are returned.
   // If true, both `ACTIVE` and retained `DELETED` EventGroups are returned.
+  // Deleted EventGroups may omit `event_group_metadata`.
   bool show_deleted = 8 [(google.api.field_behavior) = OPTIONAL];
 }
 
