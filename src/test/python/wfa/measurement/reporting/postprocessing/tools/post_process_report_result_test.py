@@ -130,6 +130,51 @@ class PostProcessReportResultTest(unittest.TestCase):
                             )
 
 
+    def test_validation_issue_without_correction_logs_warning(self):
+        self.mock_report_results_stub.ListReportingSetResults.return_value = (
+            self.mock_list_reporing_set_results_response
+        )
+        self.mock_reporting_sets_stub.BatchGetReportingSets.return_value = (
+            self.mock_batch_get_reporting_set_response
+        )
+        ReportQuality = report_post_processor_result_pb2.ReportQuality
+        failing_quality = ReportQuality(
+            union_status=(
+                ReportQuality.IndependenceCheckStatus.OUTSIDE_CONFIDENCE_RANGE
+            )
+        )
+        processor = PostProcessReportResult(
+            self.mock_report_results_stub,
+            self.mock_reporting_sets_stub,
+            enable_validation=True,
+            enable_correction=False,
+        )
+
+        with patch(
+            "report.report.Solver",
+            side_effect=AssertionError("Solver must be skipped")
+        ) as mock_solver, patch(
+            "report.report.Report.get_report_quality",
+            return_value=failing_quality
+        ), self.assertLogs(level="WARNING") as captured:
+            request = processor.process(
+                self.cmms_measurement_consumer_id,
+                self.external_report_result_id, []
+            )
+
+        mock_solver.assert_not_called()
+        self.assertTrue(
+            any(
+                "has validation issues: INDEPENDENCE_CHECK_FAILS_PRE_CORRECTION"
+                in line for line in captured.output
+            )
+        )
+        self.assertIsNotNone(request)
+        self.assertEqual(
+            request.external_report_result_id, self.external_report_result_id
+        )
+        self.assertTrue(request.reporting_set_results)
+
     def test_validation_disabled_corrects_large_corrections(self):
         with open(
             "src/test/python/wfa/measurement/reporting/postprocessing/tools/sample_report_result_with_large_corrections.textproto"
