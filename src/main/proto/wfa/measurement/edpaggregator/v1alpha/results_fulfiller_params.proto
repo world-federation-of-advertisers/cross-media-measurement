@@ -301,6 +301,14 @@ message ResultsFulfillerParams {
 
     // Last valid UTC event date, inclusive. Unset when unbounded.
     google.type.Date valid_end_date = 3;
+
+    // Kingdom ModelLine used for event-template version checks. Defaults to
+    // this data source's map key. A historical storage alias may instead name
+    // the cutover's external ModelLine.
+    optional string kingdom_model_line = 4 [
+      (google.api.field_behavior) = OPTIONAL,
+      (google.api.resource_reference).type = "halo.wfanet.org/ModelLine"
+    ];
   }
 
   // Internal model line resource name to its cutover data source.

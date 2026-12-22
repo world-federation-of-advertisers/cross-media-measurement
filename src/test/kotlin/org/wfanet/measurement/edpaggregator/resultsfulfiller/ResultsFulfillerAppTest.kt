@@ -32,6 +32,7 @@ import com.google.protobuf.Timestamp
 import com.google.protobuf.TypeRegistry
 import com.google.protobuf.timestamp
 import com.google.type.interval
+import io.grpc.Status
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.Path
@@ -69,6 +70,7 @@ import org.wfanet.measurement.api.v2alpha.FulfillDirectRequisitionRequest
 import org.wfanet.measurement.api.v2alpha.FulfillRequisitionRequest
 import org.wfanet.measurement.api.v2alpha.FulfillRequisitionResponse
 import org.wfanet.measurement.api.v2alpha.GetEventGroupRequest
+import org.wfanet.measurement.api.v2alpha.GetModelLineRequest
 import org.wfanet.measurement.api.v2alpha.Measurement
 import org.wfanet.measurement.api.v2alpha.MeasurementSpecKt
 import org.wfanet.measurement.api.v2alpha.MeasurementSpecKt.reachAndFrequency
@@ -266,8 +268,15 @@ class ResultsFulfillerAppTest {
     }
   }
 
+  @Test fun `runWork processes requisition successfully`() = runBlocking { runDirectWork() }
+
   @Test
-  fun `runWork processes requisition successfully`() = runBlocking {
+  fun `runWork looks up the historical source by its Kingdom name but checks storage by alias`() =
+    runBlocking {
+      runDirectWork(historicalStorageId = "legacy-storage")
+    }
+
+  private suspend fun runDirectWork(historicalStorageId: String? = null) {
     val subscriber =
       Subscriber(
         projectId = PROJECT_ID,
@@ -299,11 +308,26 @@ class ResultsFulfillerAppTest {
     val testWorkItemAttempt = workItemAttempt {
       name = "workItems/workItem/workItemAttempts/workItemAttempt"
     }
+    val visibleLine =
+      if (historicalStorageId == null) "some-model-line"
+      else "modelProviders/provider/modelSuites/suite/modelLines/visible"
+    val storageLine =
+      historicalStorageId?.let { "modelProviders/provider/modelSuites/suite/modelLines/$it" }
+    val start = FIRST_EVENT_DATE.atStartOfDay().toInstant(ZoneOffset.UTC)
+    val end = FIRST_EVENT_DATE.plusDays(1).atStartOfDay().toInstant(ZoneOffset.UTC)
     val workItemParams =
       createWorkItemParams(
         ResultsFulfillerParams.NoiseParams.NoiseType.NONE,
         resultMinimumThresholds = null,
         disableMultiPartyFrequencyVectorSuppression = false,
+        historicalDataSource =
+          storageLine?.let {
+            it to
+              ResultsFulfillerParams.ModelLineDataSource.newBuilder()
+                .setBlobUriPrefix("$IMPRESSIONS_METADATA_FILE_URI_PREFIX/history")
+                .setKingdomModelLine(visibleLine)
+                .build()
+          },
       )
     val workItem = createWorkItem(workItemParams)
     workItemAttemptsServiceMock.stub {
@@ -319,6 +343,13 @@ class ResultsFulfillerAppTest {
     Files.createDirectories(tmpPath.resolve(REQUISITIONS_BUCKET).toPath())
     val requisitionsStorageClient = SelectedStorageClient(REQUISITIONS_FILE_URI, tmpPath)
 
+    val requisition =
+      if (storageLine == null) REQUISITION
+      else
+        REQUISITION.copy {
+          measurementSpec =
+            signMeasurementSpec(MEASUREMENT_SPEC.copy { modelLine = visibleLine }, MC_SIGNING_KEY)
+        }
     val requisitionValidator =
       RequisitionsValidator(
         privateEncryptionKey = TestRequisitionData.EDP_DATA.privateEncryptionKey,
@@ -331,12 +362,24 @@ class ResultsFulfillerAppTest {
           requisitionValidator = requisitionValidator,
           throttler = throttler,
         )
-        .groupRequisitions(listOf(REQUISITION))
+        .groupRequisitions(listOf(requisition))
+        .single()
+    val group =
+      if (storageLine == null) groupedRequisitions
+      else
+        groupedRequisitions
+          .toBuilder()
+          .setSelectedModelLine(storageLine)
+          .setRequireModelLineFinalization(true)
+          .setReportInterval(
+            interval {
+              startTime = start.toProtoTime()
+              endTime = end.toProtoTime()
+            }
+          )
+          .build()
     // Add requisitions to storage
-    requisitionsStorageClient.writeBlob(
-      REQUISITIONS_BLOB_KEY,
-      Any.pack(groupedRequisitions.single()).toByteString(),
-    )
+    requisitionsStorageClient.writeBlob(REQUISITIONS_BLOB_KEY, Any.pack(group).toByteString())
 
     val kmsClients = getKmsClientMap()
     val kmsClient = kmsClients.getValue(EDP_NAME)
@@ -363,8 +406,22 @@ class ResultsFulfillerAppTest {
 
     writeImpressionMetadata(tmpPath, serializedEncryptionKey)
 
-    val start = FIRST_EVENT_DATE.atStartOfDay().toInstant(ZoneOffset.UTC)
-    val end = FIRST_EVENT_DATE.plusDays(1).atStartOfDay().toInstant(ZoneOffset.UTC)
+    if (historicalStorageId != null) {
+      // Filesystem storage does not carry blob metadata. An unprocessed marker proves the app
+      // reached the finalization check in the alias directory after the Kingdom lookup succeeded.
+      val done =
+        tmpPath.resolve(
+          "$IMPRESSIONS_METADATA_BUCKET/history/model-line/$historicalStorageId/$FIRST_EVENT_DATE/done"
+        )
+      done.parentFile.mkdirs()
+      done.writeText("done")
+      whenever(modelLinesServiceMock.getModelLine(any())).thenAnswer { invocation ->
+        if (invocation.getArgument<GetModelLineRequest>(0).name != visibleLine) {
+          throw Status.NOT_FOUND.asRuntimeException()
+        }
+        modelLine { name = visibleLine }
+      }
+    }
 
     whenever(impressionMetadataServiceMock.listImpressionMetadata(any()))
       .thenReturn(
@@ -404,13 +461,24 @@ class ResultsFulfillerAppTest {
         getStorageConfig(tmpPath),
         getStorageConfig(tmpPath),
         getStorageConfig(tmpPath),
-        mapOf("some-model-line" to MODEL_LINE_INFO),
+        listOfNotNull(visibleLine, storageLine).associateWith { MODEL_LINE_INFO },
         metrics = ResultsFulfillerMetrics.create(),
         requisitionsThrottler = FakeThrottler(),
         kingdomThrottler = FakeThrottler(),
         logMeasurementValues = false,
         dataProvidersWithTrusTeeV2ClippingMetric = emptySet(),
       )
+    if (storageLine != null) {
+      val exception =
+        assertFailsWith<IllegalStateException> { app.runWork(Any.pack(workItemParams)) }
+      assertThat(exception)
+        .hasMessageThat()
+        .contains("Selected model line $storageLine has an unprocessed completion marker")
+      verifyBlocking(modelLinesServiceMock) {
+        getModelLine(getModelLineRequest { name = visibleLine })
+      }
+      return
+    }
     app.runWork(Any.pack(workItemParams))
 
     verifyBlocking(requisitionsServiceMock, times(1)) { fulfillDirectRequisition(any()) }
@@ -1737,11 +1805,13 @@ class ResultsFulfillerAppTest {
     noiseType: ResultsFulfillerParams.NoiseParams.NoiseType,
     resultMinimumThresholds: ResultMinimumThresholds?,
     disableMultiPartyFrequencyVectorSuppression: Boolean,
+    historicalDataSource: Pair<String, ResultsFulfillerParams.ModelLineDataSource>? = null,
   ): WorkItemParams {
     return workItemParams {
       appParams =
         resultsFulfillerParams {
             dataProvider = EDP_NAME
+            historicalDataSource?.let { (source, config) -> modelLineDataSources[source] = config }
             this.storageParams =
               ResultsFulfillerParamsKt.storageParams {
                 labeledImpressionsBlobDetailsUriPrefix = IMPRESSIONS_METADATA_FILE_URI_PREFIX

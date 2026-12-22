@@ -1610,13 +1610,43 @@ class ResultsFulfillerTest {
       assertStorageAliasFulfillment(embeddedAlias = true, aliasConfigured = true)
     }
 
+  @Test
+  fun `runWork fulfills cutover work using the selected storage alias and visible Kingdom line`() =
+    runBlocking {
+      assertStorageAliasFulfillment(embeddedAlias = true, cutover = true)
+    }
+
+  @Test
+  fun `runWork rejects a historical alias pointing to a different external model line`() =
+    runBlocking {
+      val unrelated = "modelProviders/provider/modelSuites/suite/modelLines/unrelated"
+      val error =
+        assertFailsWith<IllegalArgumentException> {
+          assertStorageAliasFulfillment(
+            embeddedAlias = true,
+            cutover = true,
+            kingdomModelLine = unrelated,
+          )
+        }
+      assertThat(error).hasMessageThat().contains("Invalid kingdom_model_line $unrelated")
+      verifyBlocking(modelLinesServiceMock, never()) { getModelLine(any()) }
+    }
+
   private suspend fun assertStorageAliasFulfillment(
     embeddedAlias: Boolean,
     aliasConfigured: Boolean = false,
+    cutover: Boolean = false,
+    kingdomModelLine: String = "some-model-line",
   ) {
-    val mappedModelLine = "mapped-model-line"
+    val storageId = "legacy-storage"
+    val mappedModelLine =
+      if (cutover) "modelProviders/provider/modelSuites/suite/modelLines/$storageId"
+      else "mapped-model-line"
     whenever(modelLinesServiceMock.getModelLine(any())).thenAnswer { invocation ->
       val requestedLine = invocation.getArgument<GetModelLineRequest>(0).name
+      if (cutover && requestedLine == mappedModelLine) {
+        throw Status.NOT_FOUND.asRuntimeException()
+      }
       modelLine {
         name = requestedLine
         eventTemplateVersion = if (requestedLine == mappedModelLine) 2 else 1
@@ -1673,11 +1703,35 @@ class ResultsFulfillerTest {
       listOf(DIRECT_RNF_REQUISITION),
       modelLine = mappedModelLine,
     )
+    val markerStorage = mock<SelectedStorageClient>()
+    if (cutover) {
+      for (date in dates) {
+        val prefix = "history/model-line/$storageId/$date/"
+        whenever(markerStorage.listBlobs(prefix))
+          .thenReturn(
+            flow {
+              emit(
+                mock {
+                  on { blobKey }.thenReturn("${prefix}done")
+                  on { metadata }.thenReturn(mapOf("synced-by" to "data-availability-sync"))
+                }
+              )
+            }
+          )
+      }
+    }
     val impressionsMetadataService =
       ImpressionDataSourceProvider(
         impressionMetadataStub = impressionMetadataStub,
         dataProvider = "dataProviders/123",
         impressionsMetadataStorageConfig = StorageConfig(rootDirectory = metadataTmpPath),
+        modelLineDataSources =
+          if (cutover) {
+            mapOf(mappedModelLine to ModelLineDataSource("file:///bucket/history", null, null))
+          } else {
+            emptyMap()
+          },
+        modelLineStorageClientFactory = { markerStorage },
       )
 
     val fulfillerSelector =
@@ -1706,6 +1760,13 @@ class ResultsFulfillerTest {
         if (embeddedAlias) {
           selectedModelLine = mappedModelLine
         }
+        if (cutover) {
+          requireModelLineFinalization = true
+          reportInterval = interval {
+            startTime = TIME_RANGE.start.toProtoTime()
+            endTime = TIME_RANGE.endExclusive.toProtoTime()
+          }
+        }
       }
 
     val resultsFulfiller =
@@ -1720,8 +1781,11 @@ class ResultsFulfillerTest {
         groupedRequisitions = groupedRequisitions,
         modelLineInfoMap =
           buildMap {
-            put("some-model-line", MODEL_LINE_INFO.copy(localAlias = mappedModelLine))
-            if (aliasConfigured) {
+            put(
+              "some-model-line",
+              if (cutover) MODEL_LINE_INFO else MODEL_LINE_INFO.copy(localAlias = mappedModelLine),
+            )
+            if (aliasConfigured || cutover) {
               put(mappedModelLine, MODEL_LINE_INFO)
             }
           },
@@ -1732,6 +1796,7 @@ class ResultsFulfillerTest {
         fulfillerSelector = fulfillerSelector,
         wholeBlobEntityTypes = emptySet(),
         metrics = metrics,
+        kingdomModelLines = if (cutover) mapOf(mappedModelLine to kingdomModelLine) else emptyMap(),
       )
 
     resultsFulfiller.fulfillRequisitions()
@@ -1748,6 +1813,9 @@ class ResultsFulfillerTest {
         ImpressionMetadataServiceCoroutineImplBase::listImpressionMetadata,
       )
     assertThat(request.filter.modelLine).isEqualTo(mappedModelLine)
+    if (cutover) {
+      verifyBlocking(requisitionsServiceMock) { fulfillDirectRequisition(any()) }
+    }
   }
 
   @Test
