@@ -104,7 +104,7 @@ message Requisition {
   // Index of this [Requisition][]'s base vector among the `Computation`'s
   // vectors, which is what [VectorSet.base_vectors][] references.
   //
-  // Copied by the Kingdom from the `Measurement.Multimeasurement.Vector.index`
+  // Copied by the Kingdom from the `Measurement.MultiMeasurement.Vector.index`
   // the `MeasurementConsumer` assigned. A Duchy resolves a base vector from
   // the [Requisition][] its blob arrived on. Set only for a multimeasurement.
   optional int32 vector_index = 8;
