@@ -20,6 +20,10 @@ import com.google.protobuf.Timestamp
 import com.google.type.Date
 import com.google.type.DateTime
 import com.google.type.copy
+import java.time.DayOfWeek
+import java.time.LocalDate
+import java.time.temporal.TemporalAdjusters
+import org.wfanet.measurement.common.toLocalDate
 import org.wfanet.measurement.common.toTimestamp
 import org.wfanet.measurement.internal.reporting.v2.BasicReport
 import org.wfanet.measurement.internal.reporting.v2.EventFilter
@@ -94,6 +98,12 @@ object BasicReportProcessedResultsTransformation {
 
     val reportStartTimestamp: Timestamp =
       basicReport.details.reportingInterval.effectiveReportStart.toTimestamp()
+
+    // The external IDs of the effective ReportingImpressionQualificationFilters, null for custom.
+    val impressionQualificationFilterIds: List<String?> =
+      basicReport.details.effectiveImpressionQualificationFiltersList.map {
+        it.externalImpressionQualificationFilterId.ifEmpty { null }
+      }
 
     return buildList {
       for (resultGroupSpec in basicReport.details.resultGroupSpecsList) {
@@ -189,6 +199,8 @@ object BasicReportProcessedResultsTransformation {
           results +=
             buildResults(
               reportStart = basicReport.details.reportingInterval.effectiveReportStart,
+              reportEndDate = basicReport.details.reportingInterval.reportEnd,
+              impressionQualificationFilterIds = impressionQualificationFilterIds,
               resultGroupSpec = resultGroupSpec,
               reportStartTimestamp = reportStartTimestamp,
               reportingUnitSummary = reportingUnitSummary,
@@ -510,9 +522,14 @@ object BasicReportProcessedResultsTransformation {
    *   ReportingUnit. Is empty if it isn't used.
    * @param supportedGroupings every [ReportingSetResult.Dimension.Grouping] the event template
    *   supports
+   * @param reportEndDate [Date] for the end of the report
+   * @param impressionQualificationFilterIds external IDs of the effective
+   *   ReportingImpressionQualificationFilters, null for the custom one
    */
   private fun buildResults(
     reportStart: DateTime,
+    reportEndDate: Date,
+    impressionQualificationFilterIds: List<String?>,
     resultGroupSpec: ResultGroupSpec,
     reportStartTimestamp: Timestamp,
     reportingUnitSummary: ResultGroup.MetricMetadata.ReportingUnitSummary,
@@ -539,8 +556,11 @@ object BasicReportProcessedResultsTransformation {
     val reportingWindowResultValuesMap: Map<ReportingWindowResultKey, ReportingWindowResultValues> =
       reportingWindowResultValuesByResultGroupSpecKey[resultGroupSpecKey]
         ?: buildSuppressedReportingWindowResultValues(
+          resultGroupSpec,
           resultGroupSpecKey,
-          reportingWindowResultValuesByResultGroupSpecKey,
+          LocalDate.of(reportStart.year, reportStart.month, reportStart.day),
+          reportEndDate.toLocalDate(),
+          impressionQualificationFilterIds,
           supportedGroupings,
           buildSet {
             if (reportingUnitReportingSetId.isNotEmpty()) {
@@ -928,45 +948,93 @@ object BasicReportProcessedResultsTransformation {
    * Builds zero-valued results for a breakdown whose cells were all suppressed, so that it has no
    * [ReportingSetResult].
    *
-   * The breakdown has a result for each of [groupings] over its fields, in each window of a
-   * reported breakdown with the same frequency and filters. Every metric is 0. There are no results
-   * when no such breakdown was reported.
+   * The breakdown has a result for each of [groupings] over its fields, in each window that
+   * [resultGroupSpec] requests over [reportStart, reportEnd) and for each of
+   * [impressionQualificationFilterIds]. Every metric is 0.
    */
   private fun buildSuppressedReportingWindowResultValues(
+    resultGroupSpec: ResultGroupSpec,
     resultGroupSpecKey: ResultGroupSpecKey,
-    reportingWindowResultValuesByResultGroupSpecKey:
-      Map<ResultGroupSpecKey, Map<ReportingWindowResultKey, ReportingWindowResultValues>>,
+    reportStart: LocalDate,
+    reportEnd: LocalDate,
+    impressionQualificationFilterIds: List<String?>,
     groupings: Collection<ReportingSetResult.Dimension.Grouping>,
     externalReportingSetIds: Set<String>,
   ): Map<ReportingWindowResultKey, ReportingWindowResultValues> {
-    val windowKeys: Set<ReportingWindowResultKey> =
-      reportingWindowResultValuesByResultGroupSpecKey
-        .filterKeys {
-          it.metricFrequencySpec == resultGroupSpecKey.metricFrequencySpec &&
-            it.eventFilters == resultGroupSpecKey.eventFilters
-        }
-        .values
-        .flatMap { it.keys }
-        .map { it.copy(grouping = ReportingSetResult.Dimension.Grouping.getDefaultInstance()) }
-        .toSet()
+    val windowEnds: List<LocalDate> =
+      buildWindowEnds(resultGroupSpec.metricFrequency, reportStart, reportEnd)
+    val metricSpec: ResultGroupMetricSpec = resultGroupSpec.resultGroupMetricSpec
+    // Like the ReportingSetResults of the multimeasurement results, a window has a start date only
+    // when its weekly non-cumulative values are requested.
+    val hasNonCumulativeStart: Boolean =
+      resultGroupSpec.metricFrequency.selectorCase == MetricFrequencySpec.SelectorCase.WEEKLY &&
+        (metricSpec.reportingUnit.hasNonCumulative() ||
+          metricSpec.component.hasNonCumulative() ||
+          metricSpec.component.hasNonCumulativeUnique())
+    val windowStarts: List<LocalDate> = listOf(reportStart) + windowEnds.dropLast(1)
     val breakdownGroupings: Set<ReportingSetResult.Dimension.Grouping> =
       groupings.filter { it.valueByPathMap.keys == resultGroupSpecKey.groupingFields }.toSet()
     val zero = ReportingSetResult.ReportingWindowResult.ReportResultValues.getDefaultInstance()
     return buildMap {
       for (grouping in breakdownGroupings) {
-        for (windowKey in windowKeys) {
-          put(
-            windowKey.copy(grouping = grouping),
-            ReportingWindowResultValues(
-              populationSize = 0L,
-              reportResultValuesByExternalReportingSetId =
-                externalReportingSetIds.associateWith { zero }.toMutableMap(),
-            ),
-          )
+        for (impressionQualificationFilterId in impressionQualificationFilterIds) {
+          for ((windowStart, windowEnd) in windowStarts.zip(windowEnds)) {
+            put(
+              ReportingWindowResultKey(
+                grouping = grouping,
+                nonCumulativeWindowStartDate =
+                  if (hasNonCumulativeStart) windowStart.toProtoDate() else null,
+                windowEndDate = windowEnd.toProtoDate(),
+                externalImpressionQualificationFilterId = impressionQualificationFilterId,
+              ),
+              ReportingWindowResultValues(
+                populationSize = 0L,
+                reportResultValuesByExternalReportingSetId =
+                  externalReportingSetIds.associateWith { zero }.toMutableMap(),
+              ),
+            )
+          }
         }
       }
     }
   }
+
+  /**
+   * Returns the window ends of [metricFrequency] over [reportStart, reportEnd), ascending, the last
+   * being [reportEnd].
+   *
+   * This follows `MultimeasurementCompiler`, which plans the windows of multimeasurement
+   * BasicReports: weekly windows end on the given day of the week, with partial first and last
+   * windows.
+   */
+  @Suppress("WHEN_ENUM_CAN_BE_NULL_IN_JAVA") // Protobuf case fields cannot be null.
+  private fun buildWindowEnds(
+    metricFrequency: MetricFrequencySpec,
+    reportStart: LocalDate,
+    reportEnd: LocalDate,
+  ): List<LocalDate> {
+    return when (metricFrequency.selectorCase) {
+      MetricFrequencySpec.SelectorCase.TOTAL -> listOf(reportEnd)
+      MetricFrequencySpec.SelectorCase.WEEKLY -> {
+        val dayOfWeek = DayOfWeek.valueOf(metricFrequency.weekly.name)
+        buildList {
+          var end: LocalDate = reportStart.with(TemporalAdjusters.nextOrSame(dayOfWeek))
+          if (end == reportStart) {
+            end = end.plusWeeks(1)
+          }
+          while (end < reportEnd) {
+            add(end)
+            end = end.plusWeeks(1)
+          }
+          add(reportEnd)
+        }
+      }
+      MetricFrequencySpec.SelectorCase.SELECTOR_NOT_SET -> emptyList()
+    }
+  }
+
+  private fun LocalDate.toProtoDate(): Date =
+    Date.newBuilder().setYear(year).setMonth(monthValue).setDay(dayOfMonth).build()
 
   /**
    * Returns the reach unique to a component: the reach of the ReportingUnit less that of the
