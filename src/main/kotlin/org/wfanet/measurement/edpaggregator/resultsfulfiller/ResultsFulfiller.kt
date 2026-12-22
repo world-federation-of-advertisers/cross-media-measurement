@@ -106,6 +106,7 @@ import org.wfanet.measurement.edpaggregator.validation.EdpValidationPostProcesso
  * @param privateEncryptionKey Private key used to decrypt `RequisitionSpec`s.
  * @param groupedRequisitions The grouped requisitions to fulfill.
  * @param modelLineInfoMap Map of model line to [ModelLineInfo] providing descriptors and indexes.
+ * @param kingdomModelLines Explicit Kingdom model line names by storage key for cutover groups.
  * @param pipelineConfiguration Configuration for the event processing pipeline.
  * @param impressionDataSourceProvider Service to resolve impression metadata and sources.
  * @param kmsClient KMS client for accessing encrypted resources in storage.
@@ -134,6 +135,7 @@ class ResultsFulfiller(
   private val privateEncryptionKey: PrivateKeyHandle,
   private val groupedRequisitions: GroupedRequisitions,
   private val modelLineInfoMap: Map<String, ModelLineInfo>,
+  private val kingdomModelLines: Map<String, String>,
   private val pipelineConfiguration: PipelineConfiguration,
   private val impressionDataSourceProvider: ImpressionDataSourceProvider,
   private val kmsClient: KmsClient?,
@@ -148,7 +150,6 @@ class ResultsFulfiller(
   private val listRetryBackoff: ExponentialBackoff = ExponentialBackoff(),
   private val metrics: ResultsFulfillerMetrics,
   private val impressionValidator: RequisitionImpressionValidator? = null,
-  private val kingdomModelLines: Map<String, String> = emptyMap(),
 ) {
 
   private val providerMetricAttributes =

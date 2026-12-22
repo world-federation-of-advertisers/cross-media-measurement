@@ -176,6 +176,7 @@ object ResultsFulfillerTestHelper {
           provider.privateEncryptionKey,
           group,
           modelLineInfos,
+          kingdomModelLines = emptyMap(),
           PipelineConfiguration(16, 4, 2, 2, 2),
           sourceProvider,
           kmsClient,
