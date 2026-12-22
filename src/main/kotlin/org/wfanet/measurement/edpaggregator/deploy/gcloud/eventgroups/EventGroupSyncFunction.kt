@@ -245,6 +245,8 @@ class EventGroupSyncFunction() : WorkItemCloudFunction() {
     val input = EventGroupSyncWorkItem.parse(workItem)
     val config =
       runtimeConfigs.configsList.single { it.dataProvider == input.appParams.dataProvider }
+    val failureAttributes = Attributes.of(DATA_PROVIDER_NAME_ATTRIBUTE, config.dataProvider)
+    functionFailureCounter.add(0, failureAttributes)
     val channel =
       createSecureComputationControlPlaneChannel(
         EnvVars.checkNotNullOrEmpty("SECURE_COMPUTATION_CONTROL_PLANE_TARGET"),
@@ -269,6 +271,7 @@ class EventGroupSyncFunction() : WorkItemCloudFunction() {
           updateRetryDelay = { attempt ->
             delay(ExponentialBackoff().durationForAttempt(attempt).toMillis())
           },
+          recordConfigurationFailure = { functionFailureCounter.add(1, failureAttributes) },
         )
       return processor.createInvocation(
         input,

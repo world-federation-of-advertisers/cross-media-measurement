@@ -1580,8 +1580,15 @@ Configure `entity_key_types` for every entity type in the provider's uploads.
 An empty list uses the Kingdom default of `campaign`, which also covers
 reference-ID-only rows. A reference-ID mapping adds `campaign` and its mapped
 type to the lookup. A valid row outside the resulting filter fails the sync.
-The error log identifies the data provider and the missing type. Update the
-provider's config before rerunning the upload.
+The error log identifies the data provider and the missing type. The Event
+Group Sync function-failure metric identifies the provider.
+
+Redeploy EventGroupSync with the corrected configuration before retrying. For
+queued uploads, confirm that the source object generation is still current,
+then call `RetryWorkItem` with the failed WorkItem's current generation. If a
+newer source generation has superseded the failed upload, process the newer
+upload. For a legacy HTTP upload, rerun the sync after the new configuration
+is active. [RetryWorkItem example](#recovering-after-correcting-a-queue-mapping)
 
 Set `event_group_reference_id_entity_key_mapping` only when one entity type's
 IDs are equivalent to legacy event-group reference IDs. Both

@@ -94,6 +94,7 @@ internal class EventGroupSyncWorkItemProcessor(
   private val activeAttemptDelay: suspend () -> Unit,
   private val renewalDelay: suspend () -> Unit,
   private val updateRetryDelay: suspend (Int) -> Unit,
+  private val recordConfigurationFailure: () -> Unit,
 ) {
   private val runner =
     WorkItemRunner(
@@ -141,7 +142,10 @@ internal class EventGroupSyncWorkItemProcessor(
           generateSequence<Throwable>(error) { it.cause }
             .filterIsInstance<EventGroupSync.UnconfiguredEntityTypeException>()
             .firstOrNull()
-            ?.let { logger.log(Level.WARNING, it.message, it) }
+            ?.let {
+              recordConfigurationFailure()
+              logger.log(Level.WARNING, it.message, it)
+            }
         }
       }
     return WorkItemInvocation(
