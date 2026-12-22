@@ -1941,6 +1941,7 @@ class EventGroupSyncFunctionTest() {
 
     val config = eventGroupSyncConfig {
       dataProvider = "some-data-provider"
+      entityKeyTypes += listOf("campaign", "creative")
       eventGroupsBlobUri = "file:///some/path/campaigns-blob-uri.binpb"
       eventGroupMapBlobUri = "file:///some/other/path/event-groups-map-uri"
       this.cmmsConnection = transportLayerSecurityParams {
