@@ -399,13 +399,11 @@ jobs:
           IMPRESSION_VALIDATION_BASELINE: ${{ needs.record-start.outputs.baseline }}
         run: |
           set -euo pipefail
-          # Impression validation doesn't cover TrusTEE v2 multimeasurement requisitions yet, so an
-          # environment whose test MeasurementConsumer computes its BasicReports that way has none.
-          mc="$(jq -r '.MC_NAME // empty' ".github/env-configs/${ENVIRONMENT}/cmms.json")"
-          cue="src/main/k8s/${ENVIRONMENT}/reporting_v2_gke.cue"
-          if [[ -n "$mc" && -f "$cue" ]] \
-            && grep -E '^\s*_multimeasurementBasicReportsMeasurementConsumers:' "$cue" | grep -qF "\"${mc}\""; then
-            echo "::notice::${mc} computes its BasicReports through TrusTEE v2 multimeasurements, which impression validation doesn't cover yet. Skipping."
+          # The Results Fulfiller validates impressions only for a DataProvider whose params set
+          # impression_validation, so an environment that sets it for none has nothing to check.
+          if ! grep -qE '^\s*impression_validation\s*\{' \
+            "src/main/terraform/gcloud/cmms/envs/${ENVIRONMENT}/requisition-fetcher-config.textproto"; then
+            echo "::notice::No DataProvider in ${ENVIRONMENT} has impression_validation configured. Skipping."
             exit 0
           fi
           baseline=$(mktemp)
