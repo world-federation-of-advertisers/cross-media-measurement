@@ -19,6 +19,7 @@ package org.wfanet.measurement.reporting.service.api.v2alpha
 import com.github.benmanes.caffeine.cache.Caffeine
 import com.google.protobuf.Any as ProtoAny
 import com.google.protobuf.ByteString
+import com.google.protobuf.CodedOutputStream
 import com.google.protobuf.Duration as ProtoDuration
 import com.google.protobuf.duration
 import com.google.protobuf.kotlin.unpack
@@ -52,6 +53,7 @@ import kotlin.random.Random
 import kotlin.text.isNullOrBlank
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -69,6 +71,7 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.flow.transform
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
@@ -78,6 +81,7 @@ import org.jetbrains.annotations.NonBlockingExecutor
 import org.wfanet.measurement.access.client.v1alpha.Authorization
 import org.wfanet.measurement.access.client.v1alpha.check
 import org.wfanet.measurement.api.ApiKeyCredentials
+import org.wfanet.measurement.api.v2alpha.BatchCreateMeasurementsRequest
 import org.wfanet.measurement.api.v2alpha.BatchGetMeasurementsResponse
 import org.wfanet.measurement.api.v2alpha.Certificate
 import org.wfanet.measurement.api.v2alpha.CertificatesGrpcKt.CertificatesCoroutineStub
@@ -363,6 +367,8 @@ class MetricsService(
 
     // Shared by every incoming Metrics RPC: outer Report parallelism must not multiply this limit.
     private val kingdomRpcSemaphore = Semaphore(kingdomMeasurementBatchConcurrency)
+    // Bound the prepared create batches, including batches waiting to send or save acknowledged IDs.
+    private val preparedCreateBatchSemaphore = Semaphore(kingdomMeasurementBatchConcurrency)
 
     private data class ResourceNameApiAuthenticationKey(
       val name: String,
@@ -586,15 +592,61 @@ class MetricsService(
             .collect {}
         }
 
-      submitBatchRequests(
-          pendingCmmsMeasurements,
-          kingdomMeasurementCreateBatchSize,
-          callBatchCreateMeasurementsRpc,
-          concurrency = kingdomMeasurementBatchConcurrency,
-        ) { _: Unit ->
-          emptyList<Unit>()
+      dispatchMeasurementCreateBatches(
+        pendingCmmsMeasurements,
+        measurementConsumerCreds.resourceKey.toName(),
+        callBatchCreateMeasurementsRpc,
+      )
+    }
+
+    private suspend fun dispatchMeasurementCreateBatches(
+      pendingMeasurements: Flow<PendingCmmsMeasurement>,
+      parent: String,
+      createBatch: suspend (List<PendingCmmsMeasurement>) -> Unit,
+    ) = coroutineScope {
+      val parentBytes =
+        CodedOutputStream.computeStringSize(BatchCreateMeasurementsRequest.PARENT_FIELD_NUMBER, parent)
+      var pendingBatch = mutableListOf<PendingCmmsMeasurement>()
+      var pendingBytes = parentBytes
+
+      suspend fun dispatch() {
+        val batch = pendingBatch
+        pendingBatch = mutableListOf()
+        pendingBytes = parentBytes
+        // Wait before preparing more batches. A large report can otherwise retain every encrypted
+        // request while the current batches are waiting for Kingdom or for ID linkage.
+        preparedCreateBatchSemaphore.acquire()
+        launch(start = CoroutineStart.UNDISPATCHED) {
+          try {
+            currentCoroutineContext().ensureActive()
+            createBatch(batch)
+          } finally {
+            preparedCreateBatchSemaphore.release()
+          }
         }
-        .collect {}
+      }
+
+      pendingMeasurements.collect { measurement ->
+        val requestBytes =
+          CodedOutputStream.computeMessageSize(
+            BatchCreateMeasurementsRequest.REQUESTS_FIELD_NUMBER,
+            measurement.request,
+          )
+        if (
+          pendingBatch.isNotEmpty() &&
+            requestBytes > BatchSizeErrors.GRPC_MESSAGE_LIMIT_BYTES - pendingBytes
+        ) {
+          dispatch()
+        }
+        pendingBatch.add(measurement)
+        pendingBytes += requestBytes
+        if (pendingBatch.size == kingdomMeasurementCreateBatchSize) {
+          dispatch()
+        }
+      }
+      if (pendingBatch.isNotEmpty()) {
+        dispatch()
+      }
     }
 
     private fun measurementCreationTraceAttributes(

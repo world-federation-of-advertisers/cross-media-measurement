@@ -29,7 +29,7 @@ object BatchSizeErrors {
   const val DOMAIN = "halo.wfanet.org"
   const val REASON = "BATCH_TOO_LARGE"
 
-  private const val GRPC_MESSAGE_LIMIT_BYTES = 4 * 1024 * 1024
+  const val GRPC_MESSAGE_LIMIT_BYTES = 4 * 1024 * 1024
 
   /** Checks the serialized protobuf against gRPC's default receive limit before sending it. */
   fun checkMessageSize(message: Message) {
