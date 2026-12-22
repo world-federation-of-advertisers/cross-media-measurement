@@ -70,6 +70,9 @@ class CellNoise(private val params: CellPrivacyParams) {
    * histogram chooses, with seeded Gaussian draws charged at the compiled-in privacy params, as the
    * EDP Aggregator counts a `DataProvider`'s impressions. Otherwise they are exact and uncapped.
    */
+  // TODO(world-federation-of-advertisers/cross-media-measurement#5354): Scale these impressions to
+  //  the whole population, as reported impressions are, and add the sampling variance to the
+  //  scaled noise variance.
   fun impressions(cell: QueryEvaluator.Cell): Impressions {
     if (!noised) {
       return Impressions(cell.impressions, variance = 0.0, clip = null)
