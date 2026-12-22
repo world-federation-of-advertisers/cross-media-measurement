@@ -1423,6 +1423,30 @@ class ResultsFulfillerTest {
       verifyBlocking(requisitionMetadataServiceMock, never()) { fulfillRequisitionMetadata(any()) }
     }
 
+  @Test
+  fun `runWork fails when the cutover replacement is missing from Kingdom`() = runBlocking {
+    val replacement = "modelProviders/provider/modelSuites/suite/modelLines/replacement"
+    val failure =
+      fulfillVersionedFilter(
+        kingdomModelLine = null,
+        selectedModelLine = replacement,
+        visibleVersion = 1,
+      )
+
+    val status =
+      generateSequence(failure) { it.cause }.filterIsInstance<StatusException>().firstOrNull()
+    assertThat(status?.status?.code).isEqualTo(Status.Code.NOT_FOUND)
+    verifyBlocking(modelLinesServiceMock) {
+      getModelLine(getModelLineRequest { name = replacement })
+    }
+    verifyBlocking(modelLinesServiceMock, never()) {
+      getModelLine(getModelLineRequest { name = "some-model-line" })
+    }
+    verifyBlocking(impressionMetadataServiceMock, never()) { listImpressionMetadata(any()) }
+    verifyBlocking(requisitionsServiceMock, never()) { fulfillDirectRequisition(any()) }
+    verifyBlocking(requisitionMetadataServiceMock, never()) { fulfillRequisitionMetadata(any()) }
+  }
+
   private fun verifyFilterRefusals(vararg requisitionNames: String) {
     val metadataRefusals = argumentCaptor<RefuseRequisitionMetadataRequest>()
     verifyBlocking(requisitionMetadataServiceMock, times(requisitionNames.size)) {
@@ -1447,7 +1471,8 @@ class ResultsFulfillerTest {
 
   /**
    * Runs a direct requisition against the descriptor from [VersionedEvent]. A null
-   * [kingdomModelLine] represents NOT_FOUND unless [kingdomError] is supplied.
+   * [kingdomModelLine] represents NOT_FOUND unless [kingdomError] is supplied. [visibleVersion]
+   * gives the external line a version for cutover fixtures, even if the selected line is missing.
    */
   private suspend fun fulfillVersionedFilter(
     kingdomModelLine: ModelLine?,
@@ -1464,13 +1489,14 @@ class ResultsFulfillerTest {
       val request = invocation.getArgument<GetModelLineRequest>(0)
       when {
         kingdomError != null -> throw StatusException(kingdomError)
-        kingdomModelLine == null -> throw StatusException(Status.NOT_FOUND)
-        request.name == kingdomModelLine.name -> kingdomModelLine
-        else ->
+        visibleVersion != null && request.name == "some-model-line" ->
           modelLine {
             name = request.name
-            visibleVersion?.let { eventTemplateVersion = it }
+            eventTemplateVersion = visibleVersion
           }
+        kingdomModelLine == null -> throw StatusException(Status.NOT_FOUND)
+        request.name == kingdomModelLine.name -> kingdomModelLine
+        else -> modelLine { name = request.name }
       }
     }
     val impressionsTmpPath = Files.createTempDirectory(null).toFile()
@@ -1604,26 +1630,37 @@ class ResultsFulfillerTest {
 
   @Test
   fun `runWork uses a storage alias when no model line was selected`() = runBlocking {
-    assertStorageAliasFulfillment(embeddedAlias = false)
+    assertStorageRouteFulfillment(embeddedAlias = false)
   }
 
   @Test
   fun `runWork resolves a persisted configured storage alias through the visible Kingdom line`() =
     runBlocking {
-      assertStorageAliasFulfillment(embeddedAlias = true)
+      assertStorageRouteFulfillment(embeddedAlias = true)
     }
 
   @Test
   fun `runWork still uses the visible Kingdom line when the storage alias is separately configured`() =
     runBlocking {
-      assertStorageAliasFulfillment(embeddedAlias = true, aliasConfigured = true)
+      assertStorageRouteFulfillment(embeddedAlias = true, aliasConfigured = true)
     }
 
   @Test
   fun `runWork fulfills cutover work using the selected storage alias and visible Kingdom line`() =
     runBlocking {
-      assertStorageAliasFulfillment(embeddedAlias = true, cutover = true)
+      assertStorageRouteFulfillment(embeddedAlias = true, cutover = true)
     }
+
+  @Test
+  fun `runWork fulfills cutover work from the replacement when versions match`() = runBlocking {
+    val replacementId = "replacement"
+    assertStorageRouteFulfillment(
+      embeddedAlias = true,
+      cutover = true,
+      storageId = replacementId,
+      kingdomModelLine = "modelProviders/provider/modelSuites/suite/modelLines/$replacementId",
+    )
+  }
 
   @Test
   fun `runWork rejects a historical alias pointing to a different external model line`() =
@@ -1631,7 +1668,7 @@ class ResultsFulfillerTest {
       val unrelated = "modelProviders/provider/modelSuites/suite/modelLines/unrelated"
       val error =
         assertFailsWith<IllegalArgumentException> {
-          assertStorageAliasFulfillment(
+          assertStorageRouteFulfillment(
             embeddedAlias = true,
             cutover = true,
             kingdomModelLine = unrelated,
@@ -1641,24 +1678,24 @@ class ResultsFulfillerTest {
       verifyBlocking(modelLinesServiceMock, never()) { getModelLine(any()) }
     }
 
-  private suspend fun assertStorageAliasFulfillment(
+  private suspend fun assertStorageRouteFulfillment(
     embeddedAlias: Boolean,
     aliasConfigured: Boolean = false,
     cutover: Boolean = false,
+    storageId: String = "legacy-storage",
     kingdomModelLine: String = "some-model-line",
   ) {
-    val storageId = "legacy-storage"
     val mappedModelLine =
       if (cutover) "modelProviders/provider/modelSuites/suite/modelLines/$storageId"
       else "mapped-model-line"
     whenever(modelLinesServiceMock.getModelLine(any())).thenAnswer { invocation ->
       val requestedLine = invocation.getArgument<GetModelLineRequest>(0).name
-      if (cutover && requestedLine == mappedModelLine) {
+      if (cutover && requestedLine != "some-model-line" && requestedLine != kingdomModelLine) {
         throw Status.NOT_FOUND.asRuntimeException()
       }
       modelLine {
         name = requestedLine
-        eventTemplateVersion = if (requestedLine == mappedModelLine) 2 else 1
+        eventTemplateVersion = if (!cutover && requestedLine == mappedModelLine) 2 else 1
       }
     }
     val impressionsTmpPath = Files.createTempDirectory(null).toFile()
@@ -1812,11 +1849,12 @@ class ResultsFulfillerTest {
     verifyBlocking(modelLinesServiceMock) {
       getModelLine(getModelLineRequest { name = "some-model-line" })
     }
-    verifyBlocking(modelLinesServiceMock, never()) {
+    val queriesToSelected = if (cutover && kingdomModelLine == mappedModelLine) 1 else 0
+    verifyBlocking(modelLinesServiceMock, times(queriesToSelected)) {
       getModelLine(getModelLineRequest { name = mappedModelLine })
     }
     if (cutover) {
-      verifyBlocking(modelLinesServiceMock, times(1)) { getModelLine(any()) }
+      verifyBlocking(modelLinesServiceMock, times(1 + queriesToSelected)) { getModelLine(any()) }
     }
 
     val request: ListImpressionMetadataRequest =
