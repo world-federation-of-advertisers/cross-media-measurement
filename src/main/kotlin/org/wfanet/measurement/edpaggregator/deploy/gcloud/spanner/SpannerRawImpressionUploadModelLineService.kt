@@ -41,7 +41,9 @@ import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.findInProgr
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.findNewerSnapshotBasis
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.findRawImpressionUploadModelLineByRequestId
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.findRawImpressionUploadModelLinesByRequestIds
+import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getActiveImpressionDeletionFencePolicy
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getImpressionDeletionCutoff
+import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getImpressionDeletionFencePolicy
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getRawImpressionUploadByResourceId
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getRawImpressionUploadId
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.db.getRawImpressionUploadModelLineByResourceIds
@@ -1102,6 +1104,8 @@ class SpannerRawImpressionUploadModelLineService(
               dataProviderResourceId,
               rawImpressionUploadResourceId,
               currentState,
+              nextState,
+              hasRanked = result.markRankingRequestId.isNotEmpty(),
             )
           } else {
             ""
@@ -1262,7 +1266,12 @@ class SpannerRawImpressionUploadModelLineService(
     val upload =
       getRawImpressionUploadByResourceId(dataProviderResourceId, rawImpressionUploadResourceId)
         .rawImpressionUpload
-    if (upload.processingDeferred || upload.evictionOperationId == operationId) return
+    if (
+      upload.processingDeferred ||
+        upload.evictionOperationId == operationId ||
+        getImpressionDeletionFencePolicy(dataProviderResourceId, operationId) != null
+    )
+      return
     throw Status.FAILED_PRECONDITION.withDescription(
         "VID-labeling eviction $operationId is in progress for DataProvider " +
           dataProviderResourceId
@@ -1274,6 +1283,8 @@ class SpannerRawImpressionUploadModelLineService(
     dataProviderResourceId: String,
     rawImpressionUploadResourceId: String,
     currentState: State,
+    nextState: State,
+    hasRanked: Boolean,
   ): String {
     val fence = getVidLabelingEvictionFence(dataProviderResourceId)
     val result =
@@ -1283,6 +1294,24 @@ class SpannerRawImpressionUploadModelLineService(
     if (currentState !in PROCESSING_STATES && result.isHeldForImpressionDeletion(deletionCutoff)) {
       throw Status.FAILED_PRECONDITION.withDescription(
           "RawImpressionUpload $rawImpressionUploadResourceId is held for impression deletion"
+        )
+        .asRuntimeException()
+    }
+    val policy =
+      fence?.let {
+        getImpressionDeletionFencePolicy(dataProviderResourceId, it.evictionOperationId)
+      }
+    val startsRankWork =
+      currentState !in RANK_WRITING_STATES &&
+        (nextState in RANK_WRITING_STATES ||
+          (nextState == State.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_LABELING && hasRanked))
+    if (
+      startsRankWork &&
+        (policy ?: getActiveImpressionDeletionFencePolicy(dataProviderResourceId))?.holdsRankWork ==
+          true
+    ) {
+      throw Status.FAILED_PRECONDITION.withDescription(
+          "Wait for impression deletion to finish rank cleanup before starting memoized labeling"
         )
         .asRuntimeException()
     }
@@ -1306,6 +1335,13 @@ class SpannerRawImpressionUploadModelLineService(
           false,
         )
       }
+      return ""
+    }
+    if (
+      policy != null &&
+        upload.registrationComplete &&
+        !result.isHeldForImpressionDeletion(policy.cutoff)
+    ) {
       return ""
     }
     if (upload.evictionOperationId == fence.evictionOperationId) {
@@ -1398,6 +1434,12 @@ class SpannerRawImpressionUploadModelLineService(
     private const val MAX_PAGE_SIZE = 100
     private const val MAX_BATCH_SIZE = 50
     private const val DEFAULT_PAGE_SIZE = 50
+
+    private val RANK_WRITING_STATES =
+      setOf(
+        State.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_POOL_ASSIGNING,
+        State.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_RANKING,
+      )
 
     private val PROCESSING_STATES =
       setOf(

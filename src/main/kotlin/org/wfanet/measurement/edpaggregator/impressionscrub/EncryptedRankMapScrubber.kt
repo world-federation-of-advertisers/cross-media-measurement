@@ -28,7 +28,7 @@ import org.wfanet.measurement.storage.ConditionalOperationStorageClient
 import org.wfanet.measurement.storage.StorageClient
 
 /**
- * Removes selected event fingerprints while preserving their neighbors' rank and last-seen date.
+ * Removes selected user ID fingerprints while preserving their neighbors' rank and last-seen date.
  */
 class EncryptedRankMapScrubber(private val kmsClient: KmsClient) {
   suspend fun stage(
@@ -69,7 +69,7 @@ class EncryptedRankMapScrubber(private val kmsClient: KmsClient) {
     val actual = MessageDigest.getInstance("SHA-256")
     staged.read().collect {
       check(!RankIndexMap.parseFrom(it).contains(fingerprints)) {
-        "A staged rank map still contains a matching event fingerprint"
+        "A staged rank map still contains a matching user ID fingerprint"
       }
       actual.update(it.asReadOnlyByteBuffer())
     }

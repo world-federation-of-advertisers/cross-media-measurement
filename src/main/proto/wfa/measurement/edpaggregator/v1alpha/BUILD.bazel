@@ -133,6 +133,7 @@ proto_library(
         "@com_google_googleapis//google/api:field_behavior_proto",
         "@com_google_googleapis//google/api:resource_proto",
         "@com_google_googleapis//google/type:date_proto",
+        "@com_google_protobuf//:duration_proto",
     ],
 )
 
@@ -241,6 +242,7 @@ proto_library(
     srcs = ["grouped_requisitions.proto"],
     strip_import_prefix = _IMPORT_PREFIX,
     deps = [
+        "//src/main/proto/wfa/measurement/api/v2alpha:media_type_proto",
         "@com_google_googleapis//google/api:field_behavior_proto",
         "@com_google_googleapis//google/api:resource_proto",
         "@com_google_googleapis//google/type:interval_proto",
@@ -528,6 +530,7 @@ proto_library(
         "@com_google_googleapis//google/api:field_info_proto",
         "@com_google_googleapis//google/api:resource_proto",
         "@com_google_googleapis//google/type:date_proto",
+        "@com_google_protobuf//:timestamp_proto",
     ],
 )
 

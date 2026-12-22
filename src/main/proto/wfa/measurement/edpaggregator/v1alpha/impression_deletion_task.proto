@@ -31,7 +31,7 @@ message ImpressionDeletionTask {
   // Assignment to validate the request and prepare the batch inventory.
   message Plan {}
 
-  // Assignment to stage replacements for one batch from the sealed inventory.
+  // Identifies one batch in the sealed inventory.
   message Batch {
     // Zero-based index in the sealed plan. Must be present even for batch zero.
     optional int32 index = 1;
@@ -40,9 +40,12 @@ message ImpressionDeletionTask {
   // Assignment to publish the replacements and verify cleanup.
   message Apply {}
 
+  // Assignment to clean and verify rank maps before raw replacement staging.
+  message CleanRanks {}
+
   oneof assignment {
-    // Validate the request and seal the inventory before dispatching any
-    // batches.
+    // Start rank cleanup if requested. Otherwise, validate and seal the raw
+    // inventory before dispatching its batches.
     Plan plan = 2;
 
     // Read and stage one batch from the sealed inventory.
@@ -50,5 +53,8 @@ message ImpressionDeletionTask {
 
     // Reconcile the staged plan, publish replacements, and finish cleanup.
     Apply apply = 4;
+
+    // Verify rank cleanup, then inventory and dispatch raw files.
+    CleanRanks clean_ranks = 5;
   }
 }

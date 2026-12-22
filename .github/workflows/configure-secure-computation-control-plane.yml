@@ -127,8 +127,8 @@ jobs:
         cp src/main/k8s/testing/secretfiles/secure_computation_secrets_kustomization.yaml
         "$KUSTOMIZATION_PATH/src/main/k8s/dev/secure_computation_secrets/kustomization.yaml"
 
-    - name: Configure the synthetic dev deletion queue
-      if: fromJSON(steps.cmms-config.outputs.config).IMPRESSION_SCRUB_DEV_FIXTURE_ENABLED == 'true'
+    - name: Configure the synthetic impression deletion queue
+      if: fromJSON(steps.cmms-config.outputs.config).IMPRESSION_DELETION_FIXTURE_ENABLED == 'true'
       run: |
         cat src/main/k8s/dev/impression_deletion_queue.textproto >> \
           "$KUSTOMIZATION_PATH/src/main/k8s/dev/secure_computation_config_files/queues_config.textproto"

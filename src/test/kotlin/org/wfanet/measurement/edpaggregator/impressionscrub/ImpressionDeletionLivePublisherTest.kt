@@ -15,19 +15,19 @@
 package org.wfanet.measurement.edpaggregator.impressionscrub
 
 import com.google.common.truth.Truth.assertThat
-import java.time.LocalDate
+import java.util.concurrent.ConcurrentLinkedQueue
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Test
 import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionDeletionManifests.StagedReplacement
-import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubFileFamily.Generation
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubParams.InputFormat
-import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubRequestParams.ArchivedFilesAction.DELETE_ARCHIVED_FILES
 
 class ImpressionDeletionLivePublisherTest {
   @Test
-  fun reusesReceiptForUnchangedFileAndRestagesChangedGeneration() =
+  fun reusesReceiptsAndScansOnlyLateRegistrations() =
     runBlocking<Unit> {
       val first = family("a", 1)
       val stagedFirst = version(first).copy(uri = "gs://staging/first", generation = 101)
@@ -68,18 +68,6 @@ class ImpressionDeletionLivePublisherTest {
         object : ImpressionScrubCatalog.Session {
           override val eventIdColumns = emptySet<String>()
 
-          override fun activeFiles() = emptyFlow<ScrubObjectVersion>()
-
-          override suspend fun publish(
-            original: ScrubObjectVersion,
-            replacement: ScrubObjectVersion,
-          ) {
-            error("Batch publication needs exact generation checks")
-          }
-
-          override suspend fun purgeRetiredVersions(): Long =
-            error("This test only publishes live files")
-
           override suspend fun publishIfCurrent(
             original: ScrubObjectVersion,
             replacement: ScrubObjectVersion,
@@ -91,42 +79,117 @@ class ImpressionDeletionLivePublisherTest {
         }
       val request =
         ImpressionScrubRequest(
-          ImpressionScrubScope.ReferenceBuckets(
-            "dataProviders/sample",
-            "bucket",
-            false,
-            DELETE_ARCHIVED_FILES,
-          ),
+          ImpressionScrubScope.ReferenceBuckets("dataProviders/sample", "bucket", false),
           ScrubObjectVersion("gs://input/sample", 1),
           InputFormat.PLAINTEXT,
         )
-      ImpressionDeletionLivePublisher(files, 2)
+      ImpressionDeletionLivePublisher(files, 2, maxPublicationsInParallel = 1)
         .publish(
           request,
           ImpressionScrubAttempt(request, 1),
           plan,
           manifests,
-          flowOf(first, currentSecond),
-          session,
+          flowOf(version(currentSecond)),
+          stillRegistered = { it.filterNot { file -> file == version(oldSecond) }.toSet() },
+          session = session,
         )
 
       assertThat(prepared).containsExactly(version(currentSecond))
       assertThat(published)
         .containsExactly(
-          version(currentSecond) to ScrubObjectVersion("gs://staging/delta", 103),
           version(first) to stagedFirst,
+          version(currentSecond) to ScrubObjectVersion("gs://staging/delta", 103),
         )
         .inOrder()
     }
 
-  private fun family(path: String, generation: Long) =
-    ImpressionScrubFileFamily(
-      "gs://raw/scope/$path.parquet",
-      LocalDate.of(2026, 12, 2),
-      Generation(generation, 100),
-      emptyList(),
-    )
+  @Test
+  fun `publishes different names concurrently and serializes generations of one name`() =
+    runBlocking<Unit> {
+      val first = family("a", 1)
+      val next = family("a", 2)
+      val peer = family("b", 3)
+      val originals = listOf(first, next, peer)
+      val manifests = ImpressionDeletionManifests(MemoryImpressionDeletionManifestObjects())
+      val plan =
+        manifests.seal(1, ImpressionDeletionBatchConfiguration(), flowOf(first, next, peer))
+      manifests.recordReceipt(
+        plan,
+        manifests.loadBatch(plan, 0),
+        originals.mapIndexed { index, file ->
+          StagedReplacement(version(file), ScrubObjectVersion("gs://staging/$index", 100L + index))
+        },
+      )
 
-  private fun version(family: ImpressionScrubFileFamily) =
-    ScrubObjectVersion(family.uri, requireNotNull(family.live).number)
+      val firstStarted = CompletableDeferred<Unit>()
+      val peerStarted = CompletableDeferred<Unit>()
+      val firstFinished = CompletableDeferred<Unit>()
+      val published = ConcurrentLinkedQueue<ScrubObjectVersion>()
+      val session =
+        object : ImpressionScrubCatalog.Session {
+          override val eventIdColumns = emptySet<String>()
+
+          override suspend fun publishIfCurrent(
+            original: ScrubObjectVersion,
+            replacement: ScrubObjectVersion,
+          ): Boolean {
+            published.add(original)
+            when (original) {
+              version(first) -> {
+                firstStarted.complete(Unit)
+                peerStarted.await()
+                firstFinished.complete(Unit)
+              }
+              version(peer) -> {
+                firstStarted.await()
+                peerStarted.complete(Unit)
+              }
+              version(next) -> check(firstFinished.isCompleted)
+              else -> error("Unexpected version $original")
+            }
+            return true
+          }
+        }
+      val request =
+        ImpressionScrubRequest(
+          ImpressionScrubScope.ReferenceBuckets("dataProviders/sample", "bucket", false),
+          ScrubObjectVersion("gs://input/sample", 1),
+          InputFormat.PLAINTEXT,
+        )
+      withTimeout(5000L) {
+        ImpressionDeletionLivePublisher(
+            object : ImpressionScrubFiles {
+              override suspend fun readIdFile(request: ImpressionScrubRequest): ByteArray =
+                error("The saved receipts should not need to read the CSV")
+
+              override suspend fun stageParquet(
+                original: ScrubObjectVersion,
+                scope: ImpressionScrubScope.ReferenceBuckets,
+                buckets: Set<String>,
+                attempt: ImpressionScrubAttempt,
+              ): ScrubObjectVersion? = error("The saved receipts should not need to stage files")
+            },
+            maxFilesInParallel = 1,
+            maxPublicationsInParallel = 2,
+          )
+          .publish(
+            request,
+            ImpressionScrubAttempt(request, 1),
+            plan,
+            manifests,
+            emptyFlow(),
+            stillRegistered = { it.toSet() },
+            session = session,
+          )
+      }
+      assertThat(published).containsExactly(version(first), version(next), version(peer))
+      assertThat(published.filter { it.uri == first.version.uri })
+        .containsExactly(version(first), version(next))
+        .inOrder()
+    }
+
+  private fun family(path: String, generation: Long) =
+    RegisteredImpressionFile(ScrubObjectVersion("gs://raw/scope/$path.parquet", generation), 100)
+
+  private fun version(file: RegisteredImpressionFile) = file.version
 }

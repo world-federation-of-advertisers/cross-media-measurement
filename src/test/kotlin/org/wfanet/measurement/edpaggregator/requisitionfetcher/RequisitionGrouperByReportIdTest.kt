@@ -38,6 +38,7 @@ import org.wfanet.measurement.api.v2alpha.EventGroupsGrpcKt.EventGroupsCoroutine
 import org.wfanet.measurement.api.v2alpha.EventGroupsGrpcKt.EventGroupsCoroutineStub
 import org.wfanet.measurement.api.v2alpha.GetEventGroupRequest
 import org.wfanet.measurement.api.v2alpha.MeasurementSpecKt
+import org.wfanet.measurement.api.v2alpha.MediaType
 import org.wfanet.measurement.api.v2alpha.ProtocolConfig
 import org.wfanet.measurement.api.v2alpha.ProtocolConfigKt
 import org.wfanet.measurement.api.v2alpha.RefuseRequisitionRequest
@@ -229,6 +230,33 @@ class RequisitionGrouperByReportIdTest {
         }
       )
     assertThat(result.requisitionsList).hasSize(2)
+  }
+
+  @Test
+  fun `keeps the EventGroup's media types when combining requisitions`(): Unit = runBlocking {
+    eventGroupsServiceMock.stub {
+      onBlocking { getEventGroup(any()) }
+        .thenAnswer { invocation ->
+          val request = invocation.getArgument<GetEventGroupRequest>(0)
+          eventGroup {
+            name = request.name
+            eventGroupReferenceId = "some-event-group-reference-id"
+            mediaTypes += MediaType.VIDEO
+          }
+        }
+    }
+    val r2 =
+      makeRequisitionWithInterval(
+        name = "${TestRequisitionData.EDP_NAME}/requisitions/foo2",
+        startOffsetHours = 1,
+        endOffsetHours = 1,
+      )
+
+    val result =
+      grouper.groupForReport(REPORT_ID, listOf(TestRequisitionData.REQUISITION, r2), GROUP_ID)
+
+    assertThat(checkNotNull(result).eventGroupMapList.single().details.mediaTypesList)
+      .containsExactly(MediaType.VIDEO)
   }
 
   @Test

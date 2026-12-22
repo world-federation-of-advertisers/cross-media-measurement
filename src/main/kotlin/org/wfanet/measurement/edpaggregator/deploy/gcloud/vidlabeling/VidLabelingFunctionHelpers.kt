@@ -23,6 +23,7 @@ import io.grpc.ClientInterceptors
 import io.grpc.ManagedChannel
 import io.opentelemetry.instrumentation.grpc.v1_6.GrpcTelemetry
 import java.io.File
+import java.net.URI
 import java.time.Duration
 import java.util.concurrent.ConcurrentHashMap
 import java.util.logging.Logger
@@ -57,6 +58,23 @@ data class ChannelKey(
  * used identically by [VidLabelingDispatcherFunction] and [VidLabelingMonitorFunction].
  */
 object VidLabelingFunctionHelpers {
+  fun rankMapStorageRoot(config: VidLabelingConfig): String {
+    val bucket = config.vidRankMapStorageParams.gcs.bucketName
+    val prefix = config.vidRankMapBlobPrefix.removeSuffix("/")
+    if (prefix.isEmpty() && config.vidRankMapBlobPrefix.isEmpty()) return "gs://$bucket"
+    val uri = URI.create("gs://$bucket/$prefix")
+    require(
+      uri.rawAuthority == bucket &&
+        uri.rawQuery == null &&
+        uri.rawFragment == null &&
+        uri.rawPath == uri.path &&
+        prefix.split('/').none { it.isEmpty() || it == "." || it == ".." }
+    ) {
+      "vid_rank_map_blob_prefix must be a bucket-relative path without traversal"
+    }
+    return uri.toString()
+  }
+
   private val logger: Logger = Logger.getLogger(this::class.java.name)
   private const val DEFAULT_CHANNEL_SHUTDOWN_DURATION_SECONDS: Long = 3L
   private val channelShutdownDuration =
@@ -238,7 +256,7 @@ object VidLabelingFunctionHelpers {
         vidRankMapStorageParams =
           SubpoolAssignerParamsKt.storageParams {
             gcsProjectId = config.vidRankMapStorageParams.gcs.projectId
-            blobPrefix = "gs://${config.vidRankMapStorageParams.gcs.bucketName}"
+            blobPrefix = rankMapStorageRoot(config)
           }
       }
       if (config.hasSubpoolMapStorageParams()) {

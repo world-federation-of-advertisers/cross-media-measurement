@@ -44,18 +44,11 @@ message ImpressionDeletionDetails {
     EDP_KMS = 2;
   }
 
-  enum ArchivedFilesAction {
-    ARCHIVED_FILES_ACTION_UNSPECIFIED = 0;
-    PURGE_ARCHIVED_FILES = 1;
-    DELETE_ARCHIVED_FILES = 2;
-  }
-
   string reference_bucket_column = 1;
   string request_file_uri = 2;
   int64 request_file_generation = 3;
   InputFormat input_format = 4;
-  ArchivedFilesAction archived_files_action = 5;
-  bool purge_rank_maps = 6;
+  bool purge_rank_maps = 5;
 }
 
 message ImpressionDeletion {
@@ -65,6 +58,7 @@ message ImpressionDeletion {
     APPLYING = 2;
     SUCCEEDED = 3;
     REJECTED = 4;
+    RANKS_CLEANED = 5;
   }
 
   ImpressionDeletionKey key = 1;

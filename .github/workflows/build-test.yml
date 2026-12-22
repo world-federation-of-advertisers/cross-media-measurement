@@ -61,6 +61,11 @@ jobs:
           terraform -chdir=src/main/terraform/gcloud/modules/http-cloud-function test -filter=tests/memory.tftest.hcl -no-color
           python3 src/test/terraform/gcloud/cmms/requisition_fetcher_memory_test.py
 
+      - name: Test EDPA alert policy routing
+        run: |
+          terraform -chdir=src/main/terraform/gcloud/cmms init -backend=false -input=false
+          python3 src/test/terraform/gcloud/cmms/edpa_observability_test.py
+
       - uses: ./.github/actions/setup-ci
         with:
           buildbuddy-api-key: ${{ secrets.BUILDBUDDY_API_KEY }}

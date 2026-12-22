@@ -38,9 +38,7 @@ import org.wfanet.measurement.edpaggregator.telemetry.VidLabelingTraceAttributes
 import org.wfanet.measurement.edpaggregator.v1alpha.LabeledOutputManifest
 import org.wfanet.measurement.edpaggregator.v1alpha.LabeledOutputManifestKt
 import org.wfanet.measurement.edpaggregator.v1alpha.ListRawImpressionUploadCorrectionCandidatesRequestKt
-import org.wfanet.measurement.edpaggregator.v1alpha.ListRawImpressionUploadsRequestKt
 import org.wfanet.measurement.edpaggregator.v1alpha.ListUploadHealingOperationsRequestKt
-import org.wfanet.measurement.edpaggregator.v1alpha.RankIndexBlob
 import org.wfanet.measurement.edpaggregator.v1alpha.RankIndexBlobServiceGrpcKt.RankIndexBlobServiceCoroutineStub
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUpload
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadCorrectionCandidate
@@ -59,18 +57,17 @@ import org.wfanet.measurement.edpaggregator.v1alpha.getRawImpressionUploadCorrec
 import org.wfanet.measurement.edpaggregator.v1alpha.getRawImpressionUploadRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.getUploadHealingOperationRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.labeledOutputManifest
-import org.wfanet.measurement.edpaggregator.v1alpha.listRankIndexBlobsRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.listRawImpressionUploadCorrectionCandidatesRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.listRawImpressionUploadFilesRequest
-import org.wfanet.measurement.edpaggregator.v1alpha.listRawImpressionUploadModelLinesRequest
-import org.wfanet.measurement.edpaggregator.v1alpha.listRawImpressionUploadsRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.listUploadHealingOperationsRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.uploadHealingOperation
 import org.wfanet.measurement.edpaggregator.v1alpha.uploadHealingStep
 import org.wfanet.measurement.edpaggregator.vidlabeler.LabeledImpressionsBlobKeys
 import org.wfanet.measurement.edpaggregator.vidlabeling.DataAvailabilitySyncWorkItemPublisher
 import org.wfanet.measurement.edpaggregator.vidlabeling.RawImpressionUploadManifestClassifier
+import org.wfanet.measurement.edpaggregator.vidlabeling.RawImpressionUploadRevisions
 import org.wfanet.measurement.edpaggregator.vidlabeling.RequestIds
+import org.wfanet.measurement.edpaggregator.vidlabeling.VidLabelingMetadataReader
 import org.wfanet.measurement.internal.edpaggregator.LabeledOutputManifest as InternalLabeledOutputManifest
 import org.wfanet.measurement.internal.edpaggregator.RawImpressionUploadModelLineRecoveryAction as InternalRecoveryAction
 import org.wfanet.measurement.internal.edpaggregator.UploadHealingOperation as InternalOperation
@@ -193,22 +190,31 @@ class VidLabelingHealingController(
   }
 
   /** Result of one controller invocation. */
-  data class RunResult(val processedDataProviders: Int, val failedDataProviders: Int)
+  data class RunResult(
+    val processedDataProviders: Int,
+    val failedDataProviders: Int,
+    /** Whether recovery finished without handled backend or planning failures. */
+    val recoveryChecksCompleted: Boolean = true,
+  )
 
   /** Reconciles draft plans and advances active operations. */
   suspend fun run(): RunResult {
     var processed = 0
     var failed = 0
+    var recoveryChecksCompleted = true
     for (config in dataProviderConfigs.values.sortedBy { it.name }) {
       try {
-        try {
-          reconcileDraft(config)
-        } catch (e: Exception) {
-          // A concurrent plan update or an active deletion can defer reconciliation.
-          if (e.statusCode() != Status.Code.ABORTED) throw e
-        }
-        advanceUntilBlocked(config)
+        val reconciled =
+          try {
+            reconcileDraft(config)
+          } catch (e: Exception) {
+            // A concurrent plan update or an active deletion can defer reconciliation.
+            if (e.statusCode() != Status.Code.ABORTED) throw e
+            false
+          }
+        val advanced = advanceUntilBlocked(config)
         candidateCleaner.purge(config.name)
+        if (!reconciled || !advanced) recoveryChecksCompleted = false
         processed++
       } catch (e: Exception) {
         if (e is CancellationException) throw e
@@ -230,14 +236,15 @@ class VidLabelingHealingController(
         logger.log(Level.WARNING, "Healing controller could not process ${config.name}", e)
       }
     }
-    return RunResult(processed, failed)
+    return RunResult(processed, failed, recoveryChecksCompleted)
   }
 
-  private suspend fun advanceUntilBlocked(config: DataProviderConfig) {
+  private suspend fun advanceUntilBlocked(config: DataProviderConfig): Boolean {
+    var completed = true
     repeat(MAX_TRANSITIONS_PER_RUN) {
-      val before = listOperations(config.name, ACTIVE_STATES).singleOrNull() ?: return
-      advanceActiveOperation(config, before)
-      val after = listOperations(config.name, ACTIVE_STATES).singleOrNull() ?: return
+      val before = listOperations(config.name, ACTIVE_STATES).singleOrNull() ?: return completed
+      if (!advanceActiveOperation(config, before)) completed = false
+      val after = listOperations(config.name, ACTIVE_STATES).singleOrNull() ?: return completed
       if (after.etag == before.etag) {
         if (
           after.hasUpdateTime() &&
@@ -251,12 +258,13 @@ class VidLabelingHealingController(
             )
           )
         }
-        return
+        return completed
       }
     }
+    return completed
   }
 
-  private suspend fun reconcileDraft(config: DataProviderConfig) {
+  private suspend fun reconcileDraft(config: DataProviderConfig): Boolean {
     val operations = listOperations(config.name, NONTERMINAL_STATES)
     val blocking = mutableListOf<UploadHealingOperation>()
     blocking += operations.filter { it.state in ACTIVE_STATES }
@@ -273,13 +281,13 @@ class VidLabelingHealingController(
             setOf(UploadHealingOperation.State.APPROVED, UploadHealingOperation.State.DRAINING)
         ) {
           advanceOperation(operation, UploadHealingOperation.State.APPROVAL_REQUIRED)
-          return
+          return true
         }
       }
       blocking += operation
     }
     check(blocking.size <= 1) { "${config.name} has multiple active healing operations" }
-    if (blocking.isNotEmpty()) return
+    if (blocking.isNotEmpty()) return true
 
     val drafts =
       operations.filter {
@@ -302,7 +310,7 @@ class VidLabelingHealingController(
           it.state == RawImpressionUploadCorrectionCandidate.State.PENDING ||
             it.uploadHealingOperation == draft?.name
         }
-    if (summaries.isEmpty()) return
+    if (summaries.isEmpty()) return true
 
     val operationId =
       draft?.name?.let {
@@ -388,6 +396,7 @@ class VidLabelingHealingController(
         reconciled.name,
       )
     )
+    return !planningFailed
   }
 
   private suspend fun currentOwnerNames(
@@ -447,7 +456,7 @@ class VidLabelingHealingController(
   private suspend fun advanceActiveOperation(
     config: DataProviderConfig,
     active: UploadHealingOperation,
-  ) {
+  ): Boolean {
     try {
       val hasSupersededCandidate =
         active.rawImpressionUploadCorrectionCandidatesList
@@ -459,7 +468,7 @@ class VidLabelingHealingController(
             setOf(UploadHealingOperation.State.APPROVED, UploadHealingOperation.State.DRAINING)
       ) {
         advanceOperation(active, UploadHealingOperation.State.APPROVAL_REQUIRED)
-        return
+        return true
       }
       when (active.state) {
         UploadHealingOperation.State.APPROVED -> claim(active)
@@ -475,12 +484,13 @@ class VidLabelingHealingController(
         UploadHealingOperation.State.COMPLETE,
         UploadHealingOperation.State.UNRECOGNIZED -> error("invalid active state ${active.state}")
       }
+      return true
     } catch (e: Exception) {
       if (e is CancellationException) throw e
       if (e is InterruptedException) throw e
-      if (e.isDrainInProgress()) return
-      if (e.isTransient()) return
-      moveToNeedsAttention(active.name, e)
+      if (e.isDrainInProgress()) return true
+      if (!e.isTransient()) moveToNeedsAttention(active.name, e)
+      return false
     }
   }
 
@@ -1159,7 +1169,7 @@ class VidLabelingHealingController(
           it.uploadHealingOperation == operation.name &&
           (approvedUpload != null || it.replacesRawImpressionUpload == sourceName)
       }
-    val latest = exactReplacement ?: findLatestUpload(revisions) ?: return null
+    val latest = exactReplacement ?: RawImpressionUploadRevisions.latest(revisions) ?: return null
     val inPlaceRecovery =
       latest.name == sourceName &&
         steps.all {
@@ -1167,7 +1177,10 @@ class VidLabelingHealingController(
             RawImpressionUploadModelLine.RecoveryAction.RECOVERY_ACTION_OPERATOR_RECOVERY &&
             it.recoveryDoneBlobGeneration == source.doneBlobGeneration
         }
-    if (!inPlaceRecovery && !replacesUpload(latest.name, sourceName, revisions)) return null
+    if (
+      !inPlaceRecovery && !RawImpressionUploadRevisions.replaces(latest.name, sourceName, revisions)
+    )
+      return null
     val rows = listModelLines(latest.name).associateBy { it.cmmsModelLine }
     if (latest.state == RawImpressionUpload.State.FAILED) {
       val stillEvicted =
@@ -1210,94 +1223,28 @@ class VidLabelingHealingController(
     return latest
   }
 
-  private suspend fun listUploads(parent: String, doneBlobUri: String): List<RawImpressionUpload> {
-    val uploads = mutableListOf<RawImpressionUpload>()
-    var pageToken = ""
-    do {
-      val response =
-        rpcThrottlers.metadataRead.onReady {
-          uploadsStub.listRawImpressionUploads(
-            listRawImpressionUploadsRequest {
-              this.parent = parent
-              filter = ListRawImpressionUploadsRequestKt.filter { this.doneBlobUri = doneBlobUri }
-              this.pageToken = pageToken
-            }
-          )
-        }
-      uploads += response.rawImpressionUploadsList
-      pageToken = response.nextPageToken
-    } while (pageToken.isNotEmpty())
-    return uploads
-  }
+  private suspend fun listUploads(parent: String, doneBlobUri: String): List<RawImpressionUpload> =
+    VidLabelingMetadataReader.uploadRevisions(
+      uploadsStub,
+      rpcThrottlers.metadataRead,
+      parent,
+      doneBlobUri,
+    )
 
-  private suspend fun listModelLines(uploadName: String): List<RawImpressionUploadModelLine> {
-    val rows = mutableListOf<RawImpressionUploadModelLine>()
-    var pageToken = ""
-    do {
-      val response =
-        rpcThrottlers.metadataRead.onReady {
-          modelLinesStub.listRawImpressionUploadModelLines(
-            listRawImpressionUploadModelLinesRequest {
-              parent = uploadName
-              this.pageToken = pageToken
-            }
-          )
-        }
-      rows += response.rawImpressionUploadModelLinesList
-      pageToken = response.nextPageToken
-    } while (pageToken.isNotEmpty())
-    return rows
-  }
+  private suspend fun listModelLines(uploadName: String): List<RawImpressionUploadModelLine> =
+    VidLabelingMetadataReader.uploadModelLines(
+      modelLinesStub,
+      rpcThrottlers.metadataRead,
+      uploadName,
+    )
 
-  private suspend fun hasActiveSnapshot(uploadName: String, cmmsModelLine: String): Boolean {
-    val response =
-      rpcThrottlers.metadataRead.onReady {
-        rankIndexBlobsStub.listRankIndexBlobs(
-          listRankIndexBlobsRequest {
-            parent = uploadName
-            pageSize = 1
-            filter =
-              org.wfanet.measurement.edpaggregator.v1alpha.ListRankIndexBlobsRequestKt.filter {
-                blobType = RankIndexBlob.BlobType.SNAPSHOT
-                this.cmmsModelLine = cmmsModelLine
-              }
-          }
-        )
-      }
-    return response.rankIndexBlobsCount > 0
-  }
-
-  private fun findLatestUpload(uploads: List<RawImpressionUpload>): RawImpressionUpload? {
-    val timestamped = uploads.filter { it.hasDoneBlobCreateTime() }
-    return if (timestamped.isNotEmpty()) {
-      timestamped.maxWithOrNull { left, right ->
-        val doneTime = Timestamps.compare(left.doneBlobCreateTime, right.doneBlobCreateTime)
-        if (doneTime != 0) {
-          doneTime
-        } else {
-          val createTime = Timestamps.compare(left.createTime, right.createTime)
-          if (createTime != 0) createTime else left.name.compareTo(right.name)
-        }
-      }
-    } else {
-      uploads.maxWithOrNull { left, right -> Timestamps.compare(left.createTime, right.createTime) }
-    }
-  }
-
-  private fun replacesUpload(
-    candidateName: String,
-    sourceName: String,
-    revisions: List<RawImpressionUpload>,
-  ): Boolean {
-    val byName = revisions.associateBy { it.name }
-    val visited = mutableSetOf<String>()
-    var current = byName[candidateName]?.replacesRawImpressionUpload.orEmpty()
-    while (current.isNotEmpty() && visited.add(current)) {
-      if (current == sourceName) return true
-      current = byName[current]?.replacesRawImpressionUpload.orEmpty()
-    }
-    return false
-  }
+  private suspend fun hasActiveSnapshot(uploadName: String, cmmsModelLine: String): Boolean =
+    VidLabelingMetadataReader.hasActiveSnapshot(
+      rankIndexBlobsStub,
+      rpcThrottlers.metadataRead,
+      uploadName,
+      cmmsModelLine,
+    )
 
   private suspend fun supersedingRevisions(
     candidateUpload: RawImpressionUpload,

@@ -77,6 +77,15 @@ class MultiEdpEntityKeyReportChecksTest {
       assertThat(metric.impressions).isTrue()
       assertThat(metric.averageFrequency).isTrue()
     }
+    val ungroupedTotal =
+      specs.single { it.metricFrequency.total && !it.dimensionSpec.hasGrouping() }
+    val component = ungroupedTotal.resultGroupMetricSpec.component
+    assertThat(component.cumulative.reach).isTrue()
+    assertThat(component.cumulativeUnique.reach).isTrue()
+    assertThat(component.cumulative.kPlusReach).isEqualTo(0)
+    assertThat(component.hasNonCumulativeUnique()).isFalse()
+    assertThat(ungroupedTotal.resultGroupMetricSpec.reportingUnit.cumulative.kPlusReach)
+      .isEqualTo(5)
     val total = specs.single { it.title.startsWith("Total") && it.dimensionSpec.hasGrouping() }
     assertThat(total.metricFrequency.total).isTrue()
     assertThat(total.resultGroupMetricSpec.reportingUnit.cumulative.kPlusReach).isEqualTo(5)
@@ -539,8 +548,8 @@ class MultiEdpEntityKeyReportChecksTest {
   }
 
   @Test
-  fun `noisy weekly unique totals retain the weekly noise allowance`() {
-    checks.verify(scaledWeeklyUniques(7))
+  fun `low weekly unique sum passes when 90-day unique reach is correct`() {
+    checks.verify(scaledWeeklyUniques(7, mrc = false))
   }
 
   @Test
@@ -561,47 +570,118 @@ class MultiEdpEntityKeyReportChecksTest {
   @Test
   fun `tiny positive ordinary reach across one publisher fails with unique reach intact`() {
     for (mrc in listOf(false, true)) {
-      assertFailsWith<AssertionError> {
-        checks.verify(tinyPublisherReach(unique = false, mrc = mrc))
+      assertFailsWith<AssertionError> { checks.verify(tinyWeeklyPublisherReach(mrc)) }
+    }
+  }
+
+  @Test
+  fun `90-day unique reach accepts the AMI and MRC limits`() {
+    for ((mrc, reach) in
+      listOf(false to 956_250L, false to 1_293_750L, true to 421_875L, true to 703_125L)) {
+      checks.verify(withTotalUniqueReach(mrc, reach))
+    }
+  }
+
+  @Test
+  fun `90-day unique reach rejects values outside the calibrated limits`() {
+    for ((mrc, reach) in
+      listOf(
+        false to 950_000L,
+        false to 956_249L,
+        false to 1_293_751L,
+        true to 421_874L,
+        true to 703_126L,
+      )) {
+      assertFailsWith<AssertionError>("MRC: $mrc, unique reach: $reach") {
+        checks.verify(withTotalUniqueReach(mrc, reach))
       }
     }
   }
 
   @Test
-  fun `tiny positive unique reach across one publisher fails with ordinary reach intact`() {
-    for (mrc in listOf(false, true)) {
-      assertFailsWith<AssertionError> {
-        checks.verify(tinyPublisherReach(unique = true, mrc = mrc))
+  fun `uncalibrated suites keep the previous AMI allowance`() {
+    val uncalibratedChecks =
+      MultiEdpEntityKeyReportChecks(
+        scenario,
+        cells,
+        includeFrequencyBreakdowns = true,
+        useTrusTeeUniqueReachBounds = false,
+      )
+    uncalibratedChecks.verify(withTotalUniqueReach(mrc = false, reach = 950_000L))
+  }
+
+  private fun withTotalUniqueReach(mrc: Boolean, reach: Long): BasicReport =
+    changeTotalPublisherUnique(scenario.dataProviders.first().name, mrc) { metrics ->
+      metrics.copy { cumulativeUnique = cumulativeUnique.copy { this.reach = reach } }
+    }
+
+  @Test
+  fun `tiny positive 90-day unique reach fails with ordinary and weekly reach intact`() {
+    for (provider in scenario.dataProviders) {
+      for (mrc in listOf(false, true)) {
+        val report =
+          changeTotalPublisherUnique(provider.name, mrc) { metrics ->
+            metrics.copy { cumulativeUnique = cumulativeUnique.copy { reach = 1L } }
+          }
+        assertFailsWith<AssertionError>("Publisher ${provider.name}, MRC: $mrc") {
+          checks.verify(report)
+        }
       }
     }
   }
 
-  private fun tinyPublisherReach(unique: Boolean, mrc: Boolean): BasicReport =
+  @Test
+  fun `missing 90-day unique reach fails with ordinary and weekly reach intact`() {
+    for (provider in scenario.dataProviders) {
+      for (mrc in listOf(false, true)) {
+        val report =
+          changeTotalPublisherUnique(provider.name, mrc) { it.copy { clearCumulativeUnique() } }
+        assertFailsWith<AssertionError>("Publisher ${provider.name}, MRC: $mrc") {
+          checks.verify(report)
+        }
+      }
+    }
+  }
+
+  private fun tinyWeeklyPublisherReach(mrc: Boolean): BasicReport =
     changeRows(report(checks.resultGroupSpecs), "Weekly publisher unique") { row ->
       if (row.metadata.filter.impressionQualificationFilter.endsWith(if (mrc) "/mrc" else "/ami")) {
-        row.copy {
-          metricSet =
-            row.metricSet.copy {
-              components.clear()
-              components +=
-                row.metricSet.componentsList.map { component ->
-                  if (component.key != scenario.dataProviders.first().name) component
-                  else
-                    component.copy {
-                      value =
-                        component.value.copy {
-                          if (unique) {
-                            nonCumulativeUnique =
-                              component.value.nonCumulativeUnique.copy { reach = 1L }
-                          } else {
-                            nonCumulative = component.value.nonCumulative.copy { reach = 1L }
-                          }
-                        }
-                    }
-                }
-            }
+        changePublisher(row, scenario.dataProviders.first().name) { metrics ->
+          metrics.copy { nonCumulative = nonCumulative.copy { reach = 1L } }
         }
       } else row
+    }
+
+  private fun changeTotalPublisherUnique(
+    providerName: String,
+    mrc: Boolean,
+    change: (ResultGroup.MetricSet.ComponentMetricSet) -> ResultGroup.MetricSet.ComponentMetricSet,
+  ): BasicReport =
+    changeRows(report(checks.resultGroupSpecs), "Total reach, frequency and impressions") { row ->
+      if (
+        row.metadata.dimensionSpecSummary.groupingsCount == 0 &&
+          row.metadata.filter.impressionQualificationFilter.endsWith(if (mrc) "/mrc" else "/ami")
+      ) {
+        changePublisher(row, providerName, change)
+      } else row
+    }
+
+  private fun changePublisher(
+    row: ResultGroup.Result,
+    providerName: String,
+    change: (ResultGroup.MetricSet.ComponentMetricSet) -> ResultGroup.MetricSet.ComponentMetricSet,
+  ): ResultGroup.Result =
+    row.copy {
+      metricSet =
+        row.metricSet.copy {
+          components.clear()
+          components +=
+            row.metricSet.componentsList.map { component ->
+              if (component.key == providerName) {
+                component.copy { value = change(component.value) }
+              } else component
+            }
+        }
     }
 
   @Test
@@ -820,6 +900,14 @@ class MultiEdpEntityKeyReportChecksTest {
                                           component.cumulative.kPlusReach > 0,
                                           1,
                                         )
+                                    }
+                                    if (component.cumulativeUnique.reach) {
+                                      cumulativeUnique =
+                                        ResultGroupKt.MetricSetKt.uniqueMetricSet {
+                                          reach =
+                                            scenario.expectedUniqueReach(cumulativeDays, mrc) /
+                                              divisor
+                                        }
                                     }
                                     if (component.nonCumulativeUnique.reach) {
                                       nonCumulativeUnique =
