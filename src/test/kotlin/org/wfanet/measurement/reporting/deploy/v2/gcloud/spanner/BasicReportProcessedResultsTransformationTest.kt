@@ -30,8 +30,10 @@ import org.wfanet.measurement.common.toTimestamp
 import org.wfanet.measurement.internal.reporting.v2.DimensionSpecKt
 import org.wfanet.measurement.internal.reporting.v2.EventTemplateFieldKt
 import org.wfanet.measurement.internal.reporting.v2.ImpressionQualificationFilterSpec
+import org.wfanet.measurement.internal.reporting.v2.MetricFrequencySpec
 import org.wfanet.measurement.internal.reporting.v2.ReportingSet
 import org.wfanet.measurement.internal.reporting.v2.ReportingSetKt
+import org.wfanet.measurement.internal.reporting.v2.ReportingSetResult
 import org.wfanet.measurement.internal.reporting.v2.ReportingSetResultKt
 import org.wfanet.measurement.internal.reporting.v2.ReportingUnitKt
 import org.wfanet.measurement.internal.reporting.v2.ResultGroupKt
@@ -2282,6 +2284,247 @@ class BasicReportProcessedResultsTransformationTest {
   }
 
   @Test
+  fun `buildResultGroups reports unique reach of 3 components when only unique reach is requested`() {
+    // Only the unions are computed, so no component has a standalone reach.
+    val basicReport = basicReport {
+      cmmsMeasurementConsumerId = CMMS_MEASUREMENT_CONSUMER_ID
+      details = basicReportDetails {
+        impressionQualificationFilters += IMPRESSION_QUALIFICATION_FILTER_1
+        effectiveImpressionQualificationFilters += IMPRESSION_QUALIFICATION_FILTER_1
+        reportingInterval = REPORTING_INTERVAL
+        resultGroupSpecs += resultGroupSpec {
+          title = "unique-only"
+          reportingUnit = reportingUnit {
+            dataProviderKeys =
+              ReportingUnitKt.dataProviderKeys {
+                dataProviderKeys += dataProviderKey { cmmsDataProviderId = DATA_PROVIDER_1_ID }
+                dataProviderKeys += dataProviderKey { cmmsDataProviderId = DATA_PROVIDER_2_ID }
+                dataProviderKeys += dataProviderKey { cmmsDataProviderId = DATA_PROVIDER_3_ID }
+              }
+          }
+          metricFrequency = metricFrequencySpec { total = true }
+          dimensionSpec = dimensionSpec {}
+          resultGroupMetricSpec = resultGroupMetricSpec {
+            component =
+              ResultGroupMetricSpecKt.componentMetricSetSpec {
+                cumulativeUnique = ResultGroupMetricSpecKt.uniqueMetricSetSpec { reach = true }
+              }
+          }
+        }
+      }
+    }
+    val total = metricFrequencySpec { total = true }
+    val window = ReportingSetResultKt.reportingWindow { end = REPORTING_INTERVAL.reportEnd }
+    val reportingSetResults =
+      listOf(
+        buildReportingSetResult(1, COMPOSITE_REPORTING_SET_1_2_3_ID, total, window, reach = 100),
+        buildReportingSetResult(2, COMPOSITE_REPORTING_SET_2_3_ID, total, window, reach = 60),
+        buildReportingSetResult(3, COMPOSITE_REPORTING_SET_1_3_ID, total, window, reach = 70),
+        buildReportingSetResult(4, COMPOSITE_REPORTING_SET_1_2_ID, total, window, reach = 80),
+      )
+
+    val resultGroups =
+      buildResultGroups(
+        basicReport,
+        reportingSetResults,
+        threePrimitiveInfoByDataProviderId,
+        threeComponentCompositeReportingSetIdBySetExpression,
+      )
+
+    val metricSet = resultGroups.single().resultsList.single().metricSet
+    val componentByDpId = metricSet.componentsList.associate { it.key to it.value }
+    standardAssertThat(componentByDpId.keys)
+      .containsExactly(DATA_PROVIDER_1_ID, DATA_PROVIDER_2_ID, DATA_PROVIDER_3_ID)
+    // Each unique reach is the union of all three less the union of the other two.
+    standardAssertThat(componentByDpId.getValue(DATA_PROVIDER_1_ID).cumulativeUnique.reach)
+      .isEqualTo(40L)
+    standardAssertThat(componentByDpId.getValue(DATA_PROVIDER_2_ID).cumulativeUnique.reach)
+      .isEqualTo(30L)
+    standardAssertThat(componentByDpId.getValue(DATA_PROVIDER_3_ID).cumulativeUnique.reach)
+      .isEqualTo(20L)
+    standardAssertThat(componentByDpId.values.none { it.hasCumulative() }).isTrue()
+  }
+
+  @Test
+  fun `buildResultGroups reports a breakdown whose cells are all suppressed with zero values`() {
+    // The total passes but every age group cell is suppressed, so the breakdown has no
+    // ReportingSetResult.
+    val metricSpec = resultGroupMetricSpec {
+      reportingUnit =
+        ResultGroupMetricSpecKt.reportingUnitMetricSetSpec {
+          cumulative = ResultGroupMetricSpecKt.basicMetricSetSpec { reach = true }
+        }
+    }
+    val singleComponentReportingUnit = reportingUnit {
+      dataProviderKeys =
+        ReportingUnitKt.dataProviderKeys {
+          dataProviderKeys += dataProviderKey { cmmsDataProviderId = DATA_PROVIDER_1_ID }
+        }
+    }
+    val basicReport = basicReport {
+      cmmsMeasurementConsumerId = CMMS_MEASUREMENT_CONSUMER_ID
+      details = basicReportDetails {
+        impressionQualificationFilters += IMPRESSION_QUALIFICATION_FILTER_1
+        effectiveImpressionQualificationFilters += IMPRESSION_QUALIFICATION_FILTER_1
+        reportingInterval = REPORTING_INTERVAL
+        resultGroupSpecs += resultGroupSpec {
+          title = "total"
+          reportingUnit = singleComponentReportingUnit
+          metricFrequency = metricFrequencySpec { total = true }
+          dimensionSpec = dimensionSpec {}
+          resultGroupMetricSpec = metricSpec
+        }
+        resultGroupSpecs += resultGroupSpec {
+          title = "by-age"
+          reportingUnit = singleComponentReportingUnit
+          metricFrequency = metricFrequencySpec { total = true }
+          dimensionSpec = dimensionSpec {
+            grouping = DimensionSpecKt.grouping { eventTemplateFields += AGE_GROUP_PATH }
+          }
+          resultGroupMetricSpec = metricSpec
+        }
+      }
+    }
+    val reportingSetResults =
+      listOf(
+        buildReportingSetResult(
+          1,
+          PRIMITIVE_REPORTING_SET_1_ID,
+          metricFrequencySpec { total = true },
+          ReportingSetResultKt.reportingWindow { end = REPORTING_INTERVAL.reportEnd },
+          reach = 30,
+        )
+      )
+    val ageGroupings =
+      listOf("YEARS_18_TO_34", "YEARS_35_TO_54").map { ageGroup ->
+        ReportingSetResultKt.DimensionKt.grouping {
+          valueByPath[AGE_GROUP_PATH] = EventTemplateFieldKt.fieldValue { enumValue = ageGroup }
+        }
+      }
+    val genderGrouping =
+      ReportingSetResultKt.DimensionKt.grouping {
+        valueByPath["person.gender"] = EventTemplateFieldKt.fieldValue { enumValue = "FEMALE" }
+      }
+    val groupings = ageGroupings + genderGrouping + ReportingSetResultKt.DimensionKt.grouping {}
+
+    val resultGroups =
+      buildResultGroups(
+        basicReport,
+        reportingSetResults,
+        mapOf(
+          DATA_PROVIDER_1_ID to
+            BasicReportProcessedResultsTransformation.PrimitiveInfo(
+              eventGroupKeys = PRIMITIVE_REPORTING_SET_1.primitive.eventGroupKeysList.toSet(),
+              externalReportingSetId = PRIMITIVE_REPORTING_SET_1_ID,
+            )
+        ),
+        emptyMap(),
+        groupings,
+      )
+
+    val resultGroupByTitle = resultGroups.associateBy { it.title }
+    val totalResult = resultGroupByTitle.getValue("total").resultsList.single()
+    standardAssertThat(totalResult.metricSet.reportingUnit.cumulative.reach).isEqualTo(30L)
+    val ageResults = resultGroupByTitle.getValue("by-age").resultsList
+    standardAssertThat(ageResults.map { it.metadata.dimensionSpecSummary.groupingsList })
+      .containsExactly(
+        listOf(
+          eventTemplateField {
+            path = AGE_GROUP_PATH
+            value = EventTemplateFieldKt.fieldValue { enumValue = "YEARS_18_TO_34" }
+          }
+        ),
+        listOf(
+          eventTemplateField {
+            path = AGE_GROUP_PATH
+            value = EventTemplateFieldKt.fieldValue { enumValue = "YEARS_35_TO_54" }
+          }
+        ),
+      )
+    for (ageResult in ageResults) {
+      standardAssertThat(ageResult.metadata.metricEndTime)
+        .isEqualTo(totalResult.metadata.metricEndTime)
+      standardAssertThat(ageResult.metricSet.reportingUnit.hasCumulative()).isTrue()
+      standardAssertThat(ageResult.metricSet.reportingUnit.cumulative.reach).isEqualTo(0L)
+    }
+  }
+
+  @Test
+  fun `buildResultGroups reports cumulative unique reach when a weekly cell is suppressed`() {
+    // Primitive 1's weekly cell is suppressed but its cumulative cell passes. Its window keeps the
+    // week's start date, so it lands in the same result as the union.
+    val weekly = metricFrequencySpec { weekly = DayOfWeek.MONDAY }
+    val window =
+      ReportingSetResultKt.reportingWindow {
+        nonCumulativeStart = REPORTING_INTERVAL.reportEnd.copy { day -= 7 }
+        end = REPORTING_INTERVAL.reportEnd
+      }
+    val basicReport = basicReport {
+      cmmsMeasurementConsumerId = CMMS_MEASUREMENT_CONSUMER_ID
+      details = basicReportDetails {
+        impressionQualificationFilters += IMPRESSION_QUALIFICATION_FILTER_1
+        effectiveImpressionQualificationFilters += IMPRESSION_QUALIFICATION_FILTER_1
+        reportingInterval = REPORTING_INTERVAL
+        resultGroupSpecs += resultGroupSpec {
+          title = "weekly"
+          reportingUnit = reportingUnit {
+            dataProviderKeys =
+              ReportingUnitKt.dataProviderKeys {
+                dataProviderKeys += dataProviderKey { cmmsDataProviderId = DATA_PROVIDER_1_ID }
+                dataProviderKeys += dataProviderKey { cmmsDataProviderId = DATA_PROVIDER_2_ID }
+              }
+          }
+          metricFrequency = weekly
+          dimensionSpec = dimensionSpec {}
+          resultGroupMetricSpec = resultGroupMetricSpec {
+            component =
+              ResultGroupMetricSpecKt.componentMetricSetSpec {
+                cumulative = ResultGroupMetricSpecKt.basicMetricSetSpec { reach = true }
+                cumulativeUnique = ResultGroupMetricSpecKt.uniqueMetricSetSpec { reach = true }
+              }
+          }
+        }
+      }
+    }
+    val reportingSetResults =
+      listOf(
+        buildReportingSetResult(1, PRIMITIVE_REPORTING_SET_1_ID, weekly, window, reach = 30),
+        buildReportingSetResult(
+          2,
+          PRIMITIVE_REPORTING_SET_2_ID,
+          weekly,
+          window,
+          reach = 25,
+          nonCumulativeReach = 10,
+        ),
+        buildReportingSetResult(
+          3,
+          COMPOSITE_REPORTING_SET_1_2_ID,
+          weekly,
+          window,
+          reach = 50,
+          nonCumulativeReach = 20,
+        ),
+      )
+
+    val resultGroups =
+      buildResultGroups(
+        basicReport,
+        reportingSetResults,
+        threePrimitiveInfoByDataProviderId,
+        threeComponentCompositeReportingSetIdBySetExpression,
+      )
+
+    val metricSet = resultGroups.single().resultsList.single().metricSet
+    val componentByDpId = metricSet.componentsList.associate { it.key to it.value }
+    // Primitive 2's unique reach is the union less primitive 1's cumulative reach.
+    standardAssertThat(componentByDpId.getValue(DATA_PROVIDER_2_ID).cumulativeUnique.reach)
+      .isEqualTo(20L)
+    standardAssertThat(componentByDpId.getValue(DATA_PROVIDER_1_ID).cumulativeUnique.reach)
+      .isEqualTo(25L)
+  }
+
+  @Test
   fun `buildResultGroups creates result groups correctly when reporting unit with 3 components`() {
     val basicReport = basicReport {
       cmmsMeasurementConsumerId = CMMS_MEASUREMENT_CONSUMER_ID
@@ -3475,6 +3718,86 @@ class BasicReportProcessedResultsTransformationTest {
       .containsExactlyElementsIn(expectedResultGroups)
   }
 
+  private val threePrimitiveInfoByDataProviderId =
+    mapOf(
+      DATA_PROVIDER_1_ID to
+        BasicReportProcessedResultsTransformation.PrimitiveInfo(
+          eventGroupKeys = PRIMITIVE_REPORTING_SET_1.primitive.eventGroupKeysList.toSet(),
+          externalReportingSetId = PRIMITIVE_REPORTING_SET_1_ID,
+        ),
+      DATA_PROVIDER_2_ID to
+        BasicReportProcessedResultsTransformation.PrimitiveInfo(
+          eventGroupKeys = PRIMITIVE_REPORTING_SET_2.primitive.eventGroupKeysList.toSet(),
+          externalReportingSetId = PRIMITIVE_REPORTING_SET_2_ID,
+        ),
+      DATA_PROVIDER_3_ID to
+        BasicReportProcessedResultsTransformation.PrimitiveInfo(
+          eventGroupKeys = PRIMITIVE_REPORTING_SET_3.primitive.eventGroupKeysList.toSet(),
+          externalReportingSetId = PRIMITIVE_REPORTING_SET_3_ID,
+        ),
+    )
+
+  private val threeComponentCompositeReportingSetIdBySetExpression =
+    mapOf(
+      buildUnionSetExpression(
+        listOf(PRIMITIVE_REPORTING_SET_1_ID, PRIMITIVE_REPORTING_SET_2_ID)
+      ) to COMPOSITE_REPORTING_SET_1_2_ID,
+      buildUnionSetExpression(
+        listOf(PRIMITIVE_REPORTING_SET_1_ID, PRIMITIVE_REPORTING_SET_3_ID)
+      ) to COMPOSITE_REPORTING_SET_1_3_ID,
+      buildUnionSetExpression(
+        listOf(PRIMITIVE_REPORTING_SET_2_ID, PRIMITIVE_REPORTING_SET_3_ID)
+      ) to COMPOSITE_REPORTING_SET_2_3_ID,
+      buildUnionSetExpression(
+        listOf(
+          PRIMITIVE_REPORTING_SET_1_ID,
+          PRIMITIVE_REPORTING_SET_2_ID,
+          PRIMITIVE_REPORTING_SET_3_ID,
+        )
+      ) to COMPOSITE_REPORTING_SET_1_2_3_ID,
+    )
+
+  /**
+   * Builds a [ReportingSetResult] with one window whose processed values have [reach] as the
+   * cumulative reach and, if set, [nonCumulativeReach] as the non-cumulative reach.
+   */
+  private fun buildReportingSetResult(
+    externalReportingSetResultId: Long,
+    externalReportingSetId: String,
+    metricFrequency: MetricFrequencySpec,
+    window: ReportingSetResult.ReportingWindow,
+    reach: Long,
+    nonCumulativeReach: Long? = null,
+  ): ReportingSetResult = reportingSetResult {
+    cmmsMeasurementConsumerId = CMMS_MEASUREMENT_CONSUMER_ID
+    externalReportResultId = EXTERNAL_REPORT_RESULT_ID
+    this.externalReportingSetResultId = externalReportingSetResultId
+    dimension =
+      ReportingSetResultKt.dimension {
+        this.externalReportingSetId = externalReportingSetId
+        externalImpressionQualificationFilterId =
+          IMPRESSION_QUALIFICATION_FILTER_1.externalImpressionQualificationFilterId
+        metricFrequencySpec = metricFrequency
+        grouping = ReportingSetResultKt.DimensionKt.grouping {}
+      }
+    populationSize = 100
+    reportingWindowResults +=
+      ReportingSetResultKt.reportingWindowEntry {
+        key = window
+        value =
+          ReportingSetResultKt.reportingWindowResult {
+            processedReportResultValues =
+              ReportingSetResultKt.ReportingWindowResultKt.reportResultValues {
+                cumulativeResults = ResultGroupKt.MetricSetKt.basicMetricSet { this.reach = reach }
+                if (nonCumulativeReach != null) {
+                  nonCumulativeResults =
+                    ResultGroupKt.MetricSetKt.basicMetricSet { this.reach = nonCumulativeReach }
+                }
+              }
+          }
+      }
+  }
+
   private fun buildUnionSetExpression(
     externalReportingSetIds: List<String>
   ): ReportingSet.SetExpression {
@@ -3517,6 +3840,7 @@ class BasicReportProcessedResultsTransformationTest {
     private const val COMPOSITE_REPORTING_SET_1_2_3_ID = "c123"
     private const val COMPOSITE_REPORTING_SET_1_3_ID = "c13"
     private const val COMPOSITE_REPORTING_SET_2_3_ID = "c23"
+    private const val AGE_GROUP_PATH = "person.age_group"
 
     private val CUSTOM_IMPRESSION_QUALIFICATION_FILTER = reportingImpressionQualificationFilter {
       filterSpecs += impressionQualificationFilterSpec {

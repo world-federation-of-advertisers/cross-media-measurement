@@ -1429,6 +1429,7 @@ class SpannerBasicReportsService(
       reportingSetResults,
       primitiveInfoByDataProviderId,
       compositeReportingSetIdBySetExpression,
+      groupingDimensions.groupingByFingerprint.values,
     )
   }
 
