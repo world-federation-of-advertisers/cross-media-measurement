@@ -42,6 +42,7 @@ import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import org.wfanet.measurement.api.v2alpha.CancelMeasurementRequest
 import org.wfanet.measurement.api.v2alpha.CreateMeasurementRequest
+import org.wfanet.measurement.api.v2alpha.GetMeasurementRequest
 import org.wfanet.measurement.api.v2alpha.Measurement
 import org.wfanet.measurement.api.v2alpha.MeasurementConsumerKey
 import org.wfanet.measurement.api.v2alpha.MeasurementKey
@@ -52,6 +53,7 @@ import org.wfanet.measurement.api.v2alpha.MeasurementsGrpcKt.MeasurementsCorouti
 import org.wfanet.measurement.api.v2alpha.MeasurementsGrpcKt.MeasurementsCoroutineStub
 import org.wfanet.measurement.api.v2alpha.ModelLineKey
 import org.wfanet.measurement.api.v2alpha.createMeasurementRequest
+import org.wfanet.measurement.api.v2alpha.getMeasurementRequest
 import org.wfanet.measurement.api.v2alpha.measurement
 import org.wfanet.measurement.api.v2alpha.measurementSpec
 import org.wfanet.measurement.api.v2alpha.requisitionSpec
@@ -115,11 +117,24 @@ class BasicReportsMeasurementsJobTest {
   private var measurementCount = 0
   private val measurementsMock: MeasurementsCoroutineImplBase = mockService {
     onBlocking { createMeasurement(any()) }
-      .thenAnswer {
+      .thenAnswer { invocation ->
+        val request: CreateMeasurementRequest = invocation.getArgument(0)
         measurementCount++
-        measurement {
-          name = MeasurementKey(MEASUREMENT_CONSUMER_ID, "measurement-$measurementCount").toName()
-        }
+        request.measurement
+          .toBuilder()
+          .setName(
+            MeasurementKey(MEASUREMENT_CONSUMER_ID, "measurement-$measurementCount").toName()
+          )
+          .build()
+      }
+    onBlocking { getMeasurement(any()) }
+      .thenAnswer { invocation ->
+        val request: GetMeasurementRequest = invocation.getArgument(0)
+        buildExpectedCreateMeasurementRequest(REPORT_COMPUTATION_1)
+          .measurement
+          .toBuilder()
+          .setName(request.name)
+          .build()
       }
     onBlocking { cancelMeasurement(any()) }.thenReturn(Measurement.getDefaultInstance())
   }
@@ -178,6 +193,71 @@ class BasicReportsMeasurementsJobTest {
     assertThat(requests[0])
       .isEqualTo(buildExpectedCreateMeasurementRequest(REPORT_COMPUTATION_1, samplingWidth = 0.1f))
   }
+
+  @Test
+  fun `execute keeps the sampling width of a BasicReport's existing Measurement`(): Unit =
+    runBlocking {
+      whenever(basicReportsMock.listReportComputations(any()))
+        .thenReturn(
+          listReportComputationsResponse {
+            reportComputations += REPORT_COMPUTATION_1.copy { cmmsMeasurementId = "existing" }
+            reportComputations += REPORT_COMPUTATION_2
+          }
+        )
+      // The setting changed from the full width to 0.1 after the first Measurement was created.
+      val sampledJob =
+        BasicReportsMeasurementsJob(
+          MEASUREMENT_CONSUMER_CONFIGS,
+          BasicReportsCoroutineStub(grpcTestServerRule.channel),
+          MeasurementsCoroutineStub(grpcTestServerRule.channel),
+          MAX_CREATED_BASIC_REPORT_AGE,
+          vidSamplingIntervalWidth = 0.1f,
+          clock = CLOCK,
+        )
+
+      sampledJob.execute()
+
+      verifyProtoArgument(measurementsMock, MeasurementsCoroutineImplBase::getMeasurement)
+        .isEqualTo(
+          getMeasurementRequest {
+            name = MeasurementKey(MEASUREMENT_CONSUMER_ID, "existing").toName()
+          }
+        )
+      assertThat(captureCreateMeasurementRequests(1).single())
+        .isEqualTo(buildExpectedCreateMeasurementRequest(REPORT_COMPUTATION_2))
+    }
+
+  @Test
+  fun `execute keeps the sampling width of a replayed Measurement for the rest`(): Unit =
+    runBlocking {
+      // The first Measurement was created with the full width, but its ID was not recorded.
+      whenever(measurementsMock.createMeasurement(any()))
+        .thenReturn(
+          buildExpectedCreateMeasurementRequest(REPORT_COMPUTATION_1)
+            .measurement
+            .toBuilder()
+            .setName(MeasurementKey(MEASUREMENT_CONSUMER_ID, "measurement-1").toName())
+            .build()
+        )
+      val sampledJob =
+        BasicReportsMeasurementsJob(
+          MEASUREMENT_CONSUMER_CONFIGS,
+          BasicReportsCoroutineStub(grpcTestServerRule.channel),
+          MeasurementsCoroutineStub(grpcTestServerRule.channel),
+          MAX_CREATED_BASIC_REPORT_AGE,
+          vidSamplingIntervalWidth = 0.1f,
+          clock = CLOCK,
+        )
+
+      sampledJob.execute()
+
+      val requests: List<CreateMeasurementRequest> = captureCreateMeasurementRequests(2)
+      assertThat(requests[0])
+        .isEqualTo(
+          buildExpectedCreateMeasurementRequest(REPORT_COMPUTATION_1, samplingWidth = 0.1f)
+        )
+      assertThat(requests[1]).isEqualTo(buildExpectedCreateMeasurementRequest(REPORT_COMPUTATION_2))
+    }
 
   @Test
   fun `constructor throws for a sampling width outside the unit interval`() {
