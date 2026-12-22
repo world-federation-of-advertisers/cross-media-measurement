@@ -66,7 +66,13 @@ class MultimeasurementEvaluator(
   private val sliceSuppression =
     SliceSuppression(privacyParams.resultMinimumThresholds, subpopulations.samplingWidth)
   private val releaser =
-    CellReleaser(privacyParams.resultMinimumThresholds, noise, subpopulations.samplingWidth)
+    CellReleaser(
+      privacyParams.resultMinimumThresholds,
+      noise,
+      subpopulations.samplingWidth,
+      populationSize =
+        (0 until subpopulations.subpopulationCount).sumOf { subpopulations.populationSize(it) },
+    )
 
   /**
    * A replayable source of the base vectors, read once per evaluation pass, so that the vectors

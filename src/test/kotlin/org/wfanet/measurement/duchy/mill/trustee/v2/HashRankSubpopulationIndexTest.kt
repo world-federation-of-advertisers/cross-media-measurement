@@ -95,6 +95,13 @@ class HashRankSubpopulationIndexTest {
   }
 
   @Test
+  fun `samplingWidth is the configured width rather than its float value`() {
+    val index = buildIndex(samplingStart = 0.0f, samplingWidth = 0.1f)
+
+    assertThat(index.samplingWidth).isEqualTo(0.1)
+  }
+
+  @Test
   fun `populationSize counts every VID of the subpopulation regardless of sampling`() {
     val index = buildIndex(samplingStart = 0.2f, samplingWidth = 0.5f)
 

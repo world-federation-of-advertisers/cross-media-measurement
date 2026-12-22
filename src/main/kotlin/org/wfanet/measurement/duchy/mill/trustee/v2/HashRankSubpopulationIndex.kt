@@ -110,7 +110,9 @@ private constructor(
         order,
         ranges.primaryRange.first,
         ranges.size,
-        samplingWidth.toDouble(),
+        // The width as configured, rather than the binary value of the float nearest it, so that a
+        // 10% sample scales a count of 10 to exactly 100.
+        samplingWidth.toString().toDouble(),
         attributes,
       )
     }
