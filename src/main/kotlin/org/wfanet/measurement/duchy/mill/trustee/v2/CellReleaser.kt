@@ -29,8 +29,8 @@ import org.wfanet.measurement.computation.ResultNoiser
  *
  * Figures counted from the base vectors cover only the VID sampling interval. As in TrusTEE v1,
  * they are noised in-sample and released scaled by 1 / [vidSamplingIntervalWidth]. Their variances
- * add the sampling variance to the noise variance, both scaled by the square of that factor, by
- * the formulas the measurement consumer uses for frequency-vector measurements
+ * add the sampling variance to the noise variance, both scaled by the square of that factor, by the
+ * formulas the measurement consumer uses for frequency-vector measurements
  * (`FrequencyVectorBasedVariance` and the deterministic impression variance). Impressions the
  * `DataProvider`s reported already cover the whole population, so they are released as reported,
  * with the variance reported with them.
@@ -125,9 +125,7 @@ class CellReleaser(
       val scaledBins: List<Long> = bins.map { scale(it) }
       frequencyBins += scaledBins
       frequencyBinVariance +=
-        scaledBins.mapIndexed { index, bin ->
-          countVariance(bin, binVariances[index])
-        }
+        scaledBins.mapIndexed { index, bin -> countVariance(bin, binVariances[index]) }
       populationSize = cell.populationSize
     }
   }
