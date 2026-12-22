@@ -20,7 +20,6 @@ import com.google.crypto.tink.KmsClient
 import com.google.crypto.tink.aead.AeadConfig
 import com.google.crypto.tink.streamingaead.StreamingAeadConfig
 import com.google.protobuf.Any
-import com.google.protobuf.ByteString
 import com.google.protobuf.Struct
 import com.google.protobuf.timestamp
 import com.google.protobuf.util.JsonFormat
@@ -82,12 +81,16 @@ import org.wfanet.measurement.common.testing.chainRulesSequentially
 import org.wfanet.measurement.common.throttler.MinimumIntervalThrottler
 import org.wfanet.measurement.common.throttler.testing.FakeThrottler
 import org.wfanet.measurement.common.toProtoTime
+import org.wfanet.measurement.config.edpaggregator.DataAvailabilitySyncConfig.ExternalLabeledValidation.ModelBinding
 import org.wfanet.measurement.edpaggregator.EventGroupReferenceIdEntityKeyMapping
 import org.wfanet.measurement.edpaggregator.StorageConfig
 import org.wfanet.measurement.edpaggregator.client.LabeledImpressionWriter
 import org.wfanet.measurement.edpaggregator.dataavailability.DataAvailabilityBlobs
 import org.wfanet.measurement.edpaggregator.dataavailability.DataAvailabilitySync
 import org.wfanet.measurement.edpaggregator.dataavailability.DataAvailabilitySyncLeaseRunner
+import org.wfanet.measurement.edpaggregator.dataavailability.ExternalLabeledUploadSnapshot
+import org.wfanet.measurement.edpaggregator.dataavailability.ExternalLabeledUploadValidation
+import org.wfanet.measurement.edpaggregator.dataavailability.GenerationMatchedBlobMetadataUpdater
 import org.wfanet.measurement.edpaggregator.dataavailability.GrpcDataAvailabilitySyncLeaseClient
 import org.wfanet.measurement.edpaggregator.eventgroups.EventGroupSync
 import org.wfanet.measurement.edpaggregator.eventgroups.v1alpha.EventGroup
@@ -124,12 +127,16 @@ import org.wfanet.measurement.edpaggregator.v1alpha.impressionMetadata
 import org.wfanet.measurement.edpaggregator.v1alpha.labeledImpression
 import org.wfanet.measurement.edpaggregator.v1alpha.listImpressionMetadataRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.releaseDataAvailabilitySyncLeaseRequest
+import org.wfanet.measurement.edpaggregator.v1alpha.validateLabeledImpressionsParams
 import org.wfanet.measurement.edpaggregator.validation.EdpValidationMetrics
+import org.wfanet.measurement.edpaggregator.validation.LabeledImpressionFileValidator
+import org.wfanet.measurement.edpaggregator.validation.LabeledImpressionValidatorApp
 import org.wfanet.measurement.edpaggregator.validation.ValidationCloudFunctionClient
 import org.wfanet.measurement.gcloud.pubsub.Subscriber
 import org.wfanet.measurement.gcloud.pubsub.testing.GooglePubSubEmulatorClient
 import org.wfanet.measurement.gcloud.spanner.testing.SpannerDatabaseAdmin
 import org.wfanet.measurement.integration.deploy.gcloud.SecureComputationServicesProviderRule
+import org.wfanet.measurement.internal.edpaggregator.LabeledUploadValidation
 import org.wfanet.measurement.loadtest.dataprovider.EntityKey
 import org.wfanet.measurement.loadtest.dataprovider.EntityKeyedLabeledEventDateShard
 import org.wfanet.measurement.loadtest.dataprovider.EntityKeysWithLabeledEvents
@@ -139,11 +146,14 @@ import org.wfanet.measurement.loadtest.measurementconsumer.MeasurementConsumerDa
 import org.wfanet.measurement.loadtest.resourcesetup.Resources.Resource
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItem
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItemAttemptsGrpcKt.WorkItemAttemptsCoroutineStub
+import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItemKt.WorkItemParamsKt.dataPathParams
+import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItemKt.workItemParams
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItemsGrpcKt.WorkItemsCoroutineStub
 import org.wfanet.measurement.securecomputation.deploy.gcloud.publisher.GoogleWorkItemPublisher
 import org.wfanet.measurement.securecomputation.deploy.gcloud.spanner.InternalApiServices as InternalSecureComputationApiServices
 import org.wfanet.measurement.securecomputation.service.internal.QueueMapping
 import org.wfanet.measurement.storage.BlobMetadataStorageClient
+import org.wfanet.measurement.storage.ConditionalOperationStorageClient
 import org.wfanet.measurement.storage.SelectedStorageClient
 import org.wfanet.measurement.storage.StorageClient
 import org.wfanet.measurement.storage.filesystem.FileSystemStorageClient
@@ -1016,6 +1026,8 @@ class InProcessEdpAggregatorComponents(
     val outcomes: Map<String, DataAvailabilitySync.Outcome>,
     /** Custom lifecycle timestamp keyed by object URI. */
     val customCreateTimes: Map<String, Instant>,
+    val rejections: Map<String, String>,
+    val markerGenerations: Map<String, Long>,
   )
 
   /**
@@ -1039,10 +1051,92 @@ class InProcessEdpAggregatorComponents(
         }
         .distinct()
         .sorted()
-    for (doneKey in doneKeys) {
-      bucketStorage.writeBlob(doneKey, ByteString.EMPTY)
-    }
     val dataProviderName = edpResourceNameMap.getValue(edpAggregatorShortName)
+    val info = modelLineInfoMap.getValue(modelLineName)
+    val binding =
+      ModelBinding.newBuilder()
+        .setPopulationSpecUri("file:///trusted/population")
+        .setPopulationSpecGeneration(1)
+        .setEventDescriptorUri("file:///trusted/descriptor")
+        .setEventDescriptorGeneration(1)
+        .setEventType(info.eventDescriptor.fullName)
+        .setEventTemplateVersion(1)
+        .build()
+    val guard =
+      ExternalLabeledUploadValidation(
+        dataProviderName,
+        FileSystemStorageClient(storagePath.toFile()),
+        "validation-results",
+        mapOf(modelLineName to binding),
+      )
+    val handoffs = mutableMapOf<String, WorkItem.WorkItemParams.DataPathParams>()
+    val validator =
+      LabeledImpressionValidatorApp(
+        mapOf(
+          dataProviderName to
+            LabeledImpressionValidatorApp.Provider(
+              bucket,
+              ONBOARDING_PREFIX,
+              bucketStorage,
+              guard,
+              kmsClient,
+              scheme = "file",
+            )
+        ),
+        loadModel = {
+          LabeledImpressionFileValidator.Model(
+            info.eventDescriptor,
+            info.populationSpec,
+            binding.eventTemplateVersion,
+          )
+        },
+        ensureSync = { request ->
+          val source =
+            request.workItem.workItemParams
+              .unpack(WorkItem.WorkItemParams::class.java)
+              .dataPathParams
+          handoffs[source.dataPath] = source
+        },
+        meter = io.opentelemetry.api.OpenTelemetry.noop().getMeter("onboarding-validation"),
+      )
+    val generations = mutableMapOf<String, Long>()
+    val rejections = mutableMapOf<String, String>()
+    for (doneKey in doneKeys) {
+      val doneUri = "file:///$bucket/$doneKey"
+      val previous = bucketStorage.getFreshnessToken(doneKey)
+      if (previous == null) {
+        bucketStorage.writeBlobIfNotFound(doneKey, kotlinx.coroutines.flow.emptyFlow())
+      } else {
+        // Atomic replacement also gives this fixture a new creation timestamp.
+        bucketStorage.writeBlobIfUnchanged(doneKey, previous, kotlinx.coroutines.flow.emptyFlow())
+      }
+      val marker = checkNotNull(bucketStorage.getBlob(doneKey))
+      val generation = checkNotNull(bucketStorage.getFreshnessToken(doneKey)).toLong()
+      generations[doneUri] = generation
+      validator.process(
+        workItemParams {
+          appParams = Any.pack(validateLabeledImpressionsParams { dataProvider = dataProviderName })
+          dataPathParams = dataPathParams {
+            dataPath = doneUri
+            this.generation = generation
+            createTime = marker.createTime.toProtoTime()
+          }
+        },
+        emptyMap(),
+      )
+      if (doneUri !in handoffs) {
+        val snapshot =
+          ExternalLabeledUploadSnapshot.capture(
+            bucketStorage,
+            doneKey,
+            generation,
+            marker.createTime,
+          )
+        val result = checkNotNull(guard.getResult(doneUri, snapshot))
+        check(result.outcome == LabeledUploadValidation.Outcome.REJECTED)
+        rejections[doneUri] = result.rejectionReason
+      }
+    }
     val sync =
       DataAvailabilitySync(
         edpImpressionPath = ONBOARDING_PREFIX,
@@ -1057,6 +1151,12 @@ class InProcessEdpAggregatorComponents(
         errorIfGapsExist = true,
         publishEventGroupActivities = null,
         availabilityImpressionPaths = listOf(ONBOARDING_PREFIX),
+        externalValidation = guard,
+        generationMatchedMetadataUpdater =
+          GenerationMatchedBlobMetadataUpdater { key, generation, createTime, metadata ->
+            check(bucketStorage.getFreshnessToken(key) == generation.toString())
+            bucketStorage.updateBlobMetadata(key, createTime, metadata)
+          },
       )
     val leaseRunner =
       DataAvailabilitySyncLeaseRunner(
@@ -1064,15 +1164,15 @@ class InProcessEdpAggregatorComponents(
         renewalDelay = { delay(it) },
       )
     val outcomes =
-      doneKeys.associate { doneKey ->
-        val doneUri = "file:///$bucket/$doneKey"
+      handoffs.mapValues { (doneUri, source) ->
+        val doneKey = SelectedStorageClient.parseBlobUri(doneUri).key
         val outcome =
           leaseRunner.run(dataProviderName) { lease ->
             sync.sync(
               doneBlobPath = doneUri,
               dataAvailabilitySyncLease = lease.name,
-              // Filesystem fixtures have no GCS generation. Each marker is written once above.
-              doneBlobGeneration = 1L,
+              doneBlobGeneration = source.generation,
+              externalDoneBlobCreateTime = checkNotNull(bucketStorage.getBlob(doneKey)).createTime,
               ensureLeaseActive = lease::invoke,
             )
           }
@@ -1085,13 +1185,15 @@ class InProcessEdpAggregatorComponents(
             "Publication marker missing for $doneUri"
           }
         }
-        doneUri to outcome
+        outcome
       }
     return ImpressionPublicationResult(
       outcomes,
       bucketStorage.snapshotCustomCreateTimes().mapKeys { (blobKey, _) ->
         "file:///$bucket/$blobKey"
       },
+      rejections,
+      generations,
     )
   }
 
@@ -1125,8 +1227,8 @@ class InProcessEdpAggregatorComponents(
   }
 
   /** Adds in-process custom metadata to filesystem objects used by the discovery job. */
-  private class MetadataStorageClient(private val delegate: StorageClient) :
-    BlobMetadataStorageClient, StorageClient by delegate {
+  private class MetadataStorageClient(private val delegate: ConditionalOperationStorageClient) :
+    BlobMetadataStorageClient, ConditionalOperationStorageClient by delegate {
     private val metadataByKey = mutableMapOf<String, Map<String, String>>()
     private val customCreateTimes = mutableMapOf<String, Instant>()
 
@@ -1151,7 +1253,8 @@ class InProcessEdpAggregatorComponents(
       delegate.listBlobs(prefix).map { withMetadata(it) }
 
     private fun withMetadata(blob: StorageClient.Blob): StorageClient.Blob =
-      object : StorageClient.Blob by blob {
+      object :
+        ConditionalOperationStorageClient.Blob by (blob as ConditionalOperationStorageClient.Blob) {
         override val metadata: Map<String, String>
           get() = metadataByKey.getOrDefault(blob.blobKey, emptyMap())
       }

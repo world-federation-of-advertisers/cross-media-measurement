@@ -129,7 +129,26 @@ abstract class InProcessEdpAggregatorOnboardingTest(
       for (doneUri in expectedDoneUris) {
         assertThat(Files.exists(tempPath.resolve(URI(doneUri).path.removePrefix("/")))).isFalse()
       }
+      val markerUri = expectedDoneUris.first()
+      val corruptPath =
+        tempPath.resolve(URI(markerUri).path.removePrefix("/")).resolveSibling("orphan.recordio")
+      Files.write(corruptPath, byteArrayOf(0))
+      val rejected =
+        publishImpressions(
+          edpDisplayName,
+          edpMetadataUris.filter {
+            it.substringBeforeLast('/') == markerUri.substringBeforeLast('/')
+          },
+        )
+      assertThat(rejected.rejections).containsExactly(markerUri, "missing_sidecar")
+      assertThat(rejected.outcomes).isEmpty()
+      assertThat(listImpressionMetadata(edpDisplayName)).isEmpty()
+      assertThat(getDataAvailabilityIntervals(edpDisplayName)).isEmpty()
+      Files.delete(corruptPath)
       val publicationResult = publishImpressions(edpDisplayName, edpMetadataUris)
+      assertThat(publicationResult.rejections).isEmpty()
+      assertThat(publicationResult.markerGenerations.getValue(markerUri))
+        .isGreaterThan(rejected.markerGenerations.getValue(markerUri))
       assertThat(publicationResult.outcomes.keys).containsExactlyElementsIn(expectedDoneUris)
       assertThat(publicationResult.outcomes.values.toSet())
         .containsExactly(DataAvailabilitySync.Outcome.PUBLISHED)
@@ -158,7 +177,11 @@ abstract class InProcessEdpAggregatorOnboardingTest(
         assertThat(metadata.modelLine).isEqualTo(sidecar.modelLine)
         assertThat(metadata.interval).isEqualTo(sidecar.interval)
         assertThat(metadata.state).isEqualTo(ImpressionMetadata.State.ACTIVE)
-        assertThat(metadata.outputDoneBlobGeneration).isEqualTo(1L)
+        val doneUri = "${metadata.blobUri.substringBeforeLast('/')}/done"
+        assertThat(metadata.outputDoneBlobGeneration)
+          .isEqualTo(publicationResult.markerGenerations.getValue(doneUri))
+        assertThat(metadata.metadataBlobGeneration).isGreaterThan(0L)
+        assertThat(metadata.impressionsBlobGeneration).isGreaterThan(0L)
         val expectedEntityKeys =
           sidecar.entityKeysList.flatMap { group ->
             group.entityIdsList.map { id ->

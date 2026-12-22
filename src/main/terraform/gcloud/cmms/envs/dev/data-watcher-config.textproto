@@ -29,14 +29,13 @@ watched_paths {
   }
 }
 watched_paths {
-  identifier: "data-availability"
+  identifier: "labeled-upload-validation"
   source_path_regex: "^gs://secure-computation-storage-dev-bucket/edp/edp7/model-line/[^/]+/[^/]+/done$"
   event_types: "google.cloud.storage.object.v1.finalized"
   control_plane_queue_sink {
-    queue: "data-availability-sync-queue"
-    serialization_key: "data-availability:dataProviders/T5RryPMNong"
+    queue: "labeled-impression-validation-queue"
     app_params {
-      [type.googleapis.com/wfa.measurement.edpaggregator.v1alpha.ExternalDataAvailabilitySyncParams] {
+      [type.googleapis.com/wfa.measurement.edpaggregator.v1alpha.ValidateLabeledImpressionsParams] {
         data_provider: "dataProviders/T5RryPMNong"
       }
     }

@@ -39,6 +39,10 @@ on:
         description: "Run the metadata query scale test with a reusable 411,720-file account/campaign/adset fixture"
         type: boolean
         default: false
+      labeled-upload-validation:
+        description: "Exercise rejection and corrected refinalization against the deployed validation TEE"
+        type: boolean
+        default: false
       vid-labeling-rollout-smoke:
         description: "Run the publication and zero-membership checks for a VID labeling upgrade"
         type: boolean
@@ -48,7 +52,22 @@ permissions:
   contents: read
 
 jobs:
+  validate-test-profile:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Require the dev validation pilot
+        if: ${{ inputs.labeled-upload-validation && inputs.environment != 'dev' }}
+        run: |
+          echo "::error::The labeled-upload-validation pilot is deployed only in dev."
+          exit 1
+      - name: Reject incompatible profile selections
+        if: ${{ inputs.labeled-upload-validation && (inputs.impression-metadata-query-scale || inputs.vid-labeling-rollout-smoke) }}
+        run: |
+          echo "::error::Run labeled-upload-validation separately from the scale and rollout profiles."
+          exit 1
+
   run-tests:
+    needs: validate-test-profile
     if: ${{ !inputs.vid-labeling-rollout-smoke }}
     runs-on: ubuntu-24.04
     permissions:
@@ -158,6 +177,7 @@ jobs:
         id: run-tests
         if: ${{ !inputs.impression-metadata-query-scale }}
         env:
+          TEST_LABELED_UPLOAD_VALIDATION: ${{ inputs.labeled-upload-validation }}
           DASHBOARD_CONFIG_FILE: src/main/terraform/gcloud/cmms/envs/${{ inputs.environment }}/dashboard-config.json
           EDPA_PUBLIC_API_TARGET: ${{ fromJSON(steps.cmms-config.outputs.config).METADATA_STORAGE_PUBLIC_API_TARGET }}
           # Deployed Spanner instance; lets SeedRawImpressionsRule hard-delete this test's own
@@ -193,6 +213,7 @@ jobs:
           --test_env=PIPELINED_DATA_PROVIDER \
           --test_env=EDPA_DATA_PROVIDERS \
           --test_env=EDPA_CONFIG_STORAGE_BUCKET \
+          --test_env=TEST_LABELED_UPLOAD_VALIDATION \
           --test_env=EVENT_TEMPLATE_DESCRIPTOR_BLOB_URI \
           --test_env=EVENT_TEMPLATE_TYPE \
           --test_env=MEMOIZED_MODEL_BLOB_URI \
@@ -231,7 +252,7 @@ jobs:
           fi
 
   vid-labeling-rollout-smoke:
-    needs: check-vid-labeling-smoke-inputs
+    needs: [validate-test-profile, check-vid-labeling-smoke-inputs]
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:

@@ -18,7 +18,13 @@ package org.wfanet.measurement.integration.k8s
 
 import com.google.api.client.http.javanet.NetHttpTransport
 import com.google.auth.oauth2.GoogleCredentials
+import com.google.cloud.spanner.DatabaseClient
+import com.google.cloud.spanner.DatabaseId
+import com.google.cloud.spanner.Key
+import com.google.cloud.spanner.SpannerOptions
+import com.google.cloud.storage.Storage.BlobListOption
 import com.google.cloud.storage.StorageOptions
+import com.google.common.hash.Hashing
 import com.google.common.truth.Truth.assertThat
 import com.google.protobuf.TypeRegistry
 import com.google.protobuf.timestamp
@@ -26,10 +32,12 @@ import com.google.type.interval
 import io.grpc.ManagedChannel
 import java.net.URI
 import java.nio.file.Paths
+import java.security.MessageDigest
 import java.time.Duration
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import java.util.HexFormat
 import java.util.UUID
 import java.util.logging.Logger
 import kotlin.time.Duration.Companion.minutes
@@ -72,6 +80,7 @@ import org.wfanet.measurement.common.parseTextProto
 import org.wfanet.measurement.common.testing.chainRulesSequentially
 import org.wfanet.measurement.common.throttler.MaximumRateThrottler
 import org.wfanet.measurement.common.toLocalDate
+import org.wfanet.measurement.edpaggregator.dataavailability.ExternalLabeledUploadValidation
 import org.wfanet.measurement.edpaggregator.eventgroups.v1alpha.EventGroup
 import org.wfanet.measurement.edpaggregator.eventgroups.v1alpha.EventGroup.MediaType
 import org.wfanet.measurement.edpaggregator.eventgroups.v1alpha.EventGroupKt.MetadataKt.AdMetadataKt.campaignMetadata
@@ -79,12 +88,16 @@ import org.wfanet.measurement.edpaggregator.eventgroups.v1alpha.EventGroupKt.Met
 import org.wfanet.measurement.edpaggregator.eventgroups.v1alpha.EventGroupKt.entityKey
 import org.wfanet.measurement.edpaggregator.eventgroups.v1alpha.EventGroupKt.metadata as eventGroupMetadata
 import org.wfanet.measurement.edpaggregator.eventgroups.v1alpha.eventGroup
+import org.wfanet.measurement.edpaggregator.telemetry.VidLabelingTraceAttributes
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionMetadataServiceGrpcKt.ImpressionMetadataServiceCoroutineStub
+import org.wfanet.measurement.edpaggregator.v1alpha.ListImpressionMetadataRequestKt.filter as metadataFilter
 import org.wfanet.measurement.edpaggregator.v1alpha.impressionMetadata
+import org.wfanet.measurement.edpaggregator.v1alpha.listImpressionMetadataRequest
 import org.wfanet.measurement.integration.common.EventGroupConfig
 import org.wfanet.measurement.integration.common.ImpressionTestDataConfigs
 import org.wfanet.measurement.integration.testing.ImpressionMetadataAwaiter
 import org.wfanet.measurement.integration.testing.RequisitionFetcherClient
+import org.wfanet.measurement.internal.edpaggregator.LabeledUploadValidation
 import org.wfanet.measurement.loadtest.dataprovider.EntityKey
 import org.wfanet.measurement.loadtest.dataprovider.LabeledEvent
 import org.wfanet.measurement.loadtest.measurementconsumer.EdpAggregatorMeasurementConsumerSimulator
@@ -384,28 +397,207 @@ class EdpAggregatorCorrectnessTest : AbstractEdpAggregatorCorrectnessTest(measur
       val paths = buildPaths(modelLineId)
       val expectedBlobs = writeReusedLabeledImpressions.expectedBlobGenerations
       ImpressionMetadataAwaiter.requireCompleteFixtureCoverage(expectedBlobs, paths)
-      val doneBlobGenerations = mutableMapOf<String, Long>()
-      paths.forEach { path ->
-        val doneBlobUri = SelectedStorageClient.parseBlobUri(path)
-        val selectedStorageClient =
-          SelectedStorageClient(
-            blobUri = doneBlobUri,
-            rootDirectory = null,
-            projectId = googleProjectId,
+      val exerciseGate = System.getenv("TEST_LABELED_UPLOAD_VALIDATION") == "true"
+      val spanner =
+        if (exerciseGate) SpannerOptions.newBuilder().setProjectId(googleProjectId).build().service
+        else null
+      spanner.use {
+        val workItems =
+          spanner?.getDatabaseClient(
+            DatabaseId.of(
+              googleProjectId,
+              checkNotNull(System.getenv("SPANNER_INSTANCE")),
+              "secure-computation",
+            )
           )
-        logger.info("Reading DONE blob...")
-        val blob = selectedStorageClient.getBlob(doneBlobUri.key)
+        val pilotPaths =
+          paths.filter {
+            SelectedStorageClient.parseBlobUri(it).key.startsWith("$EDP7_IMPRESSION_PATH/")
+          }
+        val rejected = workItems?.let { verifyRejectedUpload(pilotPaths.first(), it) }
+        val doneBlobGenerations = mutableMapOf<String, Long>()
+        paths.forEach { path ->
+          val doneBlobUri = SelectedStorageClient.parseBlobUri(path)
+          val selectedStorageClient =
+            SelectedStorageClient(
+              blobUri = doneBlobUri,
+              rootDirectory = null,
+              projectId = googleProjectId,
+            )
+          logger.info("Reading DONE blob...")
+          val blob = selectedStorageClient.getBlob(doneBlobUri.key)
 
-        if (blob != null) {
-          blob.delete()
+          if (blob != null) {
+            blob.delete()
+          }
+
+          logger.info("Creating a new DONE blob at path: $path...")
+          val written = selectedStorageClient.writeBlob(doneBlobUri.key, emptyFlow())
+          doneBlobGenerations[path] =
+            (written as ConditionalOperationStorageClient.Blob).freshnessToken.toLong()
         }
-
-        logger.info("Creating a new DONE blob at path: $path...")
-        val written = selectedStorageClient.writeBlob(doneBlobUri.key, emptyFlow())
-        doneBlobGenerations[path] =
-          (written as ConditionalOperationStorageClient.Blob).freshnessToken.toLong()
+        awaitFixtureAvailability(
+          modelLine,
+          doneBlobGenerations,
+          writeReusedLabeledImpressions.expectedBlobGenerations,
+        )
+        if (workItems != null) {
+          for (uri in pilotPaths) {
+            val generation = doneBlobGenerations.getValue(uri)
+            val proof = awaitVerdict(uri, generation)
+            check(proof.outcome == LabeledUploadValidation.Outcome.PASSED)
+            verifySyncWorkItem(workItems, uri, generation, expected = true)
+          }
+          verifySyncWorkItem(
+            workItems,
+            pilotPaths.first(),
+            checkNotNull(rejected),
+            expected = false,
+          )
+        }
       }
-      awaitFixtureAvailability(modelLine, doneBlobGenerations, expectedBlobs)
+    }
+
+    private fun providerForMarker(markerUri: String): String {
+      val pipeline = System.getenv("PIPELINED_DATA_PROVIDER") ?: EDPA_DATA_PROVIDERS.first()
+      val path = SelectedStorageClient.parseBlobUri(markerUri).key
+      return if (path.startsWith("$EDP7_IMPRESSION_PATH/")) pipeline
+      else EDPA_DATA_PROVIDERS.single { it != pipeline }
+    }
+
+    private suspend fun awaitVerdict(markerUri: String, generation: Long): LabeledUploadValidation {
+      val configBucket =
+        checkNotNull(System.getenv("EDPA_CONFIG_STORAGE_BUCKET")).removePrefix("gs://")
+      val prefix =
+        ExternalLabeledUploadValidation.resultPrefix(
+          providerForMarker(markerUri),
+          "labeled-upload-validation",
+          markerUri,
+          generation,
+        )
+      val storage = StorageOptions.getDefaultInstance().service
+      return withTimeout(DATA_AVAILABILITY_PUBLICATION_TIMEOUT) {
+        var result: ByteArray?
+        do {
+          result =
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+              // This profile finalizes new markers with one stable model release.
+              val verdicts = storage.list(configBucket, BlobListOption.prefix(prefix)).iterateAll()
+              val files = verdicts.iterator()
+              if (!files.hasNext()) {
+                null
+              } else {
+                val file = files.next()
+                check(!files.hasNext()) { "Cloud fixture requires one stable model revision" }
+                file.getContent()
+              }
+            }
+          if (result == null) delay(5.seconds)
+        } while (result == null)
+        LabeledUploadValidation.parseFrom(result).also {
+          check(it.markerUri == markerUri && it.markerGeneration == generation)
+        }
+      }
+    }
+
+    private suspend fun verifySyncWorkItem(
+      db: DatabaseClient,
+      markerUri: String,
+      generation: Long,
+      expected: Boolean,
+    ) {
+      val pathHash = VidLabelingTraceAttributes.gcsObjectPathHash(markerUri)
+      val guardedId =
+        "das-" +
+          UUID.nameUUIDFromBytes("dataAvailabilitySyncWorkItem:$pathHash:$generation".toByteArray())
+      fun watcherId(route: String): String {
+        val identity = "$route\u0000$markerUri\u0000$generation"
+        return "dw-" +
+          HexFormat.of()
+            .formatHex(MessageDigest.getInstance("SHA-256").digest(identity.toByteArray()))
+            .take(60)
+      }
+      val oldRouteItem = watcherId("data-availability")
+      val validatorItem = watcherId("labeled-upload-validation")
+      fun queueId(queue: String): Long =
+        Hashing.farmHashFingerprint64().hashString(queue, Charsets.UTF_8).asLong()
+
+      kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        db.readOnlyTransaction().use { txn ->
+          fun lookupQueue(id: String): Long? {
+            val item =
+              txn.readRowUsingIndex(
+                "WorkItems",
+                "WorkItemsByResourceId",
+                Key.of(id),
+                listOf("WorkItemId"),
+              ) ?: return null
+            return txn
+              .readRow("WorkItems", Key.of(item.getLong("WorkItemId")), listOf("QueueId"))
+              ?.getLong("QueueId")
+          }
+          check(lookupQueue(oldRouteItem) == null) {
+            "The legacy watcher route enqueued a sync WorkItem"
+          }
+          check(lookupQueue(validatorItem) == queueId("labeled-impression-validation-queue")) {
+            "The current watcher route did not enqueue validation"
+          }
+          // The unique resource ID index and the absence of the legacy ID establish one sync
+          // WorkItem for this marker generation through the supported enqueue paths.
+          val syncQueue = lookupQueue(guardedId)
+          if (expected) {
+            check(syncQueue == queueId("data-availability-sync-queue")) {
+              "A passing upload did not create its sync WorkItem"
+            }
+          } else {
+            check(syncQueue == null) { "A rejected upload created a sync WorkItem" }
+          }
+        }
+      }
+    }
+
+    private suspend fun verifyRejectedUpload(markerUri: String, workItems: DatabaseClient): Long {
+      val uri = SelectedStorageClient.parseBlobUri(markerUri)
+      val storage =
+        SelectedStorageClient(blobUri = uri, rootDirectory = null, projectId = googleProjectId)
+      try {
+        val (invalidKey, invalidGeneration) =
+          writeReusedLabeledImpressions.rewriteLastEdp7Shard(markerUri, corruptAge = true)
+        val marker =
+          storage.writeBlob(uri.key, emptyFlow()) as ConditionalOperationStorageClient.Blob
+        val generation = marker.freshnessToken.toLong()
+        val outcome = awaitVerdict(markerUri, generation)
+        check(outcome.outcome == LabeledUploadValidation.Outcome.REJECTED)
+        check(outcome.rejectionReason == "population_attribute_mismatch")
+        check(outcome.rejectionField == "common.age_group")
+        check(outcome.rejectedObjectKey == invalidKey)
+        check(outcome.rejectedObjectGeneration == invalidGeneration)
+        verifySyncWorkItem(workItems, markerUri, generation, expected = false)
+        val markerMetadata =
+          StorageOptions.getDefaultInstance().service.get(uri.bucket, uri.key)?.metadata.orEmpty()
+        check(DATA_AVAILABILITY_SYNC_ID_METADATA_KEY !in markerMetadata) {
+          "The rejected marker entered availability synchronization"
+        }
+        val channel = AwaitVidLabelingRule.buildEdpaChannel()
+        try {
+          val response =
+            ImpressionMetadataServiceCoroutineStub(channel)
+              .listImpressionMetadata(
+                listImpressionMetadataRequest {
+                  parent = providerForMarker(markerUri)
+                  filter = metadataFilter {
+                    blobUriPrefix = markerUri.substringBeforeLast('/') + "/"
+                  }
+                }
+              )
+          check(response.impressionMetadataList.none { it.outputDoneBlobGeneration == generation })
+        } finally {
+          channel.shutdown()
+        }
+        return generation
+      } finally {
+        writeReusedLabeledImpressions.rewriteLastEdp7Shard(markerUri, corruptAge = false)
+      }
     }
 
     private suspend fun awaitFixtureAvailability(
