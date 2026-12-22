@@ -390,7 +390,7 @@ run "impression_validation_outcome_logs" {
       google_logging_project_bucket_config.impression_validation_outcomes.bucket_id == "impression-validation-outcomes" &&
       google_logging_project_sink.impression_validation_outcomes.destination == "logging.googleapis.com/projects/halo-cmm-dev/locations/global/buckets/impression-validation-outcomes" &&
       strcontains(google_logging_project_sink.impression_validation_outcomes.filter, "AND LOG_ID(\"edpa.results_fulfiller\")") &&
-      strcontains(google_logging_project_sink.impression_validation_outcomes.filter, "AND textPayload =~ ${jsonencode(local.impression_validation_outcome_pattern)}")
+      strcontains(google_logging_project_sink.impression_validation_outcomes.filter, "AND textPayload =~ \"${local.impression_validation_outcome_pattern}\"")
     )
     error_message = "Only marked Results Fulfiller outcome events must be routed into the outcome bucket."
   }
