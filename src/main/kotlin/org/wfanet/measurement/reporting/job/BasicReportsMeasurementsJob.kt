@@ -40,6 +40,7 @@ import org.wfanet.measurement.api.v2alpha.ModelLineKey
 import org.wfanet.measurement.api.v2alpha.copy
 import org.wfanet.measurement.api.v2alpha.createMeasurementRequest
 import org.wfanet.measurement.api.v2alpha.getMeasurementConsumerRequest
+import org.wfanet.measurement.api.v2alpha.getMeasurementRequest
 import org.wfanet.measurement.api.v2alpha.measurement
 import org.wfanet.measurement.api.v2alpha.measurementSpec
 import org.wfanet.measurement.api.withAuthenticationKey
@@ -71,7 +72,9 @@ import org.wfanet.measurement.reporting.service.api.v2alpha.toZonedDateTime
  *
  * @param vidSamplingIntervalWidth the width of the VID sampling interval of every Measurement,
  *   which starts at 0. The base vectors cover only that share of the population, and the CMMS
- *   scales the results it releases to the whole population.
+ *   scales the results it releases to the whole population. A [BasicReport] that already has a
+ *   Measurement keeps that Measurement's width, so that changing this while its Measurements are
+ *   being created does not mix widths within one [BasicReport].
  */
 class BasicReportsMeasurementsJob(
   private val measurementConsumerConfigs: MeasurementConsumerConfigs,
@@ -133,16 +136,24 @@ class BasicReportsMeasurementsJob(
       return
     }
 
+    if (pendingReportComputations.isEmpty()) {
+      return
+    }
+    var samplingWidth: Float? =
+      getRecordedSamplingWidth(basicReport, reportComputations, measurementConsumerConfig)
     for (reportComputation in pendingReportComputations) {
       try {
-        val measurementId: String =
+        val measurement: Measurement =
           createMeasurement(
             basicReport,
             reportComputation,
             measurementConsumerName,
             measurementConsumerConfig,
+            samplingWidth ?: vidSamplingIntervalWidth,
           )
-        setReportComputationMeasurementId(reportComputation, measurementId)
+        // A replayed request returns the Measurement as first created, with its width.
+        samplingWidth = samplingWidth ?: measurement.samplingWidth
+        setReportComputationMeasurementId(reportComputation, measurement.measurementId)
       } catch (e: MeasurementRejectedException) {
         logger.log(Level.WARNING, "CMMS rejected a Measurement of ${basicReport.name}", e)
         failer.fail(
@@ -181,11 +192,13 @@ class BasicReportsMeasurementsJob(
       } else {
         try {
           createMeasurement(
-            basicReport,
-            possiblyCreated,
-            measurementConsumerName,
-            measurementConsumerConfig,
-          )
+              basicReport,
+              possiblyCreated,
+              measurementConsumerName,
+              measurementConsumerConfig,
+              vidSamplingIntervalWidth,
+            )
+            .measurementId
         } catch (e: MeasurementRejectedException) {
           // A rejected request creates no Measurement, so there is nothing to cancel.
           null
@@ -207,10 +220,33 @@ class BasicReportsMeasurementsJob(
   }
 
   /**
-   * Creates the CMMS Measurement of [reportComputation], or finds it if its request ID was already
-   * used.
+   * Returns the VID sampling interval width of a Measurement that [basicReport] already has, or
+   * `null` if it has none.
+   */
+  private suspend fun getRecordedSamplingWidth(
+    basicReport: BasicReport,
+    reportComputations: List<ReportComputation>,
+    measurementConsumerConfig: MeasurementConsumerConfig,
+  ): Float? {
+    val created: ReportComputation =
+      reportComputations.firstOrNull { it.cmmsMeasurementId.isNotEmpty() } ?: return null
+    val measurementName: String =
+      MeasurementKey(basicReport.cmmsMeasurementConsumerId, created.cmmsMeasurementId).toName()
+    val measurement: Measurement =
+      try {
+        measurementsStub
+          .withAuthenticationKey(measurementConsumerConfig.apiKey)
+          .getMeasurement(getMeasurementRequest { name = measurementName })
+      } catch (e: StatusException) {
+        throw Exception("Unable to get $measurementName", e)
+      }
+    return measurement.samplingWidth
+  }
+
+  /**
+   * Creates the CMMS Measurement of [reportComputation] with [samplingWidth], or finds it if its
+   * request ID was already used.
    *
-   * @return the ID of the Measurement
    * @throws MeasurementRejectedException if the CMMS rejects the Measurement
    */
   private suspend fun createMeasurement(
@@ -218,7 +254,8 @@ class BasicReportsMeasurementsJob(
     reportComputation: ReportComputation,
     measurementConsumerName: String,
     measurementConsumerConfig: MeasurementConsumerConfig,
-  ): String {
+    samplingWidth: Float,
+  ): Measurement {
     val measurementConsumer: MeasurementConsumer =
       getMeasurementConsumer(measurementConsumerName, measurementConsumerConfig.apiKey)
     val request: CreateMeasurementRequest =
@@ -228,22 +265,21 @@ class BasicReportsMeasurementsJob(
         measurementConsumerName,
         measurementConsumerConfig,
         measurementConsumer.publicKey.message,
+        samplingWidth,
       )
-    val measurement: Measurement =
-      try {
-        measurementsStub
-          .withAuthenticationKey(measurementConsumerConfig.apiKey)
-          .createMeasurement(request)
-      } catch (e: StatusException) {
-        if (
-          e.status.code == Status.Code.INVALID_ARGUMENT ||
-            e.status.code == Status.Code.FAILED_PRECONDITION
-        ) {
-          throw MeasurementRejectedException(e)
-        }
-        throw Exception("Unable to create Measurement for ${basicReport.name}", e)
+    return try {
+      measurementsStub
+        .withAuthenticationKey(measurementConsumerConfig.apiKey)
+        .createMeasurement(request)
+    } catch (e: StatusException) {
+      if (
+        e.status.code == Status.Code.INVALID_ARGUMENT ||
+          e.status.code == Status.Code.FAILED_PRECONDITION
+      ) {
+        throw MeasurementRejectedException(e)
       }
-    return checkNotNull(MeasurementKey.fromName(measurement.name)).measurementId
+      throw Exception("Unable to create Measurement for ${basicReport.name}", e)
+    }
   }
 
   /** The CMMS rejected a Measurement, which no retry will change. */
@@ -283,6 +319,7 @@ class BasicReportsMeasurementsJob(
     measurementConsumerName: String,
     measurementConsumerConfig: MeasurementConsumerConfig,
     measurementPublicKey: ProtoAny,
+    samplingWidth: Float,
   ): CreateMeasurementRequest {
     val requestId: String = reportComputation.cmmsCreateMeasurementRequestId
     val basicReportName: String = basicReport.name
@@ -296,7 +333,7 @@ class BasicReportsMeasurementsJob(
           vidSamplingInterval =
             MeasurementSpecKt.vidSamplingInterval {
               start = 0.0f
-              width = vidSamplingIntervalWidth
+              width = samplingWidth
             }
           if (basicReport.hasModelLineKey()) {
             modelLine =
@@ -402,6 +439,13 @@ class BasicReportsMeasurementsJob(
   }
 
   companion object {
+    private val Measurement.measurementId: String
+      get() = checkNotNull(MeasurementKey.fromName(name)).measurementId
+
+    /** The VID sampling interval width of this multimeasurement, or `null` if it has none. */
+    private val Measurement.samplingWidth: Float?
+      get() = unsignedMeasurementSpec.vidSamplingInterval.width.takeIf { it > 0.0f }
+
     /** The width of a VID sampling interval that covers the whole population. */
     const val FULL_SAMPLING_WIDTH = 1.0f
 

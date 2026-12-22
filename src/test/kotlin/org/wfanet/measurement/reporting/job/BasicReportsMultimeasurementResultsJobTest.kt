@@ -486,7 +486,7 @@ class BasicReportsMultimeasurementResultsJobTest {
   }
 
   @Test
-  fun `execute writes zeros for a suppressed cell`() = runBlocking {
+  fun `execute writes no row for a suppressed cell`() = runBlocking {
     stubReportComputations(
       REPORT_COMPUTATION.copy {
         mappings += resultGroupQueryMapping {
@@ -514,14 +514,12 @@ class BasicReportsMultimeasurementResultsJobTest {
               attributeValues += populationAttributeValue { enumValue = "FEMALE" }
               reach = 50
               frequencyBins += 50L
-              populationSize = POPULATION_SIZE
             }
           cells +=
             QueryResultKt.cell {
               attributeValues += populationAttributeValue { enumValue = "MALE" }
               frequencyBins += 0L
               suppressed = true
-              populationSize = POPULATION_SIZE
             }
         }
       )
@@ -534,34 +532,18 @@ class BasicReportsMultimeasurementResultsJobTest {
         reportResultsMock,
         ReportResultsCoroutineImplBase::batchCreateReportResultAssembly,
       )
-    val resultsByGender: Map<String, ReportingSetResult> =
-      request.requestsList
-        .map { it.reportingSetResult }
-        .associateBy { it.dimension.grouping.valueByPathMap.getValue(GENDER_PATH).enumValue }
-    assertThat(resultsByGender.keys).containsExactly("FEMALE", "MALE")
-    val suppressedResult: ReportingSetResult = resultsByGender.getValue("MALE")
-    assertThat(suppressedResult.populationSize).isEqualTo(POPULATION_SIZE)
-    assertThat(
-        suppressedResult.reportingWindowResultsList
-          .single()
-          .value
-          .unprocessedReportResultValues
-          .nonCumulativeResults
-      )
+    assertThat(request.requestsList.single().reportingSetResult.dimension.grouping)
       .isEqualTo(
-        NoisyReportResultValuesKt.noisyMetricSet {
-          reach = NoisyMetricSetKt.reachResult { value = 0 }
-          frequencyHistogram =
-            NoisyMetricSetKt.histogramResult {
-              binResults[1] = NoisyMetricSetKt.HistogramResultKt.binResult { value = 0 }
-            }
-          impressionCount = NoisyMetricSetKt.impressionCountResult { value = 0 }
+        ReportingSetResultKt.DimensionKt.grouping {
+          valueByPath[GENDER_PATH] = EventTemplateFieldKt.fieldValue { enumValue = "FEMALE" }
         }
       )
   }
 
   @Test
-  fun `execute writes no row for a suppressed cell without a population`() = runBlocking {
+  fun `execute keeps the week start of a window whose weekly cell is suppressed`() = runBlocking {
+    // The weekly cell is suppressed while the cumulative cell of the same window passes. The window
+    // keeps its start date so that it matches the windows of the other ReportingSets.
     stubReportComputations(
       REPORT_COMPUTATION.copy {
         mappings += resultGroupQueryMapping {
@@ -570,6 +552,18 @@ class BasicReportsMultimeasurementResultsJobTest {
           windowStart = REPORT_START_DATE
           windowEnd = REPORT_END_DATE
           cumulative = false
+          externalImpressionQualificationFilterId = EXTERNAL_IMPRESSION_QUALIFICATION_FILTER_ID
+          component =
+            ResultGroupQueryMappingKt.reportingSet {
+              externalReportingSetId = COMPONENT_1.externalReportingSetId
+            }
+        }
+        mappings += resultGroupQueryMapping {
+          queryId = CUMULATIVE_COMPONENT_QUERY_ID
+          resultGroupSpecIndex = 1
+          windowStart = REPORT_START_DATE
+          windowEnd = REPORT_END_DATE
+          cumulative = true
           externalImpressionQualificationFilterId = EXTERNAL_IMPRESSION_QUALIFICATION_FILTER_ID
           component =
             ResultGroupQueryMappingKt.reportingSet {
@@ -587,17 +581,21 @@ class BasicReportsMultimeasurementResultsJobTest {
           cells +=
             QueryResultKt.cell {
               attributeValues += populationAttributeValue { enumValue = "FEMALE" }
-              reach = 50
-              frequencyBins += 50L
-              populationSize = POPULATION_SIZE
-            }
-          cells +=
-            QueryResultKt.cell {
-              attributeValues += populationAttributeValue { enumValue = "MALE" }
               frequencyBins += 0L
               suppressed = true
             }
-        }
+        },
+        queryResult {
+          queryId = CUMULATIVE_COMPONENT_QUERY_ID
+          groupingPaths += GENDER_PATH
+          maxFrequency = 1
+          cells +=
+            QueryResultKt.cell {
+              attributeValues += populationAttributeValue { enumValue = "FEMALE" }
+              reach = 40
+              frequencyBins += 40L
+            }
+        },
       )
     )
 
@@ -608,17 +606,18 @@ class BasicReportsMultimeasurementResultsJobTest {
         reportResultsMock,
         ReportResultsCoroutineImplBase::batchCreateReportResultAssembly,
       )
-    assertThat(
-        request.requestsList
-          .single()
-          .reportingSetResult
-          .dimension
-          .grouping
-          .valueByPathMap
-          .getValue(GENDER_PATH)
-          .enumValue
+    val windowEntry =
+      request.requestsList.single().reportingSetResult.reportingWindowResultsList.single()
+    assertThat(windowEntry.key)
+      .isEqualTo(
+        ReportingSetResultKt.reportingWindow {
+          nonCumulativeStart = REPORT_START_DATE
+          end = REPORT_END_DATE
+        }
       )
-      .isEqualTo("FEMALE")
+    assertThat(windowEntry.value.unprocessedReportResultValues.cumulativeResults.reach)
+      .isEqualTo(NoisyMetricSetKt.reachResult { value = 40 })
+    assertThat(windowEntry.value.unprocessedReportResultValues.hasNonCumulativeResults()).isFalse()
   }
 
   @Test
@@ -759,6 +758,7 @@ class BasicReportsMultimeasurementResultsJobTest {
     private const val MEASUREMENT_NAME_2 = "$MEASUREMENT_CONSUMER_NAME/measurements/measurement-2"
     private const val REPORTING_UNIT_QUERY_ID = "0/c/2026-01-01/2026-01-08/ru"
     private const val COMPONENT_QUERY_ID = "1/n/2026-01-01/2026-01-08/c0"
+    private const val CUMULATIVE_COMPONENT_QUERY_ID = "1/c/2026-01-01/2026-01-08/c0"
     private const val GENDER_PATH = "person.gender"
 
     private val MEASUREMENT_CONSUMER_CONFIGS = measurementConsumerConfigs {

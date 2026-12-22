@@ -156,6 +156,10 @@ class BasicReportsMultimeasurementResultsJob(
     val resultGroupSpecs: List<ResultGroupSpec> = basicReport.details.resultGroupSpecsList
     val windowsByDimension = mutableMapOf<ReportingSetResult.Dimension, MutableMap<Date, Window>>()
     val populationSizeByDimension = mutableMapOf<ReportingSetResult.Dimension, Long>()
+    // Start dates of non-cumulative windows whose cells are suppressed, keyed by dimension and
+    // window end, so that a window kept for its cumulative value still has its start date.
+    val suppressedNonCumulativeStarts =
+      mutableMapOf<Pair<ReportingSetResult.Dimension, Date>, Date>()
 
     for ((reportComputation, measurement) in computedMeasurements) {
       val queryResultsById: Map<String, Measurement.Result.MultimeasurementResult.QueryResult> =
@@ -188,11 +192,6 @@ class BasicReportsMultimeasurementResultsJob(
             )
 
         for (cell in queryResult.cellsList) {
-          if (cell.suppressed && cell.populationSize == 0L) {
-            // The query's filter excludes everyone in the cell, and the post-processor rejects a
-            // result with no population.
-            continue
-          }
           val dimension: ReportingSetResult.Dimension =
             ReportingSetResultKt.dimension {
               this.externalReportingSetId = externalReportingSetId
@@ -208,6 +207,15 @@ class BasicReportsMultimeasurementResultsJob(
               eventFilters +=
                 Normalization.normalizeEventFilters(resultGroupSpec.dimensionSpec.filtersList)
             }
+          if (cell.suppressed) {
+            if (!mapping.cumulative) {
+              suppressedNonCumulativeStarts.putIfAbsent(
+                dimension to mapping.windowEnd,
+                mapping.windowStart,
+              )
+            }
+            continue
+          }
           populationSizeByDimension.putIfAbsent(dimension, cell.populationSize)
           val window: Window =
             windowsByDimension
@@ -225,6 +233,15 @@ class BasicReportsMultimeasurementResultsJob(
             }
           }
         }
+      }
+    }
+
+    // A window with no value has no row, so only windows kept for another value get the start.
+    for ((dimensionAndEnd, start) in suppressedNonCumulativeStarts) {
+      val (dimension, end) = dimensionAndEnd
+      val window: Window = windowsByDimension[dimension]?.get(end) ?: continue
+      if (window.nonCumulativeStart == null) {
+        window.nonCumulativeStart = start
       }
     }
 
