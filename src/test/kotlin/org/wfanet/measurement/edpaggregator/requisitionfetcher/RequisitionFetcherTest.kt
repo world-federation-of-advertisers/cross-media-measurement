@@ -392,6 +392,7 @@ class RequisitionFetcherTest {
     clock: Clock = Clock.fixed(DEFAULT_TEST_TIME, ZoneOffset.UTC),
     modelLineCutovers: List<ModelLineCutover> = emptyList(),
     legacyModelLineMap: Map<String, String> = emptyMap(),
+    kingdomModelLines: Map<String, String> = emptyMap(),
     checkpointPass: (suspend (Instant, Boolean) -> FetcherPassCheckpointState)? = null,
   ): RequisitionFetcher {
     val validator =
@@ -423,6 +424,7 @@ class RequisitionFetcherTest {
       clock = clock,
       modelLineCutovers = modelLineCutovers,
       legacyModelLineMap = legacyModelLineMap,
+      kingdomModelLines = kingdomModelLines,
       flushInterval = flushInterval,
       maxTotalBufferedBytes = maxTotalBufferedBytes,
       maxRequisitionsPerGroup = maxRequisitionsPerGroup,
@@ -431,11 +433,13 @@ class RequisitionFetcherTest {
     )
   }
 
-  private fun defaultWorkItemDispatcher(): RequisitionWorkItemDispatcher =
+  private fun defaultWorkItemDispatcher(
+    params: ResultsFulfillerParams = resultsFulfillerParams {}
+  ): RequisitionWorkItemDispatcher =
     SecureComputationRequisitionWorkItemDispatcher(
       workItemsStub = workItemsStub,
       queue = "results-fulfiller-queue",
-      resultsFulfillerParams = resultsFulfillerParams {},
+      resultsFulfillerParams = params,
       controlPlaneThrottler = throttler,
     )
 
@@ -3511,6 +3515,161 @@ class RequisitionFetcherTest {
 
     assertThat(blobsList()).hasLength(2)
     assertThat(counterValue("edpa.requisition_fetcher.buffer_splits")).isEqualTo(1)
+  }
+
+  @Test
+  fun `cutover dispatches both sources and keeps historical alias for a saved report after removal`() =
+    runBlocking {
+      val cutover = historicalAliasCutover()
+      stubCutoverKingdom(cutover)
+      val before = cutover.cutoverInstant.minusSeconds(86400)
+      val at = cutover.cutoverInstant
+      whenever(requisitionsServiceMock.listRequisitions(any()))
+        .thenReturn(
+          listRequisitionsResponse {
+            requisitions += cutoverRequisition(cutover, before, 1)
+            requisitions += cutoverRequisition(cutover, at, 2)
+          },
+          listRequisitionsResponse {
+            requisitions += cutoverRequisition(cutover, before, 3, reportId = 1)
+          },
+        )
+      installStatefulMetadataMock()
+      val decisions = mutableMapOf<String, ReportRoutingDecision>()
+      whenever(requisitionMetadataServiceMock.resolveReportRoutingDecision(any())).thenAnswer {
+        invocation ->
+        val candidate = invocation.getArgument<ResolveReportRoutingDecisionRequest>(0).candidate
+        val saved = decisions.putIfAbsent(candidate.report, candidate)
+        resolveReportRoutingDecisionResponse {
+          reportRoutingDecision = saved ?: candidate
+          created = saved == null
+        }
+      }
+
+      val params = resultsFulfillerParams {
+        modelLineDataSources[cutover.historicalModelLine] =
+          ResultsFulfillerParams.ModelLineDataSource.newBuilder()
+            .setBlobUriPrefix("gs://bucket/history")
+            .setKingdomModelLine(cutover.externalModelLine)
+            .build()
+      }
+      val kingdomModelLines = mapOf(cutover.historicalModelLine to cutover.externalModelLine)
+      createFetcher(
+          modelLineCutovers = listOf(cutover),
+          kingdomModelLines = kingdomModelLines,
+          workItemDispatcher = defaultWorkItemDispatcher(params),
+        )
+        .fetchAndStoreRequisitions()
+      assertThat(ensureWorkItemRequests).hasSize(2)
+
+      // The report's first group was routed during the cutover. Its later group keeps that choice.
+      createFetcher(
+          kingdomModelLines = kingdomModelLines,
+          workItemDispatcher = defaultWorkItemDispatcher(params),
+        )
+        .fetchAndStoreRequisitions()
+
+      val grouped =
+        blobsList().map { Any.parseFrom(it.readBytes()).unpack(GroupedRequisitions::class.java) }
+      val history = grouped.filter { it.reportInterval.startTime == before.toProtoTime() }
+      assertThat(history).hasSize(2)
+      assertThat(history.map { it.modelLine })
+        .containsExactly(cutover.externalModelLine, cutover.externalModelLine)
+      assertThat(history.map { it.selectedModelLine })
+        .containsExactly(cutover.historicalModelLine, cutover.historicalModelLine)
+      assertThat(
+          grouped.single { it.reportInterval.startTime == at.toProtoTime() }.selectedModelLine
+        )
+        .isEqualTo(cutover.replacementModelLine)
+      assertThat(grouped.all { it.requireModelLineFinalization }).isTrue()
+      // Recovery can re-ensure the earlier WorkItem before dispatching the new group.
+      assertThat(ensureWorkItemRequests.map { it.workItemId }.toSet()).hasSize(3)
+      for (request in ensureWorkItemRequests) {
+        val workParams = request.workItem.workItemParams.unpack(WorkItem.WorkItemParams::class.java)
+        val dispatched = workParams.appParams.unpack(ResultsFulfillerParams::class.java)
+        assertThat(
+            dispatched.getModelLineDataSourcesOrThrow(cutover.historicalModelLine).kingdomModelLine
+          )
+          .isEqualTo(cutover.externalModelLine)
+      }
+    }
+
+  @Test
+  fun `a historical alias does not hide an incompatible replacement`() = runBlocking {
+    val cutover = historicalAliasCutover()
+    stubCutoverKingdom(cutover, replacementVersion = 2)
+    whenever(requisitionsServiceMock.listRequisitions(any()))
+      .thenReturn(
+        listRequisitionsResponse {
+          requisitions += cutoverRequisition(cutover, cutover.cutoverInstant.minusSeconds(86400), 1)
+        }
+      )
+    installStatefulMetadataMock()
+
+    createFetcher(
+        modelLineCutovers = listOf(cutover),
+        kingdomModelLines = mapOf(cutover.historicalModelLine to cutover.externalModelLine),
+      )
+      .fetchAndStoreRequisitions()
+
+    verify(modelLinesServiceMock)
+      .getModelLine(GetModelLineRequest.newBuilder().setName(cutover.replacementModelLine).build())
+    verify(requisitionMetadataServiceMock, times(0)).resolveReportRoutingDecision(any())
+    assertThat(ensureWorkItemRequests).isEmpty()
+    assertThat(blobsList()).isEmpty()
+    assertThat(counterValue("edpa.requisition_fetcher.report_failures")).isEqualTo(1)
+  }
+
+  private fun historicalAliasCutover(): ModelLineCutover =
+    ModelLineCutover(
+      externalModelLine = "modelProviders/provider/modelSuites/suite/modelLines/visible",
+      historicalModelLine = "modelProviders/provider/modelSuites/suite/modelLines/legacy-storage",
+      replacementModelLine = "modelProviders/provider/modelSuites/suite/modelLines/replacement",
+      cutoverDate = LocalDate.of(2027, 1, 11),
+      legacyRequiredThroughDate = LocalDate.of(2027, 1, 13),
+      maximumReportDuration = Duration.ofDays(2),
+    )
+
+  private suspend fun stubCutoverKingdom(cutover: ModelLineCutover, replacementVersion: Int = 1) {
+    whenever(modelLinesServiceMock.getModelLine(any())).thenAnswer { invocation ->
+      val name = invocation.getArgument<GetModelLineRequest>(0).name
+      val version =
+        when (name) {
+          cutover.externalModelLine -> 1
+          cutover.replacementModelLine -> replacementVersion
+          else -> throw Status.NOT_FOUND.asRuntimeException()
+        }
+      modelLine {
+        this.name = name
+        eventTemplateVersion = version
+      }
+    }
+  }
+
+  private fun cutoverRequisition(
+    cutover: ModelLineCutover,
+    start: Instant,
+    id: Int,
+    reportId: Int = id,
+  ): Requisition {
+    val request = TestRequisitionData.REQUISITION
+    val spec =
+      TestRequisitionData.MEASUREMENT_SPEC.copy {
+        modelLine = cutover.externalModelLine
+        reportingMetadata =
+          reportingMetadata.copy {
+            report = "$report-$reportId"
+            reportInterval = interval {
+              startTime = start.toProtoTime()
+              endTime = start.plus(Duration.ofDays(2)).toProtoTime()
+            }
+          }
+      }
+    return request.copy {
+      name = "${request.name}-$id"
+      measurementSpec = signMeasurementSpec(spec, TestRequisitionData.MC_SIGNING_KEY)
+      updateTime = timestamp { seconds = id.toLong() }
+    }
   }
 
   @Test

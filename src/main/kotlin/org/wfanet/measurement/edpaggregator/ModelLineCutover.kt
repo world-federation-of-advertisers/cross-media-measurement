@@ -122,6 +122,7 @@ object ModelLineCutoverValidator {
   fun validate(
     cutovers: List<ModelLineCutover>,
     legacyExternalModelLines: Set<String> = emptySet(),
+    kingdomModelLines: Map<String, String> = emptyMap(),
   ) {
     val duplicateExternalModelLines =
       cutovers.groupingBy { it.externalModelLine }.eachCount().filterValues { it > 1 }.keys
@@ -142,6 +143,20 @@ object ModelLineCutoverValidator {
       require(cutover.externalModelLine !in legacyExternalModelLines) {
         "Model line ${cutover.externalModelLine} is configured in both model_line_map and " +
           "model_line_cutovers"
+      }
+    }
+
+    val externalByHistorical = cutovers.associate { it.historicalModelLine to it.externalModelLine }
+    val replacementLines = cutovers.map { it.replacementModelLine }.toSet()
+    for ((storageLine, kingdomLine) in kingdomModelLines) {
+      if (kingdomLine == storageLine) continue
+      val externalLine = externalByHistorical[storageLine]
+      // A saved report may still use its historical source after its cutover is removed.
+      require(
+        storageLine !in replacementLines && (externalLine == null || kingdomLine == externalLine)
+      ) {
+        "Invalid kingdom_model_line $kingdomLine for $storageLine: a replacement must use its " +
+          "own name, and a historical source must use its cutover's external model line"
       }
     }
   }

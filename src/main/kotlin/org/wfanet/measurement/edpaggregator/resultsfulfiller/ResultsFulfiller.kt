@@ -148,6 +148,7 @@ class ResultsFulfiller(
   private val listRetryBackoff: ExponentialBackoff = ExponentialBackoff(),
   private val metrics: ResultsFulfillerMetrics,
   private val impressionValidator: RequisitionImpressionValidator? = null,
+  private val kingdomModelLines: Map<String, String> = emptyMap(),
 ) {
 
   private val providerMetricAttributes =
@@ -389,8 +390,18 @@ class ResultsFulfiller(
     val modelInfo = modelLineInfoMap.getValue(modelLineKey)
     val modelLine = selectedModelLine ?: modelInfo.localAlias ?: modelLineKey
     val eventDescriptor = modelInfo.eventDescriptor
-    // A selected model line controls both impression lookup and version resolution.
-    val versionModelLine = selectedModelLine ?: modelLineKey
+    // Cutover routing keeps the storage key even when the source uses another Kingdom name.
+    val versionModelLine =
+      if (groupedRequisitions.requireModelLineFinalization) {
+        val kingdomLine = kingdomModelLines[modelLine] ?: modelLine
+        require(kingdomLine == modelLine || kingdomLine == modelLineKey) {
+          "Invalid kingdom_model_line $kingdomLine for $modelLine: expected the selected " +
+            "source or the report's external model line $modelLineKey"
+        }
+        kingdomLine
+      } else {
+        selectedModelLine ?: modelLineKey
+      }
     val eventTemplateVersion = resolveEventTemplateVersion(versionModelLine)
     if (groupedRequisitions.requireModelLineFinalization && versionModelLine != modelLineKey) {
       val visibleVersion = resolveEventTemplateVersion(modelLineKey)

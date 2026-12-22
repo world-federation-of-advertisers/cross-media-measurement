@@ -2032,7 +2032,24 @@ without converting it to a duplicated unversioned wire schema. Beyond the `data_
   in each `GroupedRequisitions` blob rather than evaluating the cutover again.
 * `model_line_data_sources` — required for both internal contributors of each report-level cutover.
   It defines the completion-marker prefix and inclusive validity bound that ResultsFulfiller checks
-  before reading the selected line.
+  before reading the selected line. If a historical source uses a storage alias with no Kingdom
+  ModelLine, set its optional `kingdom_model_line` to the cutover's `external_model_line`.
+  Use the storage alias as the `model_line_data_sources` key and as `historical_model_line`,
+  and keep its matching fulfillment configuration. Both RequisitionFetcher and ResultsFulfiller
+  use the Kingdom name for event-template version checks; completion markers and
+  ImpressionMetadata still use the storage key. When omitted, the key is also used for Kingdom
+  lookups. The replacement must use its own Kingdom name.
+
+  Deploy the updated ResultsFulfiller before RequisitionFetcher and wait until both support
+  `kingdom_model_line` before configuring it. Quiesce dispatch and drain or reconcile affected
+  WorkItems before changing the provider's dispatch parameters. WorkItems already dispatched
+  retain their original parameters on retry.
+
+  After removing a cutover, keep its historical data source, `kingdom_model_line`, and
+  fulfillment configuration while any report pinned to that source can still receive new groups.
+  Keep its storage and original alias target for those reports, and don't reuse the source
+  as a different cutover contributor until those reports finish. Before downgrading either
+  component, account for both existing WorkItems and future groups for those reports.
 * `trustee_params.kek_uri_to_key_name` — required for TrusTEE support; maps an input
   KEK URI to a re-encryption key in the same GCP key ring or AWS account and region
   (see the EDP-side

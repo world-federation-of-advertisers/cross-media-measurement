@@ -130,6 +130,11 @@ object ResultsFulfillerParamsValidator {
       requireNotNull(ModelLineKey.fromName(modelLine)) {
         "Invalid model line in results_fulfiller_params.model_line_data_sources: $modelLine"
       }
+      if (source.hasKingdomModelLine()) {
+        requireNotNull(ModelLineKey.fromName(source.kingdomModelLine)) {
+          "Invalid kingdom_model_line for data source $modelLine: '${source.kingdomModelLine}'"
+        }
+      }
       require(source.blobUriPrefix.isNotBlank()) {
         "Missing blob_uri_prefix for model line $modelLine"
       }
@@ -172,6 +177,12 @@ object ResultsFulfillerParamsValidator {
       validateImpressionValidation(params.impressionValidation)
     }
   }
+
+  /** Returns the explicit Kingdom names in validated [params], keyed by storage model line. */
+  fun kingdomModelLines(params: ResultsFulfillerParams): Map<String, String> =
+    params.modelLineDataSourcesMap
+      .filterValues { it.hasKingdomModelLine() }
+      .mapValues { (_, source) -> source.kingdomModelLine }
 
   /**
    * Returns the impression validation of [params] with defaults applied, or `null` if it is unset.

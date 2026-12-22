@@ -306,6 +306,7 @@ class ResultsFulfillerApp(
         eventGroupReferenceIdEntityKeyMapping = eventGroupReferenceIdEntityKeyMapping,
         metrics = metrics,
         impressionValidator = impressionValidatorFor(fulfillerParams),
+        kingdomModelLines = ResultsFulfillerParamsValidator.kingdomModelLines(fulfillerParams),
       )
       .fulfillRequisitions()
   }

@@ -149,6 +149,7 @@ class RequisitionFetcher(
   private val clock: Clock,
   private val modelLineCutovers: List<ModelLineCutover> = emptyList(),
   private val legacyModelLineMap: Map<String, String> = emptyMap(),
+  private val kingdomModelLines: Map<String, String> = emptyMap(),
   private val responsePageSize: Int? = null,
   private val metadataPageSize: Int = DEFAULT_METADATA_PAGE_SIZE,
   private val flushInterval: Duration = DEFAULT_FLUSH_INTERVAL,
@@ -178,7 +179,11 @@ class RequisitionFetcher(
     require(!requisitionRefusalDuration.isZero && !requisitionRefusalDuration.isNegative) {
       "requisitionRefusalDuration must be positive, was $requisitionRefusalDuration"
     }
-    ModelLineCutoverValidator.validate(modelLineCutovers, legacyModelLineMap.keys)
+    ModelLineCutoverValidator.validate(
+      modelLineCutovers,
+      legacyModelLineMap.keys,
+      kingdomModelLines,
+    )
   }
 
   private val modelLinesStub =
@@ -1007,8 +1012,13 @@ class RequisitionFetcher(
   private suspend fun validateCutoverEventTemplateVersions(cutover: ModelLineCutover) {
     val visibleVersion = resolveEventTemplateVersion(cutover.externalModelLine)
     for (leg in listOf(cutover.historicalModelLine, cutover.replacementModelLine)) {
+      val kingdomLine = kingdomModelLines[leg] ?: leg
       val version =
-        if (leg == cutover.externalModelLine) visibleVersion else resolveEventTemplateVersion(leg)
+        if (kingdomLine == cutover.externalModelLine) {
+          visibleVersion
+        } else {
+          resolveEventTemplateVersion(kingdomLine)
+        }
       require(version == visibleVersion) {
         "Cutover model line $leg resolves to version $version, but " +
           "${cutover.externalModelLine} resolves to version $visibleVersion"
