@@ -39,6 +39,9 @@ import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.runBlocking
 import org.wfanet.measurement.api.v2alpha.DataProvidersGrpcKt.DataProvidersCoroutineStub
 import org.wfanet.measurement.api.v2alpha.EventGroupActivitiesGrpcKt.EventGroupActivitiesCoroutineStub
+import org.wfanet.measurement.api.v2alpha.ModelLineEventTemplateVersions
+import org.wfanet.measurement.api.v2alpha.ModelLinesGrpcKt.ModelLinesCoroutineStub
+import org.wfanet.measurement.api.v2alpha.getModelLineRequest
 import org.wfanet.measurement.common.Instrumentation
 import org.wfanet.measurement.common.commandLineMain
 import org.wfanet.measurement.common.crypto.SigningCerts
@@ -55,12 +58,14 @@ import org.wfanet.measurement.edpaggregator.dataavailability.DataAvailabilitySyn
 import org.wfanet.measurement.edpaggregator.dataavailability.DataAvailabilitySyncLeaseRunner
 import org.wfanet.measurement.edpaggregator.dataavailability.DataDateSelection
 import org.wfanet.measurement.edpaggregator.dataavailability.EventGroupActivityPublisherMetrics
+import org.wfanet.measurement.edpaggregator.dataavailability.ExternalLabeledUploadValidation
 import org.wfanet.measurement.edpaggregator.dataavailability.GenerationMatchedBlobMetadataUpdater
 import org.wfanet.measurement.edpaggregator.dataavailability.GrpcDataAvailabilitySyncLeaseClient
 import org.wfanet.measurement.edpaggregator.dataavailability.GrpcManagedDoneObjectResolver
 import org.wfanet.measurement.edpaggregator.dataavailability.MissingImpressionMetadataRecovery
 import org.wfanet.measurement.edpaggregator.dataavailability.MissingImpressionMetadataRecoveryMetrics
 import org.wfanet.measurement.edpaggregator.dataavailability.ModelLineAliasValidator
+import org.wfanet.measurement.edpaggregator.dataavailability.UnvalidatedExternalLabeledUploadException
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.dataavailability.GcsGenerationMatchedBlobMetadataUpdater
 import org.wfanet.measurement.edpaggregator.v1alpha.DataAvailabilitySyncLeaseServiceGrpcKt.DataAvailabilitySyncLeaseServiceCoroutineStub
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionMetadataServiceGrpcKt.ImpressionMetadataServiceCoroutineStub
@@ -166,6 +171,13 @@ class RecoverMissingImpressionMetadata : Runnable {
   private lateinit var configFile: File
 
   @Option(
+    names = ["--edpa-config-storage-bucket"],
+    description =
+      ["Active EDPA configuration bucket (gs://); defaults to EDPA_CONFIG_STORAGE_BUCKET"],
+  )
+  private var configStorageBucket: String? = null
+
+  @Option(
     names = ["--kingdom-public-api-target"],
     description = ["Kingdom public API target"],
     required = true,
@@ -223,7 +235,21 @@ class RecoverMissingImpressionMetadata : Runnable {
     require(impressionMetadataBatchSize in 1..MAX_IMPRESSION_METADATA_BATCH_SIZE) {
       "--impression-metadata-batch-size must be between 1 and " + MAX_IMPRESSION_METADATA_BATCH_SIZE
     }
-    val config = parseTextProto(configFile, DataAvailabilitySyncConfig.getDefaultInstance())
+    val localConfig = parseTextProto(configFile, DataAvailabilitySyncConfig.getDefaultInstance())
+    val config =
+      if (storageApiEndpoint != null) {
+        // The test storage endpoint runs without cloud credentials.
+        localConfig
+      } else {
+        runBlocking {
+          ExternalLabeledUploadValidation.loadDeployedOperatorConfig(
+            localConfig,
+            configStorageBucket ?: System.getenv("EDPA_CONFIG_STORAGE_BUCKET"),
+          ) { bucket ->
+            GcsStorageClient(StorageOptions.getDefaultInstance().service, bucket)
+          }
+        }
+      }
     require(config.dataAvailabilityStorage.storageCase == StorageCase.GCS) {
       "data_availability_storage must use GCS"
     }
@@ -324,6 +350,7 @@ class RecoverMissingImpressionMetadata : Runnable {
         DataAvailabilitySync.ModelLineDataSource(
           storageClient = source.storageClient,
           edpImpressionPath = source.edpImpressionPath,
+          storageBaseUri = "gs://${source.bucketName}",
         )
       }
     val recoverySources =
@@ -402,6 +429,42 @@ class RecoverMissingImpressionMetadata : Runnable {
         ),
         renewalDelay = { delay(it) },
       )
+    val modelLines = ModelLinesCoroutineStub(kingdomChannel)
+    val validation = runBlocking {
+      ExternalLabeledUploadValidation.fromConfig(
+        config,
+        { bucket -> GcsStorageClient(storage, bucket) },
+      ) { modelLine ->
+        ModelLineEventTemplateVersions.resolve(
+          modelLines.getModelLine(getModelLineRequest { name = modelLine })
+        )
+      }
+    }
+    fun isExternal(bucket: String, doneKey: String): Boolean {
+      if (validation != null) {
+        val modelLinePrefix = doneKey.substringBeforeLast('/').substringBeforeLast('/')
+        return !validation.isManagedLegacyModelLine("gs://$bucket", modelLinePrefix)
+      }
+      val internalOutput =
+        internalModelLines.any { modelLine ->
+          val contributor = config.modelLineDataSourcesMap[modelLine]
+          if (contributor == null || contributor.storage.gcs.bucketName != bucket) {
+            false
+          } else {
+            val modelLineId = modelLine.substringAfterLast('/')
+            val prefix =
+              if (contributor.edpImpressionPath.isEmpty()) {
+                "model-line/$modelLineId/"
+              } else {
+                "${contributor.edpImpressionPath}/model-line/$modelLineId/"
+              }
+            doneKey.startsWith(prefix)
+          }
+        }
+      return !internalOutput &&
+        bucket == storageConfig.bucketName &&
+        doneKey.startsWith("$externalPath/")
+    }
     val results =
       try {
         runBlocking {
@@ -422,6 +485,15 @@ class RecoverMissingImpressionMetadata : Runnable {
                   dateSelection = recoveryDateSelection,
                   dataAvailabilitySyncLease = lease.name,
                   ensureLeaseActive = lease::invoke,
+                  validateUpload = { doneUri, rows ->
+                    val doneKey = SelectedStorageClient.parseBlobUri(doneUri).key
+                    if (validation != null && isExternal(source.bucketName, doneKey)) {
+                      val marker =
+                        source.storageClient.getBlob(doneKey)
+                          ?: throw UnvalidatedExternalLabeledUploadException()
+                      validation.requireCurrentPass(doneUri, marker, source.storageClient, rows)
+                    }
+                  },
                   sync = { doneBlobUri, metadataBlobKeys ->
                     val filteringStorageClient =
                       FilteringBlobMetadataStorageClient(
@@ -430,29 +502,7 @@ class RecoverMissingImpressionMetadata : Runnable {
                         SelectedStorageClient.parseBlobUri(doneBlobUri).key.substringBeforeLast("/"),
                       )
                     val doneKey = SelectedStorageClient.parseBlobUri(doneBlobUri).key
-                    val internalOutput =
-                      internalModelLines.any { modelLine ->
-                        val contributor = config.modelLineDataSourcesMap[modelLine]
-                        if (
-                          contributor == null ||
-                            contributor.storage.gcs.bucketName != source.bucketName
-                        ) {
-                          false
-                        } else {
-                          val modelLineId = modelLine.substringAfterLast('/')
-                          val prefix =
-                            if (contributor.edpImpressionPath.isEmpty()) {
-                              "model-line/$modelLineId/"
-                            } else {
-                              "${contributor.edpImpressionPath}/model-line/$modelLineId/"
-                            }
-                          doneKey.startsWith(prefix)
-                        }
-                      }
-                    val external =
-                      !internalOutput &&
-                        source.bucketName == storageConfig.bucketName &&
-                        doneKey.startsWith("$externalPath/")
+                    val external = isExternal(source.bucketName, doneKey)
                     val doneBlob =
                       checkNotNull(source.storageClient.getBlob(doneKey)) {
                         "Completion blob not found: $doneBlobUri"
@@ -497,6 +547,7 @@ class RecoverMissingImpressionMetadata : Runnable {
                         modelLineCutovers =
                           config.modelLineCutoversList.map(ModelLineCutover::from),
                         modelLineDataSources = modelLineDataSources,
+                        externalValidation = validation,
                         hiddenModelLines = config.hiddenModelLinesList.toSet(),
                         publishEventGroupActivities =
                           eventGroupActivityPublisher?.let { it::publish },

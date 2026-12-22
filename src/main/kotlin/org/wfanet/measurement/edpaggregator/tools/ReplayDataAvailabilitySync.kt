@@ -37,7 +37,10 @@ import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.runBlocking
 import org.wfanet.measurement.api.v2alpha.DataProvidersGrpcKt.DataProvidersCoroutineStub
 import org.wfanet.measurement.api.v2alpha.EventGroupActivitiesGrpcKt.EventGroupActivitiesCoroutineStub
+import org.wfanet.measurement.api.v2alpha.ModelLineEventTemplateVersions
 import org.wfanet.measurement.api.v2alpha.ModelLineKey
+import org.wfanet.measurement.api.v2alpha.ModelLinesGrpcKt.ModelLinesCoroutineStub
+import org.wfanet.measurement.api.v2alpha.getModelLineRequest
 import org.wfanet.measurement.common.Instrumentation
 import org.wfanet.measurement.common.commandLineMain
 import org.wfanet.measurement.common.crypto.SigningCerts
@@ -58,9 +61,11 @@ import org.wfanet.measurement.edpaggregator.dataavailability.DataAvailabilitySyn
 import org.wfanet.measurement.edpaggregator.dataavailability.DataAvailabilitySyncReplay
 import org.wfanet.measurement.edpaggregator.dataavailability.EventGroupActivityBackfill
 import org.wfanet.measurement.edpaggregator.dataavailability.EventGroupActivityPublisherMetrics
+import org.wfanet.measurement.edpaggregator.dataavailability.ExternalLabeledUploadValidation
 import org.wfanet.measurement.edpaggregator.dataavailability.GrpcDataAvailabilitySyncLeaseClient
 import org.wfanet.measurement.edpaggregator.dataavailability.GrpcManagedDoneObjectResolver
 import org.wfanet.measurement.edpaggregator.dataavailability.ModelLineAliasValidator
+import org.wfanet.measurement.edpaggregator.dataavailability.UnvalidatedExternalLabeledUploadException
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.dataavailability.GcsGenerationMatchedBlobMetadataUpdater
 import org.wfanet.measurement.edpaggregator.v1alpha.DataAvailabilitySyncLeaseServiceGrpcKt.DataAvailabilitySyncLeaseServiceCoroutineStub
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionMetadataServiceGrpcKt.ImpressionMetadataServiceCoroutineStub
@@ -140,6 +145,13 @@ class ReplayDataAvailabilitySync : Runnable {
   private lateinit var configFile: File
 
   @Option(
+    names = ["--edpa-config-storage-bucket"],
+    description =
+      ["Active EDPA configuration bucket (gs://); defaults to EDPA_CONFIG_STORAGE_BUCKET"],
+  )
+  private var configStorageBucket: String? = null
+
+  @Option(
     names = ["--kingdom-public-api-target"],
     description = ["Kingdom public API target"],
     required = true,
@@ -187,7 +199,21 @@ class ReplayDataAvailabilitySync : Runnable {
   private var impressionMetadataBatchSize: Int by Delegates.notNull()
 
   override fun run() {
-    val config = parseTextProto(configFile, DataAvailabilitySyncConfig.getDefaultInstance())
+    val localConfig = parseTextProto(configFile, DataAvailabilitySyncConfig.getDefaultInstance())
+    val config =
+      if (storageApiEndpoint != null) {
+        // The test storage endpoint runs without cloud credentials.
+        localConfig
+      } else {
+        runBlocking {
+          ExternalLabeledUploadValidation.loadDeployedOperatorConfig(
+            localConfig,
+            configStorageBucket ?: System.getenv("EDPA_CONFIG_STORAGE_BUCKET"),
+          ) { bucket ->
+            GcsStorageClient(StorageOptions.getDefaultInstance().service, bucket)
+          }
+        }
+      }
     require(config.dataAvailabilityStorage.storageCase == StorageCase.GCS) {
       "data_availability_storage must use GCS"
     }
@@ -239,9 +265,6 @@ class ReplayDataAvailabilitySync : Runnable {
     require(config.modelLineDataSourcesMap.keys.containsAll(contributors)) {
       "model_line_data_sources must contain every cutover contributor"
     }
-    val internalModelLines =
-      modelLineCutovers.mapTo(mutableSetOf()) { it.replacementModelLine } +
-        config.hiddenModelLinesList
     val modelLineStorageSources =
       config.modelLineDataSourcesMap.mapValues { (modelLine, source) ->
         val modelLineKey =
@@ -286,7 +309,7 @@ class ReplayDataAvailabilitySync : Runnable {
             },
           // Persisted hidden sources remain internal after their cutover is removed.
           completionBlobType =
-            if (modelLine in internalModelLines) {
+            if (ExternalLabeledUploadValidation.isManagedModelLineDataSource(config, modelLine)) {
               CompletionBlobType.VID_LABELER_OR_LEGACY
             } else {
               completionType(config, sourceStorageConfig.bucketName, source.edpImpressionPath)
@@ -304,6 +327,7 @@ class ReplayDataAvailabilitySync : Runnable {
         DataAvailabilitySync.ModelLineDataSource(
           storageClient = source.storageClient,
           edpImpressionPath = source.edpImpressionPath,
+          storageBaseUri = "gs://${source.bucketName}",
         )
       }
     val storageSources =
@@ -358,6 +382,17 @@ class ReplayDataAvailabilitySync : Runnable {
         Mode.FULL_SYNC ->
           buildEventGroupActivityPublisher(config, instrumentedKingdomChannel, throttler)
       }
+    val modelLines = ModelLinesCoroutineStub(kingdomChannel)
+    val validation = runBlocking {
+      ExternalLabeledUploadValidation.fromConfig(
+        config,
+        { bucket -> GcsStorageClient(storage, bucket) },
+      ) { modelLine ->
+        ModelLineEventTemplateVersions.resolve(
+          modelLines.getModelLine(getModelLineRequest { name = modelLine })
+        )
+      }
+    }
     val succeeded =
       try {
         when (mode) {
@@ -375,6 +410,19 @@ class ReplayDataAvailabilitySync : Runnable {
                     throttler = throttler,
                     impressionMetadataPageSize = impressionMetadataBatchSize,
                     publishEventGroupActivities = publisher::publish,
+                    validateUpload = { doneUri, rows ->
+                      val source = sourceSelection.source
+                      if (
+                        validation != null &&
+                          source.completionBlobType == CompletionBlobType.EXTERNAL
+                      ) {
+                        val marker =
+                          source.storageClient.getBlob(
+                            SelectedStorageClient.parseBlobUri(doneUri).key
+                          ) ?: throw UnvalidatedExternalLabeledUploadException()
+                        validation.requireCurrentPass(doneUri, marker, source.storageClient, rows)
+                      }
+                    },
                   )
                   .backfill()
               }
@@ -443,6 +491,7 @@ class ReplayDataAvailabilitySync : Runnable {
                             modelLineCutovers = modelLineCutovers,
                             hiddenModelLines = config.hiddenModelLinesList.toSet(),
                             modelLineDataSources = modelLineDataSources,
+                            externalValidation = validation,
                             publishEventGroupActivities =
                               eventGroupActivityPublisher?.let { it::publish },
                             generationMatchedMetadataUpdater =

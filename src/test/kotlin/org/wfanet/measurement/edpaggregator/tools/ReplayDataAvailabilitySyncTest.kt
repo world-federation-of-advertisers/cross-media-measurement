@@ -123,6 +123,22 @@ class ReplayDataAvailabilitySyncTest {
   }
 
   @Test
+  fun `main requires an active provider policy source for cloud storage`() {
+    val staleConfig = writeConfigFile(validConfig(includeActivityPublishing = false))
+    val output =
+      CommandLineTesting.capturingOutput(
+        requiredArgs(
+          staleConfig,
+          ReplayDataAvailabilitySync.Mode.DATA_AVAILABILITY_ONLY,
+          UNREACHABLE_API_TARGET,
+        ) + "--edpa-config-storage-bucket=",
+        ::main,
+      )
+    CommandLineTesting.assertThat(output).status().isNotEqualTo(0)
+    CommandLineTesting.assertThat(output).err().contains("Set --edpa-config-storage-bucket")
+  }
+
+  @Test
   fun `main rejects equal or nested impression paths`() {
     for (internalPath in listOf(EDP_IMPRESSION_PATH, "$EDP_IMPRESSION_PATH/internal", "edp")) {
       val configFile =
@@ -136,7 +152,7 @@ class ReplayDataAvailabilitySyncTest {
             configFile,
             ReplayDataAvailabilitySync.Mode.DATA_AVAILABILITY_ONLY,
             UNREACHABLE_API_TARGET,
-          ),
+          ) + storageArgs,
           ::main,
         )
       CommandLineTesting.assertThat(output).status().isNotEqualTo(0)
@@ -170,7 +186,7 @@ class ReplayDataAvailabilitySyncTest {
           configFile,
           ReplayDataAvailabilitySync.Mode.EVENT_GROUP_ACTIVITY_ONLY,
           UNREACHABLE_API_TARGET,
-        ),
+        ) + storageArgs,
         ::main,
       )
 
@@ -304,6 +320,7 @@ class ReplayDataAvailabilitySyncTest {
       CommandLineTesting.capturingOutput(
         connectionArgs(configFile, UNREACHABLE_API_TARGET) +
           "--mode=${ReplayDataAvailabilitySync.Mode.DATA_AVAILABILITY_ONLY}" +
+          storageArgs +
           "--done-blob-uri=gs://$BUCKET_NAME/$EDP_IMPRESSION_PATH/model-line/model-line-1/2026-01-01/$MANAGED_DONE_FILE_NAME",
         ::main,
       )
@@ -344,6 +361,7 @@ class ReplayDataAvailabilitySyncTest {
         CommandLineTesting.capturingOutput(
           connectionArgs(configFile, UNREACHABLE_API_TARGET) +
             "--mode=${ReplayDataAvailabilitySync.Mode.DATA_AVAILABILITY_ONLY}" +
+            storageArgs +
             selection,
           ::main,
         )
