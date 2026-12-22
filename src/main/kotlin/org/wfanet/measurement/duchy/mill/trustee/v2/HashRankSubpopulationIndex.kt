@@ -147,6 +147,8 @@ private constructor(
      *
      * Only tests pass another hash function than [VidHashing.hash].
      */
+    // TODO(world-federation-of-advertisers/cross-media-measurement#5364): Share one rank builder
+    //  with the EDP Aggregator, which must produce exactly the same order.
     @VisibleForTesting
     fun build(
       populationSpec: PopulationSpec,
