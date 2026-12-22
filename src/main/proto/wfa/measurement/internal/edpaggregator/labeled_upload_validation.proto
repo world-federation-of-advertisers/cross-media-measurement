@@ -1,0 +1,48 @@
+// Copyright 2026 The Cross-Media Measurement Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+syntax = "proto3";
+
+package wfa.measurement.internal.edpaggregator;
+
+option java_package = "org.wfanet.measurement.internal.edpaggregator";
+option java_multiple_files = true;
+
+// Durable verdict written by the attested validator for one finalized upload.
+message LabeledUploadValidation {
+  string data_provider = 1;
+  string marker_uri = 2;
+  int64 marker_generation = 3;
+  string model_line = 4;
+  string model_binding = 5;
+  // Captured data and metadata keys, including data outside the marker folder.
+  // Also includes the marker to distinguish an explicitly empty upload from a
+  // missing inventory.
+  map<string, int64> object_generations = 6;
+
+  enum Outcome {
+    OUTCOME_UNSPECIFIED = 0;
+    PASSED = 1;
+    REJECTED = 2;
+  }
+
+  Outcome outcome = 7;
+  // Set only on rejection. Contains a safe reason code and optional schema
+  // field path.
+  string rejection_reason = 8;
+  string rejection_field = 9;
+  // Exact failed object, if identified; must also appear in object_generations.
+  string rejected_object_key = 10;
+  int64 rejected_object_generation = 11;
+}
