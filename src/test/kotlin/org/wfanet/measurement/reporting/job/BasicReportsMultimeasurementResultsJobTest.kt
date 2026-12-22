@@ -541,6 +541,86 @@ class BasicReportsMultimeasurementResultsJobTest {
   }
 
   @Test
+  fun `execute keeps the week start of a window whose weekly cell is suppressed`() = runBlocking {
+    // The weekly cell is suppressed while the cumulative cell of the same window passes. The window
+    // keeps its start date so that it matches the windows of the other ReportingSets.
+    stubReportComputations(
+      REPORT_COMPUTATION.copy {
+        mappings += resultGroupQueryMapping {
+          queryId = COMPONENT_QUERY_ID
+          resultGroupSpecIndex = 1
+          windowStart = REPORT_START_DATE
+          windowEnd = REPORT_END_DATE
+          cumulative = false
+          externalImpressionQualificationFilterId = EXTERNAL_IMPRESSION_QUALIFICATION_FILTER_ID
+          component =
+            ResultGroupQueryMappingKt.reportingSet {
+              externalReportingSetId = COMPONENT_1.externalReportingSetId
+            }
+        }
+        mappings += resultGroupQueryMapping {
+          queryId = CUMULATIVE_COMPONENT_QUERY_ID
+          resultGroupSpecIndex = 1
+          windowStart = REPORT_START_DATE
+          windowEnd = REPORT_END_DATE
+          cumulative = true
+          externalImpressionQualificationFilterId = EXTERNAL_IMPRESSION_QUALIFICATION_FILTER_ID
+          component =
+            ResultGroupQueryMappingKt.reportingSet {
+              externalReportingSetId = COMPONENT_1.externalReportingSetId
+            }
+        }
+      }
+    )
+    stubMeasurements(
+      succeededMeasurement(
+        queryResult {
+          queryId = COMPONENT_QUERY_ID
+          groupingPaths += GENDER_PATH
+          maxFrequency = 1
+          cells +=
+            QueryResultKt.cell {
+              attributeValues += populationAttributeValue { enumValue = "FEMALE" }
+              frequencyBins += 0L
+              suppressed = true
+            }
+        },
+        queryResult {
+          queryId = CUMULATIVE_COMPONENT_QUERY_ID
+          groupingPaths += GENDER_PATH
+          maxFrequency = 1
+          cells +=
+            QueryResultKt.cell {
+              attributeValues += populationAttributeValue { enumValue = "FEMALE" }
+              reach = 40
+              frequencyBins += 40L
+            }
+        },
+      )
+    )
+
+    job.execute()
+
+    val request: BatchCreateReportResultAssemblyRequest =
+      verifyAndCapture(
+        reportResultsMock,
+        ReportResultsCoroutineImplBase::batchCreateReportResultAssembly,
+      )
+    val windowEntry =
+      request.requestsList.single().reportingSetResult.reportingWindowResultsList.single()
+    assertThat(windowEntry.key)
+      .isEqualTo(
+        ReportingSetResultKt.reportingWindow {
+          nonCumulativeStart = REPORT_START_DATE
+          end = REPORT_END_DATE
+        }
+      )
+    assertThat(windowEntry.value.unprocessedReportResultValues.cumulativeResults.reach)
+      .isEqualTo(NoisyMetricSetKt.reachResult { value = 40 })
+    assertThat(windowEntry.value.unprocessedReportResultValues.hasNonCumulativeResults()).isFalse()
+  }
+
+  @Test
   fun `execute writes a custom filter cell under the custom dimension`() = runBlocking {
     stubReportComputations(
       REPORT_COMPUTATION.copy {
@@ -678,6 +758,7 @@ class BasicReportsMultimeasurementResultsJobTest {
     private const val MEASUREMENT_NAME_2 = "$MEASUREMENT_CONSUMER_NAME/measurements/measurement-2"
     private const val REPORTING_UNIT_QUERY_ID = "0/c/2026-01-01/2026-01-08/ru"
     private const val COMPONENT_QUERY_ID = "1/n/2026-01-01/2026-01-08/c0"
+    private const val CUMULATIVE_COMPONENT_QUERY_ID = "1/c/2026-01-01/2026-01-08/c0"
     private const val GENDER_PATH = "person.gender"
 
     private val MEASUREMENT_CONSUMER_CONFIGS = measurementConsumerConfigs {
