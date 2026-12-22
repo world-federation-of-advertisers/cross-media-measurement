@@ -191,7 +191,7 @@ jobs:
 
           target=//src/test/kotlin/org/wfanet/measurement/edpcomponents/meta:DeployedFunctionTest
           bazel test "$target" \
-            --downloader_config="$GITHUB_WORKSPACE/build/repository-downloader.cfg" \
+            --experimental_downloader_config="$GITHUB_WORKSPACE/build/repository-downloader.cfg" \
             --repository_cache="$RUNNER_TEMP/meta-impression-query-bazel-cache" \
             --test_env=META_TEST_FUNCTION_URL \
             --test_env=META_TEST_ID_TOKEN \
