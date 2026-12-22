@@ -88,6 +88,7 @@ class MissingImpressionMetadataRecovery(
   private val sync: suspend (doneBlobUri: String, metadataBlobKeys: Set<String>) -> Set<String>,
   private val metrics: MissingImpressionMetadataRecoveryMetrics,
   private val dataAvailabilitySyncLease: String = "",
+  private val validateUpload: suspend (String, Collection<ImpressionMetadata>) -> Unit = { _, _ -> },
 ) {
   init {
     require(edpImpressionPath.isNotEmpty()) { "edpImpressionPath must not be empty" }
@@ -282,6 +283,13 @@ class MissingImpressionMetadataRecovery(
       }
     }
 
+    val doneBlobKey = "${dateFolderPrefix.removeSuffix("/")}$DONE_SUFFIX"
+    val doneBlobUri = BlobUris.buildUri(storageRootUri, doneBlobKey)
+    val doneBlob = blobs.firstOrNull { it.blobKey == doneBlobKey }
+    if (deletedMetadataWithBlobs.isNotEmpty()) {
+      validateUpload(doneBlobUri, deletedMetadataWithBlobs)
+    }
+
     var undeletedRecords = 0
     var failedUndeletes = 0
     val undeletedBlobUris = mutableSetOf<String>()
@@ -290,6 +298,7 @@ class MissingImpressionMetadataRecovery(
       ensureLeaseActive()
       try {
         throttler.onReady {
+          validateUpload(doneBlobUri, listOf(metadata))
           impressionMetadataStub.undeleteImpressionMetadata(
             undeleteImpressionMetadataRequest {
               name = metadata.name
@@ -318,8 +327,6 @@ class MissingImpressionMetadataRecovery(
       }
     }
 
-    val doneBlobKey = "${dateFolderPrefix.removeSuffix("/")}$DONE_SUFFIX"
-    val doneBlob = blobs.firstOrNull { it.blobKey == doneBlobKey }
     val finalizedMetadataBlobs =
       if (doneBlob != null) {
         storageMetadataBlobs.filter(DataAvailabilityBlobs::isMetadataBlob)
@@ -380,9 +387,9 @@ class MissingImpressionMetadataRecovery(
       finalizedMetadataBlobs.filter {
         BlobUris.buildUri(storageRootUri, it.blobKey) in blobUrisToSync
       }
-    val doneBlobUri = BlobUris.buildUri(storageRootUri, doneBlobKey)
     val processedMetadataBlobKeys =
       try {
+        validateUpload(doneBlobUri, emptyList())
         sync(doneBlobUri, metadataBlobsToSync.mapTo(mutableSetOf()) { it.blobKey })
       } catch (e: CancellationException) {
         throw e

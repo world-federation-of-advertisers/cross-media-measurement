@@ -925,6 +925,106 @@ class MissingImpressionMetadataRecoveryTest {
     assertThat(syncCalls).isEqualTo(2)
   }
 
+  @Test
+  fun `unchecked revision cannot undelete or resynchronize a registered shard`() = runBlocking {
+    val storageClient = InMemoryStorageClient()
+    val uri = metadataUri("2026-08-03", "metadata-deleted.json")
+    writeFinalizedMetadata(storageClient, "2026-08-03", "metadata-deleted.json")
+    registeredMetadata[uri] = impressionMetadata {
+      name = "$DATA_PROVIDER_NAME/impressionMetadata/deleted-1"
+      blobUri = uri
+      state = ImpressionMetadata.State.DELETED
+    }
+    val result =
+      buildRecovery(
+          storageClient,
+          impressionMetadataBatchSize = 100,
+          registerSyncedMetadata = true,
+          validateUpload = { _, rows ->
+            assertThat(rows.map { it.blobUri }).containsExactly(uri)
+            error("Finalized upload has no valid pass")
+          },
+        ) { _, _ ->
+          error("Invalid upload should not sync")
+        }
+        .recover()
+    assertThat(undeleteRequests).isEmpty()
+    assertThat(result.errors.single().message).contains("no valid pass")
+  }
+
+  @Test
+  fun `healthy historical date is left alone without a validation pass`() = runBlocking {
+    val storageClient = InMemoryStorageClient()
+    val date = "2026-08-03"
+    val file = "metadata-active.json"
+    val uri = metadataUri(date, file)
+    writeFinalizedMetadata(storageClient, date, file)
+    registeredMetadata[uri] = impressionMetadata {
+      name = "$DATA_PROVIDER_NAME/impressionMetadata/historical"
+      blobUri = uri
+      state = ImpressionMetadata.State.ACTIVE
+    }
+
+    val result =
+      buildRecovery(
+          storageClient,
+          impressionMetadataBatchSize = 100,
+          registerSyncedMetadata = true,
+          validateUpload = { _, _ -> error("Healthy dates should not need proof") },
+        ) { _, _ ->
+          error("Healthy dates should not sync")
+        }
+        .recover()
+
+    assertThat(result.errors).isEmpty()
+    assertThat(result.finalizedMetadataBlobs).isEqualTo(1)
+    assertThat(result.dateFoldersResynced).isEqualTo(0)
+    assertThat(undeleteRequests).isEmpty()
+  }
+
+  @Test
+  fun `a replacement while undelete waits for the throttler is not restored`() = runBlocking {
+    val storageClient = InMemoryStorageClient()
+    val date = "2026-08-03"
+    val file = "metadata-deleted.json"
+    val uri = metadataUri(date, file)
+    val doneKey = "$EDP_IMPRESSION_PATH/model-line/model-line-1/$date/done"
+    writeFinalizedMetadata(storageClient, date, file)
+    registeredMetadata[uri] = impressionMetadata {
+      name = "$DATA_PROVIDER_NAME/impressionMetadata/deleted"
+      blobUri = uri
+      state = ImpressionMetadata.State.DELETED
+    }
+    var preflightPassed = false
+    var replaced = false
+    val result =
+      buildRecovery(
+          storageClient,
+          impressionMetadataBatchSize = 100,
+          registerSyncedMetadata = true,
+          validateUpload = { doneUri, rows ->
+            assertThat(doneUri).isEqualTo("$BUCKET_URI/$doneKey")
+            assertThat(rows.map { it.blobUri }).containsExactly(uri)
+            check(storageClient.getBlob(doneKey)?.size == 0L) { "Finalized upload changed" }
+            preflightPassed = true
+          },
+          beforeThrottledCall = {
+            if (preflightPassed && !replaced) {
+              storageClient.writeBlob(doneKey, ByteString.copyFromUtf8("replacement"))
+              replaced = true
+            }
+          },
+        ) { _, _ ->
+          error("Replaced upload should not sync")
+        }
+        .recover()
+
+    assertThat(replaced).isTrue()
+    assertThat(undeleteRequests).isEmpty()
+    assertThat(result.failedUndeletes).isEqualTo(1)
+    assertThat(result.errors.single().message).contains("upload changed")
+  }
+
   private fun buildRecovery(
     storageClient: BlobMetadataStorageClient,
     impressionMetadataBatchSize: Int,
@@ -935,6 +1035,8 @@ class MissingImpressionMetadataRecoveryTest {
         latestDate = LocalDate.parse("2026-08-31"),
       ),
     ensureLeaseActive: suspend () -> Unit = {},
+    validateUpload: suspend (String, Collection<ImpressionMetadata>) -> Unit = { _, _ -> },
+    beforeThrottledCall: suspend () -> Unit = {},
     sync: suspend (String, Set<String>) -> Unit,
   ): MissingImpressionMetadataRecovery =
     buildRecovery(
@@ -944,7 +1046,9 @@ class MissingImpressionMetadataRecoveryTest {
       markSyncedBlobs = true,
       dateSelection = dateSelection,
       ensureLeaseActive = ensureLeaseActive,
-      sync,
+      validateUpload = validateUpload,
+      beforeThrottledCall = beforeThrottledCall,
+      sync = sync,
     )
 
   private fun buildRecovery(
@@ -958,6 +1062,8 @@ class MissingImpressionMetadataRecoveryTest {
         latestDate = LocalDate.parse("2026-08-31"),
       ),
     ensureLeaseActive: suspend () -> Unit = {},
+    validateUpload: suspend (String, Collection<ImpressionMetadata>) -> Unit = { _, _ -> },
+    beforeThrottledCall: suspend () -> Unit = {},
     sync: suspend (String, Set<String>) -> Unit,
   ): MissingImpressionMetadataRecovery =
     MissingImpressionMetadataRecovery(
@@ -968,11 +1074,15 @@ class MissingImpressionMetadataRecoveryTest {
       dataProviderName = DATA_PROVIDER_NAME,
       throttler =
         object : Throttler {
-          override suspend fun <T> onReady(block: suspend () -> T): T = block()
+          override suspend fun <T> onReady(block: suspend () -> T): T {
+            beforeThrottledCall()
+            return block()
+          }
         },
       impressionMetadataBatchSize = impressionMetadataBatchSize,
       dateSelection = dateSelection,
       ensureLeaseActive = ensureLeaseActive,
+      validateUpload = validateUpload,
       sync = { doneBlobUri, blobKeys ->
         val doneBlobKey = doneBlobUri.removePrefix("$BUCKET_URI/")
         storageClient.updateBlobMetadata(

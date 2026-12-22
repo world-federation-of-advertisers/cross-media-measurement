@@ -38,6 +38,8 @@ import java.net.http.HttpRequest
 import java.net.http.HttpResponse
 import java.nio.file.Path
 import java.nio.file.Paths
+import java.time.Clock
+import java.time.Duration
 import java.time.Instant
 import java.time.LocalDate
 import java.util.Collections
@@ -47,6 +49,7 @@ import kotlin.test.assertFailsWith
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Before
 import org.junit.Rule
@@ -144,6 +147,57 @@ import org.wfanet.measurement.storage.filesystem.FileSystemStorageClient
 
 @RunWith(JUnit4::class)
 class DataAvailabilitySyncFunctionTest {
+  @Test
+  fun `publication can resolve the model version while holding the sync throttle`() = runBlocking {
+    val throttler = DataAvailabilitySyncThrottler(Clock.systemUTC(), Duration.ZERO)
+    val resolved = withTimeout(5000) { throttler.onReady { throttler.resolveModelVersion { 6 } } }
+    assertThat(resolved).isEqualTo(6)
+  }
+
+  @Test
+  fun `legacy sync request cannot substitute provider storage or remove the validation policy`() {
+    val deployed =
+      org.wfanet.measurement.config.edpaggregator.DataAvailabilitySyncConfig.newBuilder()
+        .setDataProvider("dataProviders/AAAAAAAAAAE")
+        .setEdpImpressionPath("operator/publisher")
+        .setExternalLabeledValidation(
+          org.wfanet.measurement.config.edpaggregator.DataAvailabilitySyncConfig
+            .ExternalLabeledValidation
+            .newBuilder()
+            .setProofPrefixUri("gs://private/validation")
+        )
+        .build()
+    val request =
+      deployed
+        .toBuilder()
+        .clearExternalLabeledValidation()
+        .setEdpImpressionPath("untrusted")
+        .build()
+    assertThat(trustedLegacyConfig(request, listOf(deployed))).isEqualTo(deployed)
+  }
+
+  @Test
+  fun `provider without external validation policy keeps its deployed configuration`() {
+    val deployed =
+      org.wfanet.measurement.config.edpaggregator.dataAvailabilitySyncConfig {
+        dataProvider = "dataProviders/AAAAAAAAAAE"
+        vidLabeledImpressionPath = "managed/publisher"
+      }
+    val request =
+      deployed
+        .toBuilder()
+        .setExternalLabeledValidation(
+          org.wfanet.measurement.config.edpaggregator.DataAvailabilitySyncConfig
+            .ExternalLabeledValidation
+            .newBuilder()
+            .setProofPrefixUri("gs://untrusted/validation")
+        )
+        .build()
+
+    val resolved = trustedLegacyConfig(request, listOf(deployed))
+    assertThat(resolved).isEqualTo(deployed)
+    assertThat(resolved.hasExternalLabeledValidation()).isFalse()
+  }
 
   private lateinit var grpcServer: CommonServer
   private lateinit var functionProcess: FunctionsFrameworkInvokerProcess
@@ -561,7 +615,19 @@ class DataAvailabilitySyncFunctionTest {
     }
   }
 
-  private suspend fun executeExternalWorkItem(sourceRoot: String) {
+  @Test
+  fun `enrolled external WorkItem cannot publish without a verifiable finalized snapshot`() =
+    runBlocking {
+      executeExternalWorkItem("edp/edp_name", enrolled = true)
+      verifyBlocking(workItemAttemptsServiceMock) { failWorkItemAttempt(any()) }
+      verifyBlocking(workItemAttemptsServiceMock, times(0)) { completeWorkItemAttempt(any()) }
+      verifyBlocking(impressionMetadataServiceMock, times(0)) {
+        batchCreateImpressionMetadata(any())
+      }
+      verifyBlocking(dataProvidersServiceMock, times(0)) { replaceDataAvailabilityIntervals(any()) }
+    }
+
+  private suspend fun executeExternalWorkItem(sourceRoot: String, enrolled: Boolean = false) {
     val configBuilder =
       fileSystemDataAvailabilitySyncConfig()
         .toBuilder()
@@ -575,6 +641,20 @@ class DataAvailabilitySyncFunctionTest {
               }
           }
         )
+    if (enrolled) {
+      configBuilder.setExternalLabeledValidation(
+        DataAvailabilitySyncConfig.ExternalLabeledValidation.newBuilder()
+          .setProofPrefixUri("gs://config/validation")
+          .putModelBindings(
+            MODEL_LINE,
+            DataAvailabilitySyncConfig.ExternalLabeledValidation.ModelBinding.newBuilder()
+              .setPopulationSpecUri("gs://models/population")
+              .setEventDescriptorUri("gs://models/descriptor")
+              .setEventType("test.Event")
+              .build(),
+          )
+      )
+    }
     if (sourceRoot != "edp/edp_name") {
       configBuilder.putModelLineDataSources(
         MODEL_LINE,
@@ -650,7 +730,11 @@ class DataAvailabilitySyncFunctionTest {
         .POST(HttpRequest.BodyPublishers.ofByteArray(task.toByteArray()))
         .build()
     val response = HttpClient.newHttpClient().send(request, HttpResponse.BodyHandlers.ofString())
-    assertThat(response.statusCode()).isEqualTo(200)
+    if (enrolled) {
+      assertThat(response.statusCode()).isAtLeast(500)
+    } else {
+      assertThat(response.statusCode()).isEqualTo(200)
+    }
   }
 
   private fun assertExternalWorkItemCompleted(sourceRoot: String) {
@@ -2036,6 +2120,58 @@ class DataAvailabilitySyncFunctionTest {
       .contains("modelProviders/mp1/modelSuites/ms1/modelLines/some-model-line-mapped")
     verifyBlocking(impressionMetadataServiceMock, times(1)) { batchCreateImpressionMetadata(any()) }
     verifyBlocking(impressionMetadataServiceMock, times(1)) { computeModelLineBounds(any()) }
+  }
+
+  @Test
+  fun `legacy HTTP request cannot bypass enrolled provider marker checks with stale config`() {
+    val staleConfig = fileSystemDataAvailabilitySyncConfig()
+    val deployed =
+      staleConfig
+        .toBuilder()
+        .setExternalLabeledValidation(
+          DataAvailabilitySyncConfig.ExternalLabeledValidation.newBuilder()
+            .setProofPrefixUri("gs://private/validation")
+            .setModelBindingsBlobUri("gs://private/model-bindings.json")
+        )
+        .build()
+    val configDir = tempFolder.newFolder("configbucket")
+    File(configDir, "config.textproto")
+      .writeText(
+        TextFormat.printer().printToString(dataAvailabilitySyncConfigs { configs += deployed })
+      )
+    val port = runBlocking {
+      functionProcess.start(
+        mapOf(
+          "KINGDOM_TARGET" to "localhost:${grpcServer.port}",
+          "KINGDOM_CERT_HOST" to "localhost",
+          "CHANNEL_SHUTDOWN_DURATION_SECONDS" to "3",
+          "IMPRESSION_METADATA_TARGET" to "localhost:${grpcServer.port}",
+          "DATA_AVAILABILITY_FILE_SYSTEM_PATH" to tempFolder.root.path,
+          "EDPA_CONFIG_STORAGE_BUCKET" to "file://${configDir.absolutePath}",
+          "CONFIG_BLOB_KEY" to "config.textproto",
+          "OTEL_METRICS_EXPORTER" to "none",
+          "OTEL_TRACES_EXPORTER" to "none",
+          "OTEL_LOGS_EXPORTER" to "none",
+          "OTEL_PROPAGATORS" to "tracecontext,baggage",
+        )
+      )
+    }
+
+    val request =
+      HttpRequest.newBuilder()
+        .uri(URI.create("http://localhost:$port"))
+        .header(
+          "X-DataWatcher-Path",
+          "file:////edp/edp_name/model-line/line/2026-12-22/metadata.binpb",
+        )
+        .header("X-DataWatcher-Generation", DONE_BLOB_GENERATION.toString())
+        .POST(HttpRequest.BodyPublishers.ofString(staleConfig.toJson()))
+        .build()
+    val response = HttpClient.newHttpClient().send(request, HttpResponse.BodyHandlers.ofString())
+    assertThat(response.statusCode()).isEqualTo(400)
+    assertThat(response.body()).isEqualTo("External availability requires a finalized done object")
+    verifyBlocking(impressionMetadataServiceMock, times(0)) { batchCreateImpressionMetadata(any()) }
+    verifyBlocking(dataProvidersServiceMock, times(0)) { replaceDataAvailabilityIntervals(any()) }
   }
 
   @Test

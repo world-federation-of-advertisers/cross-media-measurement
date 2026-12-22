@@ -151,13 +151,26 @@ class RecoverMissingImpressionMetadataTest {
   }
 
   @Test
+  fun `main requires an active provider policy source for cloud storage`() {
+    val staleConfig = writeConfigFile(validConfig())
+    val output =
+      CommandLineTesting.capturingOutput(
+        requiredArgs(staleConfig, apiTarget = "localhost:1", endDaysAgo = 0) +
+          "--edpa-config-storage-bucket=",
+        ::main,
+      )
+    CommandLineTesting.assertThat(output).status().isNotEqualTo(0)
+    CommandLineTesting.assertThat(output).err().contains("Set --edpa-config-storage-bucket")
+  }
+
+  @Test
   fun `main rejects equal or nested impression paths`() {
     for (internalPath in listOf(EDP_IMPRESSION_PATH, "$EDP_IMPRESSION_PATH/internal", "edp")) {
       val configFile =
         writeConfigFile(validConfig() + "\nvid_labeled_impression_path: \"$internalPath\"\n")
       val output =
         CommandLineTesting.capturingOutput(
-          requiredArgs(configFile, apiTarget = "localhost:1", endDaysAgo = 0),
+          requiredArgs(configFile, apiTarget = "localhost:1", endDaysAgo = 0) + storageArgs,
           ::main,
         )
       CommandLineTesting.assertThat(output).status().isNotEqualTo(0)
@@ -277,6 +290,7 @@ class RecoverMissingImpressionMetadataTest {
     val capturedOutput =
       CommandLineTesting.capturingOutput(
         requiredArgs(configFile, apiTarget = "localhost:1", endDaysAgo = 0) +
+          storageArgs +
           "--publish-event-group-activities",
         ::main,
       )

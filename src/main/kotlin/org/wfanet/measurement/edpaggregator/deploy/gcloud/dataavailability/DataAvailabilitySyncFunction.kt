@@ -42,6 +42,9 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.runBlocking
 import org.wfanet.measurement.api.v2alpha.DataProvidersGrpcKt.DataProvidersCoroutineStub
 import org.wfanet.measurement.api.v2alpha.EventGroupActivitiesGrpcKt.EventGroupActivitiesCoroutineStub
+import org.wfanet.measurement.api.v2alpha.ModelLineEventTemplateVersions
+import org.wfanet.measurement.api.v2alpha.ModelLinesGrpcKt.ModelLinesCoroutineStub
+import org.wfanet.measurement.api.v2alpha.getModelLineRequest
 import org.wfanet.measurement.common.EnvVars
 import org.wfanet.measurement.common.Instrumentation
 import org.wfanet.measurement.common.crypto.SigningCerts
@@ -62,6 +65,7 @@ import org.wfanet.measurement.edpaggregator.dataavailability.CmmsEventGroupActiv
 import org.wfanet.measurement.edpaggregator.dataavailability.DataAvailabilitySync
 import org.wfanet.measurement.edpaggregator.dataavailability.DataAvailabilitySyncLeaseRunner
 import org.wfanet.measurement.edpaggregator.dataavailability.EventGroupActivityPublisherMetrics
+import org.wfanet.measurement.edpaggregator.dataavailability.ExternalLabeledUploadValidation
 import org.wfanet.measurement.edpaggregator.dataavailability.GenerationMatchedBlobMetadataUpdater
 import org.wfanet.measurement.edpaggregator.dataavailability.GrpcDataAvailabilitySyncLeaseClient
 import org.wfanet.measurement.edpaggregator.dataavailability.GrpcManagedDoneObjectResolver
@@ -228,15 +232,26 @@ class DataAvailabilitySyncFunction() : WorkItemCloudFunction() {
   override fun serviceLegacyRequest(request: HttpRequest, response: HttpResponse) {
     val doneBlobPath = request.getFirstHeader(DATA_WATHCER_PATH_HEADER).get()
     val requestBody = request.reader.readText()
-    val dataAvailabilitySyncConfig =
+    val requestConfig =
       ConfigLoader.buildDataAvailabilitySyncConfig(requestBody, runtimeConfigs.configsList)
+    val dataAvailabilitySyncConfig =
+      trustedLegacyConfig(requestConfig, runtimeConfigs.configsList, fileSystemPath.isNullOrEmpty())
+    if (
+      dataAvailabilitySyncConfig.hasExternalLabeledValidation() &&
+        SelectedStorageClient.parseBlobUri(doneBlobPath).key.substringAfterLast('/') != "done"
+    ) {
+      response.setStatusCode(400)
+      response.writer.write("External availability requires a finalized done object")
+      return
+    }
 
-    val dataAvailabilitySync =
+    val dataAvailabilitySync = runBlocking {
       buildDataAvailabilitySync(
         externalSyncConfig(dataAvailabilitySyncConfig),
         doneBlobPath = doneBlobPath,
         availabilityImpressionPaths = availabilityImpressionPaths(dataAvailabilitySyncConfig),
       )
+    }
 
     Tracing.withW3CTraceContext(request) {
       val generation =
@@ -275,11 +290,29 @@ class DataAvailabilitySyncFunction() : WorkItemCloudFunction() {
             buildDataAvailabilitySyncLeaseRunner(dataAvailabilitySyncConfig).run(
               dataAvailabilitySyncConfig.dataProvider
             ) { lease ->
+              val marker =
+                if (dataAvailabilitySyncConfig.hasExternalLabeledValidation()) {
+                  val path = SelectedStorageClient.parseBlobUri(doneBlobPath)
+                  val source =
+                    selectTriggerDataSource(
+                      externalSyncConfig(dataAvailabilitySyncConfig),
+                      doneBlobPath,
+                    )
+                  val blob = createStorageAccess(source.storage).client.getBlob(path.key)
+                  checkNotNull(blob as? ConditionalOperationStorageClient.Blob) {
+                    "Finalized upload marker is missing"
+                  }
+                } else null
+              val syncGeneration = marker?.freshnessToken?.toLongOrNull() ?: generation
+              require(marker == null || generation == 0L || generation == syncGeneration) {
+                "Legacy request refers to a different marker generation"
+              }
               dataAvailabilitySync.sync(
                 doneBlobPath,
                 dataAvailabilitySyncLease = lease.name,
                 ensureLeaseActive = lease::invoke,
-                doneBlobGeneration = generation,
+                doneBlobGeneration = syncGeneration,
+                externalDoneBlobCreateTime = marker?.createTime,
               )
             }
           }
@@ -293,6 +326,7 @@ class DataAvailabilitySyncFunction() : WorkItemCloudFunction() {
     val providerConfig =
       runtimeConfigs.configsList.single { it.dataProvider == input.appParams.dataProvider }
     val internalPath = providerConfig.vidLabeledImpressionPath
+    // Use the deployed policy even for managed triggers: they can extend external coverage.
     if (!input.isExternal) {
       require(internalPath.isNotBlank()) {
         "vid_labeled_impression_path is required for VID labeling WorkItems on " +
@@ -502,7 +536,7 @@ class DataAvailabilitySyncFunction() : WorkItemCloudFunction() {
       )
       .distinct()
 
-  private fun buildDataAvailabilitySync(
+  private suspend fun buildDataAvailabilitySync(
     dataAvailabilitySyncConfig: DataAvailabilitySyncConfig,
     doneBlobPath: String? = null,
     availabilityImpressionPaths: List<String> =
@@ -570,6 +604,18 @@ class DataAvailabilitySyncFunction() : WorkItemCloudFunction() {
         grpcChannels.impressionMetadataChannel,
         grpcTelemetry.newClientInterceptor(),
       )
+    val modelLines = ModelLinesCoroutineStub(instrumentedCmmsChannel)
+    val validation =
+      ExternalLabeledUploadValidation.fromConfig(
+        dataAvailabilitySyncConfig,
+        { bucket -> GcsStorageClient(StorageOptions.getDefaultInstance().service, bucket) },
+      ) { modelLine ->
+        globalThrottler.resolveModelVersion {
+          ModelLineEventTemplateVersions.resolve(
+            modelLines.getModelLine(getModelLineRequest { name = modelLine })
+          )
+        }
+      }
     return DataAvailabilitySync(
       triggerDataSource.edpImpressionPath,
       storageAccess.client,
@@ -591,6 +637,7 @@ class DataAvailabilitySyncFunction() : WorkItemCloudFunction() {
           DataAvailabilitySync.ModelLineDataSource(
             storageClient = createStorageAccess(source.storage).client,
             edpImpressionPath = source.edpImpressionPath,
+            storageBaseUri = "gs://${source.storage.gcs.bucketName}",
           )
         },
       modelLineMap =
@@ -600,6 +647,7 @@ class DataAvailabilitySyncFunction() : WorkItemCloudFunction() {
       availabilityImpressionPaths =
         (availabilityImpressionPaths + triggerDataSource.edpImpressionPath).distinct(),
       generationMatchedMetadataUpdater = storageAccess.generationMatchedMetadataUpdater,
+      externalValidation = validation,
       managedDoneObjectResolver = {
         GrpcManagedDoneObjectResolver(
           dataAvailabilitySyncConfig.dataProvider,
@@ -725,7 +773,8 @@ class DataAvailabilitySyncFunction() : WorkItemCloudFunction() {
 
     private val fileSystemPath: String? = System.getenv("DATA_AVAILABILITY_FILE_SYSTEM_PATH")
 
-    private val globalThrottler = MinimumIntervalThrottler(Clock.systemUTC(), throttlerDuration)
+    private val globalThrottler =
+      DataAvailabilitySyncThrottler(Clock.systemUTC(), throttlerDuration)
     private val ownerReadThrottler by lazy {
       VidLabelingRpcThrottlersEnvironment.load().metadataRead
     }
@@ -899,4 +948,29 @@ internal fun parseDataWatcherGeneration(value: String?): Long {
 
 internal fun validateWorkItemDoneObjectGeneration(actual: Long?, expected: Long) {
   require(actual == expected) { "WorkItem done object generation is not available" }
+}
+
+/** Keeps the model read independent of a publication that is waiting for its result. */
+internal class DataAvailabilitySyncThrottler(clock: Clock, interval: Duration) : Throttler {
+  private val sync = MinimumIntervalThrottler(clock, interval)
+  private val modelRead = MinimumIntervalThrottler(clock, interval)
+
+  override suspend fun <T> onReady(block: suspend () -> T): T = sync.onReady(block)
+
+  suspend fun resolveModelVersion(read: suspend () -> Int): Int = modelRead.onReady(read)
+}
+
+/** Legacy callers cannot override the deployed provider's storage, TLS, or validation policy. */
+internal fun trustedLegacyConfig(
+  request: DataAvailabilitySyncConfig,
+  deployed: List<DataAvailabilitySyncConfig>,
+  useCloudStorage: Boolean = true,
+): DataAvailabilitySyncConfig {
+  if (!useCloudStorage && deployed.none { it.hasExternalLabeledValidation() }) {
+    return request.toBuilder().clearExternalLabeledValidation().build()
+  }
+  val config =
+    deployed.singleOrNull { it.dataProvider == request.dataProvider }
+      ?: throw IllegalArgumentException("DataProvider has no deployed availability configuration")
+  return config
 }
