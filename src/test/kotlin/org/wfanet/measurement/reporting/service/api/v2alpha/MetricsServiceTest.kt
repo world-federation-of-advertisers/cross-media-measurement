@@ -6565,15 +6565,15 @@ class MetricsServiceTest {
       )
     }
     val batches = argumentCaptor<BatchCreateMeasurementsRequest>()
-    verifyBlocking(measurementsMock, times(5)) { batchCreateMeasurements(batches.capture()) }
+    verifyBlocking(measurementsMock, times(11)) { batchCreateMeasurements(batches.capture()) }
     assertThat(batches.allValues.map { it.requestsCount })
-      .containsExactly(50, 25, 25, 25, 25)
+      .containsExactly(50, 12, 12, 12, 12, 2, 12, 12, 12, 12, 2)
       .inOrder()
     assertThat(batches.allValues.drop(1).flatMap { it.requestsList }.map { it.requestId })
       .containsExactlyElementsIn((0 until 100).map { "$it" })
       .inOrder()
     val links = argumentCaptor<BatchSetCmmsMeasurementIdsRequest>()
-    verifyBlocking(internalMeasurementsMock, times(4)) {
+    verifyBlocking(internalMeasurementsMock, times(10)) {
       batchSetCmmsMeasurementIds(links.capture())
     }
     assertThat(
