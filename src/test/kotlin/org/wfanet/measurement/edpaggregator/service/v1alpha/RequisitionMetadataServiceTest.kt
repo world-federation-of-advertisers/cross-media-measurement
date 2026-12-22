@@ -19,7 +19,6 @@ import com.google.common.truth.extensions.proto.ProtoTruth.assertThat
 import com.google.protobuf.Timestamp
 import com.google.protobuf.timestamp
 import com.google.rpc.errorInfo
-import com.google.type.interval
 import io.grpc.Status
 import io.grpc.StatusRuntimeException
 import java.time.Instant
@@ -64,9 +63,7 @@ import org.wfanet.measurement.edpaggregator.v1alpha.markWithdrawnRequisitionMeta
 import org.wfanet.measurement.edpaggregator.v1alpha.queueRequisitionMetadataRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.refuseRequisitionMetadataRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.registerQueuedRequisitionMetadataRequest
-import org.wfanet.measurement.edpaggregator.v1alpha.reportRoutingDecision
 import org.wfanet.measurement.edpaggregator.v1alpha.requisitionMetadata
-import org.wfanet.measurement.edpaggregator.v1alpha.resolveReportRoutingDecisionRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.startProcessingRequisitionMetadataRequest
 import org.wfanet.measurement.gcloud.spanner.AsyncDatabaseClient
 import org.wfanet.measurement.gcloud.spanner.testing.SpannerEmulatorDatabaseRule
@@ -101,48 +98,6 @@ class RequisitionMetadataServiceTest {
   fun initService() {
     service =
       RequisitionMetadataService(InternalRequisitionMetadataServiceStub(grpcTestServerRule.channel))
-  }
-
-  @Test
-  fun `resolveReportRoutingDecision returns the saved Kingdom identity on replay`() = runBlocking {
-    val external = "modelProviders/provider/modelSuites/suite/modelLines/external"
-    val historical = "modelProviders/provider/modelSuites/suite/modelLines/storage-alias"
-    val replacement = "modelProviders/provider/modelSuites/suite/modelLines/replacement"
-    val candidate = reportRoutingDecision {
-      report = REPORT_KEY.toName()
-      reportInterval = interval {
-        startTime = timestamp { seconds = 100 }
-        endTime = timestamp { seconds = 150 }
-      }
-      externalModelLine = external
-      selectedModelLine = historical
-      selectedKingdomModelLine = external
-      cutoverTime = timestamp { seconds = 200 }
-    }
-    val original =
-      service.resolveReportRoutingDecision(
-        resolveReportRoutingDecisionRequest {
-          parent = DATA_PROVIDER_KEY.toName()
-          this.candidate = candidate
-        }
-      )
-    val replay =
-      service.resolveReportRoutingDecision(
-        resolveReportRoutingDecisionRequest {
-          parent = DATA_PROVIDER_KEY.toName()
-          this.candidate =
-            candidate.copy {
-              selectedModelLine = replacement
-              selectedKingdomModelLine = replacement
-            }
-        }
-      )
-
-    assertThat(original.created).isTrue()
-    assertThat(replay.created).isFalse()
-    assertThat(replay.reportRoutingDecision).isEqualTo(original.reportRoutingDecision)
-    assertThat(replay.reportRoutingDecision.selectedModelLine).isEqualTo(historical)
-    assertThat(replay.reportRoutingDecision.selectedKingdomModelLine).isEqualTo(external)
   }
 
   @Test

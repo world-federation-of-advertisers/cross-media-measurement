@@ -1407,6 +1407,7 @@ class ResultsFulfillerTest {
             },
           selectedModelLine = "selected-model-line",
           visibleVersion = 1,
+          modelLineMap = mapOf("some-model-line" to "legacy-storage"),
         )
 
       assertThat(failure).isInstanceOf(IllegalArgumentException::class.java)
@@ -1431,6 +1432,7 @@ class ResultsFulfillerTest {
         kingdomModelLine = null,
         selectedModelLine = replacement,
         visibleVersion = 1,
+        modelLineMap = mapOf("some-model-line" to "legacy-storage"),
       )
 
     val status =
@@ -1484,6 +1486,7 @@ class ResultsFulfillerTest {
     kingdomRefusalError: Status? = null,
     includeImpressionBlob: Boolean = true,
     fulfillerSelector: FulfillerSelector = NoOpFulfillerSelector(),
+    modelLineMap: Map<String, String> = emptyMap(),
   ): Throwable? {
     whenever(modelLinesServiceMock.getModelLine(any())).thenAnswer { invocation ->
       val request = invocation.getArgument<GetModelLineRequest>(0)
@@ -1602,7 +1605,6 @@ class ResultsFulfillerTest {
               this.selectedModelLine = selectedModelLine
             }
             if (visibleVersion != null) {
-              selectedKingdomModelLine = checkNotNull(selectedModelLine)
               requireModelLineFinalization = true
             }
           },
@@ -1623,6 +1625,7 @@ class ResultsFulfillerTest {
         wholeBlobEntityTypes = emptySet(),
         modelLinesStub = modelLinesStub,
         metrics = metrics,
+        modelLineMap = modelLineMap,
       )
 
     return runCatching { resultsFulfiller.fulfillRequisitions() }.exceptionOrNull()
@@ -1648,7 +1651,7 @@ class ResultsFulfillerTest {
   @Test
   fun `runWork fulfills cutover work using the selected storage alias and visible Kingdom line`() =
     runBlocking {
-      assertStorageRouteFulfillment(embeddedAlias = true, cutover = true)
+      assertStorageRouteFulfillment(embeddedAlias = true, cutover = true, useWorkItemAlias = true)
     }
 
   @Test
@@ -1658,25 +1661,10 @@ class ResultsFulfillerTest {
       embeddedAlias = true,
       cutover = true,
       storageId = replacementId,
+      useWorkItemAlias = true,
       kingdomModelLine = "modelProviders/provider/modelSuites/suite/modelLines/$replacementId",
     )
   }
-
-  @Test
-  fun `runWork rejects a historical alias pointing to a different external model line`() =
-    runBlocking {
-      val unrelated = "modelProviders/provider/modelSuites/suite/modelLines/unrelated"
-      val error =
-        assertFailsWith<IllegalArgumentException> {
-          assertStorageRouteFulfillment(
-            embeddedAlias = true,
-            cutover = true,
-            kingdomModelLine = unrelated,
-          )
-        }
-      assertThat(error).hasMessageThat().contains("Invalid selected_kingdom_model_line $unrelated")
-      verifyBlocking(modelLinesServiceMock, never()) { getModelLine(any()) }
-    }
 
   private suspend fun assertStorageRouteFulfillment(
     embeddedAlias: Boolean,
@@ -1684,6 +1672,7 @@ class ResultsFulfillerTest {
     cutover: Boolean = false,
     storageId: String = "legacy-storage",
     kingdomModelLine: String = "some-model-line",
+    useWorkItemAlias: Boolean = false,
   ) {
     val mappedModelLine =
       if (cutover) "modelProviders/provider/modelSuites/suite/modelLines/$storageId"
@@ -1807,7 +1796,6 @@ class ResultsFulfillerTest {
           selectedModelLine = mappedModelLine
         }
         if (cutover) {
-          selectedKingdomModelLine = kingdomModelLine
           requireModelLineFinalization = true
           reportInterval = interval {
             startTime = TIME_RANGE.start.toProtoTime()
@@ -1843,6 +1831,15 @@ class ResultsFulfillerTest {
         fulfillerSelector = fulfillerSelector,
         wholeBlobEntityTypes = emptySet(),
         metrics = metrics,
+        modelLineMap =
+          if (useWorkItemAlias) {
+            mapOf(
+              "some-model-line" to
+                "modelProviders/provider/modelSuites/suite/modelLines/legacy-storage"
+            )
+          } else {
+            emptyMap()
+          },
       )
 
     resultsFulfiller.fulfillRequisitions()

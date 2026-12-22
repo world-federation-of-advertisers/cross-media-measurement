@@ -396,6 +396,7 @@ class RequisitionFetcherFunctionTest {
     )
     TextFormat.merge(
       """
+      model_line_map { key: "$external" value: "$historical" }
       model_line_data_sources {
         key: "$historical"
         value {
@@ -426,10 +427,15 @@ class RequisitionFetcherFunctionTest {
     val group = Any.parseFrom(storedBlob.readByteString()).unpack(GroupedRequisitions::class.java)
     assertThat(group.modelLine).isEqualTo(external)
     assertThat(group.selectedModelLine).isEqualTo(historical)
-    assertThat(group.selectedKingdomModelLine).isEqualTo(external)
     assertThat(group.requireModelLineFinalization).isTrue()
-    assertThat(checkNotNull(ensureWorkItemRequest).workItemId)
-      .isEqualTo("results-fulfiller-${group.groupId}")
+    val request = checkNotNull(ensureWorkItemRequest)
+    assertThat(request.workItemId).isEqualTo("results-fulfiller-${group.groupId}")
+    val params =
+      request.workItem.workItemParams
+        .unpack(WorkItem.WorkItemParams::class.java)
+        .appParams
+        .unpack(ResultsFulfillerParams::class.java)
+    assertThat(params.modelLineMapMap).containsExactly(external, historical)
   }
 
   @Test

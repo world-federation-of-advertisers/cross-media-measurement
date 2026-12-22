@@ -1710,7 +1710,6 @@ abstract class RequisitionMetadataServiceTest {
       }
       externalModelLine = "modelProviders/provider/modelSuites/suite/modelLines/external"
       selectedModelLine = historical
-      selectedKingdomModelLine = externalModelLine
       cutoverTime = timestamp { seconds = 200 }
     }
     val results = coroutineScope {
@@ -1724,12 +1723,7 @@ abstract class RequisitionMetadataServiceTest {
             service.resolveReportRoutingDecision(
               resolveReportRoutingDecisionRequest {
                 dataProviderResourceId = DATA_PROVIDER_RESOURCE_ID
-                this.candidate =
-                  candidate.copy {
-                    selectedModelLine = selected
-                    selectedKingdomModelLine =
-                      if (selected == historical) externalModelLine else selected
-                  }
+                this.candidate = candidate.copy { selectedModelLine = selected }
               }
             )
           }
@@ -1743,44 +1737,10 @@ abstract class RequisitionMetadataServiceTest {
     for (result in results) {
       assertThat(result.reportRoutingDecision.selectedModelLine)
         .isEqualTo(first.reportRoutingDecision.selectedModelLine)
-      assertThat(result.reportRoutingDecision.selectedKingdomModelLine)
-        .isEqualTo(
-          if (first.reportRoutingDecision.selectedModelLine == historical)
-            candidate.externalModelLine
-          else replacement
-        )
       assertThat(result.reportRoutingDecision.reportInterval).isEqualTo(candidate.reportInterval)
       assertThat(result.reportRoutingDecision.externalModelLine)
         .isEqualTo(candidate.externalModelLine)
     }
-  }
-
-  @Test
-  fun `resolveReportRoutingDecision accepts an older Fetcher cutover request`() = runBlocking {
-    val request = resolveReportRoutingDecisionRequest {
-      dataProviderResourceId = DATA_PROVIDER_RESOURCE_ID
-      candidate = reportRoutingDecision {
-        report = REPORT
-        reportInterval = interval {
-          startTime = timestamp { seconds = 100 }
-          endTime = timestamp { seconds = 150 }
-        }
-        externalModelLine = "modelProviders/provider/modelSuites/suite/modelLines/external"
-        selectedModelLine = "modelProviders/provider/modelSuites/suite/modelLines/legacy-storage"
-        cutoverTime = timestamp { seconds = 200 }
-      }
-    }
-
-    val first = service.resolveReportRoutingDecision(request)
-    val replay = service.resolveReportRoutingDecision(request)
-
-    assertThat(first.created).isTrue()
-    assertThat(first.reportRoutingDecision.selectedModelLine)
-      .isEqualTo(request.candidate.selectedModelLine)
-    assertThat(first.reportRoutingDecision.cutoverTime).isEqualTo(request.candidate.cutoverTime)
-    assertThat(first.reportRoutingDecision.hasSelectedKingdomModelLine()).isFalse()
-    assertThat(replay.created).isFalse()
-    assertThat(replay.reportRoutingDecision).isEqualTo(first.reportRoutingDecision)
   }
 
   @Test
@@ -1796,20 +1756,8 @@ abstract class RequisitionMetadataServiceTest {
       }
       externalModelLine = historical
       selectedModelLine = historical
-      selectedKingdomModelLine = externalModelLine
       cutoverTime = timestamp { seconds = 200 }
     }
-
-    val blankKingdomLine =
-      assertFailsWith<StatusRuntimeException> {
-        service.resolveReportRoutingDecision(
-          resolveReportRoutingDecisionRequest {
-            dataProviderResourceId = DATA_PROVIDER_RESOURCE_ID
-            this.candidate = candidate.copy { selectedKingdomModelLine = "" }
-          }
-        )
-      }
-    assertThat(blankKingdomLine.status.code).isEqualTo(Status.Code.INVALID_ARGUMENT)
 
     val first =
       service.resolveReportRoutingDecision(
@@ -1822,19 +1770,13 @@ abstract class RequisitionMetadataServiceTest {
       service.resolveReportRoutingDecision(
         resolveReportRoutingDecisionRequest {
           dataProviderResourceId = DATA_PROVIDER_RESOURCE_ID
-          this.candidate =
-            candidate.copy {
-              selectedModelLine = replacement
-              clearSelectedKingdomModelLine()
-            }
+          this.candidate = candidate.copy { selectedModelLine = replacement }
         }
       )
 
     assertThat(first.created).isTrue()
     assertThat(second.created).isFalse()
     assertThat(second.reportRoutingDecision.selectedModelLine).isEqualTo(historical)
-    assertThat(second.reportRoutingDecision.selectedKingdomModelLine)
-      .isEqualTo(candidate.externalModelLine)
   }
 
   @Test

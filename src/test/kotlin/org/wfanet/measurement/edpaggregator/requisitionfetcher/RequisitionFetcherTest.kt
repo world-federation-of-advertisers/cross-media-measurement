@@ -3506,18 +3506,18 @@ class RequisitionFetcherTest {
   }
 
   @Test
-  fun `cutover and legacy map cannot route the same external line`() {
+  fun `cutover rejects a legacy alias that does not match historical storage`() {
     val cutover = historicalAliasCutover()
 
     val error =
       assertFailsWith<IllegalArgumentException> {
         createFetcher(
           modelLineCutovers = listOf(cutover),
-          legacyModelLineMap = mapOf(cutover.externalModelLine to cutover.historicalModelLine),
+          legacyModelLineMap = mapOf(cutover.externalModelLine to cutover.replacementModelLine),
         )
       }
 
-    assertThat(error).hasMessageThat().contains("both model_line_map and model_line_cutovers")
+    assertThat(error).hasMessageThat().contains("must match historical_model_line")
   }
 
   @Test
@@ -3526,13 +3526,17 @@ class RequisitionFetcherTest {
       val cutover = historicalAliasCutover()
       val before = cutover.cutoverInstant.minusSeconds(86400)
       val at = cutover.cutoverInstant
+      val firstHistoricalRequisition = cutoverRequisition(cutover, before, 1)
+      val aliases = mapOf(cutover.externalModelLine to cutover.historicalModelLine)
+      val params = resultsFulfillerParams { modelLineMap.putAll(aliases) }
       whenever(requisitionsServiceMock.listRequisitions(any()))
         .thenReturn(
           listRequisitionsResponse {
-            requisitions += cutoverRequisition(cutover, before, 1)
+            requisitions += firstHistoricalRequisition
             requisitions += cutoverRequisition(cutover, at, 2)
           },
           listRequisitionsResponse {
+            requisitions += firstHistoricalRequisition
             requisitions += cutoverRequisition(cutover, before, 3, reportId = 1)
           },
         )
@@ -3550,13 +3554,27 @@ class RequisitionFetcherTest {
 
       createFetcher(
           modelLineCutovers = listOf(cutover),
-          legacyModelLineMap = mapOf("unrelated-external" to "unrelated-storage"),
+          legacyModelLineMap = aliases,
+          workItemDispatcher = defaultWorkItemDispatcher(params),
         )
         .fetchAndStoreRequisitions()
       assertThat(ensureWorkItemRequests).hasSize(2)
 
-      // The report's first group was routed during the cutover. Its later group keeps that choice.
-      createFetcher().fetchAndStoreRequisitions()
+      // Recreate a missing blob from the persisted route and dispatch a later group for the same
+      // report after the cutover is removed. The WorkItem still carries the retained alias map.
+      val previousBlob =
+        blobsList().single {
+          Any.parseFrom(it.readBytes()).unpack(GroupedRequisitions::class.java).selectedModelLine ==
+            cutover.historicalModelLine
+        }
+      val previousGroup =
+        Any.parseFrom(previousBlob.readBytes()).unpack(GroupedRequisitions::class.java)
+      assertThat(previousBlob.delete()).isTrue()
+      createFetcher(
+          legacyModelLineMap = aliases,
+          workItemDispatcher = defaultWorkItemDispatcher(params),
+        )
+        .fetchAndStoreRequisitions()
 
       val grouped =
         blobsList().map { Any.parseFrom(it.readBytes()).unpack(GroupedRequisitions::class.java) }
@@ -3566,14 +3584,27 @@ class RequisitionFetcherTest {
         .containsExactly(cutover.externalModelLine, cutover.externalModelLine)
       assertThat(history.map { it.selectedModelLine })
         .containsExactly(cutover.historicalModelLine, cutover.historicalModelLine)
-      assertThat(history.map { it.selectedKingdomModelLine })
-        .containsExactly(cutover.externalModelLine, cutover.externalModelLine)
       val replacement = grouped.single { it.reportInterval.startTime == at.toProtoTime() }
       assertThat(replacement.selectedModelLine).isEqualTo(cutover.replacementModelLine)
-      assertThat(replacement.selectedKingdomModelLine).isEqualTo(cutover.replacementModelLine)
       assertThat(grouped.all { it.requireModelLineFinalization }).isTrue()
-      // Recovery can re-ensure the earlier WorkItem before dispatching the new group.
       assertThat(ensureWorkItemRequests.map { it.workItemId }.toSet()).hasSize(3)
+      val originalWorkItem = "results-fulfiller-${previousGroup.groupId}"
+      val recoveryRequests = ensureWorkItemRequests.filter { it.workItemId == originalWorkItem }
+      assertThat(recoveryRequests).hasSize(2)
+      val recoveryParams =
+        recoveryRequests.map {
+          it.workItem.workItemParams.unpack(WorkItem.WorkItemParams::class.java)
+        }
+      assertThat(recoveryParams[1].appParams).isEqualTo(recoveryParams[0].appParams)
+      assertThat(recoveryParams[1].dataPathParams).isEqualTo(recoveryParams[0].dataPathParams)
+      for (request in ensureWorkItemRequests) {
+        val dispatchedParams =
+          request.workItem.workItemParams
+            .unpack(WorkItem.WorkItemParams::class.java)
+            .appParams
+            .unpack(ResultsFulfillerParams::class.java)
+        assertThat(dispatchedParams.modelLineMapMap).containsExactlyEntriesIn(aliases)
+      }
     }
 
   private fun historicalAliasCutover(): ModelLineCutover =
@@ -3613,7 +3644,7 @@ class RequisitionFetcherTest {
   }
 
   @Test
-  fun `older report decisions without a Kingdom line keep their original routing`() = runBlocking {
+  fun `saved legacy and cutover decisions keep their original routing`() = runBlocking {
     val cutover = historicalAliasCutover()
     val before = cutover.cutoverInstant.minusSeconds(86400)
     val at = cutover.cutoverInstant
@@ -3631,7 +3662,6 @@ class RequisitionFetcherTest {
       resolveReportRoutingDecisionResponse {
         reportRoutingDecision =
           candidate.copy {
-            clearSelectedKingdomModelLine()
             if (reportInterval.startTime == before.toProtoTime()) {
               // A report pinned to the legacy map before the cutover was enabled.
               selectedModelLine = cutover.historicalModelLine
@@ -3648,43 +3678,9 @@ class RequisitionFetcherTest {
       blobsList().map { Any.parseFrom(it.readBytes()).unpack(GroupedRequisitions::class.java) }
     val legacy = groups.single { !it.requireModelLineFinalization }
     assertThat(legacy.selectedModelLine).isEqualTo(cutover.historicalModelLine)
-    assertThat(legacy.selectedKingdomModelLine).isEqualTo(cutover.externalModelLine)
     val oldCutover = groups.single { it.requireModelLineFinalization }
     assertThat(oldCutover.selectedModelLine).isEqualTo(cutover.replacementModelLine)
-    assertThat(oldCutover.selectedKingdomModelLine).isEqualTo(cutover.replacementModelLine)
   }
-
-  @Test
-  fun `historical cutover decision without a Kingdom line uses the saved external line`() =
-    runBlocking {
-      val cutover = historicalAliasCutover()
-      val before = cutover.cutoverInstant.minusSeconds(86400)
-      whenever(requisitionsServiceMock.listRequisitions(any()))
-        .thenReturn(
-          listRequisitionsResponse { requisitions += cutoverRequisition(cutover, before, 1) }
-        )
-      installStatefulMetadataMock()
-      whenever(requisitionMetadataServiceMock.resolveReportRoutingDecision(any())).thenAnswer {
-        invocation ->
-        val candidate = invocation.getArgument<ResolveReportRoutingDecisionRequest>(0).candidate
-        resolveReportRoutingDecisionResponse {
-          reportRoutingDecision =
-            candidate.copy {
-              selectedModelLine = cutover.historicalModelLine
-              cutoverTime = cutover.cutoverInstant.toProtoTime()
-            }
-        }
-      }
-
-      createFetcher().fetchAndStoreRequisitions()
-
-      assertThat(ensureWorkItemRequests).hasSize(1)
-      val group =
-        Any.parseFrom(blobsList().single().readBytes()).unpack(GroupedRequisitions::class.java)
-      assertThat(group.requireModelLineFinalization).isTrue()
-      assertThat(group.selectedModelLine).isEqualTo(cutover.historicalModelLine)
-      assertThat(group.selectedKingdomModelLine).isEqualTo(cutover.externalModelLine)
-    }
 
   @Test
   fun `separate fetch runs preserve one model line after cutover config changes`() = runBlocking {
@@ -3777,11 +3773,6 @@ class RequisitionFetcherTest {
       )
     assertThat(grouped.map { it.requireModelLineFinalization }).containsExactly(true, true)
     assertThat(routingRequests).hasSize(2)
-    assertThat(grouped.map { it.selectedKingdomModelLine })
-      .containsExactly(externalModelLine, externalModelLine)
-    assertThat(routingRequests[1].candidate.selectedModelLine).isEqualTo(replacementModelLine)
-    assertThat(routingRequests[1].candidate.selectedKingdomModelLine)
-      .isEqualTo(replacementModelLine)
   }
 
   @Test

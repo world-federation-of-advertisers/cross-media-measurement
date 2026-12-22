@@ -130,14 +130,6 @@ class SpannerRequisitionMetadataService(
           }
           RoutingResolution(existing, created = false)
         } else {
-          if (
-            candidate.hasCutoverTime() &&
-              candidate.hasSelectedKingdomModelLine() &&
-              candidate.selectedKingdomModelLine.isBlank()
-          ) {
-            throw RequiredFieldNotSetException("candidate.selected_kingdom_model_line")
-              .asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
-          }
           candidate
             .copy {
               dataProviderResourceId = request.dataProviderResourceId
