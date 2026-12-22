@@ -272,7 +272,7 @@ class ResultsFulfillerAppTest {
   @Test fun `runWork processes requisition successfully`() = runBlocking { runDirectWork() }
 
   @Test
-  fun `runWork looks up the historical source by its Kingdom name but checks storage by alias`() =
+  fun `runWork validates the external CMMS line before checking the historical storage alias`() =
     runBlocking {
       runDirectWork(DirectWorkRouting(VISIBLE_LINE, HISTORICAL_STORAGE_LINE, finalizing = true)) {
         modelLineMap[VISIBLE_LINE] = HISTORICAL_STORAGE_LINE
@@ -281,7 +281,7 @@ class ResultsFulfillerAppTest {
     }
 
   @Test
-  fun `runWork fulfills a legacy group and its rebuild after enabling cutover`() = runBlocking {
+  fun `runWork fulfills a saved legacy group after adding cutover data sources`() = runBlocking {
     val savedGroup = DirectWorkRouting(VISIBLE_LINE, HISTORICAL_STORAGE_LINE)
     runDirectWork(savedGroup) { modelLineMap[VISIBLE_LINE] = HISTORICAL_STORAGE_LINE }
     clearInvocations(modelLinesServiceMock, impressionMetadataServiceMock, requisitionsServiceMock)
@@ -292,24 +292,29 @@ class ResultsFulfillerAppTest {
   }
 
   @Test
-  fun `runWork keeps legacy routing for another line when cutover is enabled`() = runBlocking {
-    val routing = DirectWorkRouting(OTHER_VISIBLE_LINE, OTHER_STORAGE_LINE)
-    runDirectWork(routing) { modelLineMap[OTHER_VISIBLE_LINE] = OTHER_STORAGE_LINE }
-    clearInvocations(modelLinesServiceMock, impressionMetadataServiceMock, requisitionsServiceMock)
-    runDirectWork(routing) {
-      modelLineMap[OTHER_VISIBLE_LINE] = OTHER_STORAGE_LINE
-      modelLineDataSources[HISTORICAL_STORAGE_LINE] = historicalAliasSource()
+  fun `runWork keeps legacy routing when another line's cutover data sources are added`() =
+    runBlocking {
+      val routing = DirectWorkRouting(OTHER_VISIBLE_LINE, OTHER_STORAGE_LINE)
+      runDirectWork(routing) { modelLineMap[OTHER_VISIBLE_LINE] = OTHER_STORAGE_LINE }
+      clearInvocations(
+        modelLinesServiceMock,
+        impressionMetadataServiceMock,
+        requisitionsServiceMock,
+      )
+      runDirectWork(routing) {
+        modelLineMap[OTHER_VISIBLE_LINE] = OTHER_STORAGE_LINE
+        modelLineDataSources[HISTORICAL_STORAGE_LINE] = historicalAliasSource()
+      }
     }
-  }
 
   @Test
-  fun `runWork reads an older cutover group using the selected line for Kingdom`() = runBlocking {
+  fun `runWork validates an older cutover group's selected CMMS line`() = runBlocking {
     runDirectWork(
       DirectWorkRouting(
         VISIBLE_LINE,
         HISTORICAL_STORAGE_LINE,
         finalizing = true,
-        kingdomLine = HISTORICAL_STORAGE_LINE,
+        cmmsModelLine = HISTORICAL_STORAGE_LINE,
       )
     ) {
       modelLineDataSources[HISTORICAL_STORAGE_LINE] = historicalAliasSource()
@@ -317,25 +322,26 @@ class ResultsFulfillerAppTest {
   }
 
   @Test
-  fun `runWork uses the replacement line for Kingdom and storage`() = runBlocking {
-    runDirectWork(
-      DirectWorkRouting(
-        VISIBLE_LINE,
-        OTHER_STORAGE_LINE,
-        finalizing = true,
-        kingdomLine = OTHER_STORAGE_LINE,
-      )
-    ) {
-      modelLineMap[VISIBLE_LINE] = HISTORICAL_STORAGE_LINE
-      modelLineDataSources[OTHER_STORAGE_LINE] = historicalAliasSource()
+  fun `runWork validates the replacement CMMS line and checks its completion marker`() =
+    runBlocking {
+      runDirectWork(
+        DirectWorkRouting(
+          VISIBLE_LINE,
+          OTHER_STORAGE_LINE,
+          finalizing = true,
+          cmmsModelLine = OTHER_STORAGE_LINE,
+        )
+      ) {
+        modelLineMap[VISIBLE_LINE] = HISTORICAL_STORAGE_LINE
+        modelLineDataSources[OTHER_STORAGE_LINE] = historicalAliasSource()
+      }
     }
-  }
 
   private data class DirectWorkRouting(
     val visibleLine: String,
     val storageLine: String,
     val finalizing: Boolean = false,
-    val kingdomLine: String = visibleLine,
+    val cmmsModelLine: String = visibleLine,
   )
 
   private fun historicalAliasSource(): ResultsFulfillerParams.ModelLineDataSource =
@@ -469,7 +475,8 @@ class ResultsFulfillerAppTest {
     if (routing?.finalizing == true) {
       val historicalStorageId = routing.storageLine.substringAfterLast('/')
       // Filesystem storage does not carry blob metadata. An unprocessed marker proves the app
-      // reached the finalization check in the alias directory after the Kingdom lookup succeeded.
+      // reached the finalization check in the alias directory after the CMMS ModelLine lookup
+      // succeeded.
       val done =
         tmpPath.resolve(
           "$IMPRESSIONS_METADATA_BUCKET/history/model-line/$historicalStorageId/$FIRST_EVENT_DATE/done"
@@ -477,11 +484,11 @@ class ResultsFulfillerAppTest {
       done.parentFile.mkdirs()
       done.writeText("done")
     }
-    val kingdomLine = routing?.kingdomLine ?: visibleLine
+    val cmmsModelLine = routing?.cmmsModelLine ?: visibleLine
     if (routing != null) {
       whenever(modelLinesServiceMock.getModelLine(any())).thenAnswer { invocation ->
         val requested = invocation.getArgument<GetModelLineRequest>(0).name
-        if (requested != kingdomLine && !(routing.finalizing && requested == visibleLine)) {
+        if (requested != cmmsModelLine && !(routing.finalizing && requested == visibleLine)) {
           throw Status.NOT_FOUND.asRuntimeException()
         }
         modelLine { name = requested }
@@ -540,7 +547,7 @@ class ResultsFulfillerAppTest {
         .hasMessageThat()
         .contains("Selected model line $storageLine has an unprocessed completion marker")
       verifyBlocking(modelLinesServiceMock) {
-        getModelLine(getModelLineRequest { name = kingdomLine })
+        getModelLine(getModelLineRequest { name = cmmsModelLine })
       }
       return
     }
@@ -564,7 +571,7 @@ class ResultsFulfillerAppTest {
     assertThat(result.frequency.relativeFrequencyDistribution)
       .isEqualTo(mapOf(1L to 0.75, 2L to 0.25))
     verifyBlocking(modelLinesServiceMock) {
-      getModelLine(getModelLineRequest { name = kingdomLine })
+      getModelLine(getModelLineRequest { name = cmmsModelLine })
     }
     val metadataRequest =
       verifyAndCapture(

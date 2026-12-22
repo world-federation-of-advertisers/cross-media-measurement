@@ -149,7 +149,7 @@ class ResultsFulfiller(
   private val listRetryBackoff: ExponentialBackoff = ExponentialBackoff(),
   private val metrics: ResultsFulfillerMetrics,
   private val impressionValidator: RequisitionImpressionValidator? = null,
-  private val modelLineMap: Map<String, String> = emptyMap(),
+  private val modelLineMap: Map<String, String>,
 ) {
 
   private val providerMetricAttributes =
@@ -391,20 +391,21 @@ class ResultsFulfiller(
     val modelInfo = modelLineInfoMap.getValue(modelLineKey)
     val modelLine = selectedModelLine ?: modelInfo.localAlias ?: modelLineKey
     val eventDescriptor = modelInfo.eventDescriptor
-    // The WorkItem map identifies an explicitly configured historical storage alias. If the
-    // selected line differs from that alias (e.g. a replacement), look up its own Kingdom record.
+    // The WorkItem map identifies an explicitly configured historical storage alias. Look up the
+    // selected line's own CMMS ModelLine record when it differs from that alias (e.g. a
+    // replacement).
     val usesCutoverStorageAlias =
       groupedRequisitions.requireModelLineFinalization &&
         selectedModelLine != null &&
         modelLineMap[modelLineKey] == selectedModelLine
-    val versionModelLine =
+    val cmmsModelLine =
       if (usesLegacyStorageAlias || usesCutoverStorageAlias) modelLineKey
       else selectedModelLine ?: modelLineKey
-    val eventTemplateVersion = resolveEventTemplateVersion(versionModelLine)
-    if (groupedRequisitions.requireModelLineFinalization && versionModelLine != modelLineKey) {
+    val eventTemplateVersion = resolveEventTemplateVersion(cmmsModelLine)
+    if (groupedRequisitions.requireModelLineFinalization && cmmsModelLine != modelLineKey) {
       val visibleVersion = resolveEventTemplateVersion(modelLineKey)
       require(eventTemplateVersion == visibleVersion) {
-        "Selected model line $versionModelLine resolves to event template version " +
+        "Selected model line $cmmsModelLine resolves to event template version " +
           "$eventTemplateVersion, but $modelLineKey resolves to version $visibleVersion"
       }
     }

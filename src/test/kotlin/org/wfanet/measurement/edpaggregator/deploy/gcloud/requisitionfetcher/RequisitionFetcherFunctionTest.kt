@@ -350,7 +350,7 @@ class RequisitionFetcherFunctionTest {
   }
 
   @Test
-  fun `service dispatches historical storage alias without a Kingdom model-line service`() {
+  fun `service dispatches historical storage alias without a CMMS ModelLines service`() {
     val external = "modelProviders/provider/modelSuites/suite/modelLines/visible"
     val historical = "modelProviders/provider/modelSuites/suite/modelLines/storage-alias"
     val replacement = "modelProviders/provider/modelSuites/suite/modelLines/replacement"

@@ -3667,7 +3667,8 @@ class RequisitionFetcherTest {
               selectedModelLine = cutover.historicalModelLine
               clearCutoverTime()
             }
-            // The older cutover route was saved when its selected line also existed in Kingdom.
+            // The older cutover route was saved when its selected line also existed in the CMMS
+            // ModelLines API.
           }
       }
     }

@@ -543,6 +543,7 @@ class ResultsFulfillerTest {
           fulfillerSelector = NoOpFulfillerSelector(),
           wholeBlobEntityTypes = emptySet(),
           metrics = metrics,
+          modelLineMap = emptyMap(),
         )
 
       val logRecords = mutableListOf<LogRecord>()
@@ -681,6 +682,7 @@ class ResultsFulfillerTest {
         fulfillerSelector = fulfillerSelector,
         wholeBlobEntityTypes = emptySet(),
         metrics = metrics,
+        modelLineMap = emptyMap(),
       )
 
     assertFailsWith<IllegalStateException> { resultsFulfiller.fulfillRequisitions(parallelism = 2) }
@@ -766,6 +768,7 @@ class ResultsFulfillerTest {
       metrics = metrics,
       listMaxAttempts = listMaxAttempts,
       listRetryBackoff = listRetryBackoff,
+      modelLineMap = emptyMap(),
     )
   }
 
@@ -1167,6 +1170,7 @@ class ResultsFulfillerTest {
         fulfillerSelector = fulfillerSelector,
         wholeBlobEntityTypes = emptySet(),
         metrics = metrics,
+        modelLineMap = emptyMap(),
       )
 
     resultsFulfiller.fulfillRequisitions()
@@ -1425,7 +1429,7 @@ class ResultsFulfillerTest {
     }
 
   @Test
-  fun `runWork fails when the cutover replacement is missing from Kingdom`() = runBlocking {
+  fun `runWork fails when the cutover replacement is missing from CMMS`() = runBlocking {
     val replacement = "modelProviders/provider/modelSuites/suite/modelLines/replacement"
     val failure =
       fulfillVersionedFilter(
@@ -1649,7 +1653,7 @@ class ResultsFulfillerTest {
     }
 
   @Test
-  fun `runWork fulfills cutover work using the selected storage alias and visible Kingdom line`() =
+  fun `runWork fulfills cutover work using the selected storage alias and visible CMMS line`() =
     runBlocking {
       assertStorageRouteFulfillment(embeddedAlias = true, cutover = true, useWorkItemAlias = true)
     }
@@ -1662,8 +1666,31 @@ class ResultsFulfillerTest {
       cutover = true,
       storageId = replacementId,
       useWorkItemAlias = true,
-      kingdomModelLine = "modelProviders/provider/modelSuites/suite/modelLines/$replacementId",
+      cmmsModelLine = "modelProviders/provider/modelSuites/suite/modelLines/$replacementId",
     )
+  }
+
+  @Test
+  fun `cutover storage alias without a mapping fails before impression reads`() = runBlocking {
+    val failure =
+      assertFailsWith<Exception> {
+        assertStorageRouteFulfillment(
+          embeddedAlias = true,
+          cutover = true,
+          useWorkItemAlias = false,
+        )
+      }
+
+    assertThat(Status.fromThrowable(failure).code).isEqualTo(Status.Code.NOT_FOUND)
+    verifyBlocking(modelLinesServiceMock) {
+      getModelLine(
+        getModelLineRequest {
+          name = "modelProviders/provider/modelSuites/suite/modelLines/legacy-storage"
+        }
+      )
+    }
+    verifyBlocking(impressionMetadataServiceMock, never()) { listImpressionMetadata(any()) }
+    verifyBlocking(requisitionsServiceMock, never()) { fulfillDirectRequisition(any()) }
   }
 
   private suspend fun assertStorageRouteFulfillment(
@@ -1671,7 +1698,7 @@ class ResultsFulfillerTest {
     aliasConfigured: Boolean = false,
     cutover: Boolean = false,
     storageId: String = "legacy-storage",
-    kingdomModelLine: String = "some-model-line",
+    cmmsModelLine: String = "some-model-line",
     useWorkItemAlias: Boolean = false,
   ) {
     val mappedModelLine =
@@ -1679,7 +1706,7 @@ class ResultsFulfillerTest {
       else "mapped-model-line"
     whenever(modelLinesServiceMock.getModelLine(any())).thenAnswer { invocation ->
       val requestedLine = invocation.getArgument<GetModelLineRequest>(0).name
-      if (cutover && requestedLine != "some-model-line" && requestedLine != kingdomModelLine) {
+      if (cutover && requestedLine != "some-model-line" && requestedLine != cmmsModelLine) {
         throw Status.NOT_FOUND.asRuntimeException()
       }
       modelLine {
@@ -1846,7 +1873,7 @@ class ResultsFulfillerTest {
     verifyBlocking(modelLinesServiceMock) {
       getModelLine(getModelLineRequest { name = "some-model-line" })
     }
-    val queriesToSelected = if (cutover && kingdomModelLine == mappedModelLine) 1 else 0
+    val queriesToSelected = if (cutover && cmmsModelLine == mappedModelLine) 1 else 0
     verifyBlocking(modelLinesServiceMock, times(queriesToSelected)) {
       getModelLine(getModelLineRequest { name = mappedModelLine })
     }
@@ -1983,6 +2010,7 @@ class ResultsFulfillerTest {
         fulfillerSelector = fulfillerSelector,
         wholeBlobEntityTypes = emptySet(),
         metrics = metrics,
+        modelLineMap = emptyMap(),
       )
 
     resultsFulfiller.fulfillRequisitions()
@@ -2126,6 +2154,7 @@ class ResultsFulfillerTest {
           fulfillerSelector = fulfillerSelector,
           wholeBlobEntityTypes = emptySet(),
           metrics = metrics,
+          modelLineMap = emptyMap(),
         )
 
       resultsFulfiller.fulfillRequisitions()
@@ -2280,6 +2309,7 @@ class ResultsFulfillerTest {
           fulfillerSelector = fulfillerSelector,
           wholeBlobEntityTypes = emptySet(),
           metrics = metrics,
+          modelLineMap = emptyMap(),
         )
 
       resultsFulfiller.fulfillRequisitions()
@@ -2422,6 +2452,7 @@ class ResultsFulfillerTest {
           fulfillerSelector = fulfillerSelector,
           wholeBlobEntityTypes = emptySet(),
           metrics = metrics,
+          modelLineMap = emptyMap(),
         )
 
       resultsFulfiller.fulfillRequisitions()
@@ -2564,6 +2595,7 @@ class ResultsFulfillerTest {
         fulfillerSelector = fulfillerSelector,
         wholeBlobEntityTypes = emptySet(),
         metrics = metrics,
+        modelLineMap = emptyMap(),
       )
 
     resultsFulfiller.fulfillRequisitions()
@@ -2688,6 +2720,7 @@ class ResultsFulfillerTest {
         fulfillerSelector = fulfillerSelector,
         wholeBlobEntityTypes = emptySet(),
         metrics = metrics,
+        modelLineMap = emptyMap(),
       )
 
     resultsFulfiller.fulfillRequisitions()
@@ -2806,6 +2839,7 @@ class ResultsFulfillerTest {
         fulfillerSelector = fulfillerSelector,
         wholeBlobEntityTypes = emptySet(),
         metrics = metrics,
+        modelLineMap = emptyMap(),
       )
 
     // Empty metadata is treated as transient: throw so the work item nacks and retries once the
@@ -2947,6 +2981,7 @@ class ResultsFulfillerTest {
         fulfillerSelector = fulfillerSelector,
         wholeBlobEntityTypes = emptySet(),
         metrics = metrics,
+        modelLineMap = emptyMap(),
       )
 
     resultsFulfiller.fulfillRequisitions()
@@ -3067,6 +3102,7 @@ class ResultsFulfillerTest {
         fulfillerSelector = fulfillerSelector,
         wholeBlobEntityTypes = emptySet(),
         metrics = metrics,
+        modelLineMap = emptyMap(),
       )
 
     resultsFulfiller.fulfillRequisitions()
@@ -3185,6 +3221,7 @@ class ResultsFulfillerTest {
         fulfillerSelector = fulfillerSelector,
         wholeBlobEntityTypes = emptySet(),
         metrics = metrics,
+        modelLineMap = emptyMap(),
       )
     assertFailsWith<IllegalStateException> { resultsFulfiller.fulfillRequisitions() }
 
@@ -3310,6 +3347,7 @@ class ResultsFulfillerTest {
           fulfillerSelector = fulfillerSelector,
           wholeBlobEntityTypes = emptySet(),
           metrics = metrics,
+          modelLineMap = emptyMap(),
         )
 
       resultsFulfiller.fulfillRequisitions()
@@ -3452,6 +3490,7 @@ class ResultsFulfillerTest {
         fulfillerSelector = fulfillerSelector,
         wholeBlobEntityTypes = emptySet(),
         metrics = metrics,
+        modelLineMap = emptyMap(),
       )
 
     resultsFulfiller.fulfillRequisitions()
@@ -3638,6 +3677,7 @@ class ResultsFulfillerTest {
         fulfillerSelector = fulfillerSelector,
         wholeBlobEntityTypes = emptySet(),
         metrics = metrics,
+        modelLineMap = emptyMap(),
       )
 
     val output = java.util.concurrent.CopyOnWriteArrayList<String>()
@@ -3863,6 +3903,7 @@ class ResultsFulfillerTest {
           fulfillerSelector = fulfillerSelector,
           wholeBlobEntityTypes = emptySet(),
           metrics = metrics,
+          modelLineMap = emptyMap(),
         )
 
       resultsFulfiller.fulfillRequisitions()
@@ -3980,6 +4021,7 @@ class ResultsFulfillerTest {
           fulfillerSelector = fulfillerSelector,
           wholeBlobEntityTypes = emptySet(),
           metrics = metrics,
+          modelLineMap = emptyMap(),
         )
 
       resultsFulfiller.fulfillRequisitions()
@@ -4096,6 +4138,7 @@ class ResultsFulfillerTest {
           fulfillerSelector = fulfillerSelector,
           wholeBlobEntityTypes = emptySet(),
           metrics = metrics,
+          modelLineMap = emptyMap(),
         )
 
       resultsFulfiller.fulfillRequisitions()
@@ -4233,6 +4276,7 @@ class ResultsFulfillerTest {
           fulfillerSelector = fulfillerSelector,
           wholeBlobEntityTypes = emptySet(),
           metrics = metrics,
+          modelLineMap = emptyMap(),
         )
 
       resultsFulfiller.fulfillRequisitions()
@@ -4369,6 +4413,7 @@ class ResultsFulfillerTest {
         fulfillerSelector = fulfillerSelector,
         wholeBlobEntityTypes = emptySet(),
         metrics = testMetrics,
+        modelLineMap = emptyMap(),
       )
 
     resultsFulfiller.fulfillRequisitions()
@@ -4599,6 +4644,7 @@ class ResultsFulfillerTest {
         fulfillerSelector = fulfillerSelector,
         wholeBlobEntityTypes = emptySet(),
         metrics = metrics,
+        modelLineMap = emptyMap(),
       )
 
     resultsFulfiller.fulfillRequisitions()
@@ -4732,6 +4778,7 @@ class ResultsFulfillerTest {
         fulfillerSelector = fulfillerSelector,
         wholeBlobEntityTypes = emptySet(),
         metrics = metrics,
+        modelLineMap = emptyMap(),
       )
 
     resultsFulfiller.fulfillRequisitions()
@@ -4884,6 +4931,7 @@ class ResultsFulfillerTest {
         fulfillerSelector = fulfillerSelector,
         wholeBlobEntityTypes = emptySet(),
         metrics = metrics,
+        modelLineMap = emptyMap(),
       )
       .fulfillRequisitions()
 
@@ -5276,6 +5324,7 @@ class ResultsFulfillerTest {
           fulfillerSelector = fulfillerSelector,
           wholeBlobEntityTypes = emptySet(),
           metrics = metrics,
+          modelLineMap = emptyMap(),
         )
 
       resultsFulfiller.fulfillRequisitions()
@@ -5411,6 +5460,7 @@ class ResultsFulfillerTest {
           fulfillerSelector = fulfillerSelector,
           wholeBlobEntityTypes = emptySet(),
           metrics = metrics,
+          modelLineMap = emptyMap(),
         )
 
       resultsFulfiller.fulfillRequisitions()
@@ -5526,6 +5576,7 @@ class ResultsFulfillerTest {
         fulfillerSelector = fulfillerSelector,
         wholeBlobEntityTypes = emptySet(),
         metrics = metrics,
+        modelLineMap = emptyMap(),
       )
 
     resultsFulfiller.fulfillRequisitions()
@@ -6092,6 +6143,7 @@ class ResultsFulfillerTest {
             eventGroupReferenceIdEntityKeyMapping = entityKeyMapping,
             metrics = metrics,
             impressionValidator = validator,
+            modelLineMap = emptyMap(),
           )
           .fulfillRequisitions()
       }
@@ -6332,6 +6384,7 @@ class ResultsFulfillerTest {
           ),
         wholeBlobEntityTypes = setOf("campaign"),
         metrics = metrics,
+        modelLineMap = emptyMap(),
       )
 
     resultsFulfiller.fulfillRequisitions()

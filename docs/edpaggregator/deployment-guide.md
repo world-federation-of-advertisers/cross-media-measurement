@@ -2027,7 +2027,7 @@ without converting it to a duplicated unversioned wire schema. Beyond the `data_
   `noise_params.noise_type` must be `NONE`.
 * `impression_max_frequency_per_user` — direct impression measurements only.
 * `model_line_map` — optional external-to-storage model-line remapping. When a cutover's
-  historical storage key has no Kingdom record, keep the external line as the map key and set
+  historical storage key has no CMMS ModelLine, keep the external line as the map key and set
   its value to the same alias as `historical_model_line`. A conflicting entry is rejected.
   The cutover still selects the storage line using the report start, and each WorkItem carries
   the map in its existing ResultsFulfiller parameters. For example, in
@@ -2040,33 +2040,44 @@ without converting it to a duplicated unversioned wire schema. Beyond the `data_
   }
   ```
 
+  Without an entry for the external line, ResultsFulfiller looks up `historical_model_line` itself
+  in the CMMS ModelLines API. A registered historical CMMS ModelLine does not need an alias entry.
+  For a storage-only historical alias, map `external_model_line` to `historical_model_line`;
+  otherwise the fulfillment lookup fails with `NOT_FOUND`. Configuration validation checks
+  mapping consistency without checking whether the CMMS ModelLines exist.
+
 * `model_line_data_sources` — required for both contributors of a report-level cutover. Use the
   historical alias as the data source key when it is the historical storage key. Completion
   markers and ImpressionMetadata continue to use the storage key selected for the report.
-  ResultsFulfiller checks the external Kingdom record for a mapped historical alias. For a
-  replacement it reads the replacement's own Kingdom record and requires its event template
-  version to match the external line. Historical sources with no alias mapping continue to use
-  their own Kingdom records.
+  ResultsFulfiller looks up the external CMMS ModelLine for a mapped historical alias. For a
+  replacement it looks up the replacement's own CMMS ModelLine and requires its event template
+  version to match the external line.
 
-Deploy ResultsFulfiller with alias support before enabling the overlapping map and cutover in the
-upgraded RequisitionFetcher. Existing WorkItems retry with the map saved in their parameters.
-RequisitionFetcher expects the same parameters when it ensures an existing WorkItem. If activation
-changes the alias map or any other fulfillment parameters, pause new reports for the affected
-provider. Under the old configuration, reconcile recoverable groups against the WorkItems that
-actually exist, recover any missing group blobs or WorkItems, and let those groups finish with their
-original parameters. Stop the old Fetcher before switching the configuration and resuming intake.
+Deploy ResultsFulfiller with alias support before enabling a `model_line_map` entry for the same
+`external_model_line` as a `model_line_cutovers` entry in the upgraded RequisitionFetcher.
+Existing WorkItems retry with the map saved in their parameters. RequisitionFetcher expects the
+same parameters when it ensures an existing WorkItem. If enabling this configuration changes the
+alias map or any other fulfillment parameters, pause new reports for the affected provider.
+Under the old configuration, reconcile recoverable groups against the WorkItems that actually
+exist, recover any missing group blobs or WorkItems, and let those groups finish with their
+original parameters. Stop the old Fetcher before switching the configuration and resuming
+intake.
 
 Keep the cutover while new reports on the external line should use replacement routing; if you
 remove it and keep the alias map, new reports use the legacy storage source. After retiring the
-cutover for new reports, retain the selected sources' storage and fulfillment configuration while
-saved reports can produce or rebuild groups. Keep alias entries unchanged while saved reports need
-them to create or rebuild WorkItems, including legacy reports saved before the cutover. Do not add
-or repoint an alias to a former replacement while saved reports that selected it can still produce
-or rebuild groups: those groups must keep checking the replacement's own Kingdom record.
+cutover for new reports, retain the selected sources' storage and fulfillment configuration
+while reports with saved `ReportRoutingDecisions` can still create additional
+`GroupedRequisitions` or recreate missing group blobs and WorkItems. Keep those alias entries
+unchanged, including entries used by legacy reports saved before the cutover. Do not add or
+repoint an alias to a former replacement while reports
+with saved `ReportRoutingDecisions` selecting that replacement can still create additional
+`GroupedRequisitions` or recreate missing group blobs and WorkItems. Those groups must keep
+checking the replacement's own CMMS ModelLine.
 
-Keep an alias-aware ResultsFulfiller as long as outstanding or saved reports depend on it. An older
-ResultsFulfiller looks up the historical storage alias itself in Kingdom for cutover groups, and an
-older RequisitionFetcher rejects the overlapping map and cutover. Only roll back to those versions
+Keep an alias-aware ResultsFulfiller as long as outstanding or saved reports depend on it. An
+older ResultsFulfiller looks up the historical storage alias itself in the CMMS ModelLines API
+for cutover groups, and an older RequisitionFetcher rejects a `model_line_map` entry for the
+same `external_model_line` as a `model_line_cutovers` entry. Only roll back to those versions
 after the affected work has finished and the provider can use a compatible configuration.
 
 * `trustee_params.kek_uri_to_key_name` — required for TrusTEE support; maps an input
