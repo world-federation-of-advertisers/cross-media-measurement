@@ -657,6 +657,7 @@ class RequisitionFulfillmentServiceTest {
         value = requisitionDetails {
           externalFulfillingDuchyId = DUCHY_ID
           vectorIndex = 0
+          dataProviderResourceId = DATA_PROVIDER_API_ID
         }
       }
       val fakeToken = computationToken {
