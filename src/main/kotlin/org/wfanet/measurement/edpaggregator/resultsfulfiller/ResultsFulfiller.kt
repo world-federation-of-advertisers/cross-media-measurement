@@ -401,7 +401,7 @@ class ResultsFulfiller(
         }
         kingdomLine
       } else {
-        selectedModelLine ?: modelLineKey
+        selectedModelLine?.takeUnless { kingdomModelLines[it] == modelLineKey } ?: modelLineKey
       }
     val eventTemplateVersion = resolveEventTemplateVersion(versionModelLine)
     if (groupedRequisitions.requireModelLineFinalization && versionModelLine != modelLineKey) {
