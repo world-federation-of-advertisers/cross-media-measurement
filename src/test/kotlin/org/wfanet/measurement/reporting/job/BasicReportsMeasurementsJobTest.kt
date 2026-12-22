@@ -18,8 +18,10 @@ package org.wfanet.measurement.reporting.job
 
 import com.google.common.truth.Truth.assertThat
 import com.google.common.truth.extensions.proto.ProtoTruth.assertThat
-import com.google.protobuf.Any as ProtoAny
-import com.google.protobuf.Empty
+import com.google.protobuf.util.Durations
+import com.google.type.date
+import com.google.type.dateTime
+import com.google.type.interval
 import io.grpc.Status
 import java.time.Clock
 import java.time.Duration
@@ -42,8 +44,6 @@ import org.wfanet.measurement.api.v2alpha.CancelMeasurementRequest
 import org.wfanet.measurement.api.v2alpha.CreateMeasurementRequest
 import org.wfanet.measurement.api.v2alpha.Measurement
 import org.wfanet.measurement.api.v2alpha.MeasurementConsumerKey
-import org.wfanet.measurement.api.v2alpha.MeasurementConsumersGrpcKt.MeasurementConsumersCoroutineImplBase
-import org.wfanet.measurement.api.v2alpha.MeasurementConsumersGrpcKt.MeasurementConsumersCoroutineStub
 import org.wfanet.measurement.api.v2alpha.MeasurementKey
 import org.wfanet.measurement.api.v2alpha.MeasurementKt
 import org.wfanet.measurement.api.v2alpha.MeasurementSpec
@@ -53,10 +53,8 @@ import org.wfanet.measurement.api.v2alpha.MeasurementsGrpcKt.MeasurementsCorouti
 import org.wfanet.measurement.api.v2alpha.ModelLineKey
 import org.wfanet.measurement.api.v2alpha.createMeasurementRequest
 import org.wfanet.measurement.api.v2alpha.measurement
-import org.wfanet.measurement.api.v2alpha.measurementConsumer
 import org.wfanet.measurement.api.v2alpha.measurementSpec
 import org.wfanet.measurement.api.v2alpha.requisitionSpec
-import org.wfanet.measurement.api.v2alpha.signedMessage
 import org.wfanet.measurement.common.grpc.testing.GrpcTestServerRule
 import org.wfanet.measurement.common.grpc.testing.mockService
 import org.wfanet.measurement.common.testing.verifyAndCapture
@@ -74,11 +72,13 @@ import org.wfanet.measurement.internal.reporting.v2.ReportComputation
 import org.wfanet.measurement.internal.reporting.v2.ResultGroupQueryMappingKt
 import org.wfanet.measurement.internal.reporting.v2.SetReportComputationMeasurementIdRequest
 import org.wfanet.measurement.internal.reporting.v2.basicReport
+import org.wfanet.measurement.internal.reporting.v2.basicReportDetails
 import org.wfanet.measurement.internal.reporting.v2.copy
 import org.wfanet.measurement.internal.reporting.v2.failBasicReportRequest
 import org.wfanet.measurement.internal.reporting.v2.listBasicReportsResponse
 import org.wfanet.measurement.internal.reporting.v2.listReportComputationsResponse
 import org.wfanet.measurement.internal.reporting.v2.reportComputation
+import org.wfanet.measurement.internal.reporting.v2.reportingInterval
 import org.wfanet.measurement.internal.reporting.v2.resultGroupQueryMapping
 import org.wfanet.measurement.internal.reporting.v2.setReportComputationMeasurementIdRequest
 import org.wfanet.measurement.reporting.service.api.v2alpha.BasicReportKey
@@ -112,10 +112,6 @@ class BasicReportsMeasurementsJobTest {
       .thenReturn(BASIC_REPORT.copy { state = BasicReport.State.FAILED })
   }
 
-  private val measurementConsumersMock: MeasurementConsumersCoroutineImplBase = mockService {
-    onBlocking { getMeasurementConsumer(any()) }.thenReturn(MEASUREMENT_CONSUMER)
-  }
-
   private var measurementCount = 0
   private val measurementsMock: MeasurementsCoroutineImplBase = mockService {
     onBlocking { createMeasurement(any()) }
@@ -131,7 +127,6 @@ class BasicReportsMeasurementsJobTest {
   @get:Rule
   val grpcTestServerRule = GrpcTestServerRule {
     addService(basicReportsMock)
-    addService(measurementConsumersMock)
     addService(measurementsMock)
   }
 
@@ -143,7 +138,6 @@ class BasicReportsMeasurementsJobTest {
       BasicReportsMeasurementsJob(
         MEASUREMENT_CONSUMER_CONFIGS,
         BasicReportsCoroutineStub(grpcTestServerRule.channel),
-        MeasurementConsumersCoroutineStub(grpcTestServerRule.channel),
         MeasurementsCoroutineStub(grpcTestServerRule.channel),
         MAX_CREATED_BASIC_REPORT_AGE,
         clock = CLOCK,
@@ -172,7 +166,6 @@ class BasicReportsMeasurementsJobTest {
       BasicReportsMeasurementsJob(
         MEASUREMENT_CONSUMER_CONFIGS,
         BasicReportsCoroutineStub(grpcTestServerRule.channel),
-        MeasurementConsumersCoroutineStub(grpcTestServerRule.channel),
         MeasurementsCoroutineStub(grpcTestServerRule.channel),
         MAX_CREATED_BASIC_REPORT_AGE,
         vidSamplingIntervalWidth = 0.1f,
@@ -193,8 +186,7 @@ class BasicReportsMeasurementsJobTest {
         BasicReportsMeasurementsJob(
           MEASUREMENT_CONSUMER_CONFIGS,
           BasicReportsCoroutineStub(grpcTestServerRule.channel),
-          MeasurementConsumersCoroutineStub(grpcTestServerRule.channel),
-          MeasurementsCoroutineStub(grpcTestServerRule.channel),
+            MeasurementsCoroutineStub(grpcTestServerRule.channel),
           MAX_CREATED_BASIC_REPORT_AGE,
           vidSamplingIntervalWidth = width,
           clock = CLOCK,
@@ -287,6 +279,8 @@ class BasicReportsMeasurementsJobTest {
     job.execute()
 
     // The Measurement without a recorded ID is replayed by its request ID, so it is cancelled too.
+    // Its ID is not recorded, which would move the BasicReport on to collecting results.
+    verify(basicReportsMock, never()).setReportComputationMeasurementId(any())
     verifyProtoArgument(measurementsMock, MeasurementsCoroutineImplBase::createMeasurement)
       .comparingExpectedFieldsOnly()
       .isEqualTo(
@@ -326,16 +320,30 @@ class BasicReportsMeasurementsJobTest {
     }
 
   @Test
-  fun `execute fails a timed-out BasicReport when the CMMS is UNAVAILABLE`(): Unit = runBlocking {
-    stubTimedOutBasicReportWithoutMeasurements()
-    whenever(measurementsMock.createMeasurement(any()))
-      .thenThrow(Status.UNAVAILABLE.asRuntimeException())
+  fun `execute leaves a timed-out BasicReport when its replay is UNAVAILABLE`(): Unit =
+    runBlocking {
+      stubTimedOutBasicReportWithoutMeasurements()
+      whenever(measurementsMock.createMeasurement(any()))
+        .thenThrow(Status.UNAVAILABLE.asRuntimeException())
 
-    job.execute()
+      job.execute()
 
-    verify(measurementsMock, times(1)).createMeasurement(any())
-    verify(basicReportsMock).failBasicReport(any())
-  }
+      verify(measurementsMock, times(1)).createMeasurement(any())
+      verify(basicReportsMock, never()).failBasicReport(any())
+    }
+
+  @Test
+  fun `execute fails a timed-out BasicReport whose replayed Measurement is rejected`(): Unit =
+    runBlocking {
+      stubTimedOutBasicReportWithoutMeasurements()
+      whenever(measurementsMock.createMeasurement(any()))
+        .thenThrow(Status.INVALID_ARGUMENT.asRuntimeException())
+
+      job.execute()
+
+      verify(measurementsMock, never()).cancelMeasurement(any())
+      verify(basicReportsMock).failBasicReport(any())
+    }
 
   /** Stubs a BasicReport past [MAX_CREATED_BASIC_REPORT_AGE] with no Measurement recorded. */
   private suspend fun stubTimedOutBasicReportWithoutMeasurements() {
@@ -386,12 +394,47 @@ class BasicReportsMeasurementsJobTest {
 
       job.execute()
 
+      verify(basicReportsMock, never()).setReportComputationMeasurementId(any())
       verify(basicReportsMock, never()).failBasicReport(any())
+    }
+
+  @Test
+  fun `execute retries a failed cancellation of a timed-out BasicReport on the next run`(): Unit =
+    runBlocking {
+      stubTimedOutBasicReport()
+      // Replaying a request ID returns the Measurement it created.
+      whenever(measurementsMock.createMeasurement(any()))
+        .thenReturn(
+          measurement { name = MeasurementKey(MEASUREMENT_CONSUMER_ID, "measurement-1").toName() }
+        )
+      whenever(measurementsMock.cancelMeasurement(any()))
+        .thenThrow(Status.UNAVAILABLE.asRuntimeException())
+        .thenReturn(Measurement.getDefaultInstance())
+
+      job.execute()
+
+      verify(basicReportsMock, never()).failBasicReport(any())
+
+      job.execute()
+
+      val cancelRequests: List<CancelMeasurementRequest> =
+        verifyAndCapture(
+          measurementsMock,
+          MeasurementsCoroutineImplBase::cancelMeasurement,
+          times(4),
+        )
+      val measurement0 = MeasurementKey(MEASUREMENT_CONSUMER_ID, "measurement-0").toName()
+      val measurement1 = MeasurementKey(MEASUREMENT_CONSUMER_ID, "measurement-1").toName()
+      assertThat(cancelRequests.map { it.name })
+        .containsExactly(measurement0, measurement1, measurement0, measurement1)
+        .inOrder()
+      verify(basicReportsMock, never()).setReportComputationMeasurementId(any())
+      verify(basicReportsMock).failBasicReport(any())
     }
 
   /**
    * Stubs a BasicReport past [MAX_CREATED_BASIC_REPORT_AGE] with one Measurement recorded and one
-   * not, which the replay creates as `measurement-1`.
+   * not, which the replay creates as `measurement-1` without recording it.
    */
   private suspend fun stubTimedOutBasicReport() {
     whenever(basicReportsMock.listBasicReports(any())).thenAnswer { invocation ->
@@ -414,12 +457,6 @@ class BasicReportsMeasurementsJobTest {
         listReportComputationsResponse {
           reportComputations += recorded
           reportComputations += REPORT_COMPUTATION_2
-        }
-      )
-      .thenReturn(
-        listReportComputationsResponse {
-          reportComputations += recorded
-          reportComputations += REPORT_COMPUTATION_2.copy { cmmsMeasurementId = "measurement-1" }
         }
       )
   }
@@ -445,7 +482,6 @@ class BasicReportsMeasurementsJobTest {
           }
         },
         BasicReportsCoroutineStub(grpcTestServerRule.channel),
-        MeasurementConsumersCoroutineStub(grpcTestServerRule.channel),
         MeasurementsCoroutineStub(grpcTestServerRule.channel),
         MAX_CREATED_BASIC_REPORT_AGE,
         clock = CLOCK,
@@ -464,13 +500,6 @@ class BasicReportsMeasurementsJobTest {
     private val BASIC_REPORT_NAME =
       BasicReportKey(MEASUREMENT_CONSUMER_ID, BASIC_REPORT_ID).toName()
     private val MODEL_LINE_NAME = ModelLineKey("provider", "suite", "line").toName()
-
-    private val MEASUREMENT_PUBLIC_KEY: ProtoAny = ProtoAny.pack(Empty.getDefaultInstance())
-
-    private val MEASUREMENT_CONSUMER = measurementConsumer {
-      name = MEASUREMENT_CONSUMER_NAME
-      publicKey = signedMessage { message = MEASUREMENT_PUBLIC_KEY }
-    }
 
     private val MEASUREMENT_CONSUMER_CONFIG = measurementConsumerConfig {
       apiKey = "api-key"
@@ -495,6 +524,28 @@ class BasicReportsMeasurementsJobTest {
           cmmsModelSuiteId = "suite"
           cmmsModelLineId = "line"
         }
+      details = basicReportDetails {
+        reportingInterval = reportingInterval {
+          effectiveReportStart = dateTime {
+            year = 2026
+            month = 1
+            day = 1
+            hours = 5
+            utcOffset = Durations.fromHours(-8)
+          }
+          reportEnd = date {
+            year = 2026
+            month = 1
+            day = 8
+          }
+        }
+      }
+    }
+
+    /** The full reporting interval of [BASIC_REPORT], at its report start's time of day. */
+    private val REPORT_INTERVAL = interval {
+      startTime = Instant.parse("2026-01-01T13:00:00Z").toProtoTime()
+      endTime = Instant.parse("2026-01-08T13:00:00Z").toProtoTime()
     }
 
     private val MULTIMEASUREMENT: Measurement.MultiMeasurement =
@@ -546,6 +597,7 @@ class BasicReportsMeasurementsJobTest {
             MeasurementSpecKt.reportingMetadata {
               report = ReportKey(MEASUREMENT_CONSUMER_ID, BASIC_REPORT_ID).toName()
               basicReport = BASIC_REPORT_NAME
+              reportInterval = REPORT_INTERVAL
             }
         }
         multiMeasurement = MULTIMEASUREMENT
