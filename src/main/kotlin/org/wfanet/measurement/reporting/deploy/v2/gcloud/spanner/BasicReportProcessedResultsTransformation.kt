@@ -204,7 +204,7 @@ object BasicReportProcessedResultsTransformation {
               componentReportingSetIdsByComponentId = componentReportingSetIdsByComponentId,
               incrementalReportingSetIds = incrementalReportingSetIds,
               reportingUnitReportingSetId = reportingUnitReportingSetId,
-              groupings = groupings,
+              supportedGroupings = groupings,
             )
         }
 
@@ -508,7 +508,8 @@ object BasicReportProcessedResultsTransformation {
    *   used.
    * @param reportingUnitReportingSetId String representing ExternalReportingSetID for the
    *   ReportingUnit. Is empty if it isn't used.
-   * @param groupings every [ReportingSetResult.Dimension.Grouping] the event template supports
+   * @param supportedGroupings every [ReportingSetResult.Dimension.Grouping] the event template
+   *   supports
    */
   private fun buildResults(
     reportStart: DateTime,
@@ -526,7 +527,7 @@ object BasicReportProcessedResultsTransformation {
     componentReportingSetIdsByComponentId: Map<String, ComponentReportingSetIds>,
     incrementalReportingSetIds: List<String>,
     reportingUnitReportingSetId: String,
-    groupings: Collection<ReportingSetResult.Dimension.Grouping>,
+    supportedGroupings: Collection<ReportingSetResult.Dimension.Grouping>,
   ): List<ResultGroup.Result> {
     val resultGroupSpecKey =
       ResultGroupSpecKey(
@@ -540,7 +541,7 @@ object BasicReportProcessedResultsTransformation {
         ?: buildSuppressedReportingWindowResultValues(
           resultGroupSpecKey,
           reportingWindowResultValuesByResultGroupSpecKey,
-          groupings,
+          supportedGroupings,
           buildSet {
             if (reportingUnitReportingSetId.isNotEmpty()) {
               add(reportingUnitReportingSetId)

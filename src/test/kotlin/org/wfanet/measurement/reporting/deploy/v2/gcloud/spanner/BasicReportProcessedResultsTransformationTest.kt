@@ -3739,15 +3739,12 @@ class BasicReportProcessedResultsTransformationTest {
 
   private val threeComponentCompositeReportingSetIdBySetExpression =
     mapOf(
-      buildUnionSetExpression(
-        listOf(PRIMITIVE_REPORTING_SET_1_ID, PRIMITIVE_REPORTING_SET_2_ID)
-      ) to COMPOSITE_REPORTING_SET_1_2_ID,
-      buildUnionSetExpression(
-        listOf(PRIMITIVE_REPORTING_SET_1_ID, PRIMITIVE_REPORTING_SET_3_ID)
-      ) to COMPOSITE_REPORTING_SET_1_3_ID,
-      buildUnionSetExpression(
-        listOf(PRIMITIVE_REPORTING_SET_2_ID, PRIMITIVE_REPORTING_SET_3_ID)
-      ) to COMPOSITE_REPORTING_SET_2_3_ID,
+      buildUnionSetExpression(listOf(PRIMITIVE_REPORTING_SET_1_ID, PRIMITIVE_REPORTING_SET_2_ID)) to
+        COMPOSITE_REPORTING_SET_1_2_ID,
+      buildUnionSetExpression(listOf(PRIMITIVE_REPORTING_SET_1_ID, PRIMITIVE_REPORTING_SET_3_ID)) to
+        COMPOSITE_REPORTING_SET_1_3_ID,
+      buildUnionSetExpression(listOf(PRIMITIVE_REPORTING_SET_2_ID, PRIMITIVE_REPORTING_SET_3_ID)) to
+        COMPOSITE_REPORTING_SET_2_3_ID,
       buildUnionSetExpression(
         listOf(
           PRIMITIVE_REPORTING_SET_1_ID,
