@@ -88,6 +88,8 @@ import org.wfanet.measurement.common.grpc.testing.mockService
 import org.wfanet.measurement.common.throttler.MinimumIntervalThrottler
 import org.wfanet.measurement.common.throttler.Throttler
 import org.wfanet.measurement.common.toProtoTime
+import org.wfanet.measurement.config.edpaggregator.DataAvailabilitySyncConfig
+import org.wfanet.measurement.config.edpaggregator.DataAvailabilitySyncConfig.ExternalLabeledValidation.ModelBinding
 import org.wfanet.measurement.edpaggregator.ModelLineCutover
 import org.wfanet.measurement.edpaggregator.v1alpha.BatchCreateImpressionMetadataRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.BatchUndeleteImpressionMetadataRequest
@@ -118,6 +120,7 @@ import org.wfanet.measurement.storage.BlobUri
 import org.wfanet.measurement.storage.ConditionalOperationStorageClient
 import org.wfanet.measurement.storage.StorageClient
 import org.wfanet.measurement.storage.filesystem.FileSystemStorageClient
+import org.wfanet.measurement.storage.testing.InMemoryStorageClient
 
 enum class BlobEncoding {
   PROTO,
@@ -409,6 +412,346 @@ class DataAvailabilitySyncTest {
     verify(deadlineApplyingStub)
       .withDeadlineAfter(publicationTimeout.toNanos(), TimeUnit.NANOSECONDS)
     assertThat(rpcHadDeadline).isTrue()
+  }
+
+  @Test
+  fun `plain legacy marker needs no upload proof only at a trusted managed source`() = runBlocking {
+    val source = VersionedBlobMetadataStorageClient()
+    val managedBucket = "my-managed-bucket"
+    val managedPath = "edp/edpa_edp"
+    val markerKey = "$managedPath/model-line/modelLine1/2026-03-15/done"
+    val marker =
+      source.writeVersion(markerKey, ByteString.EMPTY, Instant.parse("2026-03-15T00:01:00Z"))
+    val config =
+      DataAvailabilitySyncConfig.newBuilder()
+        .apply {
+          dataProvider = "dataProviders/dataProvider123"
+          dataAvailabilityStorageBuilder.gcsBuilder.bucketName = managedBucket
+          edpImpressionPath = "edp/publisher"
+          vidLabeledImpressionPath = managedPath
+          externalLabeledValidationBuilder.apply {
+            proofPrefixUri = "gs://config/passes"
+            putModelBindings(
+              MODEL_LINE,
+              ModelBinding.newBuilder()
+                .setPopulationSpecUri("gs://config/spec")
+                .setEventDescriptorUri("gs://config/descriptor")
+                .setEventType("test.Event")
+                .build(),
+            )
+          }
+        }
+        .build()
+    val policy =
+      checkNotNull(
+        ExternalLabeledUploadValidation.fromConfig(config, { InMemoryStorageClient() }) { 1 }
+      )
+    val sync = newExternalDataAvailabilitySync(source, policy)
+
+    assertThat(
+        sync.sync(
+          "gs://$managedBucket/$markerKey",
+          TestDataAvailabilitySyncLease.NAME,
+          marker.generation,
+        ) {}
+      )
+      .isEqualTo(DataAvailabilitySync.Outcome.NO_WORK)
+    assertFailsWith<IllegalStateException> {
+      sync.sync(
+        "gs://untrusted/$markerKey",
+        TestDataAvailabilitySyncLease.NAME,
+        marker.generation,
+      ) {}
+    }
+    val nestedManaged =
+      config
+        .toBuilder()
+        .setVidLabeledImpressionPath("edp")
+        .putModelLineDataSources(
+          MODEL_LINE,
+          DataAvailabilitySyncConfig.ModelLineDataSource.newBuilder()
+            .setEdpImpressionPath(managedPath)
+            .setStorage(config.dataAvailabilityStorage)
+            .build(),
+        )
+        .build()
+    val nestedPolicy =
+      checkNotNull(
+        ExternalLabeledUploadValidation.fromConfig(nestedManaged, { InMemoryStorageClient() }) { 1 }
+      )
+    val nestedSync = newExternalDataAvailabilitySync(source, nestedPolicy)
+    assertThat(
+        nestedSync.sync(
+          "gs://$managedBucket/$markerKey",
+          TestDataAvailabilitySyncLease.NAME,
+          marker.generation,
+        ) {}
+      )
+      .isEqualTo(DataAvailabilitySync.Outcome.NO_WORK)
+
+    // The identical override under a different bucket is an external source, even
+    // though the key is nested under the managed path in that separate bucket.
+    val externalSource =
+      nestedManaged
+        .getModelLineDataSourcesOrThrow(MODEL_LINE)
+        .toBuilder()
+        .apply { storageBuilder.gcsBuilder.bucketName = "external-override" }
+        .build()
+    val externalConfig =
+      nestedManaged.toBuilder().putModelLineDataSources(MODEL_LINE, externalSource).build()
+    val externalPolicy =
+      checkNotNull(
+        ExternalLabeledUploadValidation.fromConfig(externalConfig, { InMemoryStorageClient() }) {
+          1
+        }
+      )
+    assertThat(
+        externalPolicy.isExternalModelLinePrefix(
+          "gs://external-override",
+          "$managedPath/model-line/modelLine1/",
+        )
+      )
+      .isTrue()
+    val externalSync = newExternalDataAvailabilitySync(source, externalPolicy)
+    assertFailsWith<IllegalStateException> {
+      externalSync.sync(
+        "gs://external-override/$markerKey",
+        TestDataAvailabilitySyncLease.NAME,
+        marker.generation,
+      ) {}
+    }
+    verifyBlocking(dataProvidersServiceMock, never()) { replaceDataAvailabilityIntervals(any()) }
+  }
+
+  @Test
+  fun `external sync cannot mutate metadata or availability without proof`() = runBlocking {
+    val source = VersionedBlobMetadataStorageClient()
+    val dateFolder = "edp/edpa_edp/model-line/modelLine1/2026-03-15"
+    val uploadedAt = Instant.parse("2026-03-15T00:01:00Z")
+    val data = "external/data.recordio"
+    source.writeVersion(data, ByteString.copyFromUtf8("data"), uploadedAt)
+    source.writeVersion(
+      "$dateFolder/metadata.binpb",
+      externalBlobDetails(data).toByteString(),
+      uploadedAt,
+    )
+    val done = source.writeVersion("$dateFolder/done", ByteString.EMPTY, uploadedAt.plusSeconds(1))
+    val binding =
+      ModelBinding.newBuilder()
+        .setPopulationSpecUri("gs://config/spec")
+        .setPopulationSpecGeneration(1)
+        .setEventDescriptorUri("gs://config/descriptor")
+        .setEventDescriptorGeneration(1)
+        .setEventType("test.Event")
+        .setEventTemplateVersion(1)
+        .build()
+    val sync =
+      newExternalDataAvailabilitySync(
+        source,
+        ExternalLabeledUploadValidation(
+          "dataProviders/dataProvider123",
+          InMemoryStorageClient(),
+          "passes",
+          mapOf(MODEL_LINE to binding),
+        ),
+      )
+    assertFailsWith<UnvalidatedExternalLabeledUploadException> {
+      sync.sync(
+        "$bucket/$dateFolder/done",
+        TestDataAvailabilitySyncLease.NAME,
+        doneBlobGeneration = done.generation,
+        externalDoneBlobCreateTime = done.createTime,
+      ) {}
+    }
+    verifyBlocking(dataProvidersServiceMock, never()) { replaceDataAvailabilityIntervals(any()) }
+    verifyBlocking(impressionMetadataServiceMock, never()) { batchCreateImpressionMetadata(any()) }
+    assertThat(source.metadataUpdates).isEmpty()
+  }
+
+  @Test
+  fun `external sync rechecks a newly published neighboring date before publishing`() =
+    runBlocking {
+      val source = VersionedBlobMetadataStorageClient()
+      val root = "edp/edpa_edp/model-line/modelLine1"
+      val trigger = "$root/2026-03-15/done"
+      val neighbor = "$root/2026-03-16/done"
+      val data = "$root/2026-03-15/data.recordio"
+      val uploadedAt = Instant.parse("2026-03-16T00:01:00Z")
+      source.writeVersion(data, ByteString.copyFromUtf8("data"), uploadedAt)
+      source.writeVersion(
+        "$root/2026-03-15/metadata.binpb",
+        externalBlobDetails(data).toByteString(),
+        uploadedAt,
+      )
+      val validation =
+        ExternalLabeledUploadValidation(
+          "dataProviders/dataProvider123",
+          InMemoryStorageClient(),
+          "passes",
+          mapOf(
+            MODEL_LINE to
+              ModelBinding.newBuilder()
+                .setPopulationSpecUri("gs://config/spec")
+                .setPopulationSpecGeneration(1)
+                .setEventDescriptorUri("gs://config/descriptor")
+                .setEventDescriptorGeneration(1)
+                .setEventType("test.Event")
+                .setEventTemplateVersion(1)
+                .build()
+          ),
+        )
+      val doneTime = uploadedAt.plusSeconds(1)
+      val done = source.writeVersion(trigger, ByteString.EMPTY, doneTime)
+      for (key in listOf(trigger, neighbor)) {
+        val marker =
+          if (key == trigger) done else source.writeVersion(key, ByteString.EMPTY, doneTime)
+        validation.recordPass(
+          "$bucket/$key",
+          ExternalLabeledUploadSnapshot.capture(source, key, marker.generation, marker.createTime),
+        )
+      }
+      wheneverBlocking { impressionMetadataServiceMock.computeModelLineBounds(any()) }
+        .thenReturn(
+          computeModelLineBoundsResponse {
+            modelLineBounds += modelLineBoundMapEntry {
+              key = MODEL_LINE
+              value = interval {
+                startTime = timestamp {
+                  seconds = Instant.parse("2026-03-15T00:00:00Z").epochSecond
+                }
+                endTime = timestamp { seconds = Instant.parse("2026-03-17T00:00:00Z").epochSecond }
+              }
+            }
+          }
+        )
+      val sync = newExternalDataAvailabilitySync(source, validation)
+
+      assertFailsWith<ExternalDataAvailabilitySnapshotChangedException> {
+          sync.sync(
+            "$bucket/$trigger",
+            TestDataAvailabilitySyncLease.NAME,
+            doneBlobGeneration = done.generation,
+            externalDoneBlobCreateTime = done.createTime,
+            onStage = {
+              if (it == DataAvailabilitySync.Stage.KINGDOM_PUBLICATION) {
+                source.writeVersion(neighbor, ByteString.EMPTY, doneTime.plusSeconds(1))
+              }
+            },
+            ensureLeaseActive = {},
+          )
+        }
+        .also { assertThat(it).hasMessageThat().contains("Neighboring external upload") }
+      verifyBlocking(dataProvidersServiceMock, never()) { replaceDataAvailabilityIntervals(any()) }
+    }
+
+  @Test
+  fun `new hours on a partly published neighboring date require a current proof`() = runBlocking {
+    val source = VersionedBlobMetadataStorageClient()
+    val root = "edp/edpa_edp/model-line/modelLine1"
+    val trigger = "$root/2026-03-15/done"
+    val neighbor = "$root/2026-03-16/done"
+    val uploadedAt = Instant.parse("2026-03-17T00:01:00Z")
+    val data = "$root/2026-03-15/data.recordio"
+    source.writeVersion(data, ByteString.copyFromUtf8("data"), uploadedAt)
+    source.writeVersion(
+      "$root/2026-03-15/metadata.binpb",
+      externalBlobDetails(data).toByteString(),
+      uploadedAt,
+    )
+    val neighboringDataKey = "$root/2026-03-16/data.recordio"
+    val neighboringData =
+      source.writeVersion(neighboringDataKey, ByteString.copyFromUtf8("data"), uploadedAt)
+    val neighboringSidecar =
+      source.writeVersion(
+        "$root/2026-03-16/metadata.binpb",
+        externalBlobDetails(neighboringDataKey).toByteString(),
+        uploadedAt,
+      )
+    val done = source.writeVersion(trigger, ByteString.EMPTY, uploadedAt.plusSeconds(1))
+    val neighboringDone = source.writeVersion(neighbor, ByteString.EMPTY, uploadedAt.plusSeconds(1))
+    val validation =
+      ExternalLabeledUploadValidation(
+        "dataProviders/dataProvider123",
+        InMemoryStorageClient(),
+        "passes",
+        mapOf(
+          MODEL_LINE to
+            ModelBinding.newBuilder()
+              .setPopulationSpecUri("gs://config/spec")
+              .setPopulationSpecGeneration(1)
+              .setEventDescriptorUri("gs://config/descriptor")
+              .setEventDescriptorGeneration(1)
+              .setEventType("test.Event")
+              .setEventTemplateVersion(1)
+              .build()
+        ),
+      )
+    val oldInterval = interval {
+      startTime = timestamp { seconds = Instant.parse("2026-03-15T00:00:00Z").epochSecond }
+      endTime = timestamp { seconds = Instant.parse("2026-03-16T13:00:00Z").epochSecond }
+    }
+    val proposed = interval {
+      startTime = oldInterval.startTime
+      endTime = timestamp { seconds = Instant.parse("2026-03-16T14:00:00Z").epochSecond }
+    }
+    currentAvailability += dataAvailabilityMapEntry {
+      key = MODEL_LINE
+      value = oldInterval
+    }
+    wheneverBlocking { impressionMetadataServiceMock.computeModelLineBounds(any()) }
+      .thenReturn(
+        computeModelLineBoundsResponse {
+          modelLineBounds += modelLineBoundMapEntry {
+            key = MODEL_LINE
+            value = proposed
+          }
+        }
+      )
+    validation.recordPass(
+      "$bucket/$trigger",
+      ExternalLabeledUploadSnapshot.capture(source, trigger, done.generation, done.createTime),
+    )
+    val sync = newExternalDataAvailabilitySync(source, validation)
+    suspend fun synchronize() =
+      sync.sync(
+        "$bucket/$trigger",
+        TestDataAvailabilitySyncLease.NAME,
+        doneBlobGeneration = done.generation,
+        externalDoneBlobCreateTime = done.createTime,
+      ) {}
+
+    assertThat(synchronize()).isEqualTo(DataAvailabilitySync.Outcome.BLOCKED_GAPS)
+    verifyBlocking(dataProvidersServiceMock, never()) { replaceDataAvailabilityIntervals(any()) }
+
+    validation.recordPass(
+      "$bucket/$neighbor",
+      ExternalLabeledUploadSnapshot.capture(
+        source,
+        neighbor,
+        neighboringDone.generation,
+        neighboringDone.createTime,
+      ),
+    )
+    assertThat(synchronize()).isEqualTo(DataAvailabilitySync.Outcome.BLOCKED_GAPS)
+    verifyBlocking(dataProvidersServiceMock, never()) { replaceDataAvailabilityIntervals(any()) }
+
+    wheneverBlocking { impressionMetadataServiceMock.listImpressionMetadata(any()) }
+      .thenAnswer { invocation ->
+        val request = invocation.getArgument<ListImpressionMetadataRequest>(0)
+        listImpressionMetadataResponse {
+          if (request.filter.blobUriPrefix == "$bucket/$root/2026-03-16/") {
+            impressionMetadata += impressionMetadata {
+              blobUri = "$bucket/${neighboringSidecar.blobKey}"
+              metadataBlobGeneration = neighboringSidecar.generation
+              impressionsBlobGeneration = neighboringData.generation
+              outputDoneBlobGeneration = neighboringDone.generation
+            }
+          }
+        }
+      }
+    synchronize()
+    verifyBlocking(dataProvidersServiceMock, times(1)) { replaceDataAvailabilityIntervals(any()) }
+    assertThat(currentAvailability.single().value).isEqualTo(proposed)
   }
 
   @Test
@@ -989,7 +1332,8 @@ class DataAvailabilitySyncTest {
   }
 
   private fun newExternalDataAvailabilitySync(
-    storageClient: VersionedBlobMetadataStorageClient
+    storageClient: VersionedBlobMetadataStorageClient,
+    externalValidation: ExternalLabeledUploadValidation? = null,
   ): DataAvailabilitySync =
     DataAvailabilitySync(
       "edp/edpa_edp",
@@ -1006,6 +1350,7 @@ class DataAvailabilitySyncTest {
       },
       publishEventGroupActivities = null,
       generationMatchedMetadataUpdater = storageClient.generationMatchedMetadataUpdater,
+      externalValidation = externalValidation,
       availabilityImpressionPaths = listOf("edp/edpa_edp"),
     )
 

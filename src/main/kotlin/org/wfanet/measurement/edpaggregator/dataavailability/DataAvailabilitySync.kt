@@ -17,7 +17,6 @@
 package org.wfanet.measurement.edpaggregator.dataavailability
 
 import com.google.protobuf.ByteString
-import com.google.protobuf.util.JsonFormat
 import com.google.protobuf.util.Timestamps
 import com.google.type.Interval
 import com.google.type.interval
@@ -36,7 +35,6 @@ import java.util.UUID
 import java.util.concurrent.TimeUnit
 import java.util.logging.Level
 import java.util.logging.Logger
-import kotlin.text.Charsets.UTF_8
 import kotlin.time.TimeSource
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
@@ -53,6 +51,7 @@ import org.wfanet.measurement.api.v2alpha.DataProvidersGrpcKt
 import org.wfanet.measurement.api.v2alpha.ModelLineKey
 import org.wfanet.measurement.api.v2alpha.getDataProviderRequest
 import org.wfanet.measurement.api.v2alpha.replaceDataAvailabilityIntervalsRequest
+import org.wfanet.measurement.common.Instrumentation
 import org.wfanet.measurement.common.api.grpc.ResourceList
 import org.wfanet.measurement.common.api.grpc.flattenConcat
 import org.wfanet.measurement.common.api.grpc.listResources
@@ -61,11 +60,11 @@ import org.wfanet.measurement.common.telemetry.XmmTraceAttributes
 import org.wfanet.measurement.common.throttler.Throttler
 import org.wfanet.measurement.common.toInstant
 import org.wfanet.measurement.common.toProtoTime
+import org.wfanet.measurement.config.edpaggregator.DataAvailabilitySyncConfig.ExternalLabeledValidation.ModelBinding
 import org.wfanet.measurement.edpaggregator.BlobUris
 import org.wfanet.measurement.edpaggregator.ModelLineCutover
 import org.wfanet.measurement.edpaggregator.telemetry.VidLabelingTraceAttributes
 import org.wfanet.measurement.edpaggregator.telemetry.VidLabelingTraceLogging
-import org.wfanet.measurement.edpaggregator.v1alpha.BlobDetails
 import org.wfanet.measurement.edpaggregator.v1alpha.ComputeModelLineBoundsResponse
 import org.wfanet.measurement.edpaggregator.v1alpha.EntityKey
 import org.wfanet.measurement.edpaggregator.v1alpha.EntityKeyGroup
@@ -82,6 +81,7 @@ import org.wfanet.measurement.edpaggregator.v1alpha.entityKey
 import org.wfanet.measurement.edpaggregator.v1alpha.impressionMetadata
 import org.wfanet.measurement.edpaggregator.v1alpha.listImpressionMetadataRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.updateImpressionMetadataRequest
+import org.wfanet.measurement.edpaggregator.validation.LabeledImpressionFileValidator
 import org.wfanet.measurement.edpaggregator.vidlabeler.LabeledImpressionsBlobKeys
 import org.wfanet.measurement.securecomputation.datawatcher.WatchedBlobs
 import org.wfanet.measurement.storage.BlobMetadataStorageClient
@@ -99,12 +99,6 @@ fun interface GenerationMatchedBlobMetadataUpdater {
     metadata: Map<String, String>,
   )
 }
-
-/** Indicates that an external labeled-output revision changed while it was being synchronized. */
-class ExternalDataAvailabilitySnapshotChangedException(
-  message: String = "External labeled-output snapshot changed during synchronization",
-  cause: Throwable? = null,
-) : Exception(message, cause)
 
 /**
  * Synchronizes impression data availability between Cloud Storage and the Kingdom.
@@ -177,10 +171,12 @@ class DataAvailabilitySync(
   private val managedDoneObjectResolver: (() -> ManagedDoneObjectResolver)? = null,
   private val clock: Clock = Clock.systemUTC(),
   private val hiddenModelLines: Set<String> = emptySet(),
+  private val externalValidation: ExternalLabeledUploadValidation? = null,
 ) {
   data class ModelLineDataSource(
     val storageClient: BlobMetadataStorageClient,
     val edpImpressionPath: String,
+    val storageBaseUri: String? = null,
   )
 
   enum class Outcome {
@@ -252,62 +248,6 @@ class DataAvailabilitySync(
     val capturedBlob: CapturedBlob? = null,
     val content: ByteString? = null,
   )
-
-  private data class CapturedBlob(val blob: StorageClient.Blob, val generation: Long)
-
-  private inner class ExternalFolderSnapshot(
-    private val folderPrefix: String,
-    private val folderBlobs: Map<String, CapturedBlob>,
-    private val finalizedAt: Instant,
-    private val conditionalStorageClient: ConditionalOperationStorageClient,
-  ) {
-    private val referencedBlobs = mutableMapOf<String, CapturedBlob>()
-
-    val metadataBlobs: List<CapturedBlob>
-      get() = folderBlobs.values.filter { DataAvailabilityBlobs.isMetadataBlob(it.blob) }
-
-    val listedBlobs: List<StorageClient.Blob>
-      get() = folderBlobs.values.map { it.blob }
-
-    suspend fun getReferencedBlob(blobKey: String): CapturedBlob? {
-      referencedBlobs[blobKey]?.let {
-        return it
-      }
-      val captured =
-        folderBlobs[blobKey]
-          ?: storageClient.getBlob(blobKey)?.let { captureBlob(it) }
-          ?: return null
-      validateCreationTime(captured)
-      referencedBlobs[blobKey] = captured
-      return captured
-    }
-
-    suspend fun validate() {
-      val currentFolderVersions =
-        storageClient.listBlobs(folderPrefix).toList().associate { blob ->
-          blob.blobKey to captureBlob(blob).generation
-        }
-      val capturedFolderVersions = folderBlobs.mapValues { it.value.generation }
-      if (currentFolderVersions != capturedFolderVersions) {
-        throw ExternalDataAvailabilitySnapshotChangedException()
-      }
-      for ((blobKey, captured) in referencedBlobs) {
-        if (blobKey in folderBlobs) continue
-        val currentGeneration = conditionalStorageClient.getFreshnessToken(blobKey)?.toLongOrNull()
-        if (currentGeneration != captured.generation) {
-          throw ExternalDataAvailabilitySnapshotChangedException()
-        }
-      }
-    }
-
-    private fun validateCreationTime(captured: CapturedBlob) {
-      if (captured.blob.createTime.isAfter(finalizedAt)) {
-        throw ExternalDataAvailabilitySnapshotChangedException(
-          "External labeled-output object was created after its completion marker"
-        )
-      }
-    }
-  }
 
   init {
     require(!edpImpressionPath.startsWith("/")) { "edpImpressionPath cannot start with a slash" }
@@ -417,11 +357,16 @@ class DataAvailabilitySync(
         if (
           discoveryMode !is DiscoveryMode.VidLabelerOutputs && externalDoneBlobCreateTime != null
         ) {
-          captureExternalFolderSnapshot(
-            doneBlobUri,
+          checkNotNull(generationMatchedMetadataUpdater) {
+            "External folder synchronization requires generation-matched metadata updates"
+          }
+          ExternalLabeledUploadSnapshot.capture(
+            checkNotNull(storageClient as? ConditionalOperationStorageClient) {
+              "External folder synchronization requires version-aware storage"
+            },
+            doneBlobUri.key,
             doneBlobGeneration,
             externalDoneBlobCreateTime,
-            doneBlobFolderPrefix,
           )
         } else {
           null
@@ -489,6 +434,32 @@ class DataAvailabilitySync(
           scannedMetadataMap,
           doneBlobFolderPrefix,
         )
+      }
+      val requiresExternalValidation =
+        externalValidation != null &&
+          doneBlobUri.key.substringAfterLast('/') == "done" &&
+          (externalSnapshot != null ||
+            !externalValidation.isManagedLegacyModelLine(
+              "${doneBlobUri.scheme}://${doneBlobUri.bucket}",
+              folderPrefix.substringBeforeLast('/'),
+            ))
+      suspend fun checkExternalCommit() {
+        externalSnapshot?.validate()
+        if (requiresExternalValidation) {
+          checkNotNull(externalValidation)
+            .requireValidated(doneBlobPath, checkNotNull(externalSnapshot))
+        }
+      }
+      if (requiresExternalValidation) {
+        val snapshot =
+          checkNotNull(externalSnapshot) {
+            "External labeled upload requires the finalized marker generation and timestamp"
+          }
+        val modelLine = checkNotNull(externalValidation).modelLineFor(doneBlobUri.key)
+        check(scannedMetadataMap.keys.all { it.toName() == modelLine }) {
+          "External sidecar model line differs from the finalized model line"
+        }
+        checkNotNull(externalValidation).requireValidated(doneBlobPath, snapshot)
       }
       val impressionMetadataMap =
         if (externalFolderBlobs != null && selectedMetadataKeys != null) {
@@ -575,7 +546,7 @@ class DataAvailabilitySync(
       // publication marker left by an earlier attempt, so a failure during persistence remains
       // visible and retryable.
       onStage(Stage.METADATA_PERSISTENCE)
-      externalSnapshot?.validate()
+      checkExternalCommit()
       ensureLeaseActive()
       updateBlobMetadata(
         blobKey = doneBlobUri.key,
@@ -633,6 +604,8 @@ class DataAvailabilitySync(
       val modelLinesToValidate =
         (impressionMetadataMap.keys.map(ModelLineKey::toName) +
             cutoverContributorLines +
+            (if (externalValidation == null) emptyList()
+            else modelLineBounds.modelLineBoundsList.map { it.key }) +
             if (hiddenModelLines.isNotEmpty()) {
               hiddenModelLines +
                 modelLineBounds.modelLineBoundsList.map { it.key } +
@@ -657,6 +630,7 @@ class DataAvailabilitySync(
                 modelLinePrefix,
                 modelLineKey.toName(),
                 managedOwners,
+                dataSource.storageBaseUri,
               )
             )
           } else {
@@ -669,6 +643,7 @@ class DataAvailabilitySync(
                 modelLinePrefix,
                 modelLineKey.toName(),
                 managedOwners,
+                blobUriBase(doneBlobUri),
               )
             }
           }
@@ -682,6 +657,8 @@ class DataAvailabilitySync(
             datesWithoutDoneBlob = enumerated.flatMap { it.datesWithoutDoneBlob }.distinct(),
             finalizingDates = enumerated.flatMapTo(mutableSetOf()) { it.finalizingDates },
             unreadyManagedDates = enumerated.flatMapTo(mutableSetOf()) { it.unreadyManagedDates },
+            unreadyExternalDates = enumerated.flatMapTo(mutableSetOf()) { it.unreadyExternalDates },
+            externalMarkers = enumerated.flatMap { it.externalMarkers },
           )
       }
       val cutoverAvailabilityPlans =
@@ -859,7 +836,7 @@ class DataAvailabilitySync(
         return Outcome.BLOCKED_GAPS
       }
       if (!publicationNeeded && publicationNoWork && availabilityEntries.isEmpty()) {
-        externalSnapshot?.validate()
+        checkExternalCommit()
         ensureLeaseActive()
         updateBlobMetadata(
           blobKey = doneBlobUri.key,
@@ -876,43 +853,111 @@ class DataAvailabilitySync(
       ) {
         "No data availability intervals were computed for $dataProviderName"
       }
-      onStage(Stage.KINGDOM_PUBLICATION)
-      throttler.onReady {
-        ensureLeaseActive()
-        externalSnapshot?.validate()
-        try {
-          dataProvidersStub
-            .withDeadlineAfter(kingdomPublicationTimeout.toNanos(), TimeUnit.NANOSECONDS)
-            .replaceDataAvailabilityIntervals(
-              replaceDataAvailabilityIntervalsRequest {
-                name = dataProviderName
-                dataAvailabilityIntervals += availabilityEntries
-              }
-            )
-        } catch (e: StatusException) {
-          for (entry in availabilityEntries) {
-            logAvailabilityInterval(entry.key, entry.value, "failed", e)
+      val additionalProofs = mutableSetOf<ExternalCoverageMarker>()
+      if (
+        dateInfoByModelLine.values.any { dates ->
+          dates.unreadyExternalDates.isNotEmpty() ||
+            dates.externalMarkers.any { it.uri != doneBlobPath }
+        }
+      ) {
+        val previous = readPublishedAvailability(ensureLeaseActive)
+        for (entry in availabilityEntries) {
+          val oldInterval = previous[entry.key]
+          for ((source, dates) in dateInfoByModelLine) {
+            fun newlyPublished(date: LocalDate): Boolean =
+              extendsAvailabilityOnDate(date, entry.value, oldInterval) &&
+                contributesToCoverage(source, date, entry.key)
+
+            if (dates.unreadyExternalDates.any(::newlyPublished)) {
+              recordSyncDuration(syncStartTime, SYNC_STATUS_SKIPPED_GAPS)
+              return Outcome.BLOCKED_GAPS
+            }
+            additionalProofs +=
+              dates.externalMarkers.filter { it.uri != doneBlobPath && newlyPublished(it.date) }
           }
-          // Record CMMS RPC error
-          metrics.cmmsRpcErrorsCounter.add(
-            1,
-            Attributes.of(
-              DATA_PROVIDER_KEY_ATTR,
-              dataProviderName,
-              RPC_METHOD_ATTR,
-              RPC_METHOD_REPLACE_DATA_AVAILABILITY_INTERVALS,
-              STATUS_CODE_ATTR,
-              e.status.code.name,
-            ),
+        }
+      }
+      onStage(Stage.KINGDOM_PUBLICATION)
+      val published =
+        throttler.onReady {
+          ensureLeaseActive()
+          val bindings = mutableMapOf<String, ModelBinding>()
+          for (proof in additionalProofs) {
+            try {
+              checkNotNull(externalValidation).requireNeighboringPass(
+                proof.uri,
+                proof.blob,
+                proof.storage,
+                bindings,
+              ) {
+                listActiveMetadataByPrefix(
+                  proof.uri.substringBeforeLast('/') + "/",
+                  ensureLeaseActive,
+                )
+              }
+            } catch (_: UnvalidatedExternalLabeledUploadException) {
+              return@onReady false
+            } catch (_: ExternalDataAvailabilitySnapshotChangedException) {
+              throw ExternalDataAvailabilitySnapshotChangedException(
+                "Neighboring external upload changed before availability publication"
+              )
+            }
+          }
+          if (additionalProofs.isNotEmpty()) ensureLeaseActive()
+          checkExternalCommit()
+          try {
+            dataProvidersStub
+              .withDeadlineAfter(kingdomPublicationTimeout.toNanos(), TimeUnit.NANOSECONDS)
+              .replaceDataAvailabilityIntervals(
+                replaceDataAvailabilityIntervalsRequest {
+                  name = dataProviderName
+                  dataAvailabilityIntervals += availabilityEntries
+                }
+              )
+          } catch (e: StatusException) {
+            for (entry in availabilityEntries) {
+              logAvailabilityInterval(entry.key, entry.value, "failed", e)
+            }
+            // Record CMMS RPC error
+            metrics.cmmsRpcErrorsCounter.add(
+              1,
+              Attributes.of(
+                DATA_PROVIDER_KEY_ATTR,
+                dataProviderName,
+                RPC_METHOD_ATTR,
+                RPC_METHOD_REPLACE_DATA_AVAILABILITY_INTERVALS,
+                STATUS_CODE_ATTR,
+                e.status.code.name,
+              ),
+            )
+            throw Exception("Error replacing DataAvailability intervals", e)
+          }
+          true
+        }
+      if (!published) {
+        recordSyncDuration(syncStartTime, SYNC_STATUS_SKIPPED_GAPS)
+        return Outcome.BLOCKED_GAPS
+      }
+      val publishedAt = clock.instant()
+      val publishedAttributes = Attributes.builder().put(XmmTraceAttributes.OUTCOME, "succeeded")
+      if (
+        externalValidation != null &&
+          externalSnapshot != null &&
+          triggerPublicationReady &&
+          totalRecords > 0
+      ) {
+        val latency =
+          Duration.between(externalSnapshot.marker.blob.createTime, publishedAt).toMillis()
+        if (latency >= 0) {
+          publishedAttributes.put(EXTERNAL_PUBLICATION_LATENCY_MS_ATTR, latency)
+          finalizedToPublished.record(
+            latency,
+            Attributes.of(DATA_PROVIDER_KEY_ATTR, dataProviderName),
           )
-          throw Exception("Error replacing DataAvailability intervals", e)
         }
       }
       Span.current()
-        .addEvent(
-          "edpa.data_availability.kingdom_published",
-          Attributes.of(XmmTraceAttributes.OUTCOME, "succeeded"),
-        )
+        .addEvent("edpa.data_availability.kingdom_published", publishedAttributes.build())
       for (entry in availabilityEntries) {
         logAvailabilityInterval(
           entry.key,
@@ -921,7 +966,6 @@ class DataAvailabilitySync(
         )
       }
 
-      val publishedAt = clock.instant()
       for (modelLineName in publishedSourceModelLines) {
         ensureLeaseActive()
         val source = modelLineDataSources[modelLineName]
@@ -1006,66 +1050,6 @@ class DataAvailabilitySync(
       syncDuration,
       Attributes.of(DATA_PROVIDER_KEY_ATTR, dataProviderName, SYNC_STATUS_ATTR, syncStatus),
     )
-  }
-
-  private suspend fun captureExternalFolderSnapshot(
-    doneBlobUri: BlobUri,
-    doneBlobGeneration: Long,
-    doneBlobCreateTime: Instant,
-    folderPrefix: String,
-  ): ExternalFolderSnapshot {
-    val conditionalStorageClient =
-      storageClient as? ConditionalOperationStorageClient
-        ?: throw IllegalStateException(
-          "External folder synchronization requires version-aware storage"
-        )
-    checkNotNull(generationMatchedMetadataUpdater) {
-      "External folder synchronization requires generation-matched metadata updates"
-    }
-    val doneBlob =
-      storageClient.getBlob(doneBlobUri.key)?.let { captureBlob(it) }
-        ?: throw ExternalDataAvailabilitySnapshotChangedException(
-          "External labeled-output completion marker is missing"
-        )
-    if (
-      doneBlob.generation != doneBlobGeneration || doneBlob.blob.createTime != doneBlobCreateTime
-    ) {
-      throw ExternalDataAvailabilitySnapshotChangedException(
-        "External labeled-output completion marker changed before discovery"
-      )
-    }
-    val folderBlobs =
-      storageClient.listBlobs(folderPrefix).toList().associate { blob ->
-        blob.blobKey to captureBlob(blob)
-      }
-    if (folderBlobs[doneBlobUri.key]?.generation != doneBlobGeneration) {
-      throw ExternalDataAvailabilitySnapshotChangedException(
-        "External labeled-output completion marker changed during discovery"
-      )
-    }
-    if (
-      folderBlobs.values.any { captured ->
-        captured.blob.blobKey != doneBlobUri.key &&
-          captured.blob.createTime.isAfter(doneBlobCreateTime)
-      }
-    ) {
-      throw ExternalDataAvailabilitySnapshotChangedException(
-        "External labeled-output object was created after its completion marker"
-      )
-    }
-    return ExternalFolderSnapshot(
-      folderPrefix,
-      folderBlobs,
-      doneBlobCreateTime,
-      conditionalStorageClient,
-    )
-  }
-
-  private fun captureBlob(blob: StorageClient.Blob): CapturedBlob {
-    val generation =
-      (blob as? ConditionalOperationStorageClient.Blob)?.freshnessToken?.toLongOrNull()
-        ?: throw IllegalStateException("Storage blob does not expose a numeric generation")
-    return CapturedBlob(blob, generation)
   }
 
   private suspend fun readCapturedBlob(captured: CapturedBlob): ByteString {
@@ -1398,6 +1382,21 @@ class DataAvailabilitySync(
     )
   }
 
+  private fun blobUriBase(uri: BlobUri): String =
+    if (uri.scheme == "file") "file:///${uri.bucket}" else "${uri.scheme}://${uri.bucket}"
+
+  private suspend fun readPublishedAvailability(
+    ensureLeaseActive: suspend () -> Unit
+  ): Map<String, Interval> =
+    throttler.onReady {
+      ensureLeaseActive()
+      dataProvidersStub
+        .withDeadlineAfter(kingdomPublicationTimeout.toNanos(), TimeUnit.NANOSECONDS)
+        .getDataProvider(getDataProviderRequest { name = dataProviderName })
+        .dataAvailabilityIntervalsList
+        .associate { it.key to it.value }
+    }
+
   private fun buildAvailabilityIntervals(
     modelLineBounds: ComputeModelLineBoundsResponse,
     cutoverAvailabilityPlans: Map<ModelLineCutover, CutoverAvailabilityPlan>,
@@ -1436,11 +1435,45 @@ class DataAvailabilitySync(
     return availabilityByModelLine
   }
 
+  /** Checks only the portion of this date proposed for publication, using exact UTC instants. */
+  private fun extendsAvailabilityOnDate(
+    date: LocalDate,
+    interval: Interval,
+    old: Interval?,
+  ): Boolean {
+    val start = maxOf(interval.startTime.toInstant(), date.atStartOfDay().toInstant(ZoneOffset.UTC))
+    val end =
+      minOf(interval.endTime.toInstant(), date.plusDays(1).atStartOfDay().toInstant(ZoneOffset.UTC))
+    return start < end &&
+      (old == null || start < old.startTime.toInstant() || end > old.endTime.toInstant())
+  }
+
+  private fun contributesToCoverage(
+    source: String,
+    date: LocalDate,
+    publishedLine: String,
+  ): Boolean {
+    val cutover =
+      modelLineCutovers.singleOrNull { it.externalModelLine == publishedLine }
+        ?: return publishedLine in (modelLineMap[source] ?: listOf(source))
+    return (source == cutover.historicalModelLine && date <= cutover.legacyRequiredThroughDate) ||
+      (source == cutover.replacementModelLine && date >= cutover.cutoverDate)
+  }
+
+  private data class ExternalCoverageMarker(
+    val date: LocalDate,
+    val uri: String,
+    val blob: StorageClient.Blob,
+    val storage: ConditionalOperationStorageClient,
+  )
+
   private data class PublicationDateInfo(
     val datesWithDoneBlob: Map<LocalDate, List<StorageClient.Blob>>,
     val datesWithoutDoneBlob: List<LocalDate>,
     val finalizingDates: Set<LocalDate> = emptySet(),
     val unreadyManagedDates: Set<LocalDate> = emptySet(),
+    val unreadyExternalDates: Set<LocalDate> = emptySet(),
+    val externalMarkers: List<ExternalCoverageMarker> = emptyList(),
   )
 
   private suspend fun enumerateApplicableDates(
@@ -1448,16 +1481,34 @@ class DataAvailabilitySync(
     prefix: String,
     modelLine: String,
     owners: ManagedDoneObjectResolver?,
+    storageBaseUri: String?,
   ): PublicationDateInfo {
     val physical = DataAvailabilityBlobs.enumerateDateInfo(storage, prefix)
     val current = mutableMapOf<LocalDate, List<StorageClient.Blob>>()
     val unfinished = physical.datesWithoutDoneBlob.toMutableList()
     val finalizing = mutableSetOf<LocalDate>()
     val unreadyManaged = mutableSetOf<LocalDate>()
+    val unreadyExternal = mutableSetOf<LocalDate>()
+    val externalMarkers = mutableListOf<ExternalCoverageMarker>()
+    if (externalValidation?.isExternalModelLinePrefix(storageBaseUri, prefix) == true) {
+      unreadyExternal += physical.datesWithoutDoneBlob
+    }
     for ((date, blobs) in physical.datesWithDoneBlob) {
       val applicable = mutableListOf<StorageClient.Blob>()
       for (blob in blobs) {
         if (blob.blobKey.substringAfterLast('/') == "done") {
+          if (
+            externalValidation != null &&
+              !externalValidation.isManagedLegacyModelLine(storageBaseUri, prefix)
+          ) {
+            val source = storage as? ConditionalOperationStorageClient
+            val uri = storageBaseUri?.let { "$it/${blob.blobKey}" }
+            if (source != null && uri != null) {
+              externalMarkers += ExternalCoverageMarker(date, uri, blob, source)
+            } else {
+              unreadyExternal += date
+            }
+          }
           applicable += blob
           continue
         }
@@ -1482,7 +1533,14 @@ class DataAvailabilitySync(
         unfinished += date
       }
     }
-    return PublicationDateInfo(current, unfinished.distinct(), finalizing, unreadyManaged)
+    return PublicationDateInfo(
+      current,
+      unfinished.distinct(),
+      finalizing,
+      unreadyManaged,
+      unreadyExternal,
+      externalMarkers,
+    )
   }
 
   private data class CutoverAvailabilityPlan(
@@ -1942,6 +2000,27 @@ class DataAvailabilitySync(
       .associateBy { it.blobUri }
   }
 
+  @OptIn(ExperimentalCoroutinesApi::class) // For `flattenConcat`.
+  private suspend fun listActiveMetadataByPrefix(
+    blobUriPrefix: String,
+    ensureLeaseActive: suspend () -> Unit,
+  ): List<ImpressionMetadata> =
+    impressionMetadataServiceStub
+      .listResources { pageToken: String ->
+        ensureLeaseActive()
+        val response =
+          impressionMetadataServiceStub.listImpressionMetadata(
+            listImpressionMetadataRequest {
+              parent = dataProviderName
+              filter = listFilter { this.blobUriPrefix = blobUriPrefix }
+              this.pageToken = pageToken
+            }
+          )
+        ResourceList(response.impressionMetadataList, response.nextPageToken)
+      }
+      .flattenConcat()
+      .toList()
+
   /** Requires every external data object in a finalized folder to have valid metadata. */
   private fun validateExternalMetadataCoverage(
     folderBlobs: List<StorageClient.Blob>,
@@ -2062,8 +2141,7 @@ class DataAvailabilitySync(
    * For each matching blob:
    * - Determines the format based on the file extension:
    *     - `.binpb`: parses the content as a binary `BlobDetails` protobuf.
-   *     - `.json`: parses the content as JSON using [JsonFormat.parser] with
-   *       `ignoringUnknownFields()`.
+   *     - `.json`: parses the content as protobuf JSON, ignoring unknown fields.
    *     - Other extensions: throws [IllegalArgumentException].
    * - Validates that the parsed `BlobDetails` has both a start and end time in its interval.
    * - Validates that the parsed `BlobDetails` has at least one of `event_group_reference_id` or
@@ -2077,9 +2155,7 @@ class DataAvailabilitySync(
    * @param doneBlobGeneration the immutable positive generation of the "done" blob.
    * @return a map where each key is a [ModelLineKey] and each value is the list of
    *   [ImpressionMetadataWithBlobKey] objects associated with that model line.
-   * @throws com.google.protobuf.InvalidProtocolBufferException if a binary `.binpb` blob cannot be
-   *   parsed as `BlobDetails`.
-   * @throws IllegalArgumentException if a blob has an unsupported file extension.
+   * @throws IllegalArgumentException if a sidecar has an unsupported extension or cannot be parsed.
    */
   private suspend fun createModelLineToImpressionMetadataMap(
     impressionMetadataBlobs: Flow<MetadataBlobCandidate>,
@@ -2088,7 +2164,7 @@ class DataAvailabilitySync(
     expectedModelLine: String?,
     expectedEventDate: LocalDate?,
     rawImpressionUpload: String?,
-    externalSnapshot: ExternalFolderSnapshot?,
+    externalSnapshot: ExternalLabeledUploadSnapshot?,
   ): Map<ModelLineKey, List<ImpressionMetadataWithBlobKey>> {
     val impressionMetadataMap =
       mutableMapOf<ModelLineKey, MutableList<ImpressionMetadataWithBlobKey>>()
@@ -2100,20 +2176,9 @@ class DataAvailabilitySync(
       ) {
         return@collect
       }
-      val fileName = impressionMetadataBlob.blobKey.substringAfterLast("/").lowercase()
       val bytes: ByteString = candidate.content ?: impressionMetadataBlob.read().flatten()
-
-      // Build the blob details object
       val blobDetails =
-        if (fileName.endsWith(PROTO_FILE_SUFFIX)) {
-          BlobDetails.parseFrom(bytes)
-        } else if (fileName.endsWith(JSON_FILE_SUFFIX)) {
-          val builder = BlobDetails.newBuilder()
-          JsonFormat.parser().ignoringUnknownFields().merge(bytes.toString(UTF_8), builder)
-          builder.build()
-        } else {
-          throw IllegalArgumentException("Unsupported file extension for metadata: $fileName")
-        }
+        LabeledImpressionFileValidator.parseMetadata(bytes, impressionMetadataBlob.blobKey)
       require(blobDetails.blobUri.isNotEmpty()) {
         "BlobDetails blob_uri is empty for metadata: ${impressionMetadataBlob.blobKey}"
       }
@@ -2343,6 +2408,15 @@ class DataAvailabilitySync(
     private val logger: Logger = Logger.getLogger(this::class.java.name)
     private val DATA_PROVIDER_KEY_ATTR: AttributeKey<String> =
       AttributeKey.stringKey("edpa.data_availability_sync.data_provider_key")
+    private val EXTERNAL_PUBLICATION_LATENCY_MS_ATTR =
+      AttributeKey.longKey("edpa.data_availability.finalized_to_published_ms")
+    private val finalizedToPublished =
+      Instrumentation.meter
+        .histogramBuilder(EXTERNAL_PUBLICATION_LATENCY_MS_ATTR.key)
+        .setDescription("Time from an external upload's finalization to availability publication")
+        .setUnit("ms")
+        .ofLongs()
+        .build()
     private val SYNC_STATUS_ATTR: AttributeKey<String> =
       AttributeKey.stringKey("edpa.data_availability_sync.sync_status")
     private val RPC_METHOD_ATTR: AttributeKey<String> =
@@ -2358,8 +2432,6 @@ class DataAvailabilitySync(
       "ReplaceDataAvailabilityIntervals"
     // Protobuf string fields cannot contain null bytes, so this eliminates any collision risk.
     private const val FIELD_SEPARATOR = "\u0000"
-    private const val PROTO_FILE_SUFFIX = ".binpb"
-    private const val JSON_FILE_SUFFIX = ".json"
     private const val VID_LABELER_METADATA_SUFFIX = ".metadata.binpb"
     private const val MAX_CONCURRENT_OUTPUT_DISCOVERY = 32
     private const val MAX_SHARED_ATTEMPT_SCAN_OBJECTS = 1000

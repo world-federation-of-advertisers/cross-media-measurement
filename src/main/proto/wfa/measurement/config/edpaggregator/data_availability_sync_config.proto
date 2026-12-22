@@ -124,6 +124,32 @@ message DataAvailabilitySyncConfig {
   repeated string hidden_model_lines = 14
       [(google.api.resource_reference).type = "halo.wfanet.org/ModelLine"];
 
+  // Trusted policy for providers routed through external upload validation.
+  ExternalLabeledValidation external_labeled_validation = 15;
+
+  message ExternalLabeledValidation {
+    // Operator-only storage prefix for immutable passes.
+    string proof_prefix_uri = 1;
+
+    message ModelBinding {
+      string population_spec_uri = 1;
+      int64 population_spec_generation = 2;
+      string event_descriptor_uri = 3;
+      int64 event_descriptor_generation = 4;
+      string event_type = 5;
+      int32 event_template_version = 6;
+    }
+
+    // Same model artifacts as the deployed Results Fulfiller, keyed by
+    // ModelLine resource name.
+    map<string, ModelBinding> model_bindings = 2;
+
+    // Trusted JSON protobuf manifest containing model_bindings. Mutually
+    // exclusive with inline bindings and in the same config bucket as the proof
+    // prefix.
+    string model_bindings_blob_uri = 3;
+  }
+
   // List of model lines to use for a single mapping entry.
   message ModelLineList {
     repeated string model_lines = 1;
