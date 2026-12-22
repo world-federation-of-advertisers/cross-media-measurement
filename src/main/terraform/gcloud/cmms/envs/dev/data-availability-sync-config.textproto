@@ -35,6 +35,10 @@ configs {
       }
     }
   }
+  external_labeled_validation {
+    proof_prefix_uri: "gs://edpa-configs-storage-dev-bucket/labeled-upload-validation"
+    model_bindings_blob_uri: "gs://edpa-configs-storage-dev-bucket/model-bindings.json"
+  }
 }
 configs {
   data_provider: "dataProviders/J3-pzhqS9Lo"

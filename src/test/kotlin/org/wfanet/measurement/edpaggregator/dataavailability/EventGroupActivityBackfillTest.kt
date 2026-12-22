@@ -297,10 +297,30 @@ class EventGroupActivityBackfillTest {
       assertThat(result.errors).isEmpty()
     }
 
+  @Test
+  fun `unchecked external revisions cannot publish activity`() = runBlocking {
+    val result =
+      newBackfill(
+          storageClient = InMemoryStorageClient(),
+          selection =
+            EventGroupActivityBackfill.Selection.DoneBlobUris(
+              setOf("gs://bucket/uploads/model-line/line/2027-03-15/done")
+            ),
+          impressionMetadataPageSize = 10,
+          validateUpload = { _, _ -> error("Finalized upload has no valid pass") },
+        ) {
+          error("Invalid upload should not publish activity")
+        }
+        .backfill()
+    assertThat(result.errors.single().message).contains("no valid pass")
+    assertThat(result.activityPairsPublished).isEqualTo(0)
+  }
+
   private fun newBackfill(
     storageClient: StorageClient,
     selection: EventGroupActivityBackfill.Selection,
     impressionMetadataPageSize: Int,
+    validateUpload: suspend (String, Collection<ImpressionMetadata>) -> Unit = { _, _ -> },
     publishEventGroupActivities: suspend (Collection<ImpressionMetadata>) -> Int,
   ): EventGroupActivityBackfill =
     EventGroupActivityBackfill(
@@ -312,6 +332,7 @@ class EventGroupActivityBackfillTest {
       throttler = throttler,
       impressionMetadataPageSize = impressionMetadataPageSize,
       publishEventGroupActivities = publishEventGroupActivities,
+      validateUpload = validateUpload,
     )
 
   private fun impressionMetadataRecord(

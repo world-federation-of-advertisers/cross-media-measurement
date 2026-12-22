@@ -314,8 +314,12 @@ identity still has access to the storage bucket.
 
 An EDP that assigns VIDs before upload can skip the pre-labeled reference VID
 Parquet and EDPA VID-labeling stages. It uploads encrypted RecordIO, one
-`BlobDetails` sidecar per blob, and a labeled-output `done` marker. From
-data-availability synchronization onward, it joins the same flow shown above.
+`BlobDetails` sidecar per blob, and a labeled-output `done` marker. The marker
+queues validation in an attested TEE once the provider is enrolled. The worker checks every file in that
+finalized date, including whether each VID belongs to the recorded demographic
+group under the model line's schema version. A passing revision joins the same
+data-availability flow shown above. A rejected revision must be corrected and
+finalized again. See [Direct upload validation](labeled-upload-validation.md).
 
 See [Onboard with already VID-labeled impressions](vid-labeled-onboarding.md)
 for that format and upload procedure. The alternative path is not a native

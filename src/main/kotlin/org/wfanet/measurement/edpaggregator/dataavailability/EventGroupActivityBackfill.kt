@@ -45,6 +45,7 @@ class EventGroupActivityBackfill(
   private val throttler: Throttler,
   private val impressionMetadataPageSize: Int,
   private val publishEventGroupActivities: suspend (Collection<ImpressionMetadata>) -> Int,
+  private val validateUpload: suspend (String, Collection<ImpressionMetadata>) -> Unit = { _, _ -> },
 ) {
   init {
     require(dataProviderName.isNotEmpty()) { "dataProviderName must not be empty" }
@@ -94,6 +95,7 @@ class EventGroupActivityBackfill(
     for (doneBlobUri in doneBlobUris) {
       try {
         val impressionMetadata = listActiveImpressionMetadata(doneBlobUri)
+        validateUpload(doneBlobUri, impressionMetadata)
         val published =
           if (impressionMetadata.isEmpty()) {
             0

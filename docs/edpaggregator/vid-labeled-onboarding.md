@@ -324,9 +324,25 @@ exercising DEK unwrapping, associated-data decryption, RecordIO parsing, and
 protobuf parsing, it also exposes the wire-format failures described above. Do
 not publish `done` until every metadata sidecar passes.
 
+After you upload `done`, EDPA validates the entire finalized date in a TEE.
+Use the Population Spec and event template version for the selected model line.
+For example, an impression whose VID is in ages 21–34 must carry the active age
+field for that group. If a shard fails, correct it and rewrite `done` to create a
+new generation. For providers enrolled in the gate, adding a shard also
+requires a new `done`: validation covers
+the new full inventory.
+
+The validator supports RecordIO frames up to 64 MiB and Tink streaming
+ciphertext segments up to 8 MiB. For single-shot AEAD the encrypted file must
+fit within 256 MiB. Use streaming AEAD for larger files. Each record must
+match the sidecar's entity-key index when present. A legacy-only sidecar
+requires the matching legacy EventGroup reference on every record. If both
+selectors are present, the record can omit the legacy reference; any legacy
+reference it supplies must agree with the sidecar.
+
 After self-validation, confirm all of the following with the operator:
 
-1. EDPA discovered every metadata sidecar.
+1. The validator recorded a passing verdict for the current `done` generation.
 2. The attested ResultsFulfiller authorized by the EDP can unwrap the DEK and
    read the RecordIO file.
 3. Halo published data availability for the expected date and model line.

@@ -44,10 +44,16 @@ after `done`, write a new `done` marker before running replay or recovery.
 
 ## Run the CLI
 
-The config file is a `DataAvailabilitySyncConfig` textproto. Its GCS bucket, data provider,
-model-line mapping, and TLS file paths are reused by the recovery command. Recovery scans
-`external_impression_path` (falling back to `edp_impression_path`) and, when set,
-`vid_labeled_impression_path`. These paths must not overlap.
+Provide a local `DataAvailabilitySyncConfig` textproto with the data provider
+and TLS file paths. Set `--edpa-config-storage-bucket` (or the
+`EDPA_CONFIG_STORAGE_BUCKET` environment variable) to the active EDPA config
+bucket. Recovery reads routing, model settings, and validation policy from the
+provider's entry in that bucket, and stops if the configuration is missing.
+The runtime identity needs read access to that configuration and, for enrolled
+providers, the current validation artifacts.
+
+Recovery scans `external_impression_path` (falling back to
+`edp_impression_path`) and, when set, `vid_labeled_impression_path`. These paths must not overlap.
 Both scans share the provider's renewable synchronization lease and request throttler. A config
 with VID labeling disabled may omit `vid_labeled_impression_path` and scan only the external
 path. When VID labeling is enabled, `vid_labeled_impression_path` is required.
@@ -57,6 +63,7 @@ bazel run \
   //src/main/kotlin/org/wfanet/measurement/edpaggregator/tools:RecoverMissingImpressionMetadata \
   -- \
   --config-file=/absolute/path/to/data-availability-sync-config.textproto \
+  --edpa-config-storage-bucket=gs://EDPA_CONFIG_BUCKET \
   --kingdom-public-api-target=KINGDOM_HOST:8443 \
   --impression-metadata-api-target=EDP_AGGREGATOR_HOST:8443 \
   --lookback-days=90 \
@@ -98,6 +105,7 @@ bazel run \
   //src/main/kotlin/org/wfanet/measurement/edpaggregator/tools:RecoverMissingImpressionMetadata \
   -- \
   --config-file=/absolute/path/to/data-availability-sync-config.textproto \
+  --edpa-config-storage-bucket=gs://EDPA_CONFIG_BUCKET \
   --kingdom-public-api-target=KINGDOM_HOST:8443 \
   --impression-metadata-api-target=EDP_AGGREGATOR_HOST:8443 \
   --data-date=2026-09-12 \
