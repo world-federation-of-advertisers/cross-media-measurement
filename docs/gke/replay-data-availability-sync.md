@@ -18,18 +18,17 @@ The required `--mode` flag makes the scope explicit:
 
 ## Before you start
 
-Prepare a textproto containing one `DataAvailabilitySyncConfig`, not the
-`DataAvailabilitySyncConfigs` wrapper used by the deployed Cloud Function. Use the same
-DataProvider, storage, impression paths, TLS, model-line, and EventGroup activity settings as the
-deployed configuration. Publication checks date gaps across both configured paths, even when the
-replay selection uses only one. See the
-[EDP Aggregator deployment guide](../edpaggregator/deployment-guide.md#dataavailabilitysync-config-dataavailabilitysyncconfigs)
-for the full configuration.
+Prepare a textproto containing one `DataAvailabilitySyncConfig` with the data
+provider and its local TLS file paths. Point `--edpa-config-storage-bucket` (or
+`EDPA_CONFIG_STORAGE_BUCKET`) to the environment's active EDPA config bucket.
+The command takes storage, impression paths, model settings, and validation
+policy from the provider's entry in that bucket. It stops if the active
+configuration is unavailable. The runtime identity needs read access to that
+configuration and, for enrolled providers, the current validation artifacts.
 
-Keep both configured prefixes in the standalone replay config: `edp_impression_path` for
-external uploads and `vid_labeled_impression_path` for internal VID Labeler outputs. An explicit
-`external_impression_path` overrides the external prefix. Discovery uses the selected completion
-blob's prefix; gap checks include both configured prefixes. A metadata
+Publication checks date gaps across both configured paths, even when the
+replay selection uses only one. An explicit `external_impression_path`
+overrides `edp_impression_path`. A metadata
 replay does not record VID Labeler pipeline completion; use the pipeline's WorkItem recovery
 path when that bookkeeping also needs repair.
 
@@ -71,6 +70,7 @@ bazel run \
   -- \
   --mode=EVENT_GROUP_ACTIVITY_ONLY \
   --config-file=/absolute/path/to/data-availability-sync-config.textproto \
+  --edpa-config-storage-bucket=gs://EDPA_CONFIG_BUCKET \
   --kingdom-public-api-target=KINGDOM_HOST:8443 \
   --impression-metadata-api-target=EDP_AGGREGATOR_HOST:8443 \
   --blob-prefix=gs://EDPA_STORAGE_BUCKET/vid-labeled-impressions/edp/EDP_ID
@@ -84,6 +84,7 @@ bazel run \
   -- \
   --mode=DATA_AVAILABILITY_ONLY \
   --config-file=/absolute/path/to/data-availability-sync-config.textproto \
+  --edpa-config-storage-bucket=gs://EDPA_CONFIG_BUCKET \
   --kingdom-public-api-target=KINGDOM_HOST:8443 \
   --impression-metadata-api-target=EDP_AGGREGATOR_HOST:8443 \
   --done-blob-uri=gs://EDPA_STORAGE_BUCKET/edp/EDP_ID/model-line/MODEL_LINE_ID/2026-09-12/done \

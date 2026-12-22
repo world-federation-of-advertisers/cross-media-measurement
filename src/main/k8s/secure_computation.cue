@@ -94,6 +94,7 @@ package k8s
 				"--dead-letter-subscription-id=vid-rank-builder-queue-dlq-sub",
 				"--dead-letter-subscription-id=vid-labeler-queue-dlq-sub",
 				"--dead-letter-subscription-id=data-availability-sync-queue-dlq-sub",
+				"--dead-letter-subscription-id=labeled-impression-validation-queue-dlq-sub",
 				"--dead-letter-subscription-id=data-availability-cleanup-queue-dlq-sub",
 				"--dead-letter-subscription-id=event-group-sync-queue-dlq-sub",
 				if _workItemMetricsEnabled {
