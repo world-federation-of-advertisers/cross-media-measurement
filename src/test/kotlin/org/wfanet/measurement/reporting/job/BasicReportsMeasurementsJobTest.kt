@@ -186,7 +186,7 @@ class BasicReportsMeasurementsJobTest {
         BasicReportsMeasurementsJob(
           MEASUREMENT_CONSUMER_CONFIGS,
           BasicReportsCoroutineStub(grpcTestServerRule.channel),
-            MeasurementsCoroutineStub(grpcTestServerRule.channel),
+          MeasurementsCoroutineStub(grpcTestServerRule.channel),
           MAX_CREATED_BASIC_REPORT_AGE,
           vidSamplingIntervalWidth = width,
           clock = CLOCK,
