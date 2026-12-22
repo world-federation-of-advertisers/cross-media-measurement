@@ -77,6 +77,9 @@ class CellReleaser(
     val binVariances = DoubleArray(bins.size) { noise.unitVariance }
 
     val thresholds: ResultMinimumThresholds? = resultMinimumThresholds
+    // TODO(world-federation-of-advertisers/cross-media-measurement#5354): Scale only
+    //  vector-derived impressions by the sampling width here, since reported impressions already
+    //  cover the whole population.
     if (thresholds != null) {
       if (
         !thresholds.meets(
