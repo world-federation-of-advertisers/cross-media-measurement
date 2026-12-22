@@ -223,6 +223,7 @@ class BasicReportsMeasurementsJobTest {
         BasicReportsMeasurementsJob(
           MEASUREMENT_CONSUMER_CONFIGS,
           BasicReportsCoroutineStub(grpcTestServerRule.channel),
+          MeasurementConsumersCoroutineStub(grpcTestServerRule.channel),
           MeasurementsCoroutineStub(grpcTestServerRule.channel),
           MAX_CREATED_BASIC_REPORT_AGE,
           vidSamplingIntervalWidth = 0.1f,
@@ -257,6 +258,7 @@ class BasicReportsMeasurementsJobTest {
         BasicReportsMeasurementsJob(
           MEASUREMENT_CONSUMER_CONFIGS,
           BasicReportsCoroutineStub(grpcTestServerRule.channel),
+          MeasurementConsumersCoroutineStub(grpcTestServerRule.channel),
           MeasurementsCoroutineStub(grpcTestServerRule.channel),
           MAX_CREATED_BASIC_REPORT_AGE,
           vidSamplingIntervalWidth = 0.1f,
