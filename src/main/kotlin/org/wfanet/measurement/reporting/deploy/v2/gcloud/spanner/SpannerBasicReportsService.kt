@@ -747,9 +747,9 @@ class SpannerBasicReportsService(
       if (reportComputation.multimeasurement.isEmpty) {
         throw InvalidFieldValueException("$fieldPath.multimeasurement") { "$it is not set" }
       }
-      val multimeasurement: Measurement.MultiMeasurement =
+      val multimeasurement: Measurement.Multimeasurement =
         try {
-          Measurement.MultiMeasurement.parseFrom(reportComputation.multimeasurement)
+          Measurement.Multimeasurement.parseFrom(reportComputation.multimeasurement)
         } catch (e: InvalidProtocolBufferException) {
           throw InvalidFieldValueException("$fieldPath.multimeasurement", e) {
             "$it is not a valid Multimeasurement"
@@ -793,7 +793,7 @@ class SpannerBasicReportsService(
   private fun validateMappedQueries(
     fieldPath: String,
     reportComputation: ReportComputation,
-    multimeasurement: Measurement.MultiMeasurement,
+    multimeasurement: Measurement.Multimeasurement,
   ) {
     val queryIds: Set<String> = multimeasurement.queriesList.map { it.id }.toSet()
     val mappedQueryIds: Set<String> = reportComputation.mappingsList.map { it.queryId }.toSet()

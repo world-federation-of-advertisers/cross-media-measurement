@@ -718,6 +718,8 @@ class MultimeasurementCompiler(
         .joinToString("/")
     }
 
+    // TODO(world-federation-of-advertisers/cross-media-measurement#5380): List each
+    // DataProvider's EventGroups once and give each vector its own interval and filter.
     private fun buildRequisitionSpec(vectorKey: VectorKey): RequisitionSpec {
       val collectionInterval = interval {
         startTime = clock.toTimestamp(vectorKey.period.start)
