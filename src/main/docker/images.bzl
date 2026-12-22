@@ -399,6 +399,11 @@ SECURE_COMPUTATION_TEE_APP_IMAGES = [
         repository = _PREFIX + "/edp-aggregator/vid_labeler",
     ),
     struct(
+        name = "gcloud_labeled_impression_validator_app",
+        image = "//src/main/kotlin/org/wfanet/measurement/edpaggregator/validation:labeled_impression_validator_image",
+        repository = _PREFIX + "/edp-aggregator/labeled_impression_validator",
+    ),
+    struct(
         name = "gcloud_impression_scrub_app",
         image = "//src/main/kotlin/org/wfanet/measurement/edpaggregator/impressionscrub:impression_scrub_image",
         repository = _PREFIX + "/edp-aggregator/impression_scrub",
