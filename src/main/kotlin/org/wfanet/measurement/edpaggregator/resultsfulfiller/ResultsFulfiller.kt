@@ -106,7 +106,6 @@ import org.wfanet.measurement.edpaggregator.validation.EdpValidationPostProcesso
  * @param privateEncryptionKey Private key used to decrypt `RequisitionSpec`s.
  * @param groupedRequisitions The grouped requisitions to fulfill.
  * @param modelLineInfoMap Map of model line to [ModelLineInfo] providing descriptors and indexes.
- * @param kingdomModelLines Explicit Kingdom model line names by storage key for cutover groups.
  * @param pipelineConfiguration Configuration for the event processing pipeline.
  * @param impressionDataSourceProvider Service to resolve impression metadata and sources.
  * @param kmsClient KMS client for accessing encrypted resources in storage.
@@ -135,7 +134,6 @@ class ResultsFulfiller(
   private val privateEncryptionKey: PrivateKeyHandle,
   private val groupedRequisitions: GroupedRequisitions,
   private val modelLineInfoMap: Map<String, ModelLineInfo>,
-  private val kingdomModelLines: Map<String, String>,
   private val pipelineConfiguration: PipelineConfiguration,
   private val impressionDataSourceProvider: ImpressionDataSourceProvider,
   private val kmsClient: KmsClient?,
@@ -159,6 +157,11 @@ class ResultsFulfiller(
   private val requisitionFailureAttributesByProvider =
     ResultsFulfillerMetrics.statusFailure.toBuilder().putAll(providerMetricAttributes).build()
 
+  private val selectedKingdomModelLine =
+    groupedRequisitions.selectedKingdomModelLine.takeIf {
+      groupedRequisitions.hasSelectedKingdomModelLine()
+    }
+
   private val selectedModelLine =
     groupedRequisitions.selectedModelLine.takeIf(String::isNotEmpty)?.takeUnless { selected ->
       // Legacy routing can persist the configured storage alias in selected_model_line.
@@ -168,7 +171,22 @@ class ResultsFulfiller(
     }
 
   init {
-    require(selectedModelLine == null || selectedModelLine in modelLineInfoMap) {
+    val visibleModelLine = groupedRequisitions.modelLine
+    require(
+      selectedKingdomModelLine == null ||
+        selectedKingdomModelLine == visibleModelLine ||
+        selectedKingdomModelLine == selectedModelLine
+    ) {
+      "Invalid selected_kingdom_model_line $selectedKingdomModelLine for storage line " +
+        "$selectedModelLine and external model line $visibleModelLine"
+    }
+    // Newly grouped legacy routes carry their original Kingdom name even after the map is removed.
+    val hasSavedLegacyAlias =
+      !groupedRequisitions.requireModelLineFinalization &&
+        selectedKingdomModelLine == visibleModelLine
+    require(
+      selectedModelLine == null || selectedModelLine in modelLineInfoMap || hasSavedLegacyAlias
+    ) {
       "Selected model line $selectedModelLine has no fulfillment configuration"
     }
     if (groupedRequisitions.requireModelLineFinalization) {
@@ -391,18 +409,8 @@ class ResultsFulfiller(
     val modelInfo = modelLineInfoMap.getValue(modelLineKey)
     val modelLine = selectedModelLine ?: modelInfo.localAlias ?: modelLineKey
     val eventDescriptor = modelInfo.eventDescriptor
-    // Cutover routing keeps the storage key even when the source uses another Kingdom name.
-    val versionModelLine =
-      if (groupedRequisitions.requireModelLineFinalization) {
-        val kingdomLine = kingdomModelLines[modelLine] ?: modelLine
-        require(kingdomLine == modelLine || kingdomLine == modelLineKey) {
-          "Invalid kingdom_model_line $kingdomLine for $modelLine: expected the selected " +
-            "source or the report's external model line $modelLineKey"
-        }
-        kingdomLine
-      } else {
-        selectedModelLine?.takeUnless { kingdomModelLines[it] == modelLineKey } ?: modelLineKey
-      }
+    // Older blobs used the selected source itself unless it was a configured legacy alias.
+    val versionModelLine = selectedKingdomModelLine ?: selectedModelLine ?: modelLineKey
     val eventTemplateVersion = resolveEventTemplateVersion(versionModelLine)
     if (groupedRequisitions.requireModelLineFinalization && versionModelLine != modelLineKey) {
       val visibleVersion = resolveEventTemplateVersion(modelLineKey)

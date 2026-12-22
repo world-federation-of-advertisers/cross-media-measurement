@@ -128,4 +128,11 @@ message GroupedRequisitions {
   // markers.
   bool require_model_line_finalization = 9
       [(google.api.field_behavior) = OPTIONAL];
+
+  // Kingdom ModelLine paired with selected_model_line for version checks.
+  // Populated on new cutover groups. Older blobs may omit it.
+  optional string selected_kingdom_model_line = 10 [
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.resource_reference).type = "halo.wfanet.org/ModelLine"
+  ];
 }

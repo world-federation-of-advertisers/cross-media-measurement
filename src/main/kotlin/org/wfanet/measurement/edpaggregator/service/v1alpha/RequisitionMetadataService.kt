@@ -130,6 +130,13 @@ class RequisitionMetadataService(
       throw InvalidFieldValueException("candidate.selected_model_line")
         .asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
     }
+    if (
+      candidate.hasSelectedKingdomModelLine() &&
+        ModelLineKey.fromName(candidate.selectedKingdomModelLine) == null
+    ) {
+      throw InvalidFieldValueException("candidate.selected_kingdom_model_line")
+        .asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
+    }
     if (candidate.hasCutoverTime() && !Timestamps.isValid(candidate.cutoverTime)) {
       throw InvalidFieldValueException("candidate.cutover_time")
         .asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
@@ -145,6 +152,9 @@ class RequisitionMetadataService(
               reportInterval = candidate.reportInterval
               externalModelLine = candidate.externalModelLine
               selectedModelLine = candidate.selectedModelLine
+              if (candidate.hasSelectedKingdomModelLine()) {
+                selectedKingdomModelLine = candidate.selectedKingdomModelLine
+              }
               if (candidate.hasCutoverTime()) {
                 cutoverTime = candidate.cutoverTime
               }
@@ -166,6 +176,9 @@ class RequisitionMetadataService(
     reportInterval = this@toPublic.reportInterval
     externalModelLine = this@toPublic.externalModelLine
     selectedModelLine = this@toPublic.selectedModelLine
+    if (this@toPublic.hasSelectedKingdomModelLine()) {
+      selectedKingdomModelLine = this@toPublic.selectedKingdomModelLine
+    }
     if (this@toPublic.hasCutoverTime()) {
       cutoverTime = this@toPublic.cutoverTime
     }

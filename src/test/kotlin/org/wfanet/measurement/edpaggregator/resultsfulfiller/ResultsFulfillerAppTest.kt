@@ -274,17 +274,24 @@ class ResultsFulfillerAppTest {
   @Test
   fun `runWork looks up the historical source by its Kingdom name but checks storage by alias`() =
     runBlocking {
-      runDirectWork(DirectWorkRouting(VISIBLE_LINE, HISTORICAL_STORAGE_LINE, finalizing = true)) {
+      runDirectWork(
+        DirectWorkRouting(
+          VISIBLE_LINE,
+          HISTORICAL_STORAGE_LINE,
+          finalizing = true,
+          persistedKingdomLine = VISIBLE_LINE,
+        )
+      ) {
         modelLineDataSources[HISTORICAL_STORAGE_LINE] = historicalAliasSource()
       }
     }
 
   @Test
-  fun `runWork fulfills a saved legacy group before and after enabling cutover`() = runBlocking {
+  fun `runWork fulfills a legacy group and its rebuild after enabling cutover`() = runBlocking {
     val savedGroup = DirectWorkRouting(VISIBLE_LINE, HISTORICAL_STORAGE_LINE)
     runDirectWork(savedGroup) { modelLineMap[VISIBLE_LINE] = HISTORICAL_STORAGE_LINE }
     clearInvocations(modelLinesServiceMock, impressionMetadataServiceMock, requisitionsServiceMock)
-    runDirectWork(savedGroup) {
+    runDirectWork(savedGroup.copy(persistedKingdomLine = VISIBLE_LINE)) {
       modelLineDataSources[HISTORICAL_STORAGE_LINE] = historicalAliasSource()
     }
   }
@@ -301,40 +308,45 @@ class ResultsFulfillerAppTest {
   }
 
   @Test
-  fun `runWork keeps the selected Kingdom line when an override belongs to another external line`() =
-    runBlocking {
-      runDirectWork(
-        DirectWorkRouting(
-          OTHER_VISIBLE_LINE,
-          HISTORICAL_STORAGE_LINE,
-          kingdomLine = HISTORICAL_STORAGE_LINE,
-        )
-      ) {
-        modelLineDataSources[HISTORICAL_STORAGE_LINE] = historicalAliasSource()
-      }
+  fun `runWork reads an older cutover group using the selected line for Kingdom`() = runBlocking {
+    runDirectWork(
+      DirectWorkRouting(
+        VISIBLE_LINE,
+        HISTORICAL_STORAGE_LINE,
+        finalizing = true,
+        kingdomLine = HISTORICAL_STORAGE_LINE,
+      )
+    ) {
+      modelLineDataSources[HISTORICAL_STORAGE_LINE] = historicalAliasSource()
     }
+  }
 
   @Test
-  fun `runWork keeps the selected Kingdom line when the override uses another storage key`() =
-    runBlocking {
-      runDirectWork(
-        DirectWorkRouting(VISIBLE_LINE, OTHER_STORAGE_LINE, kingdomLine = OTHER_STORAGE_LINE)
-      ) {
-        modelLineDataSources[HISTORICAL_STORAGE_LINE] = historicalAliasSource()
-      }
+  fun `runWork uses the replacement line for Kingdom and storage`() = runBlocking {
+    runDirectWork(
+      DirectWorkRouting(
+        VISIBLE_LINE,
+        OTHER_STORAGE_LINE,
+        finalizing = true,
+        kingdomLine = OTHER_STORAGE_LINE,
+        persistedKingdomLine = OTHER_STORAGE_LINE,
+      )
+    ) {
+      modelLineDataSources[OTHER_STORAGE_LINE] = historicalAliasSource()
     }
+  }
 
   private data class DirectWorkRouting(
     val visibleLine: String,
     val storageLine: String,
     val finalizing: Boolean = false,
     val kingdomLine: String = visibleLine,
+    val persistedKingdomLine: String? = null,
   )
 
   private fun historicalAliasSource(): ResultsFulfillerParams.ModelLineDataSource =
     ResultsFulfillerParams.ModelLineDataSource.newBuilder()
       .setBlobUriPrefix("$IMPRESSIONS_METADATA_FILE_URI_PREFIX/history")
-      .setKingdomModelLine(VISIBLE_LINE)
       .build()
 
   private suspend fun runDirectWork(
@@ -424,6 +436,7 @@ class ResultsFulfillerAppTest {
         groupedRequisitions
           .toBuilder()
           .setSelectedModelLine(routing.storageLine)
+          .apply { routing.persistedKingdomLine?.let { setSelectedKingdomModelLine(it) } }
           .setRequireModelLineFinalization(routing.finalizing)
           .setReportInterval(
             interval {
@@ -474,10 +487,11 @@ class ResultsFulfillerAppTest {
     val kingdomLine = routing?.kingdomLine ?: visibleLine
     if (routing != null) {
       whenever(modelLinesServiceMock.getModelLine(any())).thenAnswer { invocation ->
-        if (invocation.getArgument<GetModelLineRequest>(0).name != kingdomLine) {
+        val requested = invocation.getArgument<GetModelLineRequest>(0).name
+        if (requested != kingdomLine && !(routing.finalizing && requested == visibleLine)) {
           throw Status.NOT_FOUND.asRuntimeException()
         }
-        modelLine { name = kingdomLine }
+        modelLine { name = requested }
       }
     }
 
@@ -533,7 +547,7 @@ class ResultsFulfillerAppTest {
         .hasMessageThat()
         .contains("Selected model line $storageLine has an unprocessed completion marker")
       verifyBlocking(modelLinesServiceMock) {
-        getModelLine(getModelLineRequest { name = visibleLine })
+        getModelLine(getModelLineRequest { name = kingdomLine })
       }
       return
     }

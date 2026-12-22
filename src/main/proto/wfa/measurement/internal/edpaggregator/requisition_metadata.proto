@@ -102,4 +102,5 @@ message ReportRoutingDecision {
   string selected_model_line = 5;
   google.protobuf.Timestamp cutover_time = 6;
   google.protobuf.Timestamp create_time = 7;
+  optional string selected_kingdom_model_line = 8;
 }

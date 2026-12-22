@@ -152,7 +152,6 @@ object RequisitionFetcherConfigValidator {
     ModelLineCutoverValidator.validate(
       cutovers,
       dispatchConfig.resultsFulfillerParams.modelLineMapMap.keys,
-      ResultsFulfillerParamsValidator.kingdomModelLines(dispatchConfig.resultsFulfillerParams),
     )
     for (cutover in cutovers) {
       val historical =

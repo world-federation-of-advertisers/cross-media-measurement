@@ -1710,6 +1710,7 @@ abstract class RequisitionMetadataServiceTest {
       }
       externalModelLine = "modelProviders/provider/modelSuites/suite/modelLines/external"
       selectedModelLine = historical
+      selectedKingdomModelLine = externalModelLine
       cutoverTime = timestamp { seconds = 200 }
     }
     val results = coroutineScope {
@@ -1723,7 +1724,12 @@ abstract class RequisitionMetadataServiceTest {
             service.resolveReportRoutingDecision(
               resolveReportRoutingDecisionRequest {
                 dataProviderResourceId = DATA_PROVIDER_RESOURCE_ID
-                this.candidate = candidate.copy { selectedModelLine = selected }
+                this.candidate =
+                  candidate.copy {
+                    selectedModelLine = selected
+                    selectedKingdomModelLine =
+                      if (selected == historical) externalModelLine else selected
+                  }
               }
             )
           }
@@ -1737,6 +1743,12 @@ abstract class RequisitionMetadataServiceTest {
     for (result in results) {
       assertThat(result.reportRoutingDecision.selectedModelLine)
         .isEqualTo(first.reportRoutingDecision.selectedModelLine)
+      assertThat(result.reportRoutingDecision.selectedKingdomModelLine)
+        .isEqualTo(
+          if (first.reportRoutingDecision.selectedModelLine == historical)
+            candidate.externalModelLine
+          else replacement
+        )
       assertThat(result.reportRoutingDecision.reportInterval).isEqualTo(candidate.reportInterval)
       assertThat(result.reportRoutingDecision.externalModelLine)
         .isEqualTo(candidate.externalModelLine)
@@ -1756,8 +1768,20 @@ abstract class RequisitionMetadataServiceTest {
       }
       externalModelLine = historical
       selectedModelLine = historical
+      selectedKingdomModelLine = externalModelLine
       cutoverTime = timestamp { seconds = 200 }
     }
+
+    val missingKingdomLine =
+      assertFailsWith<StatusRuntimeException> {
+        service.resolveReportRoutingDecision(
+          resolveReportRoutingDecisionRequest {
+            dataProviderResourceId = DATA_PROVIDER_RESOURCE_ID
+            this.candidate = candidate.copy { clearSelectedKingdomModelLine() }
+          }
+        )
+      }
+    assertThat(missingKingdomLine.status.code).isEqualTo(Status.Code.INVALID_ARGUMENT)
 
     val first =
       service.resolveReportRoutingDecision(
@@ -1770,13 +1794,19 @@ abstract class RequisitionMetadataServiceTest {
       service.resolveReportRoutingDecision(
         resolveReportRoutingDecisionRequest {
           dataProviderResourceId = DATA_PROVIDER_RESOURCE_ID
-          this.candidate = candidate.copy { selectedModelLine = replacement }
+          this.candidate =
+            candidate.copy {
+              selectedModelLine = replacement
+              clearSelectedKingdomModelLine()
+            }
         }
       )
 
     assertThat(first.created).isTrue()
     assertThat(second.created).isFalse()
     assertThat(second.reportRoutingDecision.selectedModelLine).isEqualTo(historical)
+    assertThat(second.reportRoutingDecision.selectedKingdomModelLine)
+      .isEqualTo(candidate.externalModelLine)
   }
 
   @Test
