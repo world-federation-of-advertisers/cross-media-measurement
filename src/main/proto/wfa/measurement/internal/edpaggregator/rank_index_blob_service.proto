@@ -27,8 +27,25 @@ option java_outer_classname = "RankIndexBlobServiceProto";
 
 // Service for managing `RankIndexBlob` resources.
 service RankIndexBlobService {
-  // Creates a new `RankIndexBlob`.
-  rpc CreateRankIndexBlob(CreateRankIndexBlobRequest) returns (RankIndexBlob);
+  // Allocates the destinations for a rank writer before it writes any bytes.
+  rpc CreateRankIndexPublicationAttempt(
+      CreateRankIndexPublicationAttemptRequest)
+      returns (RankIndexPublicationAttempt);
+
+  rpc ListRankIndexPublicationAttempts(ListRankIndexPublicationAttemptsRequest)
+      returns (ListRankIndexPublicationAttemptsResponse);
+
+  rpc AdmitRankIndexPublicationAttempt(AdmitRankIndexPublicationAttemptRequest)
+      returns (RankIndexPublicationAttempt);
+
+  rpc MarkRankIndexPublicationAttemptCleaned(
+      MarkRankIndexPublicationAttemptCleanedRequest)
+      returns (RankIndexPublicationAttempt);
+
+  // Deprecated: Publish an attempt-backed pair with BatchCreateRankIndexBlobs.
+  rpc CreateRankIndexBlob(CreateRankIndexBlobRequest) returns (RankIndexBlob) {
+    option deprecated = true;
+  }
 
   // Creates multiple `RankIndexBlob` resources in a single
   // request.
@@ -48,6 +65,77 @@ service RankIndexBlobService {
   // Soft-deletes multiple `RankIndexBlob` resources.
   rpc BatchDeleteRankIndexBlobs(BatchDeleteRankIndexBlobsRequest)
       returns (BatchDeleteRankIndexBlobsResponse);
+}
+
+message CreateRankIndexPublicationAttemptRequest {
+  string data_provider_resource_id = 1;
+  string raw_impression_upload_resource_id = 2;
+  string cmms_model_line = 3;
+  optional int64 pool_offset = 4;
+  string storage_root = 5;
+  string request_id = 6;
+}
+
+message RankIndexPublicationAttempt {
+  enum State {
+    STATE_UNSPECIFIED = 0;
+    PENDING = 1;
+    COMMITTED = 2;
+    EXPIRED = 3;
+    CLEANED = 4;
+  }
+
+  string data_provider_resource_id = 1;
+  string raw_impression_upload_resource_id = 2;
+  string attempt_id = 3;
+  string snapshot_uri = 4;
+  string day_only_uri = 5;
+  // Server-assigned deadline for registering an unpublished pair.
+  google.protobuf.Timestamp expire_time = 6;
+  string cmms_model_line = 7;
+  optional int64 pool_offset = 8;
+  string storage_root = 9;
+  State state = 10;
+  // Whether the final absence check can begin. Only set by List.
+  bool cleanup_ready = 11;
+  string storage_bucket = 12;
+}
+
+message ListRankIndexPublicationAttemptsRequest {
+  string data_provider_resource_id = 1;
+  string storage_bucket = 2;
+  int32 page_size = 3;
+  RankIndexPublicationAttemptPageToken page_token = 4;
+  string raw_impression_upload_resource_id = 5;
+  RankIndexPublicationAttempt.State state = 6;
+}
+
+message RankIndexPublicationAttemptPageToken {
+  string data_provider_resource_id = 1;
+  string storage_bucket = 2;
+  google.protobuf.Timestamp expire_time = 3;
+  string attempt_id = 4;
+  google.protobuf.Timestamp scan_time = 5;
+  string raw_impression_upload_resource_id = 6;
+  RankIndexPublicationAttempt.State state = 7;
+}
+
+message ListRankIndexPublicationAttemptsResponse {
+  repeated RankIndexPublicationAttempt rank_index_publication_attempts = 1;
+  RankIndexPublicationAttemptPageToken next_page_token = 2;
+}
+
+message AdmitRankIndexPublicationAttemptRequest {
+  string data_provider_resource_id = 1;
+  string raw_impression_upload_resource_id = 2;
+  string attempt_id = 3;
+  string request_id = 4;
+}
+
+message MarkRankIndexPublicationAttemptCleanedRequest {
+  string data_provider_resource_id = 1;
+  string raw_impression_upload_resource_id = 2;
+  string attempt_id = 3;
 }
 
 // Request message for CreateRankIndexBlob.
@@ -73,8 +161,12 @@ message BatchCreateRankIndexBlobsRequest {
   // Resource ID of the parent upload.
   string raw_impression_upload_resource_id = 2;
 
-  // Individual create requests. Maximum 50 per batch.
+  // Exactly two create requests: the allocated SNAPSHOT and DAY_ONLY blobs.
   repeated CreateRankIndexBlobRequest requests = 3;
+
+  // Required. The admitted publication attempt that allocated both
+  // destinations.
+  string publication_attempt_id = 4;
 }
 
 // Response message for BatchCreateRankIndexBlobs.

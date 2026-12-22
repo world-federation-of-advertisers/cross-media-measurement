@@ -28,6 +28,7 @@ import io.grpc.Status
 import io.grpc.StatusException
 import io.grpc.StatusRuntimeException
 import io.opentelemetry.api.GlobalOpenTelemetry
+import io.opentelemetry.api.common.AttributeKey
 import io.opentelemetry.api.trace.Span
 import io.opentelemetry.api.trace.SpanContext
 import io.opentelemetry.api.trace.TraceFlags
@@ -391,6 +392,7 @@ class RequisitionFetcherTest {
     clock: Clock = Clock.fixed(DEFAULT_TEST_TIME, ZoneOffset.UTC),
     modelLineCutovers: List<ModelLineCutover> = emptyList(),
     legacyModelLineMap: Map<String, String> = emptyMap(),
+    checkpointPass: (suspend (Instant, Boolean) -> FetcherPassCheckpointState)? = null,
   ): RequisitionFetcher {
     val validator =
       RequisitionsValidator(
@@ -425,6 +427,7 @@ class RequisitionFetcherTest {
       maxTotalBufferedBytes = maxTotalBufferedBytes,
       maxRequisitionsPerGroup = maxRequisitionsPerGroup,
       metrics = metrics,
+      checkpointPass = checkpointPass,
     )
   }
 
@@ -1249,6 +1252,7 @@ class RequisitionFetcherTest {
         }
       }
 
+    val outcomes = mutableListOf<Boolean>()
     for (invalidWorkItem in listOf("", "workItems/a-different-work-item")) {
       whenever(requisitionMetadataServiceMock.listRequisitionMetadata(any()))
         .thenReturn(
@@ -1265,9 +1269,17 @@ class RequisitionFetcherTest {
           }
         )
 
-      createFetcher(workItemDispatcher = dispatcher).fetchAndStoreRequisitions()
+      createFetcher(
+          workItemDispatcher = dispatcher,
+          checkpointPass = { _, failed ->
+            outcomes += failed
+            FetcherPassCheckpointState(1, null)
+          },
+        )
+        .fetchAndStoreRequisitions()
     }
 
+    assertThat(outcomes).containsExactly(true, true)
     assertThat(dispatchCount).isEqualTo(0)
     assertThat(queueRequisitionMetadataRequests).isEmpty()
     assertThat(counterValue("edpa.requisition_fetcher.report_failures")).isEqualTo(2)
@@ -2724,7 +2736,15 @@ class RequisitionFetcherTest {
       listRequisitionMetadataResponse {}
     }
 
-    createFetcher().fetchAndStoreRequisitions()
+    val outcomes = mutableListOf<Boolean>()
+    createFetcher(
+        checkpointPass = { _, failed ->
+          outcomes += failed
+          FetcherPassCheckpointState(1, null)
+        }
+      )
+      .fetchAndStoreRequisitions()
+    assertThat(outcomes).containsExactly(true)
 
     assertThat(blobsList()).hasLength(1)
     val failuresMetric =
@@ -2734,6 +2754,76 @@ class RequisitionFetcherTest {
     assertThat(failuresMetric).isNotNull()
     val failuresValue = (failuresMetric!!.longSumData.points.first() as LongPointData).value
     assertThat(failuresValue).isEqualTo(1)
+  }
+
+  @Test
+  fun `multiple report failures and a later empty pass each publish one outcome`() = runBlocking {
+    val outcomes = mutableListOf<Boolean>()
+    val checkpoint: suspend (Instant, Boolean) -> FetcherPassCheckpointState = { _, failed ->
+      outcomes += failed
+      FetcherPassCheckpointState(outcomes.size.toLong(), null)
+    }
+    val specification =
+      TestRequisitionData.MEASUREMENT_SPEC.copy {
+        reportingMetadata = MeasurementSpecKt.reportingMetadata { report = "other-report" }
+      }
+    val other =
+      TestRequisitionData.REQUISITION.copy {
+        name = "${TestRequisitionData.EDP_NAME}/requisitions/foo2"
+        measurementSpec = signMeasurementSpec(specification, TestRequisitionData.MC_SIGNING_KEY)
+      }
+    whenever(requisitionsServiceMock.listRequisitions(any()))
+      .thenReturn(
+        listRequisitionsResponse { requisitions += listOf(TestRequisitionData.REQUISITION, other) },
+        listRequisitionsResponse {},
+      )
+    whenever(requisitionMetadataServiceMock.listRequisitionMetadata(any()))
+      .thenThrow(RuntimeException("metadata unavailable"))
+
+    createFetcher(checkpointPass = checkpoint).fetchAndStoreRequisitions()
+    assertThat(counterValue("edpa.requisition_fetcher.report_failures")).isEqualTo(2)
+    assertThat(outcomes).containsExactly(true)
+
+    createFetcher(checkpointPass = checkpoint).fetchAndStoreRequisitions()
+    assertThat(outcomes).containsExactly(true, false).inOrder()
+  }
+
+  @Test
+  fun `a failed checkpoint publishes a gap and preserves the completed heartbeat`() = runBlocking {
+    whenever(requisitionsServiceMock.listRequisitions(any()))
+      .thenReturn(listRequisitionsResponse {})
+    createFetcher(checkpointPass = { _, _ -> error("checkpoint unavailable") })
+      .fetchAndStoreRequisitions()
+
+    val metrics = metricReader.collectAllMetrics()
+    val heartbeat = metrics.single { it.name == "edpa.requisition_fetcher.fetch_latency" }
+    assertThat(heartbeat.histogramData.points.single().count).isEqualTo(1)
+    val gap =
+      metrics
+        .single { it.name == "edpa.requisition_fetcher.report_failure_checkpoint" }
+        .longGaugeData
+        .points
+        .single()
+    assertThat(gap.attributes.get(AttributeKey.stringKey("edpa_fetcher_pass_state")))
+      .isEqualTo("checkpoint_gap")
+    assertThat(gap.value).isEqualTo(DEFAULT_TEST_TIME.toEpochMilli())
+  }
+
+  @Test
+  fun `an aborted pass writes no checkpoint`() = runBlocking {
+    whenever(requisitionsServiceMock.listRequisitions(any()))
+      .thenThrow(RuntimeException("Kingdom unavailable"))
+    val outcomes = mutableListOf<Boolean>()
+    assertFailsWith<Exception> {
+      createFetcher(
+          checkpointPass = { _, failed ->
+            outcomes += failed
+            FetcherPassCheckpointState(1, null)
+          }
+        )
+        .fetchAndStoreRequisitions()
+    }
+    assertThat(outcomes).isEmpty()
   }
 
   @Test

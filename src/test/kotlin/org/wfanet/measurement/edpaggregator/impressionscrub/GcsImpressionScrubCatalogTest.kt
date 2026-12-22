@@ -1,0 +1,256 @@
+// Copyright 2026 The Cross-Media Measurement Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     https://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package org.wfanet.measurement.edpaggregator.impressionscrub
+
+import com.google.common.truth.Truth.assertThat
+import java.time.Instant
+import kotlin.test.assertFailsWith
+import kotlinx.coroutines.flow.asFlow
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertThrows
+import org.junit.Test
+import org.mockito.kotlin.mock
+import org.mockito.kotlin.never
+import org.mockito.kotlin.verifyBlocking
+import org.mockito.kotlin.verifyNoInteractions
+import org.mockito.kotlin.whenever
+import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionDeletionCoordinator.PublicationProgress
+import org.wfanet.measurement.edpaggregator.impressionscrub.ImpressionScrubPublicationStore.Publication
+import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionScrubParams.InputFormat
+
+class GcsImpressionScrubCatalogTest {
+  @Test
+  fun `reconciles a prepared publication before clearing staging`() =
+    runBlocking<Unit> {
+      val old = ScrubObjectVersion("gs://test/raw/object", 11L)
+      val staged =
+        ScrubObjectVersion("gs://staging/private-stage/all-identities-v1-scrubbed.parquet", 21L)
+      val installed = old.copy(generation = 16L)
+      val request =
+        ImpressionScrubRequest(
+          ImpressionScrubScope.ReferenceBuckets("dataProviders/edp", "bucket", false),
+          ScrubObjectVersion("gs://staging/edp/input", 24L),
+          InputFormat.PLAINTEXT,
+        )
+      val versions: GcsImpressionScrubVersions = mock()
+      whenever(versions.isCurrent(old)).thenReturn(true)
+      whenever(versions.publish(old, staged)).thenReturn(installed)
+      whenever(versions.reconcile(old, staged)).thenReturn(installed)
+
+      val store = Store(old)
+      val prefix = "gs://staging/private-stage"
+      val attempt = ImpressionScrubAttempt(request, 1)
+      val catalog = GcsImpressionScrubCatalog(store, versions, stagingPrefixFor = { prefix })
+      assertThrows(IllegalStateException::class.java) {
+        runBlocking { catalog.withScope(request, attempt) { it.publishIfCurrent(old, staged) } }
+      }
+      assertThat(store.active).isEqualTo(old)
+      assertThat(store.prepared).isEqualTo(Publication(old, staged))
+      verifyBlocking(versions, never()) {
+        purgeStagedReplacements(prefix + "/" + attempt.operationId, 1)
+      }
+
+      store.gateBlocked = true
+      val pinned =
+        assertThrows(IllegalStateException::class.java) {
+          runBlocking {
+            catalog.withScope(request, attempt) { error("Must recheck before processing files") }
+          }
+        }
+      assertThat(pinned).hasMessageThat().isEqualTo("Still pinned")
+      assertThat(store.prepared).isNull()
+      store.gateBlocked = false
+      catalog.withScope(request, attempt) {
+        assertThat(store.active).isEqualTo(installed)
+        assertThat(store.prepared).isNull()
+      }
+
+      verifyBlocking(versions) { purgeStagedReplacements(prefix + "/" + attempt.operationId, 1) }
+      verifyBlocking(versions) { publish(old, staged) }
+      verifyBlocking(versions) { reconcile(old, staged) }
+    }
+
+  @Test
+  fun `a current deletion plan cannot resume an older prepared raw replacement`() =
+    runBlocking<Unit> {
+      val original = ScrubObjectVersion("gs://test/raw/object", 11L)
+      val staged = ScrubObjectVersion("gs://staging/private-stage/legacy.parquet", 21L)
+      val request =
+        ImpressionScrubRequest(
+          ImpressionScrubScope.ReferenceBuckets("dataProviders/edp", "bucket", false),
+          ScrubObjectVersion("gs://staging/edp/input", 24L),
+          InputFormat.PLAINTEXT,
+        )
+      val versions: GcsImpressionScrubVersions = mock()
+      val manifests = ImpressionDeletionManifests(MemoryImpressionDeletionManifestObjects())
+      val plan = manifests.seal(1, ImpressionDeletionBatchConfiguration(), flowOf())
+      val store = Store(original)
+      val catalog =
+        GcsImpressionScrubCatalog(store, versions, stagingPrefixFor = { "gs://staging" })
+      val files: ImpressionScrubFiles = mock()
+      val finalizer =
+        ImpressionDeletionFinalizer(
+          catalog,
+          files,
+          ImpressionDeletionLivePublisher(files, 1, maxPublicationsInParallel = 1),
+          emptyMap(),
+          1,
+        )
+      val context =
+        ImpressionDeletionBatchStager.Context(
+          manifests = manifests,
+          inventory = flowOf(),
+          stillRegistered = { it.toSet() },
+          eligibleColumns = setOf("bucket"),
+          protectedEventIdColumns = setOf("event_id"),
+          canPurgeRankMaps = false,
+          cleanupStaging = { error("Must not clean up an unfinished request") },
+        )
+
+      val progress: PublicationProgress = mock()
+
+      for (pending in
+        listOf(
+          Publication(original, staged),
+          Publication(
+            original,
+            staged,
+            destinationUri = "gs://test/managed/file",
+            relocatedRaw = true,
+          ),
+        )) {
+        store.prepared = pending
+        val refusal =
+          assertFailsWith<IllegalStateException> {
+            finalizer.apply(request, plan, context, ImpressionScrubAttempt(request, 2), progress)
+          }
+        assertThat(refusal).hasMessageThat().contains("without clearing all configured identities")
+        assertThat(store.prepared).isEqualTo(pending)
+        assertThat(store.active).isEqualTo(original)
+      }
+      verifyNoInteractions(versions, progress)
+    }
+
+  @Test
+  fun `a staged receipt can only update its exact live generation`() =
+    runBlocking<Unit> {
+      val original = ScrubObjectVersion("gs://test/raw/file", 11)
+      val stale = original.copy(generation = 9)
+      val staged = ScrubObjectVersion("gs://staging/batched/verified", 20)
+      val installed = original.copy(generation = 12)
+      val request =
+        ImpressionScrubRequest(
+          ImpressionScrubScope.ReferenceBuckets("dataProviders/edp", "bucket", false),
+          ScrubObjectVersion("gs://staging/edp/input", 21),
+          InputFormat.PLAINTEXT,
+        )
+      val versions: GcsImpressionScrubVersions = mock()
+      whenever(versions.isCurrent(original)).thenReturn(true)
+      whenever(versions.isCurrent(stale)).thenReturn(false)
+      whenever(versions.publish(original, staged)).thenReturn(installed)
+      val store = Store(original, failFirstCommit = false)
+      val catalog =
+        GcsImpressionScrubCatalog(store, versions, stagingPrefixFor = { "gs://staging" })
+
+      catalog.withScope(request, ImpressionScrubAttempt(request, 1)) { scope ->
+        assertThat(scope.publishIfCurrent(stale, staged)).isFalse()
+        assertThat(store.prepared).isNull()
+        assertThat(scope.publishIfCurrent(original, staged)).isTrue()
+      }
+
+      assertThat(store.active).isEqualTo(installed)
+      verifyBlocking(versions, never()) { publish(stale, staged) }
+    }
+
+  @Test
+  fun `relocation copies to the destination returned by the publication store`() =
+    runBlocking<Unit> {
+      val original = ScrubObjectVersion("gs://test/raw/displaced.parquet", 11)
+      val staged = ScrubObjectVersion("gs://staging/verified.parquet", 20)
+      val installed = ScrubObjectVersion("gs://test/managed/selected.parquet", 12)
+      val cutoff = Instant.ofEpochSecond(100)
+      val request =
+        ImpressionScrubRequest(
+          ImpressionScrubScope.ReferenceBuckets("dataProviders/edp", "bucket", false),
+          ScrubObjectVersion("gs://staging/edp/input", 21),
+          InputFormat.PLAINTEXT,
+          rawVersionCutoff = cutoff,
+        )
+      val versions: GcsImpressionScrubVersions = mock()
+      whenever(versions.relocateRaw(original, staged, installed.uri, cutoff)).thenReturn(installed)
+      val store = Store(original, failFirstCommit = false, managedDestination = installed.uri)
+      val catalog =
+        GcsImpressionScrubCatalog(store, versions, stagingPrefixFor = { "gs://staging" })
+
+      catalog.withScope(request, ImpressionScrubAttempt(request, 1)) { scope ->
+        scope.publishRelocatedRaw(original, staged)
+      }
+
+      assertThat(store.active).isEqualTo(installed)
+      verifyBlocking(versions) { relocateRaw(original, staged, installed.uri, cutoff) }
+      verifyBlocking(versions, never()) { publish(original, staged) }
+    }
+
+  private class Store(
+    var active: ScrubObjectVersion,
+    private var failFirstCommit: Boolean = true,
+    private val managedDestination: String? = null,
+  ) : ImpressionScrubPublicationStore, ImpressionScrubPublicationStore.Scope {
+    var prepared: Publication? = null
+    var gateBlocked = false
+    override val eventIdColumns: Set<String> = setOf("event_id")
+
+    override suspend fun withFencedScope(
+      request: ImpressionScrubRequest,
+      attempt: ImpressionScrubAttempt,
+      releaseOnSuccess: (suspend () -> Unit)?,
+      block: suspend (ImpressionScrubPublicationStore.Scope) -> Unit,
+    ) {
+      block(this)
+      releaseOnSuccess?.invoke()
+    }
+
+    override fun pendingPublications() =
+      listOfNotNull(prepared)
+        .also { check(it.isNotEmpty() || !gateBlocked) { "Still pinned" } }
+        .asFlow()
+
+    override suspend fun prepareRaw(publication: Publication): Publication {
+      check(publication.destinationUri == publication.original.uri)
+      val prepared =
+        if (publication.relocatedRaw) {
+          publication.copy(destinationUri = checkNotNull(managedDestination))
+        } else publication
+      prepare(prepared)
+      return prepared
+    }
+
+    override suspend fun prepare(publication: Publication) {
+      check(prepared == null && publication.original == active)
+      prepared = publication
+    }
+
+    override suspend fun commit(publication: Publication, published: ScrubObjectVersion) {
+      check(publication == prepared)
+      if (failFirstCommit) {
+        failFirstCommit = false
+        error("Catalog commit was unavailable")
+      }
+      active = published
+      prepared = null
+    }
+  }
+}

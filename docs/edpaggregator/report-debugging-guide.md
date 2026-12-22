@@ -162,6 +162,13 @@ project IDs in `report_trace_observability_projects`. Terraform grants the
 service account read access to Reporting Spanner and Postgres, Cloud Logging,
 and Cloud Trace; it does not grant mutation access to Reporting storage.
 
+For the Halo dev, head, and QA deployments, set the
+`REPORT_TRACE_OPERATOR_MEMBERS_JSON` environment secret to a JSON object
+mapping stable, opaque aliases such as `operator-1` to IAM principals. Terraform
+shows the aliases in plan output. Declare each principal once across the
+secret and `report_trace_operators`. Use `{}` for an environment with no private
+grants.
+
 After applying Terraform, create impersonated Application Default Credentials
 and read the exact Cloud SQL IAM username from the outputs:
 
@@ -817,9 +824,25 @@ Useful metric families (all under the `edpa.*` namespace unless noted):
 | Fetcher throughput/health | `edpa.requisition_fetcher.requisitions_fetched`, `edpa.requisition_fetcher.storage_writes`, `edpa.requisition_fetcher.report_failures`, `edpa.requisition_fetcher.report_refusals`, `edpa.requisition_fetcher.fetch_latency` | whether S4-A stage 2 is fetching, storing, and how many reports it is failing/refusing |
 | Impression data availability | `edpa.data_availability.records_synced`, `edpa.data_availability.cmms_rpc_errors`, `edpa.data_availability.sync_duration`, `edpa.data_availability.date_count` | whether the EDP's impression metadata is being registered (a precondition for S4-A fulfillment), and Kingdom RPC errors during sync |
 | Fulfillment | `edpa.results_fulfiller.requisitions_processed` (dimensioned by `status`=`success`/`failure`), `edpa.results_fulfiller.requisition_fulfillment_latency`, `edpa.results_fulfiller.report_fulfillment_latency` | whether S4-A stage 4 is processing and succeeding (`status=failure` counts failures) |
+| Frequency vector clipping | `edpa.results_fulfiller.frequency_vector_impressions_clipped` | TrusTEE v2 base-vector impression excess after the first acknowledged fulfillment, when the EDP opts in, uses `UNNOISED` mode, and configures and meets both minimum thresholds |
 | Work dispatch | RequisitionFetcher logs and `RequisitionMetadata.WorkItem` | whether S4-A dispatched a WorkItem to the results-fulfiller queue |
 | Event-group sync | `edpa.event_group.sync_success`, `edpa.event_group.sync_failure`, `edpa.event_group.invalid_event_group_failure`, `edpa.event_group.sync_deleted`, `edpa.event_group.sync_latency` | event-group registration health; invalid input is counted separately from operational sync failures |
 | Duchy computation | Duchy mill emits `stage_wall_clock_duration_ms`, `crypto_wall_clock_duration_ms`, `crypto_cpu_duration_ms` | S5 stage progress / where a computation spends time or stalls |
+
+The EDPA clipping counter is a best-effort diagnostic for EDPs that set
+`enable_trus_tee_v2_clipping_metric: true` in their
+[config entry](deployment-guide.md#edp-config-event_data_provider_configs) and
+use explicit `UNNOISED` impression-count mode. It counts each impression
+discarded at the base vector's signed-byte limit of 127, before VID sampling.
+The EDP must set `k_anonymity_params`. The distinct VIDs that lost impressions
+and the total impressions lost must meet `min_users` and `min_impressions`,
+respectively. The counter is independent of `--log-measurement-values`.
+
+A vector contributes once after its first acknowledged fulfillment, including
+when several requisitions share it. A retried work item can rebuild a vector.
+The counter has no report or requisition labels. Increases over short intervals
+can expose an individual vector's clipped total. A committed fulfillment whose
+reply is lost can be missed. The count resets when the process restarts.
 
 The Kingdom also runs a synthetic end-to-end health prober
 (`MeasurementSystemProber`) that periodically creates and watches a probe
@@ -1287,8 +1310,16 @@ is stuck in `PENDING_COMPUTATION`, check the TrusTee mill MIG instance logs
   Causes: a misconfigured WIF provider, an unsigned or signature-mismatched mill
   image, `debug_mode` disallowed in the attestation condition, or the wrong
   impersonated service account.
-- `Failed to get DEK keyset ...` / `Failed to decrypt requisition data ...` — wrong
-  KEK URI or the decrypter service account lacks `cloudkms.cryptoKeyDecrypter`.
+- `Failed to decrypt DEK keyset ...` / `Failed to decrypt requisition data ...` —
+  inspect the underlying cause: the KEK URI may be wrong, the decrypter service
+  account may lack `cloudkms.cryptoKeyDecrypter`, or the ciphertext may be invalid.
+- Wrapped KMS HTTP **429/502/503/504** errors during client initialization or DEK
+  decryption trigger the mill's bounded computation-stage retries with backoff.
+  HTTP **500** is excluded because a generic server error does not establish a
+  temporary failure. Other rejected requests and cryptographic errors without a
+  retryable HTTP cause remain permanent failures. EDPA uses the same KMS HTTP
+  policy for DEK unwrapping, retrying only before emitting the first event batch
+  to prevent double-counting.
 - On the EDPA side (results-fulfiller, before it even ships), a TrusTEE requisition
   needs the re-encryption key mapping: `TrusTeeParams.kek_uri_to_key_name` in
   `ResultsFulfillerParams` (the `edp7-trustee-reencryption-key` mechanism) and a

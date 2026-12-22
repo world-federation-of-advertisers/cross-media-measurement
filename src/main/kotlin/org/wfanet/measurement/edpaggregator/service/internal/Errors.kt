@@ -21,6 +21,7 @@ import io.grpc.Status
 import io.grpc.StatusException
 import io.grpc.StatusRuntimeException
 import org.wfanet.measurement.common.grpc.Errors as CommonErrors
+import org.wfanet.measurement.common.grpc.asRuntimeException
 import org.wfanet.measurement.common.grpc.errorInfo
 import org.wfanet.measurement.internal.edpaggregator.ImpressionMetadataState
 import org.wfanet.measurement.internal.edpaggregator.PoolAssignmentState
@@ -32,6 +33,52 @@ import org.wfanet.measurement.internal.edpaggregator.VidLabelingState
 
 object Errors {
   const val DOMAIN = "internal.edpaggregator.halo-cmm.org"
+
+  const val RANK_ATTEMPT_PUBLICATION_CLOSED = "RANK_ATTEMPT_PUBLICATION_CLOSED"
+
+  fun rankAttemptPublicationClosed(): StatusRuntimeException =
+    Status.FAILED_PRECONDITION.withDescription("Rank attempt publication window is closed")
+      .asRuntimeException(
+        errorInfo {
+          domain = DOMAIN
+          reason = RANK_ATTEMPT_PUBLICATION_CLOSED
+        }
+      )
+
+  const val IMPRESSION_DELETION_ATTEMPT_SUPERSEDED = "IMPRESSION_DELETION_ATTEMPT_SUPERSEDED"
+
+  fun impressionDeletionAttemptSuperseded(): StatusRuntimeException =
+    Status.ABORTED.withDescription("A different WorkItem attempt owns this deletion transition")
+      .asRuntimeException(
+        errorInfo {
+          domain = DOMAIN
+          reason = IMPRESSION_DELETION_ATTEMPT_SUPERSEDED
+        }
+      )
+
+  const val UPLOAD_HEALING_IN_PROGRESS = "UPLOAD_HEALING_IN_PROGRESS"
+  const val IMPRESSION_DELETION_IN_PROGRESS = "IMPRESSION_DELETION_IN_PROGRESS"
+
+  fun impressionDeletionInProgress(status: Status): StatusRuntimeException =
+    status
+      .withDescription("Wait for the DataProvider's impression deletion to finish")
+      .asRuntimeException(
+        errorInfo {
+          domain = DOMAIN
+          reason = IMPRESSION_DELETION_IN_PROGRESS
+        }
+      )
+
+  fun uploadHealingInProgress(): StatusRuntimeException =
+    Status.FAILED_PRECONDITION.withDescription(
+        "Finish the DataProvider's pending correction or upload healing before deleting"
+      )
+      .asRuntimeException(
+        errorInfo {
+          domain = DOMAIN
+          reason = UPLOAD_HEALING_IN_PROGRESS
+        }
+      )
 
   enum class Reason {
     DATA_PROVIDER_MISMATCH,
@@ -46,6 +93,7 @@ object Errors {
     POOL_ASSIGNMENT_JOB_NOT_FOUND,
     POOL_ASSIGNMENT_JOB_STATE_INVALID,
     POOL_ASSIGNMENT_JOB_ALREADY_EXISTS,
+    POOL_ASSIGNMENT_NOT_READY,
     RAW_IMPRESSION_UPLOAD_ALREADY_EXISTS,
     RAW_IMPRESSION_UPLOAD_FILE_NOT_FOUND,
     RAW_IMPRESSION_UPLOAD_FILE_ALREADY_EXISTS,
@@ -673,6 +721,24 @@ class PoolAssignmentJobStateInvalidException(
       Errors.Metadata.POOL_ASSIGNMENT_JOB_STATE to actualState.name,
       Errors.Metadata.EXPECTED_POOL_ASSIGNMENT_JOB_STATES to
         expectedStates.joinToString(",") { state -> state.name },
+    ),
+    cause,
+  )
+
+/** Phase-0 evidence does not permit direct labeling of this model line. */
+class PoolAssignmentNotReadyException(
+  dataProviderResourceId: String,
+  rawImpressionUploadResourceId: String,
+  cmmsModelLine: String,
+  cause: Throwable? = null,
+) :
+  ServiceException(
+    Errors.Reason.POOL_ASSIGNMENT_NOT_READY,
+    "Pool assignment is not ready for direct labeling",
+    mapOf(
+      Errors.Metadata.DATA_PROVIDER_RESOURCE_ID to dataProviderResourceId,
+      Errors.Metadata.RAW_IMPRESSION_UPLOAD_RESOURCE_ID to rawImpressionUploadResourceId,
+      Errors.Metadata.CMMS_MODEL_LINE to cmmsModelLine,
     ),
     cause,
   )

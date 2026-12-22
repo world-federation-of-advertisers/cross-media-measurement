@@ -273,11 +273,7 @@ abstract class AbstractMeasurementConsumerSimulatorTest {
     }
   }
 
-  private suspend fun testVersionedPopulation(
-    configuredVersion: Int?,
-    specification: PopulationSpec,
-    filter: String,
-  ) {
+  private suspend fun testVersionedPopulation(specification: PopulationSpec, filter: String) {
     createPopulationSimulator()
       .testPopulation(
         "population-version-regression",
@@ -285,28 +281,22 @@ abstract class AbstractMeasurementConsumerSimulatorTest {
         POPULATION_MODEL_LINE,
         filter,
         VersionedEvent.getDescriptor(),
-        configuredVersion,
       )
   }
 
   @Test
-  fun `population expectation preserves historical version across backfill and config removal`() =
-    runBlocking {
-      for ((repositoryVersion, configuredVersion) in listOf(null to 1, 1 to 1, 1 to null)) {
-        clearInvocations(modelLinesServiceMock)
-        val priorThrottlerCalls = kingdomApiThrottler.invocationCount
-        stubPopulationResult(repositoryVersion)
-        testVersionedPopulation(
-          configuredVersion,
-          HISTORICAL_POPULATION,
-          "versioned_common.retired == 2",
-        )
-        verifyBlocking(modelLinesServiceMock) {
-          getModelLine(getModelLineRequest { name = POPULATION_MODEL_LINE })
-        }
-        assertThat(kingdomApiThrottler.invocationCount).isEqualTo(priorThrottlerCalls + 6)
+  fun `population expectation uses v1 whether the version is unset or explicit`() = runBlocking {
+    for (repositoryVersion in listOf(null, 1)) {
+      clearInvocations(modelLinesServiceMock)
+      val priorThrottlerCalls = kingdomApiThrottler.invocationCount
+      stubPopulationResult(repositoryVersion)
+      testVersionedPopulation(HISTORICAL_POPULATION, "versioned_common.retired == 2")
+      verifyBlocking(modelLinesServiceMock) {
+        getModelLine(getModelLineRequest { name = POPULATION_MODEL_LINE })
       }
+      assertThat(kingdomApiThrottler.invocationCount).isEqualTo(priorThrottlerCalls + 6)
     }
+  }
 
   @Test
   fun `population expectation uses newer model-line version for added field`() = runBlocking {
@@ -325,39 +315,18 @@ abstract class AbstractMeasurementConsumerSimulatorTest {
             .pack()
       }
     }
-    testVersionedPopulation(null, specification, "versioned_common.later == 2")
+    testVersionedPopulation(specification, "versioned_common.later == 2")
   }
 
   @Test
-  fun `population expectation rejects conflicting repository and configured versions`() =
-    runBlocking {
-      stubPopulationResult(3)
-      val error =
-        assertFailsWith<IllegalArgumentException> {
-          testVersionedPopulation(1, HISTORICAL_POPULATION, "versioned_common.retired == 2")
-        }
-      assertThat(error.message).contains("does not match")
-    }
-
-  @Test
-  fun `population expectation rejects missing repository and configured versions`() = runBlocking {
-    stubPopulationResult(null)
-    val error =
-      assertFailsWith<IllegalArgumentException> {
-        testVersionedPopulation(null, HISTORICAL_POPULATION, "versioned_common.retired == 2")
-      }
-    assertThat(error.message).contains("missing")
-  }
-
-  @Test
-  fun `population expectation does not fall back on repository read failure`() = runBlocking {
+  fun `population expectation does not default to v1 on repository read failure`() = runBlocking {
     stubPopulationResult(null)
     modelLinesServiceMock.stub {
       onBlocking { getModelLine(any()) }.thenThrow(Status.UNAVAILABLE.asRuntimeException())
     }
     val error =
       assertFailsWith<StatusException> {
-        testVersionedPopulation(1, HISTORICAL_POPULATION, "versioned_common.retired == 2")
+        testVersionedPopulation(HISTORICAL_POPULATION, "versioned_common.retired == 2")
       }
     assertThat(error.status.code).isEqualTo(Status.Code.UNAVAILABLE)
   }

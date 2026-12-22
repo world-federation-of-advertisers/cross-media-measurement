@@ -107,6 +107,7 @@ abstract class RequisitionGrouper(
                 entityId = eventGroup.entityKey.entityId
               }
           }
+          this.mediaTypes += eventGroup.mediaTypesList
         }
       }
     }

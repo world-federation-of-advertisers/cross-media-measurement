@@ -17,6 +17,7 @@ package org.wfanet.measurement.kingdom.deploy.common.server
 import com.google.protobuf.DescriptorProtos
 import com.google.protobuf.Descriptors
 import java.io.File
+import java.time.Duration
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.runInterruptible
 import org.wfanet.measurement.common.ProtoReflection
@@ -40,6 +41,9 @@ import picocli.CommandLine
 
 abstract class KingdomDataServer : Runnable {
   @CommandLine.Mixin private lateinit var serverFlags: CommonServer.Flags
+
+  protected val shutdownGracePeriod: Duration
+    get() = Duration.ofSeconds(serverFlags.shutdownGracePeriodSeconds.toLong())
 
   @CommandLine.Mixin private lateinit var serviceFlags: ServiceFlags
 

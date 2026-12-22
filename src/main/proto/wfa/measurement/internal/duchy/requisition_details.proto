@@ -124,6 +124,10 @@ message RequisitionDetails {
 
       // Values the `DataProvider` supplied alongside the frequency vector,
       // recorded for the mill to read inside the TEE.
+      //
+      // TODO(world-federation-of-advertisers/cross-media-measurement-api#325):
+      // Read both the plaintext and the encrypted form as
+      // `TrusTeeV2FulfillmentSpec` once that message is released.
       oneof details {
         // Serialized public API `TrusTeeV2FulfillmentSpec`, in the version
         // given by [RequisitionDetails.public_api_version][], when

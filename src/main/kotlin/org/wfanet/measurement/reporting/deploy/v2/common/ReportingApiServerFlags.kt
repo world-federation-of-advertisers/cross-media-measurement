@@ -199,15 +199,29 @@ class ReportingApiServerFlags {
       field = value
     }
 
-  // Create requests carry encrypted requisitions. A single Measurement avoids batch size errors;
-  // larger operator-selected batches retain adaptive size reduction and transport recovery.
+  @set:CommandLine.Option(
+    names = ["--reporting-metric-batch-concurrency"],
+    description =
+      [
+        "Maximum concurrent Reporting BatchCreateMetrics or BatchGetMetrics requests per Reports RPC."
+      ],
+    defaultValue = "16",
+  )
+  var reportingMetricBatchConcurrency: Int = 16
+    private set(value) {
+      require(value > 0) { "--reporting-metric-batch-concurrency must be greater than 0" }
+      field = value
+    }
+
+  // Create requests carry encrypted requisitions. Small batches leave headroom for large
+  // EventGroup selections; adaptive size reduction also covers larger configured batches.
   @set:CommandLine.Option(
     names = ["--kingdom-measurement-create-batch-size"],
     description =
       ["Maximum number of Measurements per Kingdom BatchCreateMeasurements request (1-50)."],
-    defaultValue = "1",
+    defaultValue = "2",
   )
-  var kingdomMeasurementCreateBatchSize: Int = 1
+  var kingdomMeasurementCreateBatchSize: Int = 2
     private set(value) {
       require(value in 1..50) { "--kingdom-measurement-create-batch-size must be between 1 and 50" }
       field = value
@@ -231,13 +245,12 @@ class ReportingApiServerFlags {
     names = ["--kingdom-measurement-batch-concurrency"],
     description =
       [
-        "Number of concurrent batch requests to the Kingdom's BatchCreateMeasurements and " +
-          "BatchGetMeasurements RPCs when dispatching or syncing Measurements for a Report or " +
-          "Metric."
+        "Maximum combined concurrent Kingdom BatchCreateMeasurements and BatchGetMeasurements " +
+          "requests across all Reports and Metrics handled by this process."
       ],
-    defaultValue = "16",
+    defaultValue = "32",
   )
-  var kingdomMeasurementBatchConcurrency: Int = 16
+  var kingdomMeasurementBatchConcurrency: Int = 32
     private set(value) {
       require(value > 0) { "--kingdom-measurement-batch-concurrency must be greater than 0" }
       field = value

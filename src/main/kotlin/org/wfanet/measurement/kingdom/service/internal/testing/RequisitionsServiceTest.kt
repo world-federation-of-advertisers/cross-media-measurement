@@ -39,6 +39,7 @@ import org.wfanet.measurement.internal.kingdom.AccountsGrpcKt.AccountsCoroutineI
 import org.wfanet.measurement.internal.kingdom.Certificate
 import org.wfanet.measurement.internal.kingdom.CertificatesGrpcKt.CertificatesCoroutineImplBase as CertificatesCoroutineService
 import org.wfanet.measurement.internal.kingdom.ComputationParticipantsGrpcKt.ComputationParticipantsCoroutineImplBase as ComputationParticipantsCoroutineService
+import org.wfanet.measurement.internal.kingdom.DataProvider
 import org.wfanet.measurement.internal.kingdom.DataProvidersGrpcKt.DataProvidersCoroutineImplBase as DataProvidersCoroutineService
 import org.wfanet.measurement.internal.kingdom.DuchyProtocolConfig
 import org.wfanet.measurement.internal.kingdom.FulfillRequisitionRequestKt.computedRequisitionParams
@@ -55,6 +56,7 @@ import org.wfanet.measurement.internal.kingdom.RequisitionDetailsKt
 import org.wfanet.measurement.internal.kingdom.RequisitionKt.parentMeasurement
 import org.wfanet.measurement.internal.kingdom.RequisitionRefusal
 import org.wfanet.measurement.internal.kingdom.RequisitionsGrpcKt.RequisitionsCoroutineImplBase as RequisitionsCoroutineService
+import org.wfanet.measurement.internal.kingdom.StreamRequisitionsRequest
 import org.wfanet.measurement.internal.kingdom.StreamRequisitionsRequestKt.FilterKt.after
 import org.wfanet.measurement.internal.kingdom.StreamRequisitionsRequestKt.filter
 import org.wfanet.measurement.internal.kingdom.cancelMeasurementRequest
@@ -259,6 +261,20 @@ abstract class RequisitionsServiceTest<T : RequisitionsCoroutineService> {
           state = Requisition.State.UNFULFILLED
         },
       )
+
+    val unfulfilledRequisitions =
+      service
+        .streamRequisitions(
+          streamRequisitionsRequest {
+            filter = filter {
+              externalDataProviderId = dataProvider.externalDataProviderId
+              states += Requisition.State.UNFULFILLED
+            }
+          }
+        )
+        .toList()
+    assertThat(unfulfilledRequisitions)
+      .containsExactly(requisitions.single { it.state == Requisition.State.UNFULFILLED })
   }
 
   @Test
@@ -451,6 +467,215 @@ abstract class RequisitionsServiceTest<T : RequisitionsCoroutineService> {
         .toList()
 
     assertThat(requisitions2).containsExactly(requisitions[1])
+  }
+
+  @Test
+  fun `streamRequisitions pages fulfilled and refused requisitions across providers`(): Unit =
+    runBlocking {
+      val consumer =
+        population.createMeasurementConsumer(
+          dataServices.measurementConsumersService,
+          dataServices.accountsService,
+        )
+      val provider1 = population.createDataProvider(dataServices.dataProvidersService)
+      val provider2 = population.createDataProvider(dataServices.dataProvidersService)
+
+      suspend fun createRequisition(name: String, provider: DataProvider): Requisition {
+        val measurement =
+          population.createDirectMeasurement(
+            dataServices.measurementsService,
+            consumer,
+            name,
+            provider,
+          )
+        return service
+          .streamRequisitions(
+            streamRequisitionsRequest {
+              filter = filter {
+                externalMeasurementConsumerId = measurement.externalMeasurementConsumerId
+                externalMeasurementId = measurement.externalMeasurementId
+              }
+            }
+          )
+          .first()
+      }
+
+      suspend fun fulfill(requisition: Requisition): Requisition =
+        service.fulfillRequisition(
+          fulfillRequisitionRequest {
+            externalRequisitionId = requisition.externalRequisitionId
+            nonce = NONCE_1
+            fulfillmentContext =
+              RequisitionDetailsKt.fulfillmentContext {
+                buildLabel = "metrics-test"
+                warnings += "test warning"
+              }
+            directParams = directRequisitionParams {
+              externalDataProviderId = requisition.externalDataProviderId
+              encryptedData = REQUISITION_ENCRYPTED_DATA
+              externalCertificateId = requisition.details.externalCertificateId
+              apiVersion = PUBLIC_API_VERSION
+            }
+          }
+        )
+
+      createRequisition("pending", provider2)
+      val fulfilled1 = fulfill(createRequisition("fulfilled 1", provider1))
+      val toRefuse = createRequisition("refused", provider2)
+      val refused =
+        service.refuseRequisition(
+          refuseRequisitionRequest {
+            externalDataProviderId = toRefuse.externalDataProviderId
+            externalRequisitionId = toRefuse.externalRequisitionId
+            refusal = REFUSAL
+          }
+        )
+      val fulfilled2 = fulfill(createRequisition("fulfilled 2", provider1))
+      val expected =
+        listOf(fulfilled1, refused, fulfilled2)
+          .sortedWith(
+            compareBy(
+              { it.updateTime.toInstant() },
+              { it.externalDataProviderId },
+              { it.externalRequisitionId },
+            )
+          )
+      suspend fun readPage(
+        cursor: Requisition? = null,
+        view: StreamRequisitionsRequest.View = StreamRequisitionsRequest.View.VIEW_UNSPECIFIED,
+      ): List<Requisition> =
+        service
+          .streamRequisitions(
+            streamRequisitionsRequest {
+              limit = 2
+              requisitionView = view
+              filter = filter {
+                states += Requisition.State.FULFILLED
+                states += Requisition.State.REFUSED
+                if (cursor != null) {
+                  after = after {
+                    updateTime = cursor.updateTime
+                    externalDataProviderId = cursor.externalDataProviderId
+                    externalRequisitionId = cursor.externalRequisitionId
+                  }
+                }
+              }
+            }
+          )
+          .toList()
+
+      val firstPage = readPage()
+      assertThat(firstPage).containsExactlyElementsIn(expected.take(2)).inOrder()
+      assertThat(readPage(firstPage.last())).containsExactly(expected.last())
+
+      val expectedMetrics =
+        expected.map { full ->
+          requisition {
+            externalMeasurementConsumerId = full.externalMeasurementConsumerId
+            externalMeasurementId = full.externalMeasurementId
+            externalRequisitionId = full.externalRequisitionId
+            externalDataProviderId = full.externalDataProviderId
+            updateTime = full.updateTime
+            state = full.state
+            if (full.details.hasFulfillmentContext()) {
+              details = requisitionDetails { fulfillmentContext = full.details.fulfillmentContext }
+            }
+            parentMeasurement = parentMeasurement {
+              apiVersion = full.parentMeasurement.apiVersion
+              measurementSpec = full.parentMeasurement.measurementSpec
+              protocolConfig = full.parentMeasurement.protocolConfig
+              createTime = full.parentMeasurement.createTime
+            }
+          }
+        }
+      val metricsView = StreamRequisitionsRequest.View.METRICS
+      val firstMetricsPage = readPage(view = metricsView)
+      assertThat(firstMetricsPage).containsExactlyElementsIn(expectedMetrics.take(2)).inOrder()
+      assertThat(readPage(firstMetricsPage.last(), metricsView))
+        .containsExactly(expectedMetrics.last())
+    }
+
+  @Test
+  fun `streamRequisitions preserves MPC details on filtered later pages`(): Unit = runBlocking {
+    val dataProvider = population.createDataProvider(dataServices.dataProvidersService)
+    val otherDataProvider = population.createDataProvider(dataServices.dataProvidersService)
+    val measurements =
+      (1..2).map { index ->
+        val measurementConsumer =
+          population.createMeasurementConsumer(
+            dataServices.measurementConsumersService,
+            dataServices.accountsService,
+          )
+        population.createLlv2Measurement(
+          dataServices.measurementsService,
+          measurementConsumer,
+          "measurement $index",
+          dataProvider,
+          otherDataProvider,
+        )
+      }
+    population.createDirectMeasurement(
+      dataServices.measurementsService,
+      population.createMeasurementConsumer(
+        dataServices.measurementConsumersService,
+        dataServices.accountsService,
+      ),
+      "other state",
+      dataProvider,
+    )
+    population.createLlv2Measurement(
+      dataServices.measurementsService,
+      population.createMeasurementConsumer(
+        dataServices.measurementConsumersService,
+        dataServices.accountsService,
+      ),
+      "other provider",
+      otherDataProvider,
+    )
+
+    // The measurement-parent read uses a different query from the DataProvider-parent read.
+    val expectedRequisitions =
+      measurements.map { measurement ->
+        service
+          .streamRequisitions(
+            streamRequisitionsRequest {
+              filter = filter {
+                externalMeasurementConsumerId = measurement.externalMeasurementConsumerId
+                externalMeasurementId = measurement.externalMeasurementId
+              }
+            }
+          )
+          .toList()
+          .single { it.externalDataProviderId == dataProvider.externalDataProviderId }
+      }
+    var previousRequisition: Requisition? = null
+    for (expected in expectedRequisitions) {
+      assertThat(expected.duchiesCount).isEqualTo(DUCHIES.size)
+      assertThat(expected.parentMeasurement.dataProvidersCount).isEqualTo(2)
+      val previous = previousRequisition
+      val page =
+        service
+          .streamRequisitions(
+            streamRequisitionsRequest {
+              filter = filter {
+                externalDataProviderId = dataProvider.externalDataProviderId
+                states += Requisition.State.PENDING_PARAMS
+                if (previous != null) {
+                  after = after {
+                    updateTime = previous.updateTime
+                    externalDataProviderId = previous.externalDataProviderId
+                    externalRequisitionId = previous.externalRequisitionId
+                  }
+                }
+              }
+              limit = 1
+            }
+          )
+          .toList()
+
+      assertThat(page).containsExactly(expected)
+      previousRequisition = page.single()
+    }
   }
 
   @Test

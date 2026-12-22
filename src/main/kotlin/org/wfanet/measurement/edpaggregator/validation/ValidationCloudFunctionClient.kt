@@ -34,12 +34,24 @@ import org.wfanet.measurement.api.v2alpha.DataProviderImpressionQueryResponse
  *
  * @param httpStatus the HTTP status code, or null if the request failed before receiving a
  *   response.
+ * @param errorType stable label for the failure, recorded in the `edp_validation.cf_errors` metric:
+ *   `http_<status>` for an HTTP response, [ERROR_TYPE_ID_TOKEN] when no ID token could be obtained,
+ *   and [ERROR_TYPE_REQUEST] for any other failure.
  */
 class CloudFunctionException(
   message: String,
   val httpStatus: Int? = null,
   cause: Throwable? = null,
-) : Exception(message, cause)
+  val errorType: String = if (httpStatus != null) "http_$httpStatus" else ERROR_TYPE_REQUEST,
+) : Exception(message, cause) {
+  companion object {
+    /** Error type when the request failed before receiving a response. */
+    const val ERROR_TYPE_REQUEST = "request_error"
+
+    /** Error type when no ID token could be obtained, so the request was not sent. */
+    const val ERROR_TYPE_ID_TOKEN = "id_token_error"
+  }
+}
 
 /**
  * HTTP client for calling a DataProvider's impression validation cloud function.
@@ -66,14 +78,24 @@ class ValidationCloudFunctionClient(
    * @param request the validation request to send.
    * @param timeout request timeout.
    * @return the parsed response.
-   * @throws CloudFunctionException if the call fails or returns a non-success status.
+   * @throws CloudFunctionException if no ID token can be obtained, or the call fails or returns a
+   *   non-success status.
    */
   fun call(
     endpointUri: String,
     request: DataProviderImpressionQueryRequest,
     timeout: Duration,
   ): DataProviderImpressionQueryResponse {
-    val idToken: IdToken = idTokenProvider.idTokenWithAudience(endpointUri, emptyList())
+    val idToken: IdToken =
+      try {
+        idTokenProvider.idTokenWithAudience(endpointUri, emptyList())
+      } catch (e: IOException) {
+        throw CloudFunctionException(
+          "Failed to obtain an ID token for $endpointUri",
+          cause = e,
+          errorType = CloudFunctionException.ERROR_TYPE_ID_TOKEN,
+        )
+      }
     val httpRequest =
       HttpRequest.newBuilder()
         .uri(URI.create(endpointUri))

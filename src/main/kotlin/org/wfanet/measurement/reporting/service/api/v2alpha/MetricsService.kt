@@ -360,6 +360,9 @@ class MetricsService(
       }
     }
 
+    // Shared by every incoming Metrics RPC: outer Report parallelism must not multiply this limit.
+    private val kingdomRpcSemaphore = Semaphore(kingdomMeasurementBatchConcurrency)
+
     private data class ResourceNameApiAuthenticationKey(
       val name: String,
       val apiAuthenticationKey: String,
@@ -697,13 +700,15 @@ class MetricsService(
           // Reuse the original requests: Kingdom may have committed before the response failed.
           val measurements =
             try {
-              batchCreateMeasurements(
-                  batchCreateMeasurementsRequest {
-                    parent = measurementConsumerCreds.resourceKey.toName()
-                    requests += items.map { it.request }
-                  }
-                )
-                .measurementsList
+              kingdomRpcSemaphore.withPermit {
+                batchCreateMeasurements(
+                    batchCreateMeasurementsRequest {
+                      parent = measurementConsumerCreds.resourceKey.toName()
+                      requests += items.map { it.request }
+                    }
+                  )
+                  .measurementsList
+              }
             } catch (e: StatusException) {
               if (e.status.code == Status.Code.INVALID_ARGUMENT) {
                 throw translateInvalidArgument(e, items)
@@ -1519,13 +1524,15 @@ class MetricsService(
                 )
               },
             ) { items ->
-              batchGetMeasurements(
-                  batchGetMeasurementsRequest {
-                    parent = measurementConsumerCreds.resourceKey.toName()
-                    names += items
-                  }
-                )
-                .measurementsList
+              kingdomRpcSemaphore.withPermit {
+                batchGetMeasurements(
+                    batchGetMeasurementsRequest {
+                      parent = measurementConsumerCreds.resourceKey.toName()
+                      names += items
+                    }
+                  )
+                  .measurementsList
+              }
             }
             .toList()
         return batchGetMeasurementsResponse { measurements += responses.flatten() }
@@ -1870,6 +1877,8 @@ class MetricsService(
         InternalErrors.Reason.REPORTING_WINDOW_RESULT_NOT_FOUND,
         InternalErrors.Reason.BASIC_REPORT_STATE_INVALID,
         InternalErrors.Reason.INVALID_BASIC_REPORT,
+        InternalErrors.Reason.REPORT_COMPUTATION_NOT_FOUND,
+        InternalErrors.Reason.REPORT_COMPUTATION_STATE_INVALID,
         null -> Status.INTERNAL.withCause(e).asRuntimeException()
       }
     }

@@ -48,6 +48,8 @@ _systemApiAddressName:   "edp-aggregator-system"
 	}
 }
 
+#ImpressionDeletionFixtureEnabled: string | *"false" @tag("impression_deletion_fixture_enabled")
+
 objectSets: [
 	defaultNetworkPolicies,
 	edpAggregator.serviceAccounts,
@@ -63,6 +65,14 @@ edpAggregator: #EdpAggregator & {
 
 	_edpAggregatorSecretName:  _secretName
 	_verboseGrpcServerLogging: true
+
+	if #ImpressionDeletionFixtureEnabled == "true" {
+		_enableScrubRelay: true
+		_scrubRankStoragePrefixes: ["edpa-scrub-cloud-fixture=gs://\(#GCloudProject)-edpa-scrub-fixture/ranks"]
+		_scrubOperatorCertFile:               "edpa_tee_app_tls.pem"
+		_impressionDeletionSubmitterCertFile: "data_availability_tls.pem"
+		_impressionDeletionDataProvider:      "dataProviders/edpa-scrub-cloud-fixture"
+	}
 
 	_spannerConfig: database: "edp-aggregator"
 

@@ -193,6 +193,7 @@ private fun run(
         authorization,
         SecureRandom().asKotlinRandom(),
         metricBatchSize = reportingApiServerFlags.reportingMetricBatchSize,
+        metricBatchConcurrency = reportingApiServerFlags.reportingMetricBatchConcurrency,
       )
       .withTrustedPrincipalAuthentication()
 

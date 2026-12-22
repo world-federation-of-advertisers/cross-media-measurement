@@ -16,7 +16,6 @@ package org.wfanet.measurement.eventdataprovider.requisition.v2alpha.common
 
 import com.google.protobuf.ByteString
 import it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap
-import java.util.Arrays
 import java.util.concurrent.ConcurrentLinkedQueue
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
@@ -74,7 +73,7 @@ private constructor(
      * Builds a parallel map using the default hash function and FastUtil backing map.
      *
      * @param populationSpec source population definition
-     * @param partitionCount upper bound on concurrent partitions used during hashing and population
+     * @param partitionCount upper bound on concurrent partitions used to populate the index map
      */
     @JvmStatic
     fun build(
@@ -89,7 +88,8 @@ private constructor(
      *
      * @param populationSpec source population definition
      * @param hashFunction hashing routine used for every VID
-     * @param partitionCount maximum partitions to schedule; useful for capping parallelism in tests
+     * @param partitionCount maximum partitions to schedule when populating the index map; useful
+     *   for capping parallelism in tests
      */
     @VisibleForTesting
     fun buildInternal(
@@ -99,28 +99,28 @@ private constructor(
     ): ParallelInMemoryVidIndexMap {
       VidIndexMap.validatePopulationSpec(populationSpec)
       val indexMap = Int2IntOpenHashMap().apply { defaultReturnValue(-1) }
-      val hashes: Array<VidAndHash> = generateHashes(populationSpec, hashFunction).copyOf()
-      Arrays.parallelSort(hashes)
-      populateIndexMap(hashes, indexMap, partitionCount = partitionCount)
+      // The same rank order the TrusTEE v2 Mill computes, from the same shared code.
+      val vids: IntArray = VidIndexMap.collectVids(populationSpec)
+      VidHashing.sortByRank(
+        vids,
+        parallelism = Runtime.getRuntime().availableProcessors(),
+        hashFunction = hashFunction,
+      )
+      populateIndexMap(vids, indexMap, partitionCount = partitionCount)
       return ParallelInMemoryVidIndexMap(populationSpec, indexMap)
     }
 
     /**
-     * Populates `indexMap` from the already sorted `hashesArray`, partitioning the work across
-     * coroutines and merging the FastUtil partial maps on completion.
+     * Populates `indexMap` with the index of each VID in [rankedVids], which is in rank order,
+     * partitioning the work across coroutines and merging the FastUtil partial maps on completion.
      */
     @VisibleForTesting
-    fun populateIndexMap(
-      hashesArray: Array<VidAndHash>,
-      indexMap: Int2IntOpenHashMap,
-      partitionCount: Int,
-    ) {
+    fun populateIndexMap(rankedVids: IntArray, indexMap: Int2IntOpenHashMap, partitionCount: Int) {
       val partialMaps = ConcurrentLinkedQueue<Int2IntOpenHashMap>()
-      applyPartitioned(hashesArray.size, partitionCount) { partition ->
+      applyPartitioned(rankedVids.size, partitionCount) { partition ->
         val partialMap = Int2IntOpenHashMap(partition.length).apply { defaultReturnValue(-1) }
         for (globalIndex in partition.startIndex until partition.endIndexExclusive) {
-          val vidAndHash = hashesArray[globalIndex]
-          partialMap.put(vidAndHash.vid, globalIndex)
+          partialMap.put(rankedVids[globalIndex], globalIndex)
         }
         partialMaps += partialMap
       }
