@@ -242,6 +242,12 @@ variable "event_group_sync_config" {
   })
 }
 
+variable "model_bindings_json" {
+  type        = string
+  description = "Trusted protobuf JSON model bindings generated from the ResultsFulfiller artifact mapping."
+  default     = null
+}
+
 variable "data_availability_sync_config" {
   description = "An object containing the local path of the DataAvailabilitySync config file and its destination path in Cloud Storage."
   type = object({
@@ -554,7 +560,7 @@ variable "data_availability_monitor_scheduler_config" {
 }
 
 variable "vid_labeling_workers" {
-  description = "Map of VID Labeling TEE apps (Phase 0/1/2): one Pub/Sub work queue and one Confidential Space MIG worker each."
+  description = "Map of VID Labeling and external upload validation TEE apps with one queue and Confidential Space MIG each."
   type = map(object({
     queue = object({
       topic_name            = string

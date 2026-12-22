@@ -245,6 +245,17 @@ locals {
     ]
   )
 
+  # Both the ResultsFulfiller arguments and the upload validation manifest consume
+  # the same trusted artifact mapping.
+  model_bindings = {
+    for model_line, population_spec_uri in var.edpa_model_line_population_spec_blob_uris :
+    model_line => {
+      populationSpecUri  = population_spec_uri
+      eventDescriptorUri = var.results_fulfiller_event_proto_descriptor_blob_uri
+      eventType          = var.results_fulfiller_event_template_type_name
+    }
+  }
+
   requisition_fulfiller_config = {
     queue = {
       subscription_name     = "results-fulfiller-subscription"
@@ -292,11 +303,11 @@ locals {
         # One --model-line group per model line, each with its own population
         # spec. The event template descriptor is shared by all lines.
         flatten([
-          for model_line, population_spec_blob_uri in var.edpa_model_line_population_spec_blob_uris : [
+          for model_line, binding in local.model_bindings : [
             "--model-line", model_line,
-            "--population-spec-file-blob-uri", population_spec_blob_uri,
-            "--event-template-descriptor-blob-uri", var.results_fulfiller_event_proto_descriptor_blob_uri,
-            "--event-template-type-name", var.results_fulfiller_event_template_type_name,
+            "--population-spec-file-blob-uri", binding.populationSpecUri,
+            "--event-template-descriptor-blob-uri", binding.eventDescriptorUri,
+            "--event-template-type-name", binding.eventType,
           ]
         ]),
         [
@@ -672,6 +683,39 @@ locals {
         ])
       }
     }
+    labeled_upload_validator = {
+      queue = {
+        topic_name            = "labeled-impression-validation-queue"
+        subscription_name     = "labeled-impression-validation-subscription"
+        ack_deadline_seconds  = 600
+        max_delivery_attempts = 5
+        minimum_backoff       = "10s"
+        maximum_backoff       = "600s"
+      }
+      worker = {
+        instance_template_name        = "labeled-upload-validator-template"
+        base_instance_name            = "labeled-upload-validator"
+        managed_instance_group_name   = "labeled-upload-validator-mig"
+        mig_service_account_name      = "labeled-upload-validator-sa"
+        single_instance_assignment    = 1
+        min_replicas                  = 0
+        max_replicas                  = var.labeled_upload_validator_max_replicas
+        machine_type                  = "n2d-standard-4"
+        java_tool_options             = "-Xmx8G -Djdk.util.jar.enableMultiRelease=false"
+        max_attempt_runtime_seconds   = 3300
+        docker_image                  = "ghcr.io/world-federation-of-advertisers/edp-aggregator/labeled_impression_validator:${var.image_tag}"
+        tee_signed_image_repo         = "ghcr.io/world-federation-of-advertisers/edp-aggregator/labeled_impression_validator"
+        mig_distribution_policy_zones = ["us-central1-a", "us-central1-b", "us-central1-c", "us-central1-f"]
+        app_flags = concat(local.vid_labeling_common_app_flags, [
+          "--subscription-id", "labeled-impression-validation-subscription",
+          "--availability-config-key", local.data_availability_sync_config.destination,
+          "--kingdom-public-api-target", var.kingdom_public_api_target,
+          "--kingdom-cert-collection-secret-id", local.trusted_root_ca_collection.secret_id,
+          ], var.labeled_upload_validator_quality_baseline_uri == "" ? [] : [
+          "--quality-baseline-uri", var.labeled_upload_validator_quality_baseline_uri,
+        ])
+      }
+    }
   }
 
   data_availability_sync_work_item_queue = {
@@ -788,6 +832,7 @@ module "edp_aggregator" {
   event_group_sync_config                               = local.event_group_sync_config
   event_group_sync_work_item_queue                      = local.event_group_sync_work_item_queue
   data_availability_sync_config                         = local.data_availability_sync_config
+  model_bindings_json                                   = jsonencode({ modelBindings = local.model_bindings })
   results_fulfiller_event_descriptor                    = local.results_fulfiller_event_descriptor
   results_fulfiller_population_spec                     = local.results_fulfiller_population_spec
   vid_labeler_population_spec                           = local.vid_labeler_population_spec
