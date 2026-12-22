@@ -30,6 +30,7 @@ import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpHandler
 import com.sun.net.httpserver.HttpServer
 import io.grpc.ForwardingServerCall
+import io.grpc.ForwardingServerCallListener
 import io.grpc.Metadata
 import io.grpc.ServerCall
 import io.grpc.ServerCallHandler
@@ -67,6 +68,8 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
@@ -131,6 +134,7 @@ import org.wfanet.measurement.common.toProtoTime
 import org.wfanet.measurement.config.securecomputation.WatchedPathKt.controlPlaneQueueSink
 import org.wfanet.measurement.config.securecomputation.WatchedPathKt.httpEndpointSink
 import org.wfanet.measurement.config.securecomputation.watchedPath
+import org.wfanet.measurement.edpaggregator.EncryptedStorage
 import org.wfanet.measurement.edpaggregator.ModelLineCutover
 import org.wfanet.measurement.edpaggregator.StorageConfig
 import org.wfanet.measurement.edpaggregator.dataavailability.DataAvailabilityBlobs
@@ -146,12 +150,12 @@ import org.wfanet.measurement.edpaggregator.deploy.gcloud.dataavailability.valid
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.InternalApiServices as EdpaInternalApiServices
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.testing.Schemata as EdpaSchemata
 import org.wfanet.measurement.edpaggregator.deploy.gcloud.vidlabeling.testing.VidLabelingDispatchWorkItemTestRunner
-import org.wfanet.measurement.edpaggregator.rawimpressions.EventIdDigest
-import org.wfanet.measurement.edpaggregator.rawimpressions.EventIdDigestExtractor
 import org.wfanet.measurement.edpaggregator.rawimpressions.GENERATION_PATH_PREFIX
 import org.wfanet.measurement.edpaggregator.rawimpressions.RankIndexStore
 import org.wfanet.measurement.edpaggregator.rawimpressions.RawImpressionFileMetadata
 import org.wfanet.measurement.edpaggregator.rawimpressions.SubpoolFingerprintsStore
+import org.wfanet.measurement.edpaggregator.rawimpressions.UserIdDigest
+import org.wfanet.measurement.edpaggregator.rawimpressions.UserIdDigestExtractor
 import org.wfanet.measurement.edpaggregator.rawimpressions.readEventDateFromFooter
 import org.wfanet.measurement.edpaggregator.resultsfulfiller.StorageEventReader
 import org.wfanet.measurement.edpaggregator.service.UploadHealingOperationKey
@@ -220,6 +224,7 @@ import org.wfanet.measurement.edpaggregator.vidlabeling.RawImpressionUploadManif
 import org.wfanet.measurement.edpaggregator.vidlabeling.RequestIds
 import org.wfanet.measurement.edpaggregator.vidlabeling.VidLabelingDispatchSequencer
 import org.wfanet.measurement.edpaggregator.vidlabeling.VidLabelingDispatcher
+import org.wfanet.measurement.edpaggregator.vidlabeling.VidLabelingMetadataReader
 import org.wfanet.measurement.edpaggregator.vidlabeling.VidLabelingMonitor
 import org.wfanet.measurement.edpaggregator.vidlabeling.VidLabelingMonitorMetrics
 import org.wfanet.measurement.edpaggregator.vidlabeling.WorkItemIds
@@ -232,10 +237,10 @@ import org.wfanet.measurement.edpaggregator.vidlabeling.healing.GrpcHealingOpera
 import org.wfanet.measurement.edpaggregator.vidlabeling.healing.RawImpressionUploadCorrectionPlanner
 import org.wfanet.measurement.edpaggregator.vidlabeling.healing.RecoverUploader
 import org.wfanet.measurement.edpaggregator.vidlabeling.healing.VidLabelingHealingController
-import org.wfanet.measurement.edpaggregator.vidrankbuilder.EventIdDigestBytes
 import org.wfanet.measurement.edpaggregator.vidrankbuilder.LastSeenDayBytes
 import org.wfanet.measurement.edpaggregator.vidrankbuilder.SubpoolRanker
 import org.wfanet.measurement.edpaggregator.vidrankbuilder.SubpoolRetention
+import org.wfanet.measurement.edpaggregator.vidrankbuilder.UserIdDigestBytes
 import org.wfanet.measurement.edpaggregator.vidrankbuilder.VidRankBuilder
 import org.wfanet.measurement.edpaggregator.vidrankbuilder.VidRankBuilderApp
 import org.wfanet.measurement.gcloud.spanner.testing.SpannerEmulatorDatabaseRule
@@ -286,6 +291,9 @@ data class PipelineHarnessConfig(
   val populationSpec: PopulationSpec? = null,
   val eventTemplateFieldMapping: Map<String, String> = emptyMap(),
   val fixedDoubleColumns: Map<String, Double> = emptyMap(),
+  val fixedStringColumns: Map<String, String> = emptyMap(),
+  val additionalEntityKeyColumns: Map<String, String> = emptyMap(),
+  val getModelLine: (suspend (GetModelLineRequest) -> ModelLine)? = null,
   val extraModelLines: List<ModelLineFixture> = emptyList(),
   val includeDefaultModelLines: Boolean = true,
   val externalModelLines: Set<String> = emptySet(),
@@ -314,6 +322,7 @@ data class ModelLineFixture(
   val memoized: Boolean,
   val activeStart: Instant,
   val activeEnd: Instant? = null,
+  val populationSpec: PopulationSpec? = null,
 )
 
 data class RawEventFixture(
@@ -326,7 +335,7 @@ data class RawEventFixture(
 )
 
 data class RankEntryFixture(
-  val digest: EventIdDigest,
+  val digest: UserIdDigest,
   val poolOffset: Long,
   val rank: Int,
   val lastSeen: LocalDate,
@@ -399,7 +408,8 @@ abstract class VidLabelingPipelineTestHarness(
       }
 
       override suspend fun getModelLine(request: GetModelLineRequest): ModelLine =
-        modelLines.single { it.name == request.name }
+        pipelineConfig.getModelLine?.invoke(request)
+          ?: modelLines.single { it.name == request.name }
     }
   protected val modelRolloutsService =
     object : ModelRolloutsGrpcKt.ModelRolloutsCoroutineImplBase() {
@@ -592,7 +602,11 @@ abstract class VidLabelingPipelineTestHarness(
     modelBlobUri = "file:///$fileBucket/$rootKey/models/model.riegeli"
     kekUri = "fake-kms://vid-labeling/$rootKey"
     fileStorage =
-      GenerationEnforcingStorageClient(FileSystemStorageClient(fileStorageRoot), fileStorageRoot)
+      GenerationEnforcingStorageClient(
+        FileSystemStorageClient(fileStorageRoot),
+        fileStorageRoot,
+        tempFolder.newFolder("rank-storage"),
+      )
     mapStorage = UriNormalizingStorageClient(fileStorage)
     metadataStorage = RecordingBlobMetadataStorageClient(fileStorage)
     kmsClient = TestEncryptedStorage.buildFakeKmsClient(kekUri, keyTemplate = "AES128_GCM")
@@ -645,7 +659,18 @@ abstract class VidLabelingPipelineTestHarness(
     workItemAttemptsStub =
       WorkItemAttemptsGrpcKt.WorkItemAttemptsCoroutineStub(workItemPublicServer.channel)
 
-    val modelLineConfig = modelLineConfig()
+    val configsByModelLine =
+      modelLineFixtures.associate { fixture ->
+        fixture.name to
+          modelLineConfig()
+            .toBuilder()
+            .apply {
+              if (fixture.populationSpec != null) {
+                populationSpecBlobUri = populationSpecUri(fixture)
+              }
+            }
+            .build()
+      }
     dispatchSequencer =
       VidLabelingDispatchSequencer(
         rawImpressionUploadStub = uploadsStub,
@@ -667,7 +692,7 @@ abstract class VidLabelingPipelineTestHarness(
         queueName = VID_LABELER_QUEUE,
         poolAssignerQueueName = POOL_ASSIGNER_QUEUE,
         numberOfShards = pipelineConfig.numberOfShards,
-        modelLineConfigs = modelLineFixtures.associate { it.name to modelLineConfig },
+        modelLineConfigs = configsByModelLine,
         validateEventTemplateVersion = { _, version ->
           EventTemplates.getPopulationFields(pipelineConfig.eventDescriptor, version)
         },
@@ -694,7 +719,7 @@ abstract class VidLabelingPipelineTestHarness(
         overrideModelLines = overrides,
         recoverySourceUpload = source,
         recoveryOperationId = operation,
-        modelLineConfigs = modelLineFixtures.associate { it.name to modelLineConfig },
+        modelLineConfigs = configsByModelLine,
         readEventDate = { uri -> readEventDate(uri) },
         readBlobMetadata = { key -> blobMetadata(key) },
         readBlobVersionMetadata = { key, generation -> blobVersionMetadata(key, generation) },
@@ -1006,6 +1031,27 @@ abstract class VidLabelingPipelineTestHarness(
             }
           }
         },
+        readBlobDetails = { uri, generation ->
+          val key = blobKey(uri)
+          val blob = fileStorage.getBlob(key) as? ConditionalOperationStorageClient.Blob
+          if (blob == null || blob.freshnessToken.toLong() != generation) {
+            null
+          } else {
+            val bytes = blob.read().flatten()
+            if (fileStorage.getFreshnessToken(key)?.toLong() != generation) null
+            else BlobDetails.parseFrom(bytes)
+          }
+        },
+        listBlobGenerations = { prefixUri ->
+          val prefixKey = blobKey(prefixUri)
+          val root = prefixUri.removeSuffix(prefixKey)
+          buildMap {
+            fileStorage.listBlobs(prefixKey).collect { blob ->
+              val generation = fileStorage.getFreshnessToken(blob.blobKey)?.toLong()
+              if (generation != null) put(root + blob.blobKey, generation)
+            }
+          }
+        },
         rpcThrottlers = VidLabelingRpcThrottlersTestHelper.alwaysReady(),
       )
     val operationStore =
@@ -1232,6 +1278,167 @@ abstract class VidLabelingPipelineTestHarness(
       uploadsStub,
     )
 
+  protected suspend fun seedCompletedRankerSiblings(workItem: WorkItem) {
+    val params =
+      workItem.workItemParams
+        .unpack(WorkItemParams::class.java)
+        .appParams
+        .unpack(VidRankBuilderParams::class.java)
+    val jobs = RankerJobServiceGrpcKt.RankerJobServiceCoroutineStub(edpaPublicServer.channel)
+    for (offset in listOf(100L, 200L)) {
+      val created =
+        jobs.createRankerJob(
+          org.wfanet.measurement.edpaggregator.v1alpha.createRankerJobRequest {
+            parent = params.rawImpressionUpload
+            requestId = java.util.UUID.randomUUID().toString()
+            rankerJob =
+              org.wfanet.measurement.edpaggregator.v1alpha.rankerJob {
+                cmmsModelLine = params.modelLine
+                poolOffsets += offset
+              }
+          }
+        )
+      val completed =
+        jobs.markRankerJobSucceeded(
+          org.wfanet.measurement.edpaggregator.v1alpha.markRankerJobSucceededRequest {
+            name = created.name
+            etag = created.etag
+            requestId = java.util.UUID.randomUUID().toString()
+          }
+        )
+      check(!completed.isLastJob)
+    }
+  }
+
+  protected suspend fun rankerStatesFor(workItem: WorkItem): Map<String, String> {
+    val params =
+      workItem.workItemParams
+        .unpack(WorkItemParams::class.java)
+        .appParams
+        .unpack(VidRankBuilderParams::class.java)
+    val jobs = RankerJobServiceGrpcKt.RankerJobServiceCoroutineStub(edpaPublicServer.channel)
+    return jobs
+      .listRankerJobs(
+        org.wfanet.measurement.edpaggregator.v1alpha.listRankerJobsRequest {
+          parent = params.rawImpressionUpload
+          filter =
+            org.wfanet.measurement.edpaggregator.v1alpha.ListRankerJobsRequestKt.filter {
+              cmmsModelLine = params.modelLine
+            }
+          pageSize = 100
+        }
+      )
+      .rankerJobsList
+      .associate { it.name to it.state.name }
+  }
+
+  protected suspend fun runPoolAssignerDirect(workItem: WorkItem) {
+    val rawParquetClient = { storageConfig: StorageConfig, kms: KmsClient ->
+      parquetClient(
+        kms,
+        if (storageConfig.blobPrefix?.startsWith("gs://") == true) Path("gs://$fileBucket/")
+        else Path("file:///$fileBucket"),
+      )
+    }
+    SubpoolAssignerApp(
+        subscriptionId = POOL_ASSIGNER_QUEUE,
+        queueSubscriber = workItemTransport,
+        parser = WorkItem.parser(),
+        workItemsClient = workItemsStub,
+        workItemAttemptsClient = workItemAttemptsStub,
+        vidRankBuilderQueue = RANK_BUILDER_QUEUE,
+        vidLabelerQueue = VID_LABELER_QUEUE,
+        vidLabelingJobsStub =
+          VidLabelingJobServiceGrpcKt.VidLabelingJobServiceCoroutineStub(edpaPublicServer.channel),
+        kmsClients = mapOf(providerName to kmsClient),
+        getSubpoolMapStorageConfig = {
+          StorageConfig(rootDirectory = fileStorageRoot, blobPrefix = it.blobPrefix)
+        },
+        getRawImpressionsStorageConfig = {
+          StorageConfig(rootDirectory = fileStorageRoot, blobPrefix = it.blobPrefix)
+        },
+        getModelStorageConfig = {
+          StorageConfig(rootDirectory = fileStorageRoot, blobPrefix = it.blobPrefix)
+        },
+        rawImpressionUploadsStub = uploadsStub,
+        rawImpressionUploadModelLinesStub = modelLineRowsStub,
+        rankerJobsStub =
+          RankerJobServiceGrpcKt.RankerJobServiceCoroutineStub(edpaPublicServer.channel),
+        poolAssignmentJobsStub =
+          PoolAssignmentJobServiceGrpcKt.PoolAssignmentJobServiceCoroutineStub(
+            edpaPublicServer.channel
+          ),
+        rawImpressionUploadFilesStub = filesStub,
+        buildParquetStorageClient = rawParquetClient,
+        buildSubpoolMapStorageClient = { mapStorage },
+        loadPoolEmitLabeler = { _, uri ->
+          VirtualPeoplePoolEmitLabeler.fromCompiledNodeBlob(
+            checkNotNull(fileStorage.getBlob(SelectedStorageClient.parseBlobUri(uri).key))
+              .read()
+              .flatten()
+          )
+        },
+        getSubpoolMapKekUri = { kekUri },
+        rpcThrottlers = VidLabelingRpcThrottlersTestHelper.alwaysReady(),
+      )
+      .runWork(workItem.workItemParams)
+  }
+
+  protected suspend fun poisonLosingShard(
+    workItem: WorkItem,
+    mark: org.wfanet.measurement.edpaggregator.v1alpha.MarkPoolAssignmentJobSucceededRequest,
+  ): List<String> {
+    val params =
+      workItem.workItemParams
+        .unpack(WorkItemParams::class.java)
+        .appParams
+        .unpack(org.wfanet.measurement.edpaggregator.v1alpha.SubpoolAssignerParams::class.java)
+    val client =
+      EncryptedStorage.buildEncryptedMesosStorageClient(
+        mapStorage,
+        kmsClient,
+        mark.encryptedDek.kekUri,
+        mark.encryptedDek,
+      )
+    return mark.poolOffsetsList.map { pool ->
+      val key =
+        SubpoolFingerprintsStore.shardSubpoolKey(
+          SelectedStorageClient.parseBlobUri(params.subpoolMapStorageParams.blobPrefix).key,
+          params.rawImpressionUpload,
+          params.modelLine,
+          params.shardIndex,
+          pool,
+          mark.encryptedDek,
+        )
+      client.writeBlob(
+        key,
+        flowOf(
+          org.wfanet.measurement.edpaggregator.v1alpha
+            .subpoolFingerprints {
+              poolOffset = pool
+              fingerprints = ByteString.copyFrom(ByteArray(12) { 0x7f.toByte() })
+            }
+            .toByteString()
+        ),
+      )
+      key
+    }
+  }
+
+  protected suspend fun winningPoolJob(
+    mark: org.wfanet.measurement.edpaggregator.v1alpha.MarkPoolAssignmentJobSucceededRequest
+  ): org.wfanet.measurement.edpaggregator.v1alpha.PoolAssignmentJob =
+    PoolAssignmentJobServiceGrpcKt.PoolAssignmentJobServiceCoroutineStub(edpaPublicServer.channel)
+      .getPoolAssignmentJob(
+        org.wfanet.measurement.edpaggregator.v1alpha.getPoolAssignmentJobRequest {
+          name = mark.name
+        }
+      )
+
+  protected suspend fun assertNoShardObjects(keys: List<String>) {
+    for (key in keys) assertThat(mapStorage.getBlob(key)).isNull()
+  }
+
   protected suspend fun runRankBuilderDirect(workItem: WorkItem): VidRankBuilder.Result {
     val params =
       workItem.workItemParams
@@ -1250,6 +1457,7 @@ abstract class VidLabelingPipelineTestHarness(
         pipelineConfig.retentionDays,
         runDate,
         throttlers,
+        rawImpressionUploadModelLinesStub = modelLineRowsStub,
       )
     val subpoolRanker =
       SubpoolRanker(
@@ -1257,12 +1465,11 @@ abstract class VidLabelingPipelineTestHarness(
         rankIndexStore,
         rankIndexBlobsStub,
         modelLineRowsStub,
-        retention,
         params.dataProvider,
         params.rawImpressionUpload,
         params.modelLine,
         params.allowedPriorSnapshotRawImpressionUploadsList.toSet(),
-        SelectedStorageClient.parseBlobUri(params.vidRankMapStorageParams.blobPrefix).key,
+        params.vidRankMapStorageParams.blobPrefix,
         params.encryptedSubpoolMapsDek.kekUri,
         params.encryptedSubpoolMapsDek,
         params.maxEventDate,
@@ -1275,9 +1482,11 @@ abstract class VidLabelingPipelineTestHarness(
       )
     return VidRankBuilder(
         subpoolRanker,
+        retention::deleteAgedBlobs,
         RankerJobServiceGrpcKt.RankerJobServiceCoroutineStub(edpaPublicServer.channel),
         modelLineRowsStub,
         VidLabelingJobServiceGrpcKt.VidLabelingJobServiceCoroutineStub(edpaPublicServer.channel),
+        uploadsStub,
         filesStub,
         workItemsStub,
         params.rawImpressionUpload,
@@ -1338,10 +1547,22 @@ abstract class VidLabelingPipelineTestHarness(
 
   protected suspend fun listHealingOperations(
     dataProviderName: String = providerName
-  ): List<UploadHealingOperation> =
-    operationsStub
-      .listUploadHealingOperations(listUploadHealingOperationsRequest { parent = dataProviderName })
-      .uploadHealingOperationsList
+  ): List<UploadHealingOperation> = buildList {
+    var pageToken = ""
+    do {
+      val page =
+        operationsStub.listUploadHealingOperations(
+          listUploadHealingOperationsRequest {
+            parent = dataProviderName
+            this.pageToken = pageToken
+          }
+        )
+      for (operation in page.uploadHealingOperationsList) {
+        add(VidLabelingMetadataReader.withHealingSteps(operationsStub, operation))
+      }
+      pageToken = page.nextPageToken
+    } while (pageToken.isNotEmpty())
+  }
 
   protected suspend fun listCorrectionCandidates(
     dataProviderName: String = providerName
@@ -1495,6 +1716,9 @@ abstract class VidLabelingPipelineTestHarness(
       .isEqualTo(UploadHealingOperation.State.COMPLETE)
   }
 
+  private fun populationSpecUri(fixture: ModelLineFixture): String =
+    "file:///population-spec/" + fixture.name
+
   protected fun startApplications() {
     val rawParquetClient = { storageConfig: StorageConfig, kms: KmsClient ->
       parquetClient(
@@ -1520,6 +1744,7 @@ abstract class VidLabelingPipelineTestHarness(
           workItemsClient = workItemsStub,
           workItemAttemptsClient = workItemAttemptsStub,
           vidRankBuilderQueue = RANK_BUILDER_QUEUE,
+          vidLabelerQueue = VID_LABELER_QUEUE,
           kmsClients = mapOf(providerName to kmsClient),
           getSubpoolMapStorageConfig = {
             StorageConfig(rootDirectory = fileStorageRoot, blobPrefix = it.blobPrefix)
@@ -1534,6 +1759,10 @@ abstract class VidLabelingPipelineTestHarness(
           rawImpressionUploadModelLinesStub = modelLineRowsStub,
           rankerJobsStub =
             RankerJobServiceGrpcKt.RankerJobServiceCoroutineStub(edpaPublicServer.channel),
+          vidLabelingJobsStub =
+            VidLabelingJobServiceGrpcKt.VidLabelingJobServiceCoroutineStub(
+              edpaPublicServer.channel
+            ),
           poolAssignmentJobsStub =
             PoolAssignmentJobServiceGrpcKt.PoolAssignmentJobServiceCoroutineStub(
               edpaPublicServer.channel
@@ -1563,6 +1792,7 @@ abstract class VidLabelingPipelineTestHarness(
             VidLabelingJobServiceGrpcKt.VidLabelingJobServiceCoroutineStub(
               edpaPublicServer.channel
             ),
+          rawImpressionUploadsStub = uploadsStub,
           rawImpressionUploadFilesStub = filesStub,
           vidLabelerQueue = VID_LABELER_QUEUE,
           rpcThrottlers = throttlers,
@@ -1597,10 +1827,18 @@ abstract class VidLabelingPipelineTestHarness(
           loadAssigner = { _, uri ->
             VirtualPeopleVidAssigner.fromCompiledNodeBlob(modelBytes(uri))
           },
-          buildImpressionConverter = { _, _ ->
+          buildImpressionConverter = { _, config ->
+            val population =
+              modelLineFixtures
+                .firstOrNull { populationSpecUri(it) == config.populationSpecBlobUri }
+                ?.populationSpec ?: comparisonPopulationSpec
             ParquetImpressionConverter(
               pipelineConfig.eventDescriptor,
-              PopulationAttributeWriter(pipelineConfig.eventDescriptor, comparisonPopulationSpec),
+              PopulationAttributeWriter(
+                pipelineConfig.eventDescriptor,
+                population,
+                config.eventTemplateVersion,
+              ),
             )
           },
           rpcThrottlers = throttlers,
@@ -1654,7 +1892,8 @@ abstract class VidLabelingPipelineTestHarness(
       folder,
       fileName,
       personIds.mapIndexed { index, personId ->
-        RawEventFixture("$personId-$index", personId, eventDate, gender, ageGroup)
+        // Event IDs are unique across files so a person's ranks cannot be reused by event ID.
+        RawEventFixture("$folder/$fileName/$personId-$index", personId, eventDate, gender, ageGroup)
       },
     )
 
@@ -1684,6 +1923,9 @@ abstract class VidLabelingPipelineTestHarness(
                   columns[PERSON_ID_COLUMN] = parquetValue { stringValue = event.personId }
                   columns[GENDER_COLUMN] = parquetValue { stringValue = event.gender }
                   columns[AGE_GROUP_COLUMN] = parquetValue { stringValue = event.ageGroup }
+                  for ((column, value) in pipelineConfig.fixedStringColumns) {
+                    columns[column] = parquetValue { stringValue = value }
+                  }
                   for ((column, value) in pipelineConfig.fixedDoubleColumns) {
                     columns[column] = parquetValue { doubleValue = value }
                   }
@@ -1704,6 +1946,10 @@ abstract class VidLabelingPipelineTestHarness(
 
   protected fun withholdNextPoolAssignmentPublications(count: Int = 1) {
     workItemTransport.dropNextPublications(POOL_ASSIGNER_QUEUE, count)
+  }
+
+  protected fun loseNextVidLabelerPublicationResponse() {
+    workItemTransport.loseNextPublicationResponse(VID_LABELER_QUEUE)
   }
 
   protected fun withholdNextVidLabelerPublications(count: Int = 1) {
@@ -1844,11 +2090,7 @@ abstract class VidLabelingPipelineTestHarness(
 
   private suspend fun readHealingOperation(name: String): UploadHealingOperation? {
     return try {
-      operationsStub.getUploadHealingOperation(
-        org.wfanet.measurement.edpaggregator.v1alpha.getUploadHealingOperationRequest {
-          this.name = name
-        }
-      )
+      VidLabelingMetadataReader.getHealingOperationWithSteps(operationsStub, name)
     } catch (e: io.grpc.StatusException) {
       if (e.status.code == io.grpc.Status.Code.NOT_FOUND) null else throw e
     }
@@ -1949,12 +2191,12 @@ abstract class VidLabelingPipelineTestHarness(
       for (blob in listRankIndexBlobs(upload.name).filter { it.blobType == blobType }) {
         store.readBlob(blob.blobUri, blob.encryptedDek, blob.blobChecksum).collect { record ->
           repeat(record.ranksCount) { index ->
-            val digestOffset = index * EventIdDigestBytes.WIDTH
+            val digestOffset = index * UserIdDigestBytes.WIDTH
             add(
               RankEntryFixture(
-                EventIdDigest(
-                  EventIdDigestBytes.readHi(record.fingerprints, digestOffset),
-                  EventIdDigestBytes.readLo(record.fingerprints, digestOffset + 8),
+                UserIdDigest(
+                  UserIdDigestBytes.readHi(record.fingerprints, digestOffset),
+                  UserIdDigestBytes.readLo(record.fingerprints, digestOffset + 8),
                 ),
                 record.poolOffset,
                 record.getRanks(index),
@@ -1970,8 +2212,9 @@ abstract class VidLabelingPipelineTestHarness(
     }
   }
 
-  protected fun digest(eventId: String): EventIdDigest =
-    EventIdDigestExtractor().extract(ByteString.copyFromUtf8(eventId))
+  /** The memoized rank key of [personId]: the digest of the mapped user ID. */
+  protected fun digest(personId: String): UserIdDigest =
+    UserIdDigestExtractor().extract(ByteString.copyFromUtf8(personId))
 
   protected suspend fun assertSnapshotsEvicted(upload: String, originals: List<RankIndexBlob>) {
     val afterEviction = listRankIndexBlobs(upload, showDeleted = true).associateBy { it.name }
@@ -2090,6 +2333,12 @@ abstract class VidLabelingPipelineTestHarness(
       ".metadata.binpb"
 
   protected fun blobKey(blobUri: String): String = SelectedStorageClient.parseBlobUri(blobUri).key
+
+  /** Returns the data URI that the sidecar of [canonicalUri] references, if the sidecar exists. */
+  protected suspend fun sidecarDataUri(canonicalUri: String): String? =
+    fileStorage.getBlob(blobKey("$canonicalUri.metadata.binpb"))?.let {
+      BlobDetails.parseFrom(it.read().flatten()).blobUri
+    }
 
   protected suspend fun snapshotOutputArtifacts(
     metadata: Collection<ImpressionMetadata>
@@ -2326,7 +2575,7 @@ abstract class VidLabelingPipelineTestHarness(
     subpoolMapStorageParams =
       SubpoolAssignerParamsKt.storageParams { blobPrefix = "file:///$fileBucket/$rootKey/subpool" }
     vidRankMapStorageParams =
-      SubpoolAssignerParamsKt.storageParams { blobPrefix = "file:///$fileBucket/$rootKey/rank" }
+      SubpoolAssignerParamsKt.storageParams { blobPrefix = "gs://fixture-rank" }
     modelStorageParams =
       SubpoolAssignerParamsKt.storageParams { blobPrefix = modelBlobUri.substringBeforeLast('/') }
     maxFileBatchSizeBytes = pipelineConfig.maxFileBatchSizeBytes
@@ -2375,6 +2624,7 @@ abstract class VidLabelingPipelineTestHarness(
         }
       }
       optionalEntityKeyFieldMapping["person"] = PERSON_ID_COLUMN
+      optionalEntityKeyFieldMapping.putAll(pipelineConfig.additionalEntityKeyColumns)
       populationSpecBlobUri = "file:///unused/population-spec"
       eventTemplateDescriptorBlobUri = "file:///unused/event-template-descriptor"
       eventTemplateType = pipelineConfig.eventDescriptor.fullName
@@ -2420,6 +2670,34 @@ abstract class VidLabelingPipelineTestHarness(
   }
 
   protected class BeforeCallFaultInterceptor : ServerInterceptor {
+    class HeldCall(val fullMethodName: String) {
+      val held = CompletableDeferred<Unit>()
+      val requests = java.util.concurrent.CopyOnWriteArrayList<Any>()
+      private val released = java.util.concurrent.CountDownLatch(1)
+
+      fun release() {
+        released.countDown()
+      }
+
+      fun awaitRelease() {
+        check(released.await(60, java.util.concurrent.TimeUnit.SECONDS)) {
+          "verification gate timed out"
+        }
+      }
+    }
+
+    private var heldCall: HeldCall? = null
+    private var observedCall: HeldCall? = null
+
+    @Synchronized
+    fun holdNextCall(fullMethodName: String): HeldCall {
+      check(heldCall == null)
+      return HeldCall(fullMethodName).also {
+        heldCall = it
+        observedCall = it
+      }
+    }
+
     private enum class Stage {
       BEFORE_HANDLER,
       AFTER_COMMIT_BEFORE_RESPONSE,
@@ -2461,6 +2739,12 @@ abstract class VidLabelingPipelineTestHarness(
       headers: Metadata,
       next: ServerCallHandler<ReqT, RespT>,
     ): ServerCall.Listener<ReqT> {
+      val pause =
+        synchronized(this) {
+          heldCall
+            ?.takeIf { it.fullMethodName == call.methodDescriptor.fullMethodName }
+            ?.also { heldCall = null }
+        }
       val stage =
         synchronized(this) {
           val current = fault
@@ -2478,29 +2762,51 @@ abstract class VidLabelingPipelineTestHarness(
             }
           }
         }
-      return when (stage) {
-        null -> next.startCall(call, headers)
-        Stage.BEFORE_HANDLER -> {
-          call.close(Status.UNAVAILABLE.withDescription("injected before-call failure"), Metadata())
-          object : ServerCall.Listener<ReqT>() {}
-        }
-        Stage.AFTER_COMMIT_BEFORE_RESPONSE -> {
-          val forwardingCall =
-            object : ForwardingServerCall.SimpleForwardingServerCall<ReqT, RespT>(call) {
-              override fun close(status: Status, trailers: Metadata) {
-                if (status.isOk) {
-                  super.close(
-                    Status.UNAVAILABLE.withDescription("injected response loss after commit"),
-                    trailers,
-                  )
-                } else {
-                  super.close(status, trailers)
+      val listener =
+        when (stage) {
+          null -> next.startCall(call, headers)
+          Stage.BEFORE_HANDLER -> {
+            call.close(
+              Status.UNAVAILABLE.withDescription("injected before-call failure"),
+              Metadata(),
+            )
+            object : ServerCall.Listener<ReqT>() {}
+          }
+          Stage.AFTER_COMMIT_BEFORE_RESPONSE -> {
+            val forwardingCall =
+              object : ForwardingServerCall.SimpleForwardingServerCall<ReqT, RespT>(call) {
+                override fun close(status: Status, trailers: Metadata) {
+                  if (status.isOk) {
+                    super.close(
+                      Status.UNAVAILABLE.withDescription("injected response loss after commit"),
+                      trailers,
+                    )
+                  } else {
+                    super.close(status, trailers)
+                  }
                 }
               }
+            next.startCall(forwardingCall, headers)
+          }
+        }
+      val observer =
+        synchronized(this) {
+          observedCall?.takeIf { it.fullMethodName == call.methodDescriptor.fullMethodName }
+        }
+      if (observer != null) {
+        return object :
+          ForwardingServerCallListener.SimpleForwardingServerCallListener<ReqT>(listener) {
+          override fun onMessage(message: ReqT) {
+            observer.requests += message
+            if (pause != null) {
+              pause.held.complete(Unit)
+              pause.awaitRelease()
             }
-          next.startCall(forwardingCall, headers)
+            super.onMessage(message)
+          }
         }
       }
+      return listener
     }
   }
 
@@ -2628,7 +2934,20 @@ abstract class VidLabelingPipelineTestHarness(
   protected class GenerationEnforcingStorageClient(
     private val delegate: ConditionalOperationStorageClient,
     private val rootDirectory: File,
+    private val rankDirectory: File,
   ) : ConditionalOperationStorageClient {
+    // Metadata Storage returns bucket-relative rank keys. This synthetic bucket is local to
+    // each fixture, including when a test accesses rank data through the shared client.
+    private val rankStorage = FileSystemStorageClient(rankDirectory)
+
+    private fun isRankKey(key: String): Boolean = key.startsWith("upload/")
+
+    private fun storageFor(key: String): ConditionalOperationStorageClient =
+      if (isRankKey(key)) rankStorage else delegate
+
+    private fun directoryFor(key: String): File =
+      if (isRankKey(key)) rankDirectory else rootDirectory
+
     private val failNextDeletes = ConcurrentHashMap.newKeySet<String>()
 
     private val createTimeOverrides = ConcurrentHashMap<BlobVersion, Instant>()
@@ -2646,23 +2965,33 @@ abstract class VidLabelingPipelineTestHarness(
     }
 
     override suspend fun writeBlob(blobKey: String, content: Flow<ByteString>): StorageClient.Blob {
-      delegate.getBlob(blobKey)?.let {
-        GenerationMatchedTestHadoopFileSystem.retainVersion(File(rootDirectory, it.blobKey))
+      val storage = storageFor(blobKey)
+      storage.getBlob(blobKey)?.let {
+        GenerationMatchedTestHadoopFileSystem.retainVersion(File(directoryFor(blobKey), it.blobKey))
       }
-      return wrap(delegate.writeBlob(blobKey, content))
+      return wrap(storage.writeBlob(blobKey, content))
     }
 
     override suspend fun getBlob(blobKey: String): StorageClient.Blob? =
-      delegate.getBlob(blobKey)?.let { wrap(it) }
+      storageFor(blobKey).getBlob(blobKey)?.let { wrap(it) }
 
-    override suspend fun listBlobs(prefix: String?): Flow<StorageClient.Blob> =
-      delegate.listBlobs(prefix).map { wrap(it) }
+    /** Lists like an object store: a prefix naming no existing path never walks the root. */
+    override suspend fun listBlobs(prefix: String?): Flow<StorageClient.Blob> {
+      val storage = storageFor(prefix.orEmpty())
+      val directory = directoryFor(prefix.orEmpty())
+      if (prefix.isNullOrEmpty() || File(directory, prefix).exists()) {
+        return storage.listBlobs(prefix).map { wrap(it) }
+      }
+      val parent = prefix.substringBeforeLast('/', missingDelimiterValue = "")
+      if (parent.isEmpty() || !File(directory, parent).isDirectory) return emptyFlow()
+      return storage.listBlobs("$parent/").filter { it.blobKey.startsWith(prefix) }.map { wrap(it) }
+    }
 
     override suspend fun listBlobKeysAndPrefixes(prefix: String): Flow<String> =
-      delegate.listBlobKeysAndPrefixes(prefix)
+      storageFor(prefix).listBlobKeysAndPrefixes(prefix)
 
     override suspend fun getFreshnessToken(blobKey: String): String? =
-      delegate.getFreshnessToken(blobKey)
+      storageFor(blobKey).getFreshnessToken(blobKey)
 
     override suspend fun writeBlobIfUnchanged(
       blob: StorageClient.Blob,
@@ -2676,12 +3005,13 @@ abstract class VidLabelingPipelineTestHarness(
       blobKey: String,
       freshnessToken: String,
       content: Flow<ByteString>,
-    ): StorageClient.Blob = wrap(delegate.writeBlobIfUnchanged(blobKey, freshnessToken, content))
+    ): StorageClient.Blob =
+      wrap(storageFor(blobKey).writeBlobIfUnchanged(blobKey, freshnessToken, content))
 
     override suspend fun writeBlobIfNotFound(
       blobKey: String,
       content: Flow<ByteString>,
-    ): StorageClient.Blob = wrap(delegate.writeBlobIfNotFound(blobKey, content))
+    ): StorageClient.Blob = wrap(storageFor(blobKey).writeBlobIfNotFound(blobKey, content))
 
     private suspend fun wrap(blob: StorageClient.Blob): StorageClient.Blob {
       val freshnessToken = (blob as ConditionalOperationStorageClient.Blob).freshnessToken
@@ -2716,7 +3046,7 @@ abstract class VidLabelingPipelineTestHarness(
           }
 
           private suspend fun verifyGeneration() {
-            val current = delegate.getFreshnessToken(blobKey)
+            val current = storageFor(blobKey).getFreshnessToken(blobKey)
             if (current != freshnessToken) {
               throw BlobChangedException(
                 "Blob $blobKey is at generation $current, not $freshnessToken"
@@ -2894,6 +3224,14 @@ abstract class VidLabelingPipelineTestHarness(
       if (workItem.workItemParams.`is`(WorkItem.WorkItemParams::class.java))
         workItem.workItemParams.unpack(WorkItem.WorkItemParams::class.java).dataPathParams
       else WorkItem.WorkItemParams.DataPathParams.getDefaultInstance()
+
+    fun attemptErrors(workItemName: String): List<String> =
+      attempts.values
+        .filter {
+          attemptParents[it.name] == workItemName && it.state == WorkItemAttempt.State.FAILED
+        }
+        .sortedBy { it.attemptNumber }
+        .map { it.errorMessage }
 
     fun attemptCount(workItemName: String): Int = attemptParents.values.count { it == workItemName }
 
@@ -3336,6 +3674,18 @@ abstract class VidLabelingPipelineTestHarness(
 
     private fun signalChange() {
       changes.update { it + 1L }
+    }
+
+    suspend fun awaitSucceeded(workItemName: String) {
+      withTimeout(30_000L) {
+        while (true) {
+          val observed = changes.value
+          val item = checkNotNull(workItems[workItemName])
+          check(item.state != WorkItem.State.FAILED) { "WorkItem failed: $workItemName" }
+          if (item.state == WorkItem.State.SUCCEEDED) break
+          changes.first { it != observed }
+        }
+      }
     }
 
     suspend fun awaitIdle(allowFailures: Boolean = false) {

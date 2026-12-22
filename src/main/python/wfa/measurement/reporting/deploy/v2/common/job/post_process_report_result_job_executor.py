@@ -13,6 +13,7 @@
 # limitations under the License.
 """A one-shot job for fetching, correcting, and updating a report."""
 
+import math
 import os
 import grpc
 
@@ -21,6 +22,7 @@ from absl import flags
 from absl import logging
 
 from job import post_process_report_result_job
+from noiseninja import solver
 from tools.potential_direct_result_minimum_thresholds import (
     PotentialDirectResultMinimumThresholds,
 )
@@ -69,6 +71,19 @@ _LOG_NOISE_CORRECTION_VALUES = flags.DEFINE_boolean(
 )
 flags.DEFINE_alias(
     "log-noise-correction-values", "log_noise_correction_values"
+)
+_SOLVER_TIME_LIMIT_SECONDS = flags.DEFINE_float(
+    "solver_time_limit_seconds",
+    solver.DEFAULT_SOLVER_TIME_LIMIT_SECONDS,
+    "Maximum seconds per solver backend, including queueing and all attempts. "
+    "Zero disables the time limit; iteration limits still apply.",
+    lower_bound=0.0,
+)
+flags.DEFINE_alias("solver-time-limit-seconds", "solver_time_limit_seconds")
+flags.register_validator(
+    "solver_time_limit_seconds",
+    math.isfinite,
+    message="Solver time limit must be finite and nonnegative.",
 )
 _ENABLE_VALIDATION = flags.DEFINE_boolean(
     "enable_validation",
@@ -272,7 +287,8 @@ def main(argv):
             )
 
             logging.info("Executing PostProcessReportResultJob.")
-            job.execute()
+            with solver.solver_time_limit(_SOLVER_TIME_LIMIT_SECONDS.value):
+                job.execute()
             logging.info("Done executing PostProcessReportResultJob.")
     except grpc.RpcError as e:
         logging.error(f"gRPC call failed: {e}")

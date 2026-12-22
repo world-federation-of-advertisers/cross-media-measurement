@@ -247,6 +247,19 @@ For each date:
 4. Upload an empty object named exactly `done` **last**.
 5. Do not add, replace, or remove objects after `done` is published.
 
+EDPA validates the complete finalized folder before registering impression metadata
+or publishing availability. Every object other than a recognized `done` marker or
+metadata sidecar must be referenced by a valid `BlobDetails.blob_uri`. Keep
+unrelated artifacts outside the date folder. Sidecar names need not match data
+filenames, and the same-bucket references described above remain supported.
+
+If a data object has no valid sidecar, EDPA rejects the upload with the provider,
+folder, and offending object in the error. It also rejects a sidecar referencing
+a missing data object. Repair the data/sidecar pair and publish a new `done`
+generation to retry. An actually empty date containing only its completion marker
+remains valid. Selected-sidecar recovery validates the complete folder while
+registering only the selected metadata.
+
 The model-line directory uses the ID at the end of the full `ModelLine`
 resource name. It must agree with `BlobDetails.model_line`.
 

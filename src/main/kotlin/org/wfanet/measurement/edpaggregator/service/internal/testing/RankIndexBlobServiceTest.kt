@@ -19,13 +19,10 @@ package org.wfanet.measurement.edpaggregator.service.internal.testing
 import com.google.common.truth.Truth.assertThat
 import com.google.common.truth.extensions.proto.ProtoTruth.assertThat
 import com.google.protobuf.kotlin.toByteStringUtf8
-import com.google.rpc.errorInfo
 import com.google.type.Date
 import com.google.type.date
 import io.grpc.Status
 import io.grpc.StatusRuntimeException
-import java.time.Instant
-import java.util.UUID
 import kotlin.test.assertFailsWith
 import kotlinx.coroutines.runBlocking
 import org.junit.Before
@@ -33,9 +30,6 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.junit.runners.JUnit4
 import org.wfanet.measurement.common.IdGenerator
-import org.wfanet.measurement.common.grpc.errorInfo
-import org.wfanet.measurement.common.toInstant
-import org.wfanet.measurement.edpaggregator.service.internal.Errors
 import org.wfanet.measurement.internal.edpaggregator.BlobType
 import org.wfanet.measurement.internal.edpaggregator.EncryptedDek
 import org.wfanet.measurement.internal.edpaggregator.ListRankIndexBlobsPageToken
@@ -43,11 +37,8 @@ import org.wfanet.measurement.internal.edpaggregator.ListRankIndexBlobsRequestKt
 import org.wfanet.measurement.internal.edpaggregator.ListRankIndexBlobsResponse
 import org.wfanet.measurement.internal.edpaggregator.RankIndexBlob
 import org.wfanet.measurement.internal.edpaggregator.RankIndexBlobServiceGrpcKt.RankIndexBlobServiceCoroutineImplBase
-import org.wfanet.measurement.internal.edpaggregator.RawImpressionUploadModelLineState
-import org.wfanet.measurement.internal.edpaggregator.batchCreateRankIndexBlobsRequest
 import org.wfanet.measurement.internal.edpaggregator.batchDeleteRankIndexBlobsRequest
 import org.wfanet.measurement.internal.edpaggregator.copy
-import org.wfanet.measurement.internal.edpaggregator.createRankIndexBlobRequest
 import org.wfanet.measurement.internal.edpaggregator.deleteRankIndexBlobRequest
 import org.wfanet.measurement.internal.edpaggregator.encryptedDek
 import org.wfanet.measurement.internal.edpaggregator.getRankIndexBlobRequest
@@ -71,565 +62,18 @@ abstract class RankIndexBlobServiceTest {
     rawImpressionUploadResourceId: String,
   )
 
-  /** Sets the state of the parent model line used by create tests. */
-  protected abstract suspend fun setParentModelLineState(
-    dataProviderResourceId: String,
-    rawImpressionUploadResourceId: String,
-    cmmsModelLine: String,
-    state: RawImpressionUploadModelLineState,
-  )
+  /** Seeds published rows independently of the registration API. */
+  protected abstract suspend fun seedBlobs(
+    provider: String,
+    upload: String,
+    blobs: List<RankIndexBlob>,
+  ): List<RankIndexBlob>
 
   @Before
   fun initService() {
     service = newService()
     runBlocking { createParentUpload(DATA_PROVIDER_RESOURCE_ID, RAW_IMPRESSION_UPLOAD_RESOURCE_ID) }
   }
-
-  @Test
-  fun `createRankIndexBlob creates successfully`() =
-    runBlocking<Unit> {
-      val startTime: Instant = Instant.now()
-
-      val blob: RankIndexBlob =
-        service.createRankIndexBlob(
-          createRankIndexBlobRequest {
-            requestId = UUID.randomUUID().toString()
-            dataProviderResourceId = DATA_PROVIDER_RESOURCE_ID
-            rawImpressionUploadResourceId = RAW_IMPRESSION_UPLOAD_RESOURCE_ID
-            rankIndexBlob = newInternalBlob()
-          }
-        )
-
-      assertThat(blob.dataProviderResourceId).isEqualTo(DATA_PROVIDER_RESOURCE_ID)
-      assertThat(blob.rawImpressionUploadResourceId).isEqualTo(RAW_IMPRESSION_UPLOAD_RESOURCE_ID)
-      assertThat(blob.rankIndexBlobResourceId).isNotEmpty()
-      assertThat(blob.blobType).isEqualTo(BlobType.BLOB_TYPE_SNAPSHOT)
-      assertThat(blob.cmmsModelLine).isEqualTo(CMMS_MODEL_LINE)
-      assertThat(blob.poolOffset).isEqualTo(0L)
-      assertThat(blob.blobUri).isEqualTo(newInternalBlob().blobUri)
-      assertThat(blob.encryptedDek).isEqualTo(ENCRYPTED_DEK)
-      assertThat(blob.createTime.toInstant()).isGreaterThan(startTime)
-      assertThat(blob.hasDeleteTime()).isFalse()
-    }
-
-  @Test
-  fun `createRankIndexBlob persists max_event_date and blob_checksum`() =
-    runBlocking<Unit> {
-      val blob: RankIndexBlob =
-        service.createRankIndexBlob(
-          createRankIndexBlobRequest {
-            requestId = UUID.randomUUID().toString()
-            dataProviderResourceId = DATA_PROVIDER_RESOURCE_ID
-            rawImpressionUploadResourceId = RAW_IMPRESSION_UPLOAD_RESOURCE_ID
-            rankIndexBlob =
-              newInternalBlob(blobType = BlobType.BLOB_TYPE_DAY_ONLY).copy {
-                maxEventDate = MAX_EVENT_DATE
-                blobChecksum = "checksum".toByteStringUtf8()
-              }
-          }
-        )
-
-      val fetched: RankIndexBlob =
-        service.getRankIndexBlob(
-          getRankIndexBlobRequest {
-            dataProviderResourceId = DATA_PROVIDER_RESOURCE_ID
-            rawImpressionUploadResourceId = RAW_IMPRESSION_UPLOAD_RESOURCE_ID
-            rankIndexBlobResourceId = blob.rankIndexBlobResourceId
-          }
-        )
-
-      assertThat(fetched.maxEventDate).isEqualTo(MAX_EVENT_DATE)
-      assertThat(fetched.blobChecksum).isEqualTo("checksum".toByteStringUtf8())
-    }
-
-  @Test
-  fun `createRankIndexBlob is idempotent with same request_id`() =
-    runBlocking<Unit> {
-      val requestId: String = UUID.randomUUID().toString()
-
-      val blob1: RankIndexBlob =
-        service.createRankIndexBlob(
-          createRankIndexBlobRequest {
-            this.requestId = requestId
-            dataProviderResourceId = DATA_PROVIDER_RESOURCE_ID
-            rawImpressionUploadResourceId = RAW_IMPRESSION_UPLOAD_RESOURCE_ID
-            rankIndexBlob = newInternalBlob()
-          }
-        )
-      val blob2: RankIndexBlob =
-        service.createRankIndexBlob(
-          createRankIndexBlobRequest {
-            this.requestId = requestId
-            dataProviderResourceId = DATA_PROVIDER_RESOURCE_ID
-            rawImpressionUploadResourceId = RAW_IMPRESSION_UPLOAD_RESOURCE_ID
-            rankIndexBlob = newInternalBlob()
-          }
-        )
-
-      assertThat(blob2).isEqualTo(blob1)
-    }
-
-  @Test
-  fun `createRankIndexBlob rejects a new blob after its model line is failed`() =
-    runBlocking<Unit> {
-      setParentModelLineState(
-        DATA_PROVIDER_RESOURCE_ID,
-        RAW_IMPRESSION_UPLOAD_RESOURCE_ID,
-        CMMS_MODEL_LINE,
-        RawImpressionUploadModelLineState.RAW_IMPRESSION_UPLOAD_MODEL_LINE_STATE_FAILED,
-      )
-
-      val exception =
-        assertFailsWith<StatusRuntimeException> {
-          service.createRankIndexBlob(
-            createRankIndexBlobRequest {
-              requestId = UUID.randomUUID().toString()
-              dataProviderResourceId = DATA_PROVIDER_RESOURCE_ID
-              rawImpressionUploadResourceId = RAW_IMPRESSION_UPLOAD_RESOURCE_ID
-              rankIndexBlob = newInternalBlob()
-            }
-          )
-        }
-
-      assertThat(exception.status.code).isEqualTo(Status.Code.FAILED_PRECONDITION)
-    }
-
-  @Test
-  fun `createRankIndexBlob throws NOT_FOUND when parent upload missing`() =
-    runBlocking<Unit> {
-      val exception: StatusRuntimeException =
-        assertFailsWith<StatusRuntimeException> {
-          service.createRankIndexBlob(
-            createRankIndexBlobRequest {
-              requestId = UUID.randomUUID().toString()
-              dataProviderResourceId = DATA_PROVIDER_RESOURCE_ID
-              rawImpressionUploadResourceId = "uploads/missing"
-              rankIndexBlob = newInternalBlob()
-            }
-          )
-        }
-
-      assertThat(exception.status.code).isEqualTo(Status.Code.NOT_FOUND)
-    }
-
-  @Test
-  fun `createRankIndexBlob throws INVALID_ARGUMENT if data_provider_resource_id not set`() =
-    runBlocking<Unit> {
-      val exception: StatusRuntimeException =
-        assertFailsWith<StatusRuntimeException> {
-          service.createRankIndexBlob(
-            createRankIndexBlobRequest {
-              rawImpressionUploadResourceId = RAW_IMPRESSION_UPLOAD_RESOURCE_ID
-              rankIndexBlob = newInternalBlob()
-            }
-          )
-        }
-
-      assertThat(exception.status.code).isEqualTo(Status.Code.INVALID_ARGUMENT)
-      assertThat(exception.errorInfo)
-        .isEqualTo(
-          errorInfo {
-            domain = Errors.DOMAIN
-            reason = Errors.Reason.REQUIRED_FIELD_NOT_SET.name
-            metadata[Errors.Metadata.FIELD_NAME.key] = "data_provider_resource_id"
-          }
-        )
-    }
-
-  @Test
-  fun `createRankIndexBlob throws INVALID_ARGUMENT if rank_index_blob not set`() =
-    runBlocking<Unit> {
-      val exception: StatusRuntimeException =
-        assertFailsWith<StatusRuntimeException> {
-          service.createRankIndexBlob(
-            createRankIndexBlobRequest {
-              dataProviderResourceId = DATA_PROVIDER_RESOURCE_ID
-              rawImpressionUploadResourceId = RAW_IMPRESSION_UPLOAD_RESOURCE_ID
-            }
-          )
-        }
-
-      assertThat(exception.status.code).isEqualTo(Status.Code.INVALID_ARGUMENT)
-      assertThat(exception.errorInfo)
-        .isEqualTo(
-          errorInfo {
-            domain = Errors.DOMAIN
-            reason = Errors.Reason.REQUIRED_FIELD_NOT_SET.name
-            metadata[Errors.Metadata.FIELD_NAME.key] = "rank_index_blob"
-          }
-        )
-    }
-
-  @Test
-  fun `createRankIndexBlob throws INVALID_ARGUMENT if blob_type unspecified`() =
-    runBlocking<Unit> {
-      val exception: StatusRuntimeException =
-        assertFailsWith<StatusRuntimeException> {
-          service.createRankIndexBlob(
-            createRankIndexBlobRequest {
-              dataProviderResourceId = DATA_PROVIDER_RESOURCE_ID
-              rawImpressionUploadResourceId = RAW_IMPRESSION_UPLOAD_RESOURCE_ID
-              rankIndexBlob = newInternalBlob().copy { clearBlobType() }
-            }
-          )
-        }
-
-      assertThat(exception.status.code).isEqualTo(Status.Code.INVALID_ARGUMENT)
-      assertThat(exception.errorInfo)
-        .isEqualTo(
-          errorInfo {
-            domain = Errors.DOMAIN
-            reason = Errors.Reason.REQUIRED_FIELD_NOT_SET.name
-            metadata[Errors.Metadata.FIELD_NAME.key] = "rank_index_blob.blob_type"
-          }
-        )
-    }
-
-  @Test
-  fun `createRankIndexBlob throws INVALID_ARGUMENT if cmms_model_line not set`() =
-    runBlocking<Unit> {
-      val exception: StatusRuntimeException =
-        assertFailsWith<StatusRuntimeException> {
-          service.createRankIndexBlob(
-            createRankIndexBlobRequest {
-              dataProviderResourceId = DATA_PROVIDER_RESOURCE_ID
-              rawImpressionUploadResourceId = RAW_IMPRESSION_UPLOAD_RESOURCE_ID
-              rankIndexBlob = newInternalBlob().copy { clearCmmsModelLine() }
-            }
-          )
-        }
-
-      assertThat(exception.status.code).isEqualTo(Status.Code.INVALID_ARGUMENT)
-    }
-
-  @Test
-  fun `createRankIndexBlob throws INVALID_ARGUMENT if blob_uri not set`() =
-    runBlocking<Unit> {
-      val exception: StatusRuntimeException =
-        assertFailsWith<StatusRuntimeException> {
-          service.createRankIndexBlob(
-            createRankIndexBlobRequest {
-              dataProviderResourceId = DATA_PROVIDER_RESOURCE_ID
-              rawImpressionUploadResourceId = RAW_IMPRESSION_UPLOAD_RESOURCE_ID
-              rankIndexBlob = newInternalBlob().copy { clearBlobUri() }
-            }
-          )
-        }
-
-      assertThat(exception.status.code).isEqualTo(Status.Code.INVALID_ARGUMENT)
-    }
-
-  @Test
-  fun `createRankIndexBlob throws INVALID_ARGUMENT if encrypted_dek not set`() =
-    runBlocking<Unit> {
-      val exception: StatusRuntimeException =
-        assertFailsWith<StatusRuntimeException> {
-          service.createRankIndexBlob(
-            createRankIndexBlobRequest {
-              dataProviderResourceId = DATA_PROVIDER_RESOURCE_ID
-              rawImpressionUploadResourceId = RAW_IMPRESSION_UPLOAD_RESOURCE_ID
-              rankIndexBlob = newInternalBlob().copy { clearEncryptedDek() }
-            }
-          )
-        }
-
-      assertThat(exception.status.code).isEqualTo(Status.Code.INVALID_ARGUMENT)
-    }
-
-  @Test
-  fun `createRankIndexBlob throws INVALID_ARGUMENT if blob_checksum not set`() =
-    runBlocking<Unit> {
-      val exception: StatusRuntimeException =
-        assertFailsWith<StatusRuntimeException> {
-          service.createRankIndexBlob(
-            createRankIndexBlobRequest {
-              requestId = UUID.randomUUID().toString()
-              dataProviderResourceId = DATA_PROVIDER_RESOURCE_ID
-              rawImpressionUploadResourceId = RAW_IMPRESSION_UPLOAD_RESOURCE_ID
-              rankIndexBlob = newInternalBlob().copy { clearBlobChecksum() }
-            }
-          )
-        }
-
-      assertThat(exception.status.code).isEqualTo(Status.Code.INVALID_ARGUMENT)
-      assertThat(exception.errorInfo)
-        .isEqualTo(
-          errorInfo {
-            domain = Errors.DOMAIN
-            reason = Errors.Reason.REQUIRED_FIELD_NOT_SET.name
-            metadata[Errors.Metadata.FIELD_NAME.key] = "rank_index_blob.blob_checksum"
-          }
-        )
-    }
-
-  @Test
-  fun `createRankIndexBlob throws INVALID_ARGUMENT if max_event_date not set`() =
-    runBlocking<Unit> {
-      val exception: StatusRuntimeException =
-        assertFailsWith<StatusRuntimeException> {
-          service.createRankIndexBlob(
-            createRankIndexBlobRequest {
-              requestId = UUID.randomUUID().toString()
-              dataProviderResourceId = DATA_PROVIDER_RESOURCE_ID
-              rawImpressionUploadResourceId = RAW_IMPRESSION_UPLOAD_RESOURCE_ID
-              rankIndexBlob = newInternalBlob().copy { clearMaxEventDate() }
-            }
-          )
-        }
-
-      assertThat(exception.status.code).isEqualTo(Status.Code.INVALID_ARGUMENT)
-      assertThat(exception.errorInfo)
-        .isEqualTo(
-          errorInfo {
-            domain = Errors.DOMAIN
-            reason = Errors.Reason.REQUIRED_FIELD_NOT_SET.name
-            metadata[Errors.Metadata.FIELD_NAME.key] = "rank_index_blob.max_event_date"
-          }
-        )
-    }
-
-  @Test
-  fun `createRankIndexBlob throws INVALID_ARGUMENT for malformed request_id`() =
-    runBlocking<Unit> {
-      val exception: StatusRuntimeException =
-        assertFailsWith<StatusRuntimeException> {
-          service.createRankIndexBlob(
-            createRankIndexBlobRequest {
-              requestId = "not-a-valid-uuid"
-              dataProviderResourceId = DATA_PROVIDER_RESOURCE_ID
-              rawImpressionUploadResourceId = RAW_IMPRESSION_UPLOAD_RESOURCE_ID
-              rankIndexBlob = newInternalBlob()
-            }
-          )
-        }
-
-      assertThat(exception.status.code).isEqualTo(Status.Code.INVALID_ARGUMENT)
-      assertThat(exception.errorInfo)
-        .isEqualTo(
-          errorInfo {
-            domain = Errors.DOMAIN
-            reason = Errors.Reason.INVALID_FIELD_VALUE.name
-            metadata[Errors.Metadata.FIELD_NAME.key] = "request_id"
-          }
-        )
-    }
-
-  @Test
-  fun `createRankIndexBlob throws INVALID_ARGUMENT if request_id not set`() =
-    runBlocking<Unit> {
-      val exception: StatusRuntimeException =
-        assertFailsWith<StatusRuntimeException> {
-          service.createRankIndexBlob(
-            createRankIndexBlobRequest {
-              dataProviderResourceId = DATA_PROVIDER_RESOURCE_ID
-              rawImpressionUploadResourceId = RAW_IMPRESSION_UPLOAD_RESOURCE_ID
-              rankIndexBlob = newInternalBlob()
-            }
-          )
-        }
-
-      assertThat(exception.status.code).isEqualTo(Status.Code.INVALID_ARGUMENT)
-      assertThat(exception.errorInfo)
-        .isEqualTo(
-          errorInfo {
-            domain = Errors.DOMAIN
-            reason = Errors.Reason.REQUIRED_FIELD_NOT_SET.name
-            metadata[Errors.Metadata.FIELD_NAME.key] = "request_id"
-          }
-        )
-    }
-
-  @Test
-  fun `createRankIndexBlob throws ALREADY_EXISTS for duplicate natural key`() =
-    runBlocking<Unit> {
-      createBlob(blobType = BlobType.BLOB_TYPE_SNAPSHOT, poolOffset = 0L)
-
-      val exception: StatusRuntimeException =
-        assertFailsWith<StatusRuntimeException> {
-          createBlob(blobType = BlobType.BLOB_TYPE_SNAPSHOT, poolOffset = 0L)
-        }
-
-      assertThat(exception.status.code).isEqualTo(Status.Code.ALREADY_EXISTS)
-    }
-
-  @Test
-  fun `batchCreateRankIndexBlobs creates multiple`() =
-    runBlocking<Unit> {
-      val response =
-        service.batchCreateRankIndexBlobs(
-          batchCreateRankIndexBlobsRequest {
-            dataProviderResourceId = DATA_PROVIDER_RESOURCE_ID
-            rawImpressionUploadResourceId = RAW_IMPRESSION_UPLOAD_RESOURCE_ID
-            requests += createRankIndexBlobRequest {
-              requestId = UUID.randomUUID().toString()
-              rankIndexBlob = newInternalBlob(poolOffset = 0L)
-            }
-            requests += createRankIndexBlobRequest {
-              requestId = UUID.randomUUID().toString()
-              rankIndexBlob = newInternalBlob(poolOffset = 1L)
-            }
-          }
-        )
-
-      assertThat(response.rankIndexBlobsList).hasSize(2)
-      assertThat(response.rankIndexBlobsList.map { it.poolOffset }).containsExactly(0L, 1L)
-    }
-
-  @Test
-  fun `batchCreateRankIndexBlobs is idempotent on repeated request_ids`() =
-    runBlocking<Unit> {
-      val requestId = UUID.randomUUID().toString()
-      val request = batchCreateRankIndexBlobsRequest {
-        dataProviderResourceId = DATA_PROVIDER_RESOURCE_ID
-        rawImpressionUploadResourceId = RAW_IMPRESSION_UPLOAD_RESOURCE_ID
-        requests += createRankIndexBlobRequest {
-          this.requestId = requestId
-          rankIndexBlob = newInternalBlob()
-        }
-      }
-
-      val first = service.batchCreateRankIndexBlobs(request)
-      val second = service.batchCreateRankIndexBlobs(request)
-
-      assertThat(second.rankIndexBlobsList).isEqualTo(first.rankIndexBlobsList)
-    }
-
-  @Test
-  fun `batchCreateRankIndexBlobs throws NOT_FOUND when parent upload missing`() =
-    runBlocking<Unit> {
-      val exception: StatusRuntimeException =
-        assertFailsWith<StatusRuntimeException> {
-          service.batchCreateRankIndexBlobs(
-            batchCreateRankIndexBlobsRequest {
-              dataProviderResourceId = DATA_PROVIDER_RESOURCE_ID
-              rawImpressionUploadResourceId = "uploads/missing"
-              requests += createRankIndexBlobRequest {
-                requestId = UUID.randomUUID().toString()
-                rankIndexBlob = newInternalBlob()
-              }
-            }
-          )
-        }
-
-      assertThat(exception.status.code).isEqualTo(Status.Code.NOT_FOUND)
-    }
-
-  @Test
-  fun `batchCreateRankIndexBlobs throws INVALID_ARGUMENT when exceeding max batch size`() =
-    runBlocking<Unit> {
-      val exception: StatusRuntimeException =
-        assertFailsWith<StatusRuntimeException> {
-          service.batchCreateRankIndexBlobs(
-            batchCreateRankIndexBlobsRequest {
-              dataProviderResourceId = DATA_PROVIDER_RESOURCE_ID
-              rawImpressionUploadResourceId = RAW_IMPRESSION_UPLOAD_RESOURCE_ID
-              for (i in 0 until 51) {
-                requests += createRankIndexBlobRequest {
-                  rankIndexBlob = newInternalBlob(poolOffset = i.toLong())
-                }
-              }
-            }
-          )
-        }
-
-      assertThat(exception.status.code).isEqualTo(Status.Code.INVALID_ARGUMENT)
-      assertThat(exception.errorInfo)
-        .isEqualTo(
-          errorInfo {
-            domain = Errors.DOMAIN
-            reason = Errors.Reason.INVALID_FIELD_VALUE.name
-            metadata[Errors.Metadata.FIELD_NAME.key] = "requests"
-          }
-        )
-    }
-
-  @Test
-  fun `batchCreateRankIndexBlobs throws INVALID_ARGUMENT for duplicate request_id`() =
-    runBlocking<Unit> {
-      val requestId = UUID.randomUUID().toString()
-
-      val exception: StatusRuntimeException =
-        assertFailsWith<StatusRuntimeException> {
-          service.batchCreateRankIndexBlobs(
-            batchCreateRankIndexBlobsRequest {
-              dataProviderResourceId = DATA_PROVIDER_RESOURCE_ID
-              rawImpressionUploadResourceId = RAW_IMPRESSION_UPLOAD_RESOURCE_ID
-              requests += createRankIndexBlobRequest {
-                this.requestId = requestId
-                rankIndexBlob = newInternalBlob(poolOffset = 0L)
-              }
-              requests += createRankIndexBlobRequest {
-                this.requestId = requestId
-                rankIndexBlob = newInternalBlob(poolOffset = 1L)
-              }
-            }
-          )
-        }
-
-      assertThat(exception.status.code).isEqualTo(Status.Code.INVALID_ARGUMENT)
-      assertThat(exception.errorInfo)
-        .isEqualTo(
-          errorInfo {
-            domain = Errors.DOMAIN
-            reason = Errors.Reason.INVALID_FIELD_VALUE.name
-            metadata[Errors.Metadata.FIELD_NAME.key] = "requests[1].request_id"
-          }
-        )
-    }
-
-  @Test
-  fun `batchCreateRankIndexBlobs throws INVALID_ARGUMENT if request_id not set`() =
-    runBlocking<Unit> {
-      val exception: StatusRuntimeException =
-        assertFailsWith<StatusRuntimeException> {
-          service.batchCreateRankIndexBlobs(
-            batchCreateRankIndexBlobsRequest {
-              dataProviderResourceId = DATA_PROVIDER_RESOURCE_ID
-              rawImpressionUploadResourceId = RAW_IMPRESSION_UPLOAD_RESOURCE_ID
-              requests += createRankIndexBlobRequest { rankIndexBlob = newInternalBlob() }
-            }
-          )
-        }
-
-      assertThat(exception.status.code).isEqualTo(Status.Code.INVALID_ARGUMENT)
-      assertThat(exception.errorInfo)
-        .isEqualTo(
-          errorInfo {
-            domain = Errors.DOMAIN
-            reason = Errors.Reason.REQUIRED_FIELD_NOT_SET.name
-            metadata[Errors.Metadata.FIELD_NAME.key] = "requests[0].request_id"
-          }
-        )
-    }
-
-  @Test
-  fun `batchCreateRankIndexBlobs reuses existing and inserts new on partial replay`() =
-    runBlocking<Unit> {
-      val existingRequestId = UUID.randomUUID().toString()
-      val existing: RankIndexBlob = createBlob(poolOffset = 0L, requestId = existingRequestId)
-
-      val response =
-        service.batchCreateRankIndexBlobs(
-          batchCreateRankIndexBlobsRequest {
-            dataProviderResourceId = DATA_PROVIDER_RESOURCE_ID
-            rawImpressionUploadResourceId = RAW_IMPRESSION_UPLOAD_RESOURCE_ID
-            requests += createRankIndexBlobRequest {
-              requestId = existingRequestId
-              rankIndexBlob = newInternalBlob(poolOffset = 0L)
-            }
-            requests += createRankIndexBlobRequest {
-              requestId = UUID.randomUUID().toString()
-              rankIndexBlob = newInternalBlob(poolOffset = 1L)
-            }
-          }
-        )
-
-      assertThat(response.rankIndexBlobsList).hasSize(2)
-      assertThat(response.rankIndexBlobsList[0].rankIndexBlobResourceId)
-        .isEqualTo(existing.rankIndexBlobResourceId)
-      assertThat(response.rankIndexBlobsList[1].rankIndexBlobResourceId)
-        .isNotEqualTo(existing.rankIndexBlobResourceId)
-    }
 
   @Test
   fun `getRankIndexBlob returns existing resource`() =
@@ -1051,23 +495,13 @@ abstract class RankIndexBlobServiceTest {
   @Test
   fun `listRankIndexBlobs paginates rows sharing a create time`() =
     runBlocking<Unit> {
-      // batchCreate commits all rows in a single transaction, so they share a CreateTime. This
-      // forces pagination to disambiguate on RankIndexBlobResourceId (the secondary sort key).
-      val createResponse =
-        service.batchCreateRankIndexBlobs(
-          batchCreateRankIndexBlobsRequest {
-            dataProviderResourceId = DATA_PROVIDER_RESOURCE_ID
-            rawImpressionUploadResourceId = RAW_IMPRESSION_UPLOAD_RESOURCE_ID
-            for (i in 0 until 5) {
-              requests += createRankIndexBlobRequest {
-                requestId = UUID.randomUUID().toString()
-                rankIndexBlob = newInternalBlob(poolOffset = i.toLong())
-              }
-            }
-          }
-        )
-      val expectedResourceIds: List<String> =
-        createResponse.rankIndexBlobsList.map { it.rankIndexBlobResourceId }
+      val expectedResourceIds =
+        seedBlobs(
+            DATA_PROVIDER_RESOURCE_ID,
+            RAW_IMPRESSION_UPLOAD_RESOURCE_ID,
+            (0 until 5).map { newInternalBlob(poolOffset = it.toLong()) },
+          )
+          .map { it.rankIndexBlobResourceId }
 
       val collected = mutableListOf<String>()
       var token: ListRankIndexBlobsPageToken? = null
@@ -1101,23 +535,19 @@ abstract class RankIndexBlobServiceTest {
     blobUri: String? = null,
     uploadResourceId: String = RAW_IMPRESSION_UPLOAD_RESOURCE_ID,
     maxEventDate: Date? = null,
-    requestId: String = UUID.randomUUID().toString(),
   ): RankIndexBlob {
     val resolvedBlobUri =
       blobUri ?: "$BLOB_URI/$uploadResourceId/$cmmsModelLine/$blobType/$poolOffset"
-    return service.createRankIndexBlob(
-      createRankIndexBlobRequest {
-        this.requestId = requestId
-        dataProviderResourceId = DATA_PROVIDER_RESOURCE_ID
-        rawImpressionUploadResourceId = uploadResourceId
-        rankIndexBlob =
+    return seedBlobs(
+        DATA_PROVIDER_RESOURCE_ID,
+        uploadResourceId,
+        listOf(
           newInternalBlob(blobType, cmmsModelLine, poolOffset, resolvedBlobUri).copy {
-            if (maxEventDate != null) {
-              this.maxEventDate = maxEventDate
-            }
+            if (maxEventDate != null) this.maxEventDate = maxEventDate
           }
-      }
-    )
+        ),
+      )
+      .single()
   }
 
   private suspend fun deleteBlob(blobResourceId: String): RankIndexBlob {

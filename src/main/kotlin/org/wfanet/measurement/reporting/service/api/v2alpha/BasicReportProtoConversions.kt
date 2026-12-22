@@ -518,6 +518,8 @@ fun InternalBasicReport.toBasicReport(
       @Suppress("WHEN_ENUM_CAN_BE_NULL_IN_JAVA") // Proto enum fields are never null.
       when (source.state) {
         InternalBasicReport.State.CREATED,
+        InternalBasicReport.State.CREATED_MULTIMEASUREMENT,
+        InternalBasicReport.State.MEASUREMENTS_CREATED,
         InternalBasicReport.State.REPORT_CREATED,
         InternalBasicReport.State.UNPROCESSED_RESULTS_READY -> BasicReport.State.RUNNING
         InternalBasicReport.State.SUCCEEDED -> BasicReport.State.SUCCEEDED
@@ -527,15 +529,8 @@ fun InternalBasicReport.toBasicReport(
         InternalBasicReport.State.UNRECOGNIZED -> BasicReport.State.UNRECOGNIZED
       }
 
-    if (modelLineKey.cmmsModelProviderId.isNotEmpty()) {
-      val modelLineName =
-        ModelLineKey(
-            modelLineKey.cmmsModelProviderId,
-            modelLineKey.cmmsModelSuiteId,
-            modelLineKey.cmmsModelLineId,
-          )
-          .toName()
-
+    val modelLineName = source.effectiveModelLineName
+    if (modelLineName != null) {
       effectiveModelLine = modelLineName
       if (!modelLineSystemSpecified) {
         modelLine = modelLineName
@@ -543,6 +538,16 @@ fun InternalBasicReport.toBasicReport(
     }
   }
 }
+
+val InternalBasicReport.effectiveModelLineName: String?
+  get() =
+    with(modelLineKey) {
+      if (cmmsModelProviderId.isEmpty()) {
+        null
+      } else {
+        ModelLineKey(cmmsModelProviderId, cmmsModelSuiteId, cmmsModelLineId).toName()
+      }
+    }
 
 /** Converts the internal [InternalResultGroupSpec] to the public [ResultGroupSpec]. */
 fun InternalResultGroupSpec.toResultGroupSpec(): ResultGroupSpec {

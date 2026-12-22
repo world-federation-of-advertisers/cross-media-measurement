@@ -20,6 +20,7 @@ import com.google.devtools.build.runfiles.Runfiles
 import java.nio.file.Paths
 import kotlinx.coroutines.runBlocking
 import org.junit.Test
+import org.wfanet.measurement.api.v2alpha.ProtocolConfig.Protocol.ProtocolCase
 import org.wfanet.measurement.common.getRuntimePath
 import org.wfanet.measurement.common.parseTextProto
 import org.wfanet.measurement.config.edpaggregator.EventDataProviderConfigs
@@ -30,7 +31,11 @@ import org.wfanet.measurement.integration.testing.EntityKeyReportTestScenario
 class MultiEdpEntityKeyReportCloudTest {
   @Test
   fun `report over 500 ads from each of three DataProviders succeeds`(): Unit = runBlocking {
-    EntityKeyReportTest(loadMultiEdpEntityKeyReportScenario()).run()
+    EntityKeyReportTest(
+        loadMultiEdpEntityKeyReportScenario(),
+        expectedProtocol = ProtocolCase.TRUS_TEE,
+      )
+      .run()
   }
 }
 

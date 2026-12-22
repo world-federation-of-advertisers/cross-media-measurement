@@ -39,6 +39,93 @@ import org.wfanet.measurement.securecomputation.service.internal.QueueMapping
 import org.wfanet.measurement.securecomputation.service.internal.QueueNotFoundForWorkItem
 import org.wfanet.measurement.securecomputation.service.internal.WorkItemNotFoundException
 
+data class QueueWorkItemState(val queueId: Long, val state: WorkItem.State, val count: Long)
+
+data class QueueWorkItemSnapshot<T>(val readTime: Instant, val rows: T)
+
+/** Reads counts for the configured queues, including retained terminal WorkItems. */
+suspend fun AsyncDatabaseClient.readQueueWorkItemStates(
+  queueIds: List<Long>
+): QueueWorkItemSnapshot<List<QueueWorkItemState>> {
+  require(queueIds.isNotEmpty())
+  return singleUseReadOnlyTransaction().use { transaction ->
+    val rows =
+      transaction
+        .executeQuery(
+          statement(
+            """
+        SELECT QueueId, State, COUNT(*) AS ItemCount
+        FROM WorkItems
+        WHERE QueueId IN UNNEST(@queueIds) AND State IN UNNEST(@states)
+        GROUP BY QueueId, State
+        """
+              .trimIndent()
+          ) {
+            bind("queueIds").toInt64Array(queueIds)
+            bind("states")
+              .toInt64Array(
+                listOf(
+                    WorkItem.State.QUEUED_VALUE,
+                    WorkItem.State.RUNNING_VALUE,
+                    WorkItem.State.FAILED_VALUE,
+                    WorkItem.State.SUCCEEDED_VALUE,
+                  )
+                  .map(Int::toLong)
+              )
+          },
+          Options.tag("action=readQueueWorkItemStates"),
+          Options.priority(Options.RpcPriority.LOW),
+        )
+        .map { row ->
+          QueueWorkItemState(
+            row.getLong("QueueId"),
+            checkNotNull(WorkItem.State.forNumber(row.getLong("State").toInt())),
+            row.getLong("ItemCount"),
+          )
+        }
+        .toList()
+    QueueWorkItemSnapshot(transaction.readTimestamp.toInstant(), rows)
+  }
+}
+
+/** Reads the earliest creation time in each active state per queue. */
+suspend fun AsyncDatabaseClient.readQueueOldestActiveWorkItems(
+  queueIds: List<Long>
+): QueueWorkItemSnapshot<Map<Long, Instant>> {
+  require(queueIds.isNotEmpty())
+  return singleUseReadOnlyTransaction().use { transaction ->
+    val rows =
+      transaction
+        .executeQuery(
+          statement(
+            """
+            SELECT q AS QueueId, MIN(first_time) AS OldestCreateTime
+            FROM UNNEST(@queueIds) AS q
+            CROSS JOIN UNNEST([@queuedState, @runningState]) AS s
+            CROSS JOIN UNNEST(ARRAY(
+              SELECT w.CreateTime
+              FROM WorkItems@{FORCE_INDEX=WorkItemsByQueueStateCreateTime} AS w
+              WHERE w.QueueId = q AND w.State = s
+              ORDER BY w.CreateTime LIMIT 1
+            )) AS first_time
+            GROUP BY q
+            """
+              .trimIndent()
+          ) {
+            bind("queueIds").toInt64Array(queueIds)
+            bind("queuedState").to(WorkItem.State.QUEUED.number.toLong())
+            bind("runningState").to(WorkItem.State.RUNNING.number.toLong())
+          },
+          Options.tag("action=readQueueOldestActiveWorkItems"),
+          Options.priority(Options.RpcPriority.LOW),
+        )
+        .map { row -> row.getLong("QueueId") to row.getTimestamp("OldestCreateTime").toInstant() }
+        .toList()
+        .toMap()
+    QueueWorkItemSnapshot(transaction.readTimestamp.toInstant(), rows)
+  }
+}
+
 data class WorkItemResult(
   val workItemId: Long,
   val workItem: WorkItem,
@@ -298,13 +385,30 @@ fun AsyncDatabaseClient.ReadContext.readWorkItems(
   queueMapping: QueueMapping,
   limit: Int,
   after: ListWorkItemsPageToken.After? = null,
+  queueIds: Collection<Long> = emptyList(),
+  states: Collection<WorkItem.State> = emptyList(),
+  excludeTerminal: Boolean = false,
 ): Flow<WorkItemResult> {
+  val conditions = buildList {
+    if (after != null) {
+      add(
+        "((CreateTime > @createTime) OR (CreateTime = @createTime AND WorkItemResourceId > @afterWorkItemResourceId))"
+      )
+    }
+    if (queueIds.isNotEmpty()) {
+      add("QueueId IN UNNEST(@queueIds)")
+    }
+    if (states.isNotEmpty()) {
+      add("State IN UNNEST(@states)")
+    }
+    if (excludeTerminal) {
+      add("State NOT IN UNNEST(@terminalStates)")
+    }
+  }
   val sql = buildString {
     appendLine(WorkItems.BASE_SQL)
-    if (after != null) {
-      appendLine(
-        "WHERE (CreateTime > @createTime) OR (CreateTime = @createTime AND WorkItemResourceId > @afterWorkItemResourceId)"
-      )
+    if (conditions.isNotEmpty()) {
+      appendLine("WHERE " + conditions.joinToString(" AND "))
     }
     appendLine("ORDER BY CreateTime ASC, WorkItemResourceId ASC")
     appendLine("LIMIT @limit")
@@ -314,6 +418,18 @@ fun AsyncDatabaseClient.ReadContext.readWorkItems(
       if (after != null) {
         bind("afterWorkItemResourceId").to(after.workItemResourceId)
         bind("createTime").to(after.createdAfter.toGcloudTimestamp())
+      }
+      if (queueIds.isNotEmpty()) {
+        bind("queueIds").toInt64Array(queueIds.toList())
+      }
+      if (states.isNotEmpty()) {
+        bind("states").toInt64Array(states.map { it.number.toLong() })
+      }
+      if (excludeTerminal) {
+        bind("terminalStates")
+          .toInt64Array(
+            listOf(WorkItem.State.SUCCEEDED.number.toLong(), WorkItem.State.FAILED.number.toLong())
+          )
       }
       bind("limit").to(limit.toLong())
     }

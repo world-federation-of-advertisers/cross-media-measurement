@@ -115,3 +115,12 @@ resource "terraform_data" "deploy_http_cloud_function" {
     EOT
   }
 }
+
+# Stop tracking the old lifecycle marker without deleting the deployed function.
+removed {
+  from = terraform_data.cloud_function_lifecycle
+
+  lifecycle {
+    destroy = false
+  }
+}

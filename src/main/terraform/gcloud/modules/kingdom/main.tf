@@ -45,6 +45,26 @@ resource "google_spanner_database_iam_member" "kingdom_internal" {
   }
 }
 
+resource "google_project_iam_custom_role" "kingdom_schema_reader" {
+  count       = var.schema_reader_service_account == null ? 0 : 1
+  project     = data.google_project.project.project_id
+  role_id     = "kingdomSchemaReader"
+  title       = "Kingdom schema reader"
+  permissions = ["spanner.databases.getDdl"]
+}
+
+resource "google_spanner_database_iam_member" "kingdom_schema_reader" {
+  count    = var.schema_reader_service_account == null ? 0 : 1
+  instance = google_spanner_database.kingdom.instance
+  database = google_spanner_database.kingdom.name
+  role     = google_project_iam_custom_role.kingdom_schema_reader[count.index].id
+  member   = "serviceAccount:${var.schema_reader_service_account}"
+
+  lifecycle {
+    replace_triggered_by = [google_spanner_database.kingdom.id]
+  }
+}
+
 resource "google_compute_address" "v2alpha" {
   name    = "kingdom-v2alpha"
   address = var.v2alpha_ip_address
@@ -95,7 +115,7 @@ resource "google_bigquery_table" "measurements" {
     "name": "measurement_type",
     "type": "STRING",
     "mode": "REQUIRED",
-    "description": "REACH_AND_FREQUENCY, REACH, IMPRESSION, DURATION, or POPULATION"
+    "description": "REACH_AND_FREQUENCY, REACH, IMPRESSION, DURATION, POPULATION, or MULTI"
   },
   {
     "name": "state",
@@ -173,7 +193,7 @@ resource "google_bigquery_table" "requisitions" {
     "name": "measurement_type",
     "type": "STRING",
     "mode": "REQUIRED",
-    "description": "REACH_AND_FREQUENCY, REACH, IMPRESSION, DURATION, or POPULATION"
+    "description": "REACH_AND_FREQUENCY, REACH, IMPRESSION, DURATION, POPULATION, or MULTI"
   },
   {
     "name": "state",
@@ -255,7 +275,7 @@ resource "google_bigquery_table" "computation_participant_stages" {
     "name": "measurement_type",
     "type": "STRING",
     "mode": "REQUIRED",
-    "description": "REACH_AND_FREQUENCY and REACH"
+    "description": "REACH_AND_FREQUENCY, REACH, IMPRESSION, DURATION, POPULATION, or MULTI"
   },
   {
     "name": "result",

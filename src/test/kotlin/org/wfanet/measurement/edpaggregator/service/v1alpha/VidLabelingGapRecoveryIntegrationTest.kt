@@ -23,6 +23,7 @@ import java.time.Duration
 import java.time.LocalDate
 import java.time.ZoneOffset
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Test
 import org.wfanet.measurement.edpaggregator.dataavailability.DataAvailabilityPublicationStatus
 import org.wfanet.measurement.edpaggregator.service.v1alpha.VidLabelingPipelineTestHarness.Companion.DIRECT_MODEL_LINE
@@ -80,6 +81,89 @@ internal abstract class VidLabelingGapRecoveryHarness :
 }
 
 internal class VidLabelingGapRecoveryIntegrationTest : VidLabelingGapRecoveryHarness() {
+  @Test
+  fun `early memoized labeler waits for the ranker without starting availability`() =
+    runBlocking<Unit> {
+      withTimeout(90_000L) {
+        setVisibleModelLines(MEMOIZED_MODEL_LINE)
+        val write =
+          edpaBeforeCallFaults.holdNextCall(
+            "wfa.measurement.edpaggregator.v1alpha.RawImpressionUploadModelLineService/" +
+              "MarkRawImpressionUploadModelLineLabeling"
+          )
+        try {
+          writeRawFile("rank-handoff", "input.parquet", listOf("handoff-person"), date(1))
+          val generation = finalizeRawUpload("rank-handoff")
+          write.held.await()
+          val read =
+            edpaBeforeCallFaults.holdNextCall(
+              "wfa.measurement.edpaggregator.v1alpha.RawImpressionUploadModelLineService/" +
+                "GetRawImpressionUploadModelLine"
+            )
+          try {
+            read.held.await()
+            val upload = listUploads().single { it.doneBlobGeneration == generation }
+            assertThat(listModelLines(upload.name).single().state)
+              .isEqualTo(RawImpressionUploadModelLine.State.RANKING)
+            assertThat(vidLabelerWorkItems().single().state).isEqualTo(WorkItem.State.RUNNING)
+            assertThat(listAvailabilityTasks(upload.name)).isEmpty()
+            assertThat(listMetadata()).isEmpty()
+          } finally {
+            write.release()
+            read.release()
+          }
+          awaitPipelineIdle()
+          val upload = listUploads().single { it.doneBlobGeneration == generation }
+          val labeler = vidLabelerWorkItems().single()
+          assertThat(workItemTransport.attemptCount(labeler.name)).isEqualTo(1)
+          assertThat(labeler.state).isEqualTo(WorkItem.State.SUCCEEDED)
+          assertThat(listModelLines(upload.name).single().state)
+            .isEqualTo(RawImpressionUploadModelLine.State.COMPLETED)
+          assertThat(listAvailabilityTasks(upload.name).single().state)
+            .isEqualTo(WorkItem.State.SUCCEEDED)
+        } finally {
+          write.release()
+        }
+      }
+    }
+
+  @Test
+  fun `monitor creates missing availability work after the labeler commits the checkpoint`() =
+    runBlocking<Unit> {
+      withTimeout(90_000L) {
+        setVisibleModelLines(MEMOIZED_MODEL_LINE)
+        withholdNextVidLabelerPublications()
+        val upload = uploadDay(1, folder = "availability-create-failure")
+        assertThat(listModelLines(upload.name).single().state)
+          .isEqualTo(RawImpressionUploadModelLine.State.LABELING)
+
+        workItemRpcFaults.arm(
+          "wfa.measurement.securecomputation.controlplane.v1alpha.WorkItems/CreateWorkItem"
+        )
+        holdNextVidLabelerRedelivery()
+        republishQueuedVidLabelers()
+        awaitHeldVidLabelerRedelivery()
+        try {
+          val checkpoint = listModelLines(upload.name).single()
+          assertThat(checkpoint.state)
+            .isEqualTo(RawImpressionUploadModelLine.State.AVAILABILITY_SYNCING)
+          assertThat(checkpoint.pendingAvailabilityDatesList).hasSize(1)
+          assertThat(listAvailabilityTasks(upload.name)).isEmpty()
+
+          buildVidLabelingMonitor().runHealth()
+          val recovered = listAvailabilityTasks(upload.name).single()
+          workItemTransport.awaitSucceeded(recovered.name)
+          assertThat(listModelLines(upload.name).single().state)
+            .isEqualTo(RawImpressionUploadModelLine.State.COMPLETED)
+        } finally {
+          releaseHeldVidLabelerRedelivery()
+        }
+        awaitPipelineIdle()
+        assertThat(listAvailabilityTasks(upload.name).single().state)
+          .isEqualTo(WorkItem.State.SUCCEEDED)
+      }
+    }
+
   @Test
   fun `permanently missing day remains blocked and visible through repeated monitor ticks`() =
     runBlocking<Unit> {
@@ -183,7 +267,7 @@ internal class VidLabelingGapRecoveryIntegrationTest : VidLabelingGapRecoveryHar
         .containsExactly(WorkItem.State.FAILED)
 
       val fourth = uploadDay(4)
-      val laterDigest = digest("person-5-0")
+      val laterDigest = digest("person-5")
       assertThat(rankEntries(fourth, RankIndexBlob.BlobType.SNAPSHOT).map { it.digest })
         .contains(laterDigest)
       recoverPending()
@@ -451,7 +535,7 @@ internal class VidLabelingGapHealingIntegrationTest : VidLabelingGapRecoveryHarn
       assertThat(listModelLines(fourth.name).map { it.state }.toSet())
         .containsExactly(RawImpressionUploadModelLine.State.LABELING)
       assertThat(rankEntries(fourth, RankIndexBlob.BlobType.SNAPSHOT).map { it.digest })
-        .contains(digest("person-5-0"))
+        .contains(digest("person-5"))
       writeRawFile("day-5", "input.parquet", listOf("corrected-person"), date(5))
       finalizeRawUpload("day-5")
       workItemTransport.awaitIdle(allowFailures = true)
@@ -486,9 +570,9 @@ internal class VidLabelingGapHealingIntegrationTest : VidLabelingGapRecoveryHarn
         )
         .isEqualTo(RawImpressionUploadModelLine.State.COMPLETED)
       val rebuilt = rankEntries(rebuiltFourth, RankIndexBlob.BlobType.SNAPSHOT).map { it.digest }
-      assertThat(rebuilt).doesNotContain(digest("person-5-0"))
-      assertThat(rebuilt).contains(digest("corrected-person-0"))
-      assertThat(rebuilt).contains(digest("person-4-0"))
+      assertThat(rebuilt).doesNotContain(digest("person-5"))
+      assertThat(rebuilt).contains(digest("corrected-person"))
+      assertThat(rebuilt).contains(digest("person-4"))
       assertAvailabilityPublished(
         setOf(DIRECT_MODEL_LINE, MEMOIZED_MODEL_LINE),
         (1..5).map(::date).toSet(),
@@ -650,7 +734,7 @@ internal class VidLabelingGapFailureIntegrationTest : VidLabelingGapRecoveryHarn
         .isEqualTo(RawImpressionUploadModelLine.State.AVAILABILITY_SYNCING)
       val fourth = uploadDay(4)
       assertThat(rankEntries(fourth, RankIndexBlob.BlobType.SNAPSHOT).map { it.digest })
-        .contains(digest("person-5-0"))
+        .contains(digest("person-5"))
       assertThat(
           buildFailedDispatchRetrier()
             .retryFailed(fifth.name, DIRECT_MODEL_LINE)

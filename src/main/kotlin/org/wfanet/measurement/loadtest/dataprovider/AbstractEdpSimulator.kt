@@ -173,6 +173,7 @@ abstract class AbstractEdpSimulator(
   private val trusTeeEncryptionParams: TrusTeeRequisitionRequestBuilder.EncryptionParams?,
   private val trusTeeSupported: Boolean,
   logMeasurementValues: Boolean,
+  private val eventQueryForModelLine: ((String) -> EventQuery<Message>)? = null,
 ) :
   RequisitionFulfiller(
     edpData,
@@ -894,7 +895,7 @@ abstract class AbstractEdpSimulator(
   ): Sketch {
     logger.info("Generating Sketch...")
     val sketch =
-      SketchGenerator(eventQuery, sketchConfig, measurementSpec.vidSamplingInterval)
+      SketchGenerator(queryFor(measurementSpec), sketchConfig, measurementSpec.vidSamplingInterval)
         .generate(eventGroupSpecs)
 
     logger.log(Level.INFO) { "SketchConfig:\n${sketch.config}" }
@@ -1127,7 +1128,7 @@ abstract class AbstractEdpSimulator(
       )
     for (eventGroupSpec in eventGroupSpecs) {
       try {
-        eventQuery.getUserVirtualIds(eventGroupSpec).forEach {
+        queryFor(measurementSpec).getUserVirtualIds(eventGroupSpec).forEach {
           frequencyVectorBuilder.increment(vidIndexMap[it])
         }
       } catch (e: EventFilterValidationException) {
@@ -1194,7 +1195,7 @@ abstract class AbstractEdpSimulator(
         strict = false,
       )
     for (eventGroupSpec in eventGroupSpecs) {
-      eventQuery.getUserVirtualIds(eventGroupSpec).forEach {
+      queryFor(measurementSpec).getUserVirtualIds(eventGroupSpec).forEach {
         frequencyVectorBuilder.increment(vidIndexMap[it])
       }
     }
@@ -1269,11 +1270,14 @@ abstract class AbstractEdpSimulator(
       buildDirectMeasurementResult(
         directProtocol,
         measurementSpec,
-        sampleVids(eventGroupSpecs, measurementSpec.vidSamplingInterval),
+        sampleVids(eventGroupSpecs, measurementSpec),
       )
 
     fulfillDirectMeasurement(requisition, measurementSpec, nonce, measurementResult)
   }
+
+  private fun queryFor(measurementSpec: MeasurementSpec): EventQuery<Message> =
+    eventQueryForModelLine?.invoke(measurementSpec.modelLine) ?: eventQuery
 
   /**
    * Samples VIDs from multiple [EventQuery.EventGroupSpec]s with a
@@ -1281,10 +1285,16 @@ abstract class AbstractEdpSimulator(
    */
   private fun sampleVids(
     eventGroupSpecs: Iterable<EventQuery.EventGroupSpec>,
-    vidSamplingInterval: MeasurementSpec.VidSamplingInterval,
+    measurementSpec: MeasurementSpec,
   ): Iterable<Long> {
+    val vidSamplingInterval = measurementSpec.vidSamplingInterval
     return try {
-      sampleVids(eventQuery, eventGroupSpecs, vidSamplingInterval.start, vidSamplingInterval.width)
+      sampleVids(
+        queryFor(measurementSpec),
+        eventGroupSpecs,
+        vidSamplingInterval.start,
+        vidSamplingInterval.width,
+      )
     } catch (e: EventFilterValidationException) {
       logger.log(
         Level.WARNING,
@@ -1616,7 +1626,7 @@ abstract class AbstractEdpSimulator(
       buildDirectMeasurementResult(
         directProtocol,
         measurementSpec,
-        sampleVids(eventGroupSpecs, measurementSpec.vidSamplingInterval),
+        sampleVids(eventGroupSpecs, measurementSpec),
       )
 
     fulfillDirectMeasurement(requisition, measurementSpec, requisitionSpec.nonce, measurementResult)

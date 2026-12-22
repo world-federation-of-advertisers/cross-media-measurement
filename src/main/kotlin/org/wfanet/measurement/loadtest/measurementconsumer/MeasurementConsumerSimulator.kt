@@ -700,19 +700,13 @@ abstract class MeasurementConsumerSimulator(
     logger.info("Duration result is equal to the expected result")
   }
 
-  /**
-   * A sequence of operations done in the simulator involving a population measurement.
-   *
-   * [configuredEventTemplateVersion] is the PDP's local fallback for this model line, or null when
-   * repository metadata supplies the version.
-   */
+  /** A sequence of operations done in the simulator involving a population measurement. */
   suspend fun testPopulation(
     runId: String,
     populationData: PopulationData,
     modelLineName: String,
     populationFilterExpression: String,
     eventMessageDescriptor: Descriptors.Descriptor,
-    configuredEventTemplateVersion: Int?,
   ) {
     logger.info { "Creating population Measurement..." }
     // Create a new measurement on behalf of the measurement consumer.
@@ -742,8 +736,7 @@ abstract class MeasurementConsumerSimulator(
           .withAuthenticationKey(measurementConsumerData.apiAuthenticationKey)
           .getModelLine(getModelLineRequest { name = measurementInfo.measurementSpec.modelLine })
       }
-    val eventTemplateVersion =
-      ModelLineEventTemplateVersions.resolve(modelLine, configuredEventTemplateVersion)
+    val eventTemplateVersion = ModelLineEventTemplateVersions.resolve(modelLine)
     val expectedResult =
       getExpectedPopulationResult(
         measurementInfo,
@@ -846,7 +839,7 @@ abstract class MeasurementConsumerSimulator(
     )
   }
 
-  /** Computes the margin of error, i.e. half width, of a 99.9% confidence interval. */
+  /** Returns the test tolerance in units of the estimated standard deviation. */
   private fun computeErrorMargin(variance: Double): Double {
     return CONFIDENCE_INTERVAL_MULTIPLIER * sqrt(variance)
   }
@@ -1518,7 +1511,7 @@ abstract class MeasurementConsumerSimulator(
   }
 
   companion object {
-    // For a 99.9999% Confidence Interval.
+    // Five standard deviations give about 0.57 misses per million for a single Gaussian value.
     private const val CONFIDENCE_INTERVAL_MULTIPLIER = 5.0
     private val FINAL_RESULT_READ_TIMEOUT = Duration.ofSeconds(10)
     private val DEFAULT_VID_SAMPLING_INTERVAL = vidSamplingInterval {
