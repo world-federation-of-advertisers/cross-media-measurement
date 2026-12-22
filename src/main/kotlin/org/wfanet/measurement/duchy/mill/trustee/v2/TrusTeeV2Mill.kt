@@ -158,11 +158,7 @@ class TrusTeeV2Mill(
     //  records, is below min_users before the first pass. The slice test removes them regardless,
     //  so this only saves work.
     val multimeasurementResult: MultimeasurementResult =
-      StreamingVectorSource(
-          vectorsByIndex.map { it.source },
-          subpopulations.vectorSize,
-          logPrefix,
-        )
+      StreamingVectorSource(vectorsByIndex.map { it.source }, subpopulations.vectorSize, logPrefix)
         .use { vectorSource ->
           MultimeasurementEvaluator(
               queries = details.queriesList,
@@ -329,11 +325,11 @@ class TrusTeeV2Mill(
     private val vectorSize: Int,
     private val logPrefix: String,
   ) : MultimeasurementEvaluator.VectorSource, AutoCloseable {
-    /** The number of passes started. */
-    private var passCount = 0
-
     /** The streams opened and not yet closed. */
     private val openStreams: MutableSet<InputStream> = mutableSetOf()
+
+    /** The number of passes started. */
+    private var passCount = 0
 
     /** @throws IllegalArgumentException if a vector does not hold exactly [vectorSize] positions */
     override fun chunks(): Sequence<QueryEvaluator.VectorChunk> = sequence {
