@@ -14,8 +14,6 @@
 
 package org.wfanet.measurement.kingdom.service.internal.testing
 
-import com.google.cloud.spanner.ErrorCode as SpannerErrorCode
-import com.google.cloud.spanner.SpannerException
 import com.google.common.truth.Truth.assertThat
 import com.google.common.truth.extensions.proto.ProtoTruth.assertThat
 import com.google.protobuf.ByteString
@@ -1065,6 +1063,7 @@ abstract class EventGroupsServiceTest<T : EventGroupsCoroutineImplBase> {
     val request = updateEventGroupRequest {
       this.eventGroup =
         eventGroup.copy {
+          clearState()
           details = eventGroupDetails { encryptedMetadata = ByteString.copyFromUtf8("metadata") }
           dataAvailabilityInterval = interval {
             startTime = now.minus(90L, ChronoUnit.DAYS).toProtoTime()
@@ -1081,7 +1080,7 @@ abstract class EventGroupsServiceTest<T : EventGroupsCoroutineImplBase> {
     assertThat(response)
       .ignoringFields(EventGroup.UPDATE_TIME_FIELD_NUMBER)
       .ignoringRepeatedFieldOrderOfFields(EventGroup.MEDIA_TYPES_FIELD_NUMBER)
-      .isEqualTo(request.eventGroup)
+      .isEqualTo(request.eventGroup.copy { state = EventGroup.State.ACTIVE })
     assertThat(response)
       .ignoringRepeatedFieldOrderOfFields(EventGroup.MEDIA_TYPES_FIELD_NUMBER)
       .isEqualTo(
@@ -1171,6 +1170,7 @@ abstract class EventGroupsServiceTest<T : EventGroupsCoroutineImplBase> {
       requests += updateEventGroupRequest {
         eventGroup =
           eventGroup1.copy {
+            clearState()
             details = eventGroupDetails { encryptedMetadata = ByteString.copyFromUtf8("metadata") }
             dataAvailabilityInterval = interval {
               startTime = now.minus(90L, ChronoUnit.DAYS).toProtoTime()
@@ -1204,6 +1204,7 @@ abstract class EventGroupsServiceTest<T : EventGroupsCoroutineImplBase> {
         batchUpdateEventGroupsResponse {
           eventGroups +=
             request.requestsList.first().eventGroup.copy {
+              state = EventGroup.State.ACTIVE
               clearUpdateTime()
               mediaTypes.clear()
               mediaTypes += MediaType.DISPLAY
@@ -5043,12 +5044,31 @@ abstract class EventGroupsServiceTest<T : EventGroupsCoroutineImplBase> {
     )
 
     val exception =
-      assertFailsWith<SpannerException> {
+      assertFailsWith<StatusRuntimeException> {
         eventGroupsService.updateEventGroup(
           updateEventGroupRequest { eventGroup = eventGroupA.copy { entityKey = ENTITY_KEY_OTHER } }
         )
       }
-    assertThat(exception.errorCode).isEqualTo(SpannerErrorCode.ALREADY_EXISTS)
+    assertThat(exception.status.code).isEqualTo(Status.Code.ALREADY_EXISTS)
+  }
+
+  @Test
+  fun `batchUpdateEventGroup rolls back duplicate entity key assignments`() = runBlocking {
+    val groups = createUpdateFilterGroups(2, null)
+    val request = batchUpdateEventGroupsRequest {
+      externalDataProviderId = groups.first().externalDataProviderId
+      for (group in groups) {
+        requests += updateEventGroupRequest { eventGroup = group.copy { entityKey = ENTITY_KEY } }
+      }
+    }
+
+    val exception =
+      assertFailsWith<StatusRuntimeException> { eventGroupsService.batchUpdateEventGroup(request) }
+
+    assertThat(exception.status.code).isEqualTo(Status.Code.ALREADY_EXISTS)
+    for (group in groups) {
+      assertThat(fetchEventGroup(group).entityKey).isEqualTo(group.entityKey)
+    }
   }
 
   @Test

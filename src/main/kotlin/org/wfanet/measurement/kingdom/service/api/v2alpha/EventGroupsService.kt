@@ -330,6 +330,7 @@ class EventGroupsService(
       throw when (e.status.code) {
         Status.Code.INVALID_ARGUMENT ->
           Status.INVALID_ARGUMENT.withDescription(e.status.description)
+        Status.Code.ALREADY_EXISTS -> Status.ALREADY_EXISTS.withDescription(e.status.description)
         Status.Code.FAILED_PRECONDITION -> Status.FAILED_PRECONDITION
         Status.Code.NOT_FOUND -> Status.NOT_FOUND
         else -> Status.UNKNOWN
@@ -393,6 +394,7 @@ class EventGroupsService(
       throw when (e.status.code) {
         Status.Code.INVALID_ARGUMENT ->
           Status.INVALID_ARGUMENT.withDescription(e.status.description)
+        Status.Code.ALREADY_EXISTS -> Status.ALREADY_EXISTS.withDescription(e.status.description)
         Status.Code.FAILED_PRECONDITION -> Status.FAILED_PRECONDITION
         Status.Code.NOT_FOUND -> Status.NOT_FOUND
         else -> Status.UNKNOWN

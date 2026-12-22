@@ -72,7 +72,7 @@ class SpannerEventGroupsService(
     try {
       return CreateEventGroup(request).execute(client, idGenerator)
     } catch (e: SpannerException) {
-      throw e.asCreateException()
+      throw e.asWriteException()
     } catch (e: InvalidFieldValueException) {
       throw e.asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
     } catch (e: EventGroupHierarchyConflictException) {
@@ -140,7 +140,7 @@ class SpannerEventGroupsService(
     try {
       return BatchCreateEventGroups(request).execute(client, idGenerator)
     } catch (e: SpannerException) {
-      throw e.asCreateException()
+      throw e.asWriteException()
     } catch (e: InvalidFieldValueException) {
       throw e.asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
     } catch (e: EventGroupHierarchyConflictException) {
@@ -158,7 +158,7 @@ class SpannerEventGroupsService(
     }
   }
 
-  private fun SpannerException.asCreateException(): RuntimeException {
+  private fun SpannerException.asWriteException(): RuntimeException {
     if (errorCode != ErrorCode.ALREADY_EXISTS) return this
     return Status.ALREADY_EXISTS.withDescription("EventGroup already exists.")
       .withCause(this)
@@ -172,6 +172,8 @@ class SpannerEventGroupsService(
     grpcRequire(request.eventGroup.externalEventGroupId > 0L) { "ExternalEventGroupId unspecified" }
     try {
       return UpdateEventGroup(request.eventGroup).execute(client, idGenerator)
+    } catch (e: SpannerException) {
+      throw e.asWriteException()
     } catch (e: InvalidFieldValueException) {
       throw e.asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
     } catch (e: EventGroupHierarchyConflictException) {
@@ -241,6 +243,8 @@ class SpannerEventGroupsService(
 
     try {
       return BatchUpdateEventGroups(request).execute(client, idGenerator)
+    } catch (e: SpannerException) {
+      throw e.asWriteException()
     } catch (e: InvalidFieldValueException) {
       throw e.asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
     } catch (e: EventGroupHierarchyConflictException) {

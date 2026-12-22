@@ -2568,11 +2568,13 @@ class EventGroupsServiceTest {
   }
 
   @Test
-  fun `create and batch create report ALREADY_EXISTS for a reserved entity key`() {
+  fun `create and update RPCs report ALREADY_EXISTS for a duplicate entity key`() {
     val conflict = Status.ALREADY_EXISTS.withDescription("EventGroup already exists.")
     internalEventGroupsMock.stub {
       onBlocking { createEventGroup(any()) }.thenThrow(conflict.asRuntimeException())
       onBlocking { batchCreateEventGroups(any()) }.thenThrow(conflict.asRuntimeException())
+      onBlocking { updateEventGroup(any()) }.thenThrow(conflict.asRuntimeException())
+      onBlocking { batchUpdateEventGroup(any()) }.thenThrow(conflict.asRuntimeException())
     }
     val request = createEventGroupRequest {
       parent = DATA_PROVIDER_NAME
@@ -2581,6 +2583,11 @@ class EventGroupsServiceTest {
     val batchRequest = batchCreateEventGroupsRequest {
       parent = DATA_PROVIDER_NAME
       requests += request
+    }
+    val updateRequest = updateEventGroupRequest { eventGroup = EVENT_GROUP }
+    val batchUpdateRequest = batchUpdateEventGroupsRequest {
+      parent = DATA_PROVIDER_NAME
+      requests += updateRequest
     }
 
     withDataProviderPrincipal(DATA_PROVIDER_NAME) {
@@ -2592,7 +2599,15 @@ class EventGroupsServiceTest {
         assertFailsWith<StatusRuntimeException> {
           runBlocking { service.batchCreateEventGroups(batchRequest) }
         }
-      for (error in listOf(singleError, batchError)) {
+      val updateError =
+        assertFailsWith<StatusRuntimeException> {
+          runBlocking { service.updateEventGroup(updateRequest) }
+        }
+      val batchUpdateError =
+        assertFailsWith<StatusRuntimeException> {
+          runBlocking { service.batchUpdateEventGroups(batchUpdateRequest) }
+        }
+      for (error in listOf(singleError, batchError, updateError, batchUpdateError)) {
         assertThat(error.status.code).isEqualTo(Status.Code.ALREADY_EXISTS)
         assertThat(error.status.description).isEqualTo(conflict.description)
       }

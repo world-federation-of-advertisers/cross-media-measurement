@@ -150,6 +150,7 @@ internal fun SpannerWriter.TransactionScope.bufferEventGroupUpdate(
   }
 
   return request.toBuilder().apply {
+    state = result.storedState
     clearEffectiveEntityMetadata()
     clearExternalParentEventGroupId()
     clearHasChildren()

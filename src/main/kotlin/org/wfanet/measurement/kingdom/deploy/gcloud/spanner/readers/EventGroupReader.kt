@@ -77,7 +77,6 @@ private constructor(private val view: EventGroup.View, private val index: Index,
     val internalMeasurementConsumerId: InternalId,
     val createRequestId: String?,
     val isLeaf: Boolean,
-    // An update may omit the state in its response. Membership uses the persisted state.
     val storedState: EventGroup.State = builder.state,
   ) {
     val eventGroup: EventGroupOrBuilder
