@@ -4388,6 +4388,7 @@ abstract class EventGroupsServiceTest<T : EventGroupsCoroutineImplBase> {
         child.externalDataProviderId,
         creativeState = EventGroupHierarchyDetails.Level.State.PENDING,
       )
+      assertThat(fetchEventGroup(parent).hasChildren).isFalse()
       val parentKey = eventGroupKey {
         externalDataProviderId = parent.externalDataProviderId
         externalEventGroupId = parent.externalEventGroupId
@@ -4476,6 +4477,8 @@ abstract class EventGroupsServiceTest<T : EventGroupsCoroutineImplBase> {
       val parent = createLegacyEventGroup(childRequest.hierarchyParents().last())
       val child = createLegacyEventGroup(childRequest)
       configureHierarchy(parent.externalDataProviderId)
+      assertThat(fetchEventGroup(parent).hasChildren).isTrue()
+
       val sibling =
         eventGroupsService.createEventGroup(childRequest.withCreativePath("X", "L1", "C2"))
       eventGroupsService.deleteEventGroup(

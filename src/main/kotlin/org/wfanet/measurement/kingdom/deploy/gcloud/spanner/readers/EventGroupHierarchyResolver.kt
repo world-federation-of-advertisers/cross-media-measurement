@@ -60,7 +60,7 @@ class EventGroupHierarchyResolver(private val readContext: AsyncDatabaseClient.R
   /** Builds each result once, including any mutations buffered by the current transaction. */
   suspend fun buildEventGroups(
     rows: List<EventGroupReader.Result>,
-    pendingUpdateTimes: Set<InternalId> = emptySet(),
+    pendingLeafUpdates: Map<InternalId, Boolean> = emptyMap(),
   ): List<EventGroup> {
     loadLevels(
       rows
@@ -76,7 +76,11 @@ class EventGroupHierarchyResolver(private val readContext: AsyncDatabaseClient.R
     val projections =
       rows.map { row ->
         resolvePath(row)
-        val projection = Projection(row, hierarchyLevels(row))
+        val pendingIsLeaf = pendingLeafUpdates[row.internalEventGroupId]
+        if (pendingIsLeaf != null) row.builder.clearUpdateTime()
+        // A legacy row can have a derived path while IsLeaf still has its default value.
+        val isLeaf = pendingIsLeaf ?: row.isLeaf.takeIf { row.hasStoredPath }
+        val projection = Projection(row, hierarchyLevels(row), isLeaf)
         val ancestors = projection.ancestorLevels
         for ((index, level) in ancestors.withIndex()) {
           if (level.entityMetadataKeysCount > 0 || index == ancestors.lastIndex) {
@@ -111,12 +115,10 @@ class EventGroupHierarchyResolver(private val readContext: AsyncDatabaseClient.R
           }
         }
       }
-    val parentsWithChildren = findParentsWithChildren(projections, activeRows)
+    val parentsWithChildren = findLegacyParentsWithChildren(projections, activeRows)
 
     return projections.map { projection ->
       val builder = projection.row.builder
-      // A replayed parent can gain its first child in this batch. Only its update time changes.
-      if (projection.row.internalEventGroupId in pendingUpdateTimes) builder.clearUpdateTime()
       if (projection.hierarchyLevels == null) {
         if (builder.hasEntityMetadata()) builder.effectiveEntityMetadata = builder.entityMetadata
         return@map builder.build()
@@ -136,7 +138,9 @@ class EventGroupHierarchyResolver(private val readContext: AsyncDatabaseClient.R
             externalParentEventGroupId = parent.externalEventGroupId
           }
           hasChildren =
-            projection.childScope?.let { path in parentsWithChildren[it].orEmpty() } == true
+            projection.childScope?.let { scope ->
+              projection.isLeaf?.not() ?: (path in parentsWithChildren[scope].orEmpty())
+            } == true
           val resolvedMetadata =
             entityMetadata.copy {
               for ((index, level) in projection.ancestorLevels.withIndex()) {
@@ -157,12 +161,13 @@ class EventGroupHierarchyResolver(private val readContext: AsyncDatabaseClient.R
     }
   }
 
-  private suspend fun findParentsWithChildren(
+  private suspend fun findLegacyParentsWithChildren(
     projections: List<Projection>,
     activeRows: List<EventGroupReader.Result>,
   ): Map<ChildScope, Set<List<EventGroup.EntityKey>>> {
     val pathsByScope = mutableMapOf<ChildScope, MutableSet<List<EventGroup.EntityKey>>>()
     for (projection in projections) {
+      if (projection.isLeaf != null) continue
       val scope = projection.childScope ?: continue
       pathsByScope.getOrPut(scope) { mutableSetOf() }.add(projection.group.entityPathList)
     }
@@ -226,6 +231,7 @@ class EventGroupHierarchyResolver(private val readContext: AsyncDatabaseClient.R
   private data class Projection(
     val row: EventGroupReader.Result,
     val hierarchyLevels: List<Level>?,
+    val isLeaf: Boolean?,
   ) {
     val group: EventGroupOrBuilder
       get() = row.eventGroup

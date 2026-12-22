@@ -37,7 +37,7 @@ internal class EventGroupHierarchyMutations(
   private val dataProviderId: InternalId,
 ) {
   private val hierarchy = EventGroupHierarchyResolver(transaction.transactionContext)
-  private val updatedLeafIds = mutableSetOf<InternalId>()
+  private val pendingLeafUpdates = mutableMapOf<InternalId, Boolean>()
 
   data class Creation(
     val request: CreateEventGroupRequest,
@@ -128,7 +128,7 @@ internal class EventGroupHierarchyMutations(
 
   /** Includes the batch's own buffered writes, which are not visible to Spanner reads. */
   suspend fun buildEventGroups(rows: List<EventGroupReader.Result>): List<EventGroup> =
-    hierarchy.buildEventGroups(rows, pendingUpdateTimes = updatedLeafIds)
+    hierarchy.buildEventGroups(rows, pendingLeafUpdates)
 
   suspend fun prepareDeletion(row: EventGroupReader.Result): List<EventGroup.EntityKey> {
     val configuration = hierarchy.levels(dataProviderId)
@@ -158,7 +158,7 @@ internal class EventGroupHierarchyMutations(
 
   private fun updateLeaf(row: EventGroupReader.Result, isLeaf: Boolean) {
     if (row.isLeaf == isLeaf) return
-    updatedLeafIds.add(row.internalEventGroupId)
+    pendingLeafUpdates[row.internalEventGroupId] = isLeaf
     transaction.transactionContext.bufferUpdateMutation(Table.EVENT_GROUPS) {
       set("DataProviderId").to(dataProviderId)
       set("EventGroupId").to(row.internalEventGroupId)

@@ -78,6 +78,7 @@ private constructor(private val view: EventGroup.View, private val index: Index,
     val createRequestId: String?,
     val isLeaf: Boolean,
     val storedState: EventGroup.State = builder.state,
+    val hasStoredPath: Boolean = builder.entityPathCount > 0,
   ) {
     val eventGroup: EventGroupOrBuilder
       get() = builder
