@@ -114,9 +114,9 @@ class TrusTeeV2MillFlagsTest {
   private fun parse(vararg args: String): TrusTeeV2MillFlags {
     val command = TestCommand()
     // Registers the Duration converter that commandLineMain registers for the daemon.
-    CommandLine(command)
-      .registerConverter(Duration::class.java) { it.toDuration() }
-      .parseArgs(*args)
+    val commandLine = CommandLine(command)
+    commandLine.registerConverter(Duration::class.java) { it.toDuration() }
+    commandLine.parseArgs(*args)
     return command.trusTeeV2
   }
 }
