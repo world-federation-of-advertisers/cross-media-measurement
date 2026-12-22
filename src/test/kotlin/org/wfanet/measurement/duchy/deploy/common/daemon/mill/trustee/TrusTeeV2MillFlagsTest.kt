@@ -17,6 +17,7 @@
 package org.wfanet.measurement.duchy.deploy.common.daemon.mill.trustee
 
 import com.google.common.truth.Truth.assertThat
+import java.time.Duration
 import kotlin.test.assertFailsWith
 import org.junit.Rule
 import org.junit.Test
@@ -26,6 +27,7 @@ import org.junit.runners.JUnit4
 import org.wfanet.measurement.api.v2alpha.EventTemplates
 import org.wfanet.measurement.api.v2alpha.event_templates.testing.TestEvent
 import org.wfanet.measurement.common.ProtoReflection
+import org.wfanet.measurement.common.toDuration
 import picocli.CommandLine
 
 @RunWith(JUnit4::class)
@@ -111,7 +113,10 @@ class TrusTeeV2MillFlagsTest {
 
   private fun parse(vararg args: String): TrusTeeV2MillFlags {
     val command = TestCommand()
-    CommandLine(command).parseArgs(*args)
+    // Registers the Duration converter that commandLineMain registers for the daemon.
+    CommandLine(command)
+      .registerConverter(Duration::class.java) { it.toDuration() }
+      .parseArgs(*args)
     return command.trusTeeV2
   }
 }
