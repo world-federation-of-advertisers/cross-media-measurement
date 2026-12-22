@@ -399,10 +399,11 @@ jobs:
           IMPRESSION_VALIDATION_BASELINE: ${{ needs.record-start.outputs.baseline }}
         run: |
           set -euo pipefail
-          # An environment turns the check off when impression validation doesn't cover its
-          # requisitions, such as TrusTEE v2 multimeasurement ones (#5362).
-          if [[ "${IMPRESSION_VALIDATION_CHECK_ENABLED:-true}" != "true" ]]; then
-            echo "::notice::IMPRESSION_VALIDATION_CHECK_ENABLED is not true for ${ENVIRONMENT}. Skipping."
+          # The Results Fulfiller validates impressions only for a DataProvider whose params set
+          # impression_validation, so an environment that sets it for none has nothing to check.
+          if ! grep -qE '^\s*impression_validation\s*\{' \
+            "src/main/terraform/gcloud/cmms/envs/${ENVIRONMENT}/requisition-fetcher-config.textproto"; then
+            echo "::notice::No DataProvider in ${ENVIRONMENT} has impression_validation configured. Skipping."
             exit 0
           fi
           baseline=$(mktemp)
