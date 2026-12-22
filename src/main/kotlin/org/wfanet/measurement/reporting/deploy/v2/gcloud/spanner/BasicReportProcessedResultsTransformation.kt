@@ -788,12 +788,16 @@ object BasicReportProcessedResultsTransformation {
       }
 
       if (reportingUnitMetricSetSpec.stackedIncrementalReach) {
-        var prevReach = 0L
-        // Subtracts the previous reach to get the difference in reach.
+        // Subtracts the previous reach to get the difference in reach. A ReportingSet with no
+        // result in this window had its cell suppressed, so each entry that depends on its reach
+        // is 0.
+        var prevReach: Long? = 0L
         for (reportingSetId in incrementalReportingSetIds) {
-          val processedValues = reportResultValuesByExternalReportingSetId.getValue(reportingSetId)
-          stackedIncrementalReach += processedValues.cumulativeResults.reach - prevReach
-          prevReach = processedValues.cumulativeResults.reach
+          val reach: Long? =
+            reportResultValuesByExternalReportingSetId[reportingSetId]?.cumulativeResults?.reach
+          stackedIncrementalReach +=
+            if (reach != null && prevReach != null) reach - prevReach else 0L
+          prevReach = reach
         }
       }
     }
@@ -835,14 +839,12 @@ object BasicReportProcessedResultsTransformation {
         nonCumulativeUnique =
           ResultGroupKt.MetricSetKt.uniqueMetricSet {
             reach =
-              reportResultValuesByExternalReportingSetId
-                .getValue(componentReportingSetIds.reportingUnitReportingSetId)
-                .nonCumulativeResults
-                .reach -
-                reportResultValuesByExternalReportingSetId
-                  .getValue(componentReportingSetIds.reportingUnitWithoutComponentReportingSetId)
-                  .nonCumulativeResults
-                  .reach
+              uniqueReach(
+                reportResultValuesByExternalReportingSetId[
+                  componentReportingSetIds.reportingUnitReportingSetId],
+                reportResultValuesByExternalReportingSetId[
+                  componentReportingSetIds.reportingUnitWithoutComponentReportingSetId],
+              ) { it.nonCumulativeResults.reach }
           }
       }
 
@@ -854,17 +856,34 @@ object BasicReportProcessedResultsTransformation {
         cumulativeUnique =
           ResultGroupKt.MetricSetKt.uniqueMetricSet {
             reach =
-              reportResultValuesByExternalReportingSetId
-                .getValue(componentReportingSetIds.reportingUnitReportingSetId)
-                .cumulativeResults
-                .reach -
-                reportResultValuesByExternalReportingSetId
-                  .getValue(componentReportingSetIds.reportingUnitWithoutComponentReportingSetId)
-                  .cumulativeResults
-                  .reach
+              uniqueReach(
+                reportResultValuesByExternalReportingSetId[
+                  componentReportingSetIds.reportingUnitReportingSetId],
+                reportResultValuesByExternalReportingSetId[
+                  componentReportingSetIds.reportingUnitWithoutComponentReportingSetId],
+              ) { it.cumulativeResults.reach }
           }
       }
     }
+  }
+
+  /**
+   * Returns the reach unique to a component: the reach of the ReportingUnit less that of the
+   * ReportingUnit without the component.
+   *
+   * Either is null when its ReportingSet has no result in the window, which means its cell was
+   * suppressed. The unique reach then depends on a suppressed reach and is 0.
+   */
+  private fun uniqueReach(
+    reportingUnitValues: ReportingSetResult.ReportingWindowResult.ReportResultValues?,
+    reportingUnitWithoutComponentValues:
+      ReportingSetResult.ReportingWindowResult.ReportResultValues?,
+    reach: (ReportingSetResult.ReportingWindowResult.ReportResultValues) -> Long,
+  ): Long {
+    if (reportingUnitValues == null || reportingUnitWithoutComponentValues == null) {
+      return 0L
+    }
+    return reach(reportingUnitValues) - reach(reportingUnitWithoutComponentValues)
   }
 
   /**

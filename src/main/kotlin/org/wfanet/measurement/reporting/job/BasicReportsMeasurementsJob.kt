@@ -16,37 +16,42 @@
 
 package org.wfanet.measurement.reporting.job
 
+import com.google.type.DateTime
+import com.google.type.Interval
+import com.google.type.interval
 import io.grpc.Status
 import io.grpc.StatusException
 import java.time.Clock
 import java.time.Duration
 import java.time.Instant
+import java.time.LocalDate
+import java.time.ZonedDateTime
 import java.util.logging.Level
 import java.util.logging.Logger
-import kotlinx.coroutines.CancellationException
 import org.wfanet.measurement.api.v2alpha.CreateMeasurementRequest
 import org.wfanet.measurement.api.v2alpha.Measurement
-import org.wfanet.measurement.api.v2alpha.MeasurementConsumer
-import org.wfanet.measurement.api.v2alpha.MeasurementConsumersGrpcKt.MeasurementConsumersCoroutineStub
 import org.wfanet.measurement.api.v2alpha.MeasurementKey
 import org.wfanet.measurement.api.v2alpha.MeasurementSpecKt
 import org.wfanet.measurement.api.v2alpha.MeasurementsGrpcKt.MeasurementsCoroutineStub
 import org.wfanet.measurement.api.v2alpha.ModelLineKey
 import org.wfanet.measurement.api.v2alpha.createMeasurementRequest
-import org.wfanet.measurement.api.v2alpha.getMeasurementConsumerRequest
 import org.wfanet.measurement.api.v2alpha.measurement
 import org.wfanet.measurement.api.v2alpha.measurementSpec
 import org.wfanet.measurement.api.withAuthenticationKey
 import org.wfanet.measurement.common.toInstant
+import org.wfanet.measurement.common.toProtoTime
 import org.wfanet.measurement.config.reporting.MeasurementConsumerConfig
 import org.wfanet.measurement.config.reporting.MeasurementConsumerConfigs
 import org.wfanet.measurement.internal.reporting.v2.BasicReport
 import org.wfanet.measurement.internal.reporting.v2.BasicReportsGrpcKt.BasicReportsCoroutineStub as InternalBasicReportsCoroutineStub
 import org.wfanet.measurement.internal.reporting.v2.ReportComputation
+import org.wfanet.measurement.internal.reporting.v2.copy
 import org.wfanet.measurement.internal.reporting.v2.listReportComputationsRequest
 import org.wfanet.measurement.internal.reporting.v2.setReportComputationMeasurementIdRequest
 import org.wfanet.measurement.reporting.service.api.v2alpha.BasicReportKey
 import org.wfanet.measurement.reporting.service.api.v2alpha.ReportKey
+import org.wfanet.measurement.reporting.service.api.v2alpha.toOffsetDateTime
+import org.wfanet.measurement.reporting.service.api.v2alpha.toZonedDateTime
 
 /**
  * Creates the CMMS Measurements of [BasicReport]s on the multimeasurement path.
@@ -55,14 +60,13 @@ import org.wfanet.measurement.reporting.service.api.v2alpha.ReportKey
  * impression qualification filter, each of which is created in the CMMS. Recording the last
  * Measurement ID moves the [BasicReport] to state `MEASUREMENTS_CREATED`. A [BasicReport] whose
  * Measurement the CMMS rejects, or that is still in state `CREATED_MULTIMEASUREMENT` after
- * [maxCreatedBasicReportAge], is FAILED, and its Measurements already created are cancelled. Any
+ * [maxCreatedBasicReportAge], is FAILED once its Measurements already created are cancelled. Any
  * other error leaves the [BasicReport] for the next execution, which reuses the stored
  * `CreateMeasurement` request IDs.
  */
 class BasicReportsMeasurementsJob(
   private val measurementConsumerConfigs: MeasurementConsumerConfigs,
   private val internalBasicReportsStub: InternalBasicReportsCoroutineStub,
-  private val measurementConsumersStub: MeasurementConsumersCoroutineStub,
   private val measurementsStub: MeasurementsCoroutineStub,
   private val maxCreatedBasicReportAge: Duration,
   private val clock: Clock = Clock.systemUTC(),
@@ -98,11 +102,13 @@ class BasicReportsMeasurementsJob(
     measurementConsumerConfig: MeasurementConsumerConfig,
     timedOut: Boolean,
   ) {
+    val reportComputations: List<ReportComputation> = listReportComputations(basicReport)
     val pendingReportComputations: List<ReportComputation> =
-      listReportComputations(basicReport).filter { it.cmmsMeasurementId.isEmpty() }
+      reportComputations.filter { it.cmmsMeasurementId.isEmpty() }
     if (timedOut) {
       failTimedOut(
         basicReport,
+        reportComputations,
         pendingReportComputations,
         measurementConsumerName,
         measurementConsumerConfig,
@@ -110,85 +116,97 @@ class BasicReportsMeasurementsJob(
       return
     }
 
-    if (pendingReportComputations.isNotEmpty()) {
-      val measurementConsumer: MeasurementConsumer =
-        getMeasurementConsumer(measurementConsumerName, measurementConsumerConfig.apiKey)
-      for (reportComputation in pendingReportComputations) {
-        try {
-          createAndRecordMeasurement(
+    for (reportComputation in pendingReportComputations) {
+      try {
+        val measurementId: String =
+          createMeasurement(
             basicReport,
             reportComputation,
-            measurementConsumer,
+            measurementConsumerName,
             measurementConsumerConfig,
           )
-        } catch (e: MeasurementRejectedException) {
-          logger.log(Level.WARNING, "CMMS rejected a Measurement of ${basicReport.name}", e)
-          failer.fail(
-            basicReport,
-            listReportComputations(basicReport),
-            measurementConsumerConfig.apiKey,
-          )
-          return
-        }
+        setReportComputationMeasurementId(reportComputation, measurementId)
+      } catch (e: MeasurementRejectedException) {
+        logger.log(Level.WARNING, "CMMS rejected a Measurement of ${basicReport.name}", e)
+        failer.fail(
+          basicReport,
+          listReportComputations(basicReport),
+          measurementConsumerConfig.apiKey,
+        )
+        return
       }
     }
   }
 
   /**
-   * Fails [basicReport], which timed out creating its Measurements, cancelling those it has.
+   * Fails [basicReport], which timed out creating its Measurements, once those it has are
+   * cancelled.
    *
    * A pass creates the pending Measurements in order and ends at its first error, so only the first
    * of [pendingReportComputations] can have been created without its ID being recorded. Its request
    * ID is replayed so that it is found and cancelled; the others were never attempted, so none is
-   * created only to be cancelled.
+   * created only to be cancelled. The replayed Measurement's ID is not recorded, so that
+   * [basicReport] does not move on to collecting results. If the replay or a cancellation fails
+   * transiently, [basicReport] is left as it is, and the next execution retries both.
    */
   private suspend fun failTimedOut(
     basicReport: BasicReport,
+    reportComputations: List<ReportComputation>,
     pendingReportComputations: List<ReportComputation>,
     measurementConsumerName: String,
     measurementConsumerConfig: MeasurementConsumerConfig,
   ) {
     logger.warning { "BasicReport ${basicReport.name} timed out creating Measurements" }
     val possiblyCreated: ReportComputation? = pendingReportComputations.firstOrNull()
-    if (possiblyCreated != null) {
-      try {
-        createAndRecordMeasurement(
-          basicReport,
-          possiblyCreated,
-          getMeasurementConsumer(measurementConsumerName, measurementConsumerConfig.apiKey),
-          measurementConsumerConfig,
-        )
-      } catch (e: CancellationException) {
-        throw e
-      } catch (e: Exception) {
-        // The BasicReport is failed regardless, so that it does not stay running.
-        logger.log(
-          Level.WARNING,
-          "Unable to replay a Measurement of timed-out ${basicReport.name}; if it was created, " +
-            "it is not cancelled",
-          e,
-        )
+    val replayedMeasurementId: String? =
+      if (possiblyCreated == null) {
+        null
+      } else {
+        try {
+          createMeasurement(
+            basicReport,
+            possiblyCreated,
+            measurementConsumerName,
+            measurementConsumerConfig,
+          )
+        } catch (e: MeasurementRejectedException) {
+          // A rejected request creates no Measurement, so there is nothing to cancel.
+          null
+        }
       }
-    }
-    failer.fail(basicReport, listReportComputations(basicReport), measurementConsumerConfig.apiKey)
+    val toCancel: List<ReportComputation> =
+      if (possiblyCreated == null || replayedMeasurementId == null) {
+        reportComputations
+      } else {
+        reportComputations.map {
+          if (it.externalReportComputationId == possiblyCreated.externalReportComputationId) {
+            it.copy { cmmsMeasurementId = replayedMeasurementId }
+          } else {
+            it
+          }
+        }
+      }
+    failer.fail(basicReport, toCancel, measurementConsumerConfig.apiKey)
   }
 
   /**
-   * Creates the CMMS Measurement of [reportComputation] and records its ID.
+   * Creates the CMMS Measurement of [reportComputation], or finds it if its request ID was already
+   * used.
    *
+   * @return the ID of the Measurement
    * @throws MeasurementRejectedException if the CMMS rejects the Measurement
    */
-  private suspend fun createAndRecordMeasurement(
+  private suspend fun createMeasurement(
     basicReport: BasicReport,
     reportComputation: ReportComputation,
-    measurementConsumer: MeasurementConsumer,
+    measurementConsumerName: String,
     measurementConsumerConfig: MeasurementConsumerConfig,
-  ) {
+  ): String {
     val request: CreateMeasurementRequest =
       buildCreateMeasurementRequest(
         basicReport,
         reportComputation,
-        measurementConsumer,
+        measurementConsumerName,
         measurementConsumerConfig,
       )
     val measurement: Measurement =
@@ -205,9 +223,7 @@ class BasicReportsMeasurementsJob(
         }
         throw Exception("Unable to create Measurement for ${basicReport.name}", e)
       }
-    val measurementId: String =
-      checkNotNull(MeasurementKey.fromName(measurement.name)).measurementId
-    setReportComputationMeasurementId(reportComputation, measurementId)
+    return checkNotNull(MeasurementKey.fromName(measurement.name)).measurementId
   }
 
   /** The CMMS rejected a Measurement, which no retry will change. */
@@ -228,29 +244,16 @@ class BasicReportsMeasurementsJob(
     }
   }
 
-  private suspend fun getMeasurementConsumer(
-    measurementConsumerName: String,
-    apiKey: String,
-  ): MeasurementConsumer {
-    return try {
-      measurementConsumersStub
-        .withAuthenticationKey(apiKey)
-        .getMeasurementConsumer(getMeasurementConsumerRequest { name = measurementConsumerName })
-    } catch (e: StatusException) {
-      throw Exception("Unable to get $measurementConsumerName", e)
-    }
-  }
-
   private fun buildCreateMeasurementRequest(
     basicReport: BasicReport,
     reportComputation: ReportComputation,
-    measurementConsumer: MeasurementConsumer,
+    measurementConsumerName: String,
     measurementConsumerConfig: MeasurementConsumerConfig,
   ): CreateMeasurementRequest {
     val requestId: String = reportComputation.cmmsCreateMeasurementRequestId
     val basicReportName: String = basicReport.name
     return createMeasurementRequest {
-      parent = measurementConsumer.name
+      parent = measurementConsumerName
       measurement = measurement {
         measurementConsumerCertificate = measurementConsumerConfig.signingCertificateName
         unsignedMeasurementSpec = measurementSpec {
@@ -272,16 +275,14 @@ class BasicReportsMeasurementsJob(
           // A multimeasurement BasicReport has no Report or Metric:
           // * `report` names a Report under the BasicReport's ID, since DataProviders group
           //   requisitions by it, though no such Report exists;
-          // * `metric` is not set, since one multimeasurement computes the cells of many metrics;
-          // * TODO(world-federation-of-advertisers/cross-media-measurement#4532): Set
-          //   `report_interval` from the BasicReport's reporting interval, which DataProviders
-          //   treat as optional.
+          // * `metric` is not set, since one multimeasurement computes the cells of many metrics.
           reportingMetadata =
             MeasurementSpecKt.reportingMetadata {
               report =
                 ReportKey(basicReport.cmmsMeasurementConsumerId, basicReport.externalBasicReportId)
                   .toName()
               this.basicReport = basicReportName
+              reportInterval = basicReport.reportInterval()
             }
         }
         multiMeasurement =
@@ -291,7 +292,6 @@ class BasicReportsMeasurementsJob(
       this.requestId = requestId
     }
   }
-
   private suspend fun setReportComputationMeasurementId(
     reportComputation: ReportComputation,
     cmmsMeasurementId: String,
@@ -312,6 +312,30 @@ class BasicReportsMeasurementsJob(
 
   private val BasicReport.name: String
     get() = BasicReportKey(cmmsMeasurementConsumerId, externalBasicReportId).toName()
+
+  /**
+   * Returns the full reporting interval of this [BasicReport], from its effective report start to
+   * its report end at the same time of day, as the Report path computes `report_interval`.
+   */
+  private fun BasicReport.reportInterval(): Interval {
+    val reportingInterval = details.reportingInterval
+    val effectiveReportStart: DateTime = reportingInterval.effectiveReportStart
+    @Suppress("WHEN_ENUM_CAN_BE_NULL_IN_JAVA") // Protobuf case fields cannot be null.
+    val start: ZonedDateTime =
+      when (effectiveReportStart.timeOffsetCase) {
+        DateTime.TimeOffsetCase.UTC_OFFSET ->
+          effectiveReportStart.toOffsetDateTime().toZonedDateTime()
+        DateTime.TimeOffsetCase.TIME_ZONE -> effectiveReportStart.toZonedDateTime()
+        DateTime.TimeOffsetCase.TIMEOFFSET_NOT_SET ->
+          throw IllegalStateException("BasicReport $name has no effective report start offset")
+      }
+    val reportEnd: LocalDate =
+      reportingInterval.reportEnd.let { LocalDate.of(it.year, it.month, it.day) }
+    return interval {
+      startTime = start.toInstant().toProtoTime()
+      endTime = start.with(reportEnd).toInstant().toProtoTime()
+    }
+  }
 
   companion object {
     private val logger: Logger = Logger.getLogger(BasicReportsMeasurementsJob::class.java.name)
