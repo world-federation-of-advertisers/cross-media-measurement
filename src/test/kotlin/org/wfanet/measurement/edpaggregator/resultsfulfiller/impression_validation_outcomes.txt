@@ -1,0 +1,5 @@
+EDPA_IMPRESSION_VALIDATION_OUTCOME {"requisition":"dataProviders/meta/requisitions/this-test","data_provider":"dataProviders/meta","verdict":"PASS","exact_match":true}
+EDPA_IMPRESSION_VALIDATION_OUTCOME {"requisition":"dataProviders/meta/requisitions/this-test","data_provider":"dataProviders/meta","verdict":"PASS","exact_match":false}
+EDPA_IMPRESSION_VALIDATION_OUTCOME {"requisition":"dataProviders/meta/requisitions/this-test","data_provider":"dataProviders/meta","verdict":"WARNING","exact_match":false}
+EDPA_IMPRESSION_VALIDATION_OUTCOME {"requisition":"dataProviders/meta/requisitions/this-test","data_provider":"dataProviders/meta","verdict":"FAIL","exact_match":false}
+EDPA_IMPRESSION_VALIDATION_OUTCOME {"requisition":"dataProviders/meta/requisitions/this-test","data_provider":"dataProviders/meta","verdict":"SKIPPED","skip_reason":"FILTER_NOT_SUPPORTED"}

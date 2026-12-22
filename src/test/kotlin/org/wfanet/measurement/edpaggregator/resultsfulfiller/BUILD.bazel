@@ -647,3 +647,31 @@ kt_jvm_test(
         "@wfa_common_jvm//imports/kotlin/kotlin/test",
     ],
 )
+
+kt_jvm_test(
+    name = "RequisitionImpressionValidatorTest",
+    srcs = ["RequisitionImpressionValidatorTest.kt"],
+    data = ["impression_validation_outcomes.txt"],
+    test_class = "org.wfanet.measurement.edpaggregator.resultsfulfiller.RequisitionImpressionValidatorTest",
+    deps = [
+        "//imports/java/com/google/auth:oauth_http2",
+        "//src/main/kotlin/org/wfanet/measurement/api/v2alpha:resource_key",
+        "//src/main/kotlin/org/wfanet/measurement/edpaggregator/resultsfulfiller:requisition_impression_validator",
+        "//src/main/kotlin/org/wfanet/measurement/edpaggregator/resultsfulfiller:resolved_event_group",
+        "//src/main/kotlin/org/wfanet/measurement/edpaggregator/validation:edp_validation_metrics",
+        "//src/main/kotlin/org/wfanet/measurement/edpaggregator/validation:edp_validation_post_processor",
+        "//src/main/kotlin/org/wfanet/measurement/edpaggregator/validation:validation_cloud_function_client",
+        "//src/main/proto/wfa/measurement/api/v2alpha:data_provider_impression_query_kt_jvm_proto",
+        "//src/main/proto/wfa/measurement/api/v2alpha:measurement_spec_kt_jvm_proto",
+        "//src/main/proto/wfa/measurement/api/v2alpha:requisition_spec_kt_jvm_proto",
+        "//src/main/proto/wfa/measurement/config/edpaggregator:data_provider_validation_config_kt_jvm_proto",
+        "//src/main/proto/wfa/measurement/edpaggregator/v1alpha:labeled_impression_kt_jvm_proto",
+        "@wfa_common_jvm//imports/java/com/google/common/truth",
+        "@wfa_common_jvm//imports/java/com/google/devtools/build/runfiles",
+        "@wfa_common_jvm//imports/java/com/google/protobuf",
+        "@wfa_common_jvm//imports/java/com/google/protobuf/util",
+        "@wfa_common_jvm//imports/java/org/junit",
+        "@wfa_common_jvm//imports/kotlin/com/google/type:interval_kt_jvm_proto",
+        "@wfa_common_jvm//src/main/kotlin/org/wfanet/measurement/common",
+    ],
+)

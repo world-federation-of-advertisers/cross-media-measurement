@@ -53,19 +53,39 @@ private fun run(
       trustedCertCollectionFile = tlsFlags.certCollectionFile,
     )
 
-  val channel =
+  val managedChannel =
     buildMutualTlsChannel(internalApiFlags.target, clientCerts, internalApiFlags.certHost)
-      .withVerboseLogging(operationalMetricsFlags.debugVerboseGrpcClientLogging)
-      .withDefaultDeadline(internalApiFlags.defaultDeadlineDuration)
-
-  val measurementsClient = MeasurementsGrpcKt.MeasurementsCoroutineStub(channel)
-  val requisitionsClient = RequisitionsGrpcKt.RequisitionsCoroutineStub(channel)
-
   val bigQuery: BigQuery =
     BigQueryOptions.newBuilder()
       .apply { setProjectId(operationalMetricsFlags.bigQueryProject) }
       .build()
       .service
+
+  if (operationalMetricsFlags.checkRequisitionReads) {
+    try {
+      runBlocking {
+        OperationalMetricsExport.checkRequisitionReads(
+          RequisitionsGrpcKt.RequisitionsCoroutineStub(
+            managedChannel.withDefaultDeadline(internalApiFlags.defaultDeadlineDuration)
+          ),
+          bigQuery,
+          operationalMetricsFlags.bigQueryDataSet,
+          operationalMetricsFlags.latestRequisitionReadTable,
+          operationalMetricsFlags.batchSize,
+        )
+      }
+    } finally {
+      managedChannel.shutdownNow()
+    }
+    return
+  }
+
+  val channel =
+    managedChannel
+      .withVerboseLogging(operationalMetricsFlags.debugVerboseGrpcClientLogging)
+      .withDefaultDeadline(internalApiFlags.defaultDeadlineDuration)
+  val measurementsClient = MeasurementsGrpcKt.MeasurementsCoroutineStub(channel)
+  val requisitionsClient = RequisitionsGrpcKt.RequisitionsCoroutineStub(channel)
 
   runBlocking {
     val projectId = operationalMetricsFlags.bigQueryProject
@@ -104,6 +124,17 @@ private fun run(
 fun main(args: Array<String>) = commandLineMain(::run, args)
 
 class OperationalMetricsFlags {
+  @set:CommandLine.Option(
+    names = ["--check-requisition-reads"],
+    description =
+      [
+        "Read and convert the next requisition metrics pages from the saved checkpoint without writing."
+      ],
+    defaultValue = "false",
+  )
+  var checkRequisitionReads by Delegates.notNull<Boolean>()
+    private set
+
   @set:CommandLine.Option(
     names = ["--debug-verbose-grpc-client-logging"],
     description = ["Enables full gRPC request and response logging for outgoing gRPCs"],
