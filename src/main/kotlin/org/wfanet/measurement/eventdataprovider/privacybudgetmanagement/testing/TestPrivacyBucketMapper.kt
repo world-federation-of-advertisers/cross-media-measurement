@@ -13,6 +13,8 @@
  */
 package org.wfanet.measurement.eventdataprovider.privacybudgetmanagement.testing
 
+import com.google.protobuf.Descriptors
+import com.google.protobuf.DynamicMessage
 import com.google.protobuf.Message
 import org.projectnessie.cel.Program
 import org.wfanet.measurement.api.v2alpha.event_templates.testing.v1.Common
@@ -28,14 +30,20 @@ import org.wfanet.measurement.eventdataprovider.privacybudgetmanagement.PrivacyB
 import org.wfanet.measurement.eventdataprovider.privacybudgetmanagement.PrivacyBudgetManagerException
 import org.wfanet.measurement.eventdataprovider.privacybudgetmanagement.PrivacyBudgetManagerExceptionType
 
-/** [PrivacyBucketMapper] for [TestEvent] instances. */
-class TestPrivacyBucketMapper : PrivacyBucketMapper {
+/**
+ * Maps [TestEvent] demographics to buckets and charges all demographic buckets for other schemas.
+ */
+class TestPrivacyBucketMapper(
+  private val eventMessageDescriptor: Descriptors.Descriptor = TestEvent.getDescriptor()
+) : PrivacyBucketMapper {
 
-  override val operativeFields = setOf("common.age_group", "common.gender")
+  private val hasTestEventBuckets = eventMessageDescriptor == TestEvent.getDescriptor()
+  override val operativeFields =
+    if (hasTestEventBuckets) setOf("common.age_group", "common.gender") else emptySet()
 
   override fun toPrivacyFilterProgram(filterExpression: String): Program =
     try {
-      compileProgram(TestEvent.getDescriptor(), filterExpression, operativeFields)
+      compileProgram(eventMessageDescriptor, filterExpression, operativeFields)
     } catch (e: EventFilterValidationException) {
       throw PrivacyBudgetManagerException(
         PrivacyBudgetManagerExceptionType.INVALID_PRIVACY_BUCKET_FILTER,
@@ -44,6 +52,9 @@ class TestPrivacyBucketMapper : PrivacyBucketMapper {
     }
 
   override fun toEventMessage(privacyBucketGroup: PrivacyBucketGroup): Message {
+    if (!hasTestEventBuckets) {
+      return DynamicMessage.getDefaultInstance(eventMessageDescriptor)
+    }
     return testEvent {
       common = common {
         ageGroup =

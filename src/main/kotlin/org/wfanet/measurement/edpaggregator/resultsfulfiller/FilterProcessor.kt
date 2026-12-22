@@ -21,6 +21,7 @@ import com.google.protobuf.Message
 import java.time.Instant
 import org.projectnessie.cel.Program
 import org.projectnessie.cel.common.types.BoolT
+import org.wfanet.measurement.api.v2alpha.EventTemplates
 import org.wfanet.measurement.edpaggregator.v1alpha.LabeledImpression
 import org.wfanet.measurement.eventdataprovider.eventfiltration.EventFilters
 
@@ -33,20 +34,38 @@ import org.wfanet.measurement.eventdataprovider.eventfiltration.EventFilters
  * Batch-level selector dispatch (reference-id vs entity-key) is handled by [FilterSpec.matchBatch],
  * which returns a [BatchMatchResult].
  *
+ * Construction fails with the exception thrown by [EventFilters.compileProgram] or
+ * [EventFilters.compileVersionedProgram] if the CEL expression is not valid, or if
+ * [eventTemplateVersion] is not supported by [eventDescriptor].
+ *
  * @param filterSpec immutable specification containing all filtering criteria
  * @param eventDescriptor descriptor of the event message type.
+ * @param eventTemplateVersion event template version of the model line, or `null` if unknown. When
+ *   specified, the CEL expression may not reference population fields that are not present in this
+ *   version.
  */
 class FilterProcessor<T : Message>(
   val filterSpec: FilterSpec,
   val eventDescriptor: Descriptors.Descriptor,
+  val eventTemplateVersion: Int?,
 ) {
 
   /** Compiled CEL program for event filtering. */
   private val program: Program =
     if (filterSpec.celExpression.isEmpty()) {
+      // Unlike a compiled filter, the match-all program does not inspect the descriptor.
+      if (eventTemplateVersion != null) {
+        EventTemplates.getPopulationFields(eventDescriptor, eventTemplateVersion)
+      }
       Program { Program.newEvalResult(BoolT.True, null) }
-    } else {
+    } else if (eventTemplateVersion == null) {
       EventFilters.compileProgram(eventDescriptor, filterSpec.celExpression)
+    } else {
+      EventFilters.compileVersionedProgram(
+        eventDescriptor,
+        filterSpec.celExpression,
+        eventTemplateVersion,
+      )
     }
 
   /**

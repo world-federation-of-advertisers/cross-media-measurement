@@ -28,6 +28,9 @@ import org.wfanet.measurement.reporting.service.internal.MeasurementNotFoundExce
 /**
  * Updates the CmmsMeasurementId for Measurements in the database.
  *
+ * Repeating a stored ID preserves the current state: an earlier save can finish after a retry has
+ * already recorded a result or failure.
+ *
  * Throws the following on [execute]:
  * * [MeasurementConsumerNotFoundException] MeasurementConsumer not found.
  * * [MeasurementNotFoundException] Measurement not found.
@@ -45,7 +48,9 @@ class SetCmmsMeasurementIds(private val request: BatchSetCmmsMeasurementIdsReque
         valuesStartIndex = 2,
         paramCount = 2,
         """
-        UPDATE Measurements AS m SET CmmsMeasurementId = c.CmmsMeasurementId, State = $1
+        UPDATE Measurements AS m SET
+          CmmsMeasurementId = c.CmmsMeasurementId,
+          State = CASE WHEN m.CmmsMeasurementId = c.CmmsMeasurementId THEN m.State ELSE $1 END
         FROM (VALUES ${ValuesListBoundStatement.VALUES_LIST_PLACEHOLDER})
         AS c(CmmsMeasurementId, CmmsCreateMeasurementRequestId)
         WHERE MeasurementConsumerId = $2 AND m.CmmsCreateMeasurementRequestId = c.CmmsCreateMeasurementRequestId::uuid

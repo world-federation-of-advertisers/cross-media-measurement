@@ -23,6 +23,7 @@ import com.google.protobuf.Parser
 import java.nio.file.Paths
 import java.security.cert.X509Certificate
 import org.wfanet.measurement.api.v2alpha.DataProviderCertificateKey
+import org.wfanet.measurement.api.v2alpha.ModelLinesGrpcKt.ModelLinesCoroutineStub
 import org.wfanet.measurement.api.v2alpha.ProtocolConfig
 import org.wfanet.measurement.common.crypto.SigningKeyHandle
 import org.wfanet.measurement.common.crypto.readCertificate
@@ -42,6 +43,8 @@ import org.wfanet.measurement.edpaggregator.v1alpha.RequisitionMetadataServiceGr
 import org.wfanet.measurement.edpaggregator.v1alpha.ResultsFulfillerParams
 import org.wfanet.measurement.edpaggregator.v1alpha.ResultsFulfillerParams.NoiseParams.NoiseType
 import org.wfanet.measurement.edpaggregator.v1alpha.ResultsFulfillerParams.StorageParams
+import org.wfanet.measurement.edpaggregator.validation.EdpValidationMetrics
+import org.wfanet.measurement.edpaggregator.validation.ValidationCloudFunctionClient
 import org.wfanet.measurement.queue.QueueSubscriber
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItem
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItem.WorkItemParams
@@ -81,6 +84,12 @@ import org.wfanet.measurement.storage.SelectedStorageClient
  *   methods without a dedicated per-method limit (`GetRequisition` and `ListRequisitions` each have
  *   their own).
  * @param metrics Metrics recorder for telemetry.
+ * @param impressionValidationMetrics metrics of impression validation, shared by every WorkItem.
+ * @param createImpressionValidationClient creates the client for `DataProvider` impression-query
+ *   endpoints, on first use by a WorkItem whose `ResultsFulfillerParams` set
+ *   `impression_validation`.
+ * @param dataProvidersWithTrusTeeV2ClippingMetric DataProvider resource names that opt in to raw
+ *   clipping telemetry.
  * @constructor Initializes the application with all required dependencies for result fulfillment.
  */
 class ResultsFulfillerApp(
@@ -103,6 +112,11 @@ class ResultsFulfillerApp(
   private val kingdomThrottler: Throttler,
   private val metrics: ResultsFulfillerMetrics,
   private val logMeasurementValues: Boolean,
+  private val impressionValidationMetrics: EdpValidationMetrics = EdpValidationMetrics(),
+  private val createImpressionValidationClient: () -> ValidationCloudFunctionClient = {
+    ValidationCloudFunctionClient()
+  },
+  private val dataProvidersWithTrusTeeV2ClippingMetric: Set<String>,
 ) :
   BaseTeeApplication(
     subscriptionId = subscriptionId,
@@ -128,6 +142,9 @@ class ResultsFulfillerApp(
     val groupedRequisitions =
       loadGroupedRequisitions(requisitionsBlobUri, requisitionsStorageConfig)
     val requisitionsStub = requisitionStubFactory.buildRequisitionsStub(fulfillerParams)
+    // Shares the Requisitions stub's Kingdom channel and caller credentials.
+    val modelLinesStub =
+      ModelLinesCoroutineStub(requisitionsStub.channel, requisitionsStub.callOptions)
 
     val requisitionFulfillmentStubsMap =
       requisitionStubFactory.buildRequisitionFulfillmentStubs(fulfillerParams)
@@ -174,6 +191,7 @@ class ResultsFulfillerApp(
               validEndDate = source.validEndDate.takeIf { source.hasValidEndDate() }?.toLocalDate(),
             )
           },
+        metadataReadConcurrency = pipelineConfiguration.readConcurrency,
       )
     val noiseSelector =
       when (fulfillerParams.noiseParams.noiseType) {
@@ -239,6 +257,9 @@ class ResultsFulfillerApp(
         trusTeeV2ImpressionCountMode = fulfillerParams.trusTeeV2Config.impressionCountMode,
         trusTeeV2MaxFrequencyPerUser = fulfillerParams.trusTeeV2Config.maxFrequencyPerUserOrNull,
         logMeasurementValues = logMeasurementValues,
+        metrics = metrics,
+        enableTrusTeeV2ClippingMetric =
+          fulfillerParams.dataProvider in dataProvidersWithTrusTeeV2ClippingMetric,
       )
     val modelLineInfoMapWithAliases =
       if (fulfillerParams.modelLineMapMap.isEmpty()) {
@@ -272,6 +293,7 @@ class ResultsFulfillerApp(
         requisitionsStub = requisitionsStub,
         requisitionsThrottler = requisitionsThrottler,
         kingdomThrottler = kingdomThrottler,
+        modelLinesStub = modelLinesStub,
         privateEncryptionKey = loadPrivateKey(encryptionPrivateKeyFile),
         groupedRequisitions = groupedRequisitions,
         modelLineInfoMap = modelLineInfoMapWithAliases,
@@ -283,8 +305,32 @@ class ResultsFulfillerApp(
         wholeBlobEntityTypes = fulfillerParams.wholeBlobEntityTypesList.toSet(),
         eventGroupReferenceIdEntityKeyMapping = eventGroupReferenceIdEntityKeyMapping,
         metrics = metrics,
+        impressionValidator = impressionValidatorFor(fulfillerParams),
       )
       .fulfillRequisitions()
+  }
+
+  private val impressionValidationClient: ValidationCloudFunctionClient by lazy {
+    createImpressionValidationClient()
+  }
+
+  /**
+   * Returns the impression validator for a WorkItem, or `null` if its [fulfillerParams] do not set
+   * `impression_validation`.
+   */
+  private fun impressionValidatorFor(
+    fulfillerParams: ResultsFulfillerParams
+  ): RequisitionImpressionValidator? {
+    val impressionValidation =
+      ResultsFulfillerParamsValidator.impressionValidationWithDefaults(fulfillerParams)
+        ?: return null
+    return RequisitionImpressionValidator.fromParams(
+      dataProvider = fulfillerParams.dataProvider,
+      impressionValidation = impressionValidation,
+      client = impressionValidationClient,
+      metrics = impressionValidationMetrics,
+      logMeasurementValues = logMeasurementValues,
+    )
   }
 
   /**

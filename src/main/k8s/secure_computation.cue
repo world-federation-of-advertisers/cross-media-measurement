@@ -15,6 +15,7 @@
 package k8s
 
 #SecureComputation: {
+	_vidLabelingDispatchQueueEnabled: bool | *false
 
 	_verboseGrpcServerLogging:    bool | *false
 	_verboseGrpcClientLogging:    bool | *false
@@ -51,6 +52,7 @@ package k8s
 	}
 
 	_secureComputationSecretName: string
+	_workItemMetricsEnabled:      *false | bool
 
 	_debugVerboseGrpcClientLoggingFlag: "--debug-verbose-grpc-client-logging=\(_verboseGrpcClientLogging)"
 	_debugVerboseGrpcServerLoggingFlag: "--debug-verbose-grpc-server-logging=\(_verboseGrpcServerLogging)"
@@ -94,6 +96,12 @@ package k8s
 				"--dead-letter-subscription-id=data-availability-sync-queue-dlq-sub",
 				"--dead-letter-subscription-id=data-availability-cleanup-queue-dlq-sub",
 				"--dead-letter-subscription-id=event-group-sync-queue-dlq-sub",
+				if _workItemMetricsEnabled {
+					"--work-item-metrics-enabled=true"
+				},
+				if _vidLabelingDispatchQueueEnabled {
+					"--dead-letter-subscription-id=vid-labeling-dispatch-queue-dlq-sub"
+				},
 				"--dead-letter-subscription-id=results-fulfiller-queue-dlq-sub",
 			] + _spannerConfig.flags
 

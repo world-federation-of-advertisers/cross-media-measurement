@@ -114,6 +114,7 @@ class ParallelBatchedPipelineTest {
                   entityKeys = emptySet(),
                 ),
               eventDescriptor = TestEvent.getDescriptor(),
+              eventTemplateVersion = null,
             ),
         )
       )
@@ -160,6 +161,7 @@ class ParallelBatchedPipelineTest {
                   entityKeys = emptySet(),
                 ),
               eventDescriptor = TestEvent.getDescriptor(),
+              eventTemplateVersion = null,
             ),
         )
       )
@@ -227,6 +229,7 @@ class ParallelBatchedPipelineTest {
                   entityKeys = emptySet(),
                 ),
               eventDescriptor = TestEvent.getDescriptor(),
+              eventTemplateVersion = null,
             ),
         )
       )
@@ -286,6 +289,7 @@ class ParallelBatchedPipelineTest {
                   entityKeys = emptySet(),
                 ),
               eventDescriptor = TestEvent.getDescriptor(),
+              eventTemplateVersion = null,
             ),
         )
       )
@@ -385,6 +389,7 @@ class ParallelBatchedPipelineTest {
                   entityKeys = emptySet(),
                 ),
               eventDescriptor = TestEvent.getDescriptor(),
+              eventTemplateVersion = null,
             ),
         )
       )
@@ -435,6 +440,7 @@ class ParallelBatchedPipelineTest {
                 entityKeys = emptySet(),
               ),
             eventDescriptor = TestEvent.getDescriptor(),
+            eventTemplateVersion = null,
           ),
         frequencyVector = StripedByteFrequencyVector(testVidIndexMap.size.toInt()),
         vidIndexMap = testVidIndexMap,
@@ -517,6 +523,7 @@ class ParallelBatchedPipelineTest {
                   entityKeys = emptySet(),
                 ),
               eventDescriptor = TestEvent.getDescriptor(),
+              eventTemplateVersion = null,
             ),
           frequencyVector = StripedByteFrequencyVector(1024),
           vidIndexMap = InMemoryVidIndexMap.build(TEST_POPULATION_SPEC),
@@ -564,6 +571,7 @@ class ParallelBatchedPipelineTest {
                 entityKeys = emptySet(),
               ),
             eventDescriptor = TestEvent.getDescriptor(),
+            eventTemplateVersion = null,
           ),
         frequencyVector = StripedByteFrequencyVector(testVidIndexMap.size.toInt()),
         vidIndexMap = testVidIndexMap,
@@ -584,6 +592,7 @@ class ParallelBatchedPipelineTest {
                 entityKeys = emptySet(),
               ),
             eventDescriptor = TestEvent.getDescriptor(),
+            eventTemplateVersion = null,
           ),
         frequencyVector = StripedByteFrequencyVector(testVidIndexMap.size.toInt()),
         vidIndexMap = testVidIndexMap,
@@ -669,6 +678,7 @@ class ParallelBatchedPipelineTest {
                 entityKeys = emptySet(),
               ),
             eventDescriptor = TestEvent.getDescriptor(),
+            eventTemplateVersion = null,
           ),
         frequencyVector = StripedByteFrequencyVector(testVidIndexMap.size.toInt()),
         vidIndexMap = testVidIndexMap,
@@ -747,6 +757,7 @@ class ParallelBatchedPipelineTest {
                 entityKeys = emptySet(),
               ),
             eventDescriptor = TestEvent.getDescriptor(),
+            eventTemplateVersion = null,
           ),
         frequencyVector = StripedByteFrequencyVector(1024),
         vidIndexMap = InMemoryVidIndexMap.build(TEST_POPULATION_SPEC),

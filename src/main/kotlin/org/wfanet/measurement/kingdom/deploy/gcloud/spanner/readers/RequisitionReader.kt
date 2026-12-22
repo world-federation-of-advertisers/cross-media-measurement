@@ -71,16 +71,18 @@ class RequisitionReader private constructor(override val builder: Statement.Buil
           .trimIndent()
       )
     ),
+    // Limit keys before reading encrypted details or constructing participant arrays.
     DATA_PROVIDER(
       FillableTemplate(
         """
         @{spanner_emulator.disable_query_null_filtered_index_check=TRUE}
         WITH FilteredRequisitions AS (
           SELECT
-            Requisitions.*,
+            Requisitions.MeasurementConsumerId,
+            Requisitions.MeasurementId,
+            Requisitions.RequisitionId,
             ExternalDataProviderId,
-            ExternalMeasurementConsumerId,
-            $COMPUTATION_PARTICIPANTS_COLUMN
+            ExternalMeasurementConsumerId
           FROM
             DataProviders
             JOIN Requisitions USING (DataProviderId)
@@ -91,10 +93,11 @@ class RequisitionReader private constructor(override val builder: Statement.Buil
         )
         SELECT
           $COMMON_COLUMNS
-          ComputationParticipants,
+          $COMPUTATION_PARTICIPANTS_COLUMN
           $MEASUREMENT_REQUISITIONS_COUNT_COLUMN
         FROM
-          FilteredRequisitions AS Requisitions
+          FilteredRequisitions
+          JOIN Requisitions USING (MeasurementConsumerId, MeasurementId, RequisitionId)
           JOIN Measurements USING (MeasurementConsumerId, MeasurementId)
           JOIN MeasurementConsumerCertificates USING (MeasurementConsumerId, CertificateId)
           JOIN DataProviderCertificates ON (

@@ -403,6 +403,11 @@ SECURE_COMPUTATION_TEE_APP_IMAGES = [
         image = "//src/main/kotlin/org/wfanet/measurement/edpaggregator/vidlabeler:vid_labeler_image",
         repository = _PREFIX + "/edp-aggregator/vid_labeler",
     ),
+    struct(
+        name = "gcloud_impression_scrub_app",
+        image = "//src/main/kotlin/org/wfanet/measurement/edpaggregator/impressionscrub:impression_scrub_image",
+        repository = _PREFIX + "/edp-aggregator/impression_scrub",
+    ),
 ]
 
 ALL_SECURE_COMPUTATION_GKE_IMAGES = SECURE_COMPUTATION_COMMON_IMAGES + SECURE_COMPUTATION_GKE_IMAGES

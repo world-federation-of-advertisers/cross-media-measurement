@@ -18,6 +18,7 @@ package org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner
 
 import kotlin.coroutines.CoroutineContext
 import org.wfanet.measurement.common.IdGenerator
+import org.wfanet.measurement.edpaggregator.deploy.gcloud.spanner.SpannerRawImpressionUploadFileService.SourceBlobCreateTimeLookup
 import org.wfanet.measurement.edpaggregator.service.internal.Services
 import org.wfanet.measurement.gcloud.spanner.AsyncDatabaseClient
 
@@ -26,15 +27,29 @@ object InternalApiServices {
     databaseClient: AsyncDatabaseClient,
     coroutineContext: CoroutineContext,
     idGenerator: IdGenerator = IdGenerator.Default,
+    requireActiveDeletionForWorkItemFence: Boolean = false,
+    sourceBlobCreateTimeLookup: SourceBlobCreateTimeLookup = SourceBlobCreateTimeLookup { _, _ ->
+      null
+    },
   ): Services {
     return Services(
       SpannerDataAvailabilitySyncLeaseService(databaseClient, coroutineContext),
       SpannerRequisitionMetadataService(databaseClient, coroutineContext, idGenerator),
       SpannerImpressionMetadataService(databaseClient, coroutineContext),
-      SpannerRawImpressionUploadService(databaseClient, coroutineContext, idGenerator),
+      SpannerRawImpressionUploadService(
+        databaseClient,
+        coroutineContext,
+        idGenerator,
+        requireActiveDeletionForWorkItemFence = requireActiveDeletionForWorkItemFence,
+      ),
       SpannerRawImpressionUploadCorrectionCandidateService(databaseClient, coroutineContext),
       SpannerUploadHealingOperationService(databaseClient, coroutineContext),
-      SpannerRawImpressionUploadFileService(databaseClient, coroutineContext, idGenerator),
+      SpannerRawImpressionUploadFileService(
+        databaseClient,
+        coroutineContext,
+        idGenerator,
+        sourceBlobCreateTimeLookup,
+      ),
       SpannerRawImpressionUploadModelLineService(databaseClient, coroutineContext, idGenerator),
       SpannerVidLabelingJobService(databaseClient, coroutineContext, idGenerator),
       SpannerRankerJobService(databaseClient, coroutineContext, idGenerator),

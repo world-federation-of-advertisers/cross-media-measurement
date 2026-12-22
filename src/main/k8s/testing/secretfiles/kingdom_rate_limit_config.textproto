@@ -6,6 +6,39 @@ rate_limit {
     maximum_request_count: 20
     average_request_rate: 5
   }
+  # Keep bulk EventGroup reads independent from other calls and match 50-ms fetcher pacing.
+  per_method_rate_limit {
+    key: "wfa.measurement.api.v2alpha.EventGroups/GetEventGroup"
+    value {
+      maximum_request_count: 80
+      average_request_rate: 40
+    }
+  }
+  # Parallel fixture scans must not consume the shared certificate/setup-call allowance.
+  per_method_rate_limit {
+    key: "wfa.measurement.api.v2alpha.EventGroups/ListEventGroups"
+    value {
+      maximum_request_count: 80
+      average_request_rate: 40
+    }
+  }
+  # Protocol verification can read thousands of Measurements in reduced response pages.
+  # Keep those fast batched reads independent from the shared setup-call allowance.
+  per_method_rate_limit {
+    key: "wfa.measurement.api.v2alpha.Measurements/BatchGetMeasurements"
+    value {
+      maximum_request_count: 80
+      average_request_rate: 40
+    }
+  }
+  # Keep EventGroup creation from using the quota shared by other methods.
+  per_method_rate_limit {
+    key: "wfa.measurement.api.v2alpha.EventGroups/CreateEventGroup"
+    value {
+      maximum_request_count: 20
+      average_request_rate: 5
+    }
+  }
   # Give ListRequisitions its own rate limiting bucket.
   per_method_rate_limit {
     key: "wfa.measurement.api.v2alpha.Requisitions/ListRequisitions"
@@ -62,7 +95,8 @@ principal_rate_limit_override {
   }
 }
 
-# Exempt EDPA clients only from ListRequisitions; other RPCs use the regular shared buckets.
+# EDPA clients can list requisitions without a limit. Concurrent report fixtures can create
+# EventGroups at a combined eight requests/s, so give these identities ten requests/s.
 principal_rate_limit_override {
   key: "4D:B3:F8:49:40:46:55:07:5C:34:F7:2B:3D:51:7E:70:0F:7F:DE:48"  # edp7_tls.pem
   value {
@@ -70,6 +104,13 @@ principal_rate_limit_override {
       key: "wfa.measurement.api.v2alpha.Requisitions/ListRequisitions"
       value {
         maximum_request_count: -1  # Unlimited.
+      }
+    }
+    per_method_rate_limit {
+      key: "wfa.measurement.api.v2alpha.EventGroups/CreateEventGroup"
+      value {
+        maximum_request_count: 20
+        average_request_rate: 10
       }
     }
   }
@@ -83,6 +124,13 @@ principal_rate_limit_override {
         maximum_request_count: -1  # Unlimited.
       }
     }
+    per_method_rate_limit {
+      key: "wfa.measurement.api.v2alpha.EventGroups/CreateEventGroup"
+      value {
+        maximum_request_count: 20
+        average_request_rate: 10
+      }
+    }
   }
 }
 principal_rate_limit_override {
@@ -94,6 +142,13 @@ principal_rate_limit_override {
         maximum_request_count: -1  # Unlimited.
       }
     }
+    per_method_rate_limit {
+      key: "wfa.measurement.api.v2alpha.EventGroups/CreateEventGroup"
+      value {
+        maximum_request_count: 20
+        average_request_rate: 10
+      }
+    }
   }
 }
 principal_rate_limit_override {
@@ -103,6 +158,36 @@ principal_rate_limit_override {
       key: "wfa.measurement.api.v2alpha.Requisitions/ListRequisitions"
       value {
         maximum_request_count: -1  # Unlimited.
+      }
+    }
+    per_method_rate_limit {
+      key: "wfa.measurement.api.v2alpha.EventGroups/CreateEventGroup"
+      value {
+        maximum_request_count: 20
+        average_request_rate: 10
+      }
+    }
+  }
+}
+
+# Give synthetic MeasurementConsumer benchmark cleanup its own bucket so it does not
+# consume the shared allowance for provider and report setup calls.
+principal_rate_limit_override {
+  key: "7C:E6:3F:EA:65:ED:71:3D:9E:59:79:A0:C8:08:C9:57:AA:C6:B1:6A"  # mc_tls.pem
+  value {
+    # Parallel correctness suites poll with this shared synthetic client identity.
+    per_method_rate_limit {
+      key: "wfa.measurement.api.v2alpha.Measurements/GetMeasurement"
+      value {
+        maximum_request_count: 80
+        average_request_rate: 40
+      }
+    }
+    per_method_rate_limit {
+      key: "wfa.measurement.api.v2alpha.Measurements/CancelMeasurement"
+      value {
+        maximum_request_count: 40
+        average_request_rate: 32
       }
     }
   }

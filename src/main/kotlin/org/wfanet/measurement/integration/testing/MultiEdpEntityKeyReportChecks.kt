@@ -1,0 +1,491 @@
+/*
+ * Copyright 2026 The Cross-Media Measurement Authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.wfanet.measurement.integration.testing
+
+import com.google.common.truth.Truth.assertThat
+import com.google.type.DayOfWeek
+import java.time.LocalDate
+import java.time.ZoneOffset
+import java.time.temporal.ChronoUnit
+import kotlin.math.ceil
+import kotlin.math.sqrt
+import org.wfanet.measurement.common.toProtoTime
+import org.wfanet.measurement.reporting.v2alpha.BasicReport
+import org.wfanet.measurement.reporting.v2alpha.DimensionSpecKt
+import org.wfanet.measurement.reporting.v2alpha.ResultGroup
+import org.wfanet.measurement.reporting.v2alpha.ResultGroupMetricSpecKt
+import org.wfanet.measurement.reporting.v2alpha.dimensionSpec
+import org.wfanet.measurement.reporting.v2alpha.metricFrequencySpec
+import org.wfanet.measurement.reporting.v2alpha.reportingImpressionQualificationFilter
+import org.wfanet.measurement.reporting.v2alpha.reportingUnit
+import org.wfanet.measurement.reporting.v2alpha.resultGroupMetricSpec
+import org.wfanet.measurement.reporting.v2alpha.resultGroupSpec
+
+/** Cross-publisher, qualification and weekly checks for the three-aggregator fixture. */
+internal class MultiEdpEntityKeyReportChecks(
+  private val scenario: EntityKeyReportTestScenario,
+  private val demographicCells: Set<String>,
+  includeFrequencyBreakdowns: Boolean = false,
+) {
+  private data class Group(
+    val title: String,
+    val weekly: Boolean,
+    val demographics: Boolean,
+    val frequency: Boolean = !weekly,
+    val components: Boolean = weekly,
+  )
+
+  private val groups =
+    listOf(
+      Group("Total reach, frequency and impressions", false, false),
+      Group(
+        "Weekly publisher unique reach and cumulative union reach by age and gender",
+        true,
+        true,
+      ),
+    ) +
+      if (includeFrequencyBreakdowns) {
+        listOf(
+          Group(
+            "Total reach, frequency and impressions by age and gender",
+            weekly = false,
+            demographics = true,
+            components = true,
+          ),
+          Group(
+            "Weekly reach, frequency and impressions by age and gender",
+            weekly = true,
+            demographics = true,
+            frequency = true,
+          ),
+        )
+      } else emptyList()
+  val qualificationFilters =
+    listOf("ami", "mrc").map {
+      reportingImpressionQualificationFilter {
+        impressionQualificationFilter = "impressionQualificationFilters/" + it
+      }
+    }
+  val resultGroupSpecs =
+    groups.map { group ->
+      resultGroupSpec {
+        title = group.title
+        reportingUnit = reportingUnit { components += scenario.dataProviders.map { it.name } }
+        metricFrequency = metricFrequencySpec {
+          if (group.weekly) weekly = DayOfWeek.MONDAY else total = true
+        }
+        dimensionSpec = dimensionSpec {
+          if (group.demographics)
+            grouping = DimensionSpecKt.grouping { eventTemplateFields += listOf(GENDER, AGE) }
+        }
+        resultGroupMetricSpec = resultGroupMetricSpec {
+          reportingUnit =
+            ResultGroupMetricSpecKt.reportingUnitMetricSetSpec {
+              if (group.weekly && group.frequency) {
+                // Frequency is supported per week, without cumulative weekly frequency.
+                nonCumulative = frequencySpec()
+              } else {
+                cumulative = if (group.frequency) frequencySpec() else reachSpec()
+              }
+            }
+          if (group.components) {
+            component =
+              ResultGroupMetricSpecKt.componentMetricSetSpec {
+                if (group.weekly) {
+                  nonCumulative = if (group.frequency) frequencySpec() else reachSpec()
+                  if (!group.frequency) {
+                    // Component reach is required by the current unique-reach renderer.
+                    nonCumulativeUnique =
+                      ResultGroupMetricSpecKt.uniqueMetricSetSpec { reach = true }
+                  }
+                } else {
+                  cumulative = frequencySpec()
+                }
+              }
+          }
+        }
+      }
+    }
+
+  fun verify(report: BasicReport) {
+    assertThat(demographicCells).hasSize(6)
+    assertThat(report.resultGroupsList.map { it.title })
+      .containsExactlyElementsIn(groups.map { it.title })
+    for (group in groups) {
+      val results = report.resultGroupsList.single { it.title == group.title }.resultsList
+      assertThat(results.map { it.metadata.filter.impressionQualificationFilter }.toSet())
+        .containsExactlyElementsIn(qualificationFilters.map { it.impressionQualificationFilter })
+      for (mrc in listOf(false, true)) {
+        val qualified =
+          results.filter { it.metadata.filter.impressionQualificationFilter == filter(mrc) }
+        val ends =
+          if (group.weekly) scenario.weeklyPeriods.map { it.second } else listOf(scenario.reportEnd)
+        assertThat(qualified.map { it.metadata.metricEndTime }.toSet())
+          .containsExactlyElementsIn(ends.map { timestamp(it) })
+        for (end in ends) {
+          val start =
+            if (group.weekly) scenario.weeklyPeriods.single { it.second == end }.first
+            else scenario.reportStart
+          val rows = qualified.filter { it.metadata.metricEndTime == timestamp(end) }
+          assertThat(rows.map { cell(it) })
+            .containsExactlyElementsIn(if (group.demographics) demographicCells else setOf(""))
+          for (row in rows) {
+            val metadata = row.metadata
+            if (!group.weekly || !group.frequency)
+              assertThat(metadata.cumulativeMetricStartTime)
+                .isEqualTo(timestamp(scenario.reportStart))
+            if (group.weekly) {
+              assertThat(metadata.metricFrequency.weekly).isEqualTo(DayOfWeek.MONDAY)
+              assertThat(metadata.nonCumulativeMetricStartTime).isEqualTo(timestamp(start))
+            } else assertThat(metadata.metricFrequency.total).isTrue()
+            if (group.components)
+              assertThat(row.metricSet.componentsList.map { it.key })
+                .containsExactlyElementsIn(scenario.dataProviders.map { it.name })
+          }
+          val cumulativeDays = ChronoUnit.DAYS.between(scenario.reportStart, end).toInt()
+          val days = ChronoUnit.DAYS.between(start, end).toInt()
+          verifyBasic(
+            rows.map {
+              val unit = it.metricSet.reportingUnit
+              if (group.weekly && group.frequency) unit.nonCumulative else unit.cumulative
+            },
+            scenario.expectedMetrics(
+              if (group.weekly && group.frequency) days else cumulativeDays,
+              mrc,
+            ),
+            group.frequency,
+            group.weekly,
+            group.demographics,
+            impressionProviders = scenario.dataProviders.size,
+          )
+          if (group.components) {
+            for (provider in scenario.dataProviders) {
+              val components =
+                rows.map {
+                  it.metricSet.componentsList
+                    .single { component -> component.key == provider.name }
+                    .value
+                }
+              // A zero reach can be legitimate after privacy noise; an absent metric cannot.
+              for (component in components) {
+                assertThat(
+                    if (group.weekly) component.hasNonCumulative() else component.hasCumulative()
+                  )
+                  .isTrue()
+              }
+              verifyBasic(
+                components.map { if (group.weekly) it.nonCumulative else it.cumulative },
+                scenario.expectedMetrics(days, mrc, providerCount = 1),
+                group.frequency,
+                group.weekly,
+                group.demographics,
+              )
+              if (group.weekly && !group.frequency) {
+                for (component in components) {
+                  assertThat(component.hasNonCumulativeUnique()).isTrue()
+                  assertThat(component.nonCumulativeUnique.reach).isAtLeast(0L)
+                }
+                close(
+                  components.sumOf { it.nonCumulativeUnique.reach },
+                  scenario.expectedUniqueReach(days, mrc),
+                  true,
+                  true,
+                )
+              }
+            }
+          }
+        }
+        if (group.weekly && group.frequency) {
+          // Sum reach to detect missing weeks. Impression noise can push corrected weekly
+          // histogram tails upward; check their magnitudes per cohort below, alongside
+          // the directly measured full-period histograms and per-week shape checks.
+          verifyTotals(
+            qualified.map { it.metricSet.reportingUnit.nonCumulative },
+            scenario.expectedMetrics(scenario.dates.size, mrc),
+            frequency = false,
+            weekly = true,
+            demographics = true,
+          )
+          for (provider in scenario.dataProviders) {
+            verifyTotals(
+              qualified.map {
+                it.metricSet.componentsList.single { it.key == provider.name }.value.nonCumulative
+              },
+              scenario.expectedMetrics(scenario.dates.size, mrc, providerCount = 1),
+              frequency = false,
+              weekly = true,
+              demographics = true,
+            )
+          }
+          // A missing one of six cohorts can fit the aggregate tolerance. Check each
+          // label over all disjoint weeks, retaining the privacy-noise floor.
+          for (demographicCell in demographicCells) {
+            val cohortRows = qualified.filter { cell(it) == demographicCell }
+            fun perCell(expected: EntityKeyReportTestScenario.ExpectedMetrics) =
+              expected.copy(
+                reach = expected.reach / demographicCells.size,
+                impressions = expected.impressions / demographicCells.size,
+                kPlusReach = expected.kPlusReach.map { it / demographicCells.size },
+              )
+            verifyWeeklyCohortTotals(
+              cohortRows.map { it.metricSet.reportingUnit.nonCumulative },
+              perCell(scenario.expectedMetrics(scenario.dates.size, mrc)),
+            )
+            for (provider in scenario.dataProviders) verifyWeeklyCohortTotals(
+              cohortRows.map {
+                it.metricSet.componentsList.single { it.key == provider.name }.value.nonCumulative
+              },
+              perCell(scenario.expectedMetrics(scenario.dates.size, mrc, providerCount = 1)),
+            )
+          }
+        } else if (group.weekly) {
+          // This fixture distributes the audience equally across the six demographic cells.
+          // The final cumulative window has enough AMI and MRC signal to check every label.
+          val fullPeriodRows =
+            qualified.filter { it.metadata.metricEndTime == timestamp(scenario.reportEnd) }
+          val expectedCellReach =
+            scenario.expectedMetrics(scenario.dates.size, mrc).reach / demographicCells.size
+          verifyDemographicReach(
+            fullPeriodRows,
+            demographicCells.associateWith { expectedCellReach },
+          )
+          // These weeks use distinct people, but correction clamps small noisy unique
+          // estimates to zero. Their sum can be biased upward and is not a fresh
+          // full-period measurement. Keep each week's magnitude bounds above and
+          // the directly measured full-period union checks; detect missing publisher
+          // results in every populated cohort over the whole period.
+          for (provider in scenario.dataProviders) {
+            val publisherValues =
+              qualified.map {
+                it.metricSet.componentsList
+                  .single { component -> component.key == provider.name }
+                  .value
+              }
+            // Retain the earlier full-window lower bounds across all demographic cells.
+            // Clamping can bias the sums upward, so only the per-week checks cap them.
+            val expectedReach =
+              scenario.expectedMetrics(scenario.dates.size, mrc, providerCount = 1).reach
+            assertThat(publisherValues.sumOf { it.nonCumulative.reach })
+              .isAtLeast(
+                maxOf(
+                  0L,
+                  expectedReach - tolerance(expectedReach, weekly = false, demographics = true),
+                )
+              )
+            val expectedUnique = scenario.expectedUniqueReach(scenario.dates.size, mrc)
+            assertThat(publisherValues.sumOf { it.nonCumulativeUnique.reach })
+              .isAtLeast(
+                maxOf(
+                  0L,
+                  expectedUnique - tolerance(expectedUnique, weekly = true, demographics = true),
+                )
+              )
+            for (demographicCell in demographicCells) {
+              val values =
+                qualified
+                  .filter { cell(it) == demographicCell }
+                  .map {
+                    it.metricSet.componentsList
+                      .single { component -> component.key == provider.name }
+                      .value
+                  }
+              if (
+                scenario.expectedMetrics(scenario.dates.size, mrc, providerCount = 1).reach /
+                  demographicCells.size > 0L
+              ) {
+                assertThat(values.sumOf { it.nonCumulative.reach }).isGreaterThan(0L)
+              }
+              if (
+                scenario.expectedUniqueReach(scenario.dates.size, mrc) / demographicCells.size > 0L
+              ) {
+                assertThat(values.sumOf { it.nonCumulativeUnique.reach }).isGreaterThan(0L)
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  /** Checks labels against known audiences; the local unequal fixture also detects label swaps. */
+  fun verifyDemographicReach(
+    rows: List<ResultGroup.Result>,
+    expectedReachByCell: Map<String, Long>,
+  ) {
+    assertThat(rows.map { cell(it) }).containsExactlyElementsIn(expectedReachByCell.keys)
+    for (row in rows) {
+      close(
+        row.metricSet.reportingUnit.cumulative.reach,
+        expectedReachByCell.getValue(cell(row)),
+        weekly = true,
+        demographics = true,
+      )
+    }
+  }
+
+  private fun verifyBasic(
+    metrics: List<ResultGroup.MetricSet.BasicMetricSet>,
+    expected: EntityKeyReportTestScenario.ExpectedMetrics,
+    frequency: Boolean,
+    weekly: Boolean,
+    demographics: Boolean,
+    impressionProviders: Int = 1,
+  ) {
+    for (metric in metrics) {
+      assertThat(metric.reach).isAtLeast(0L)
+      // Small weekly demographic cells may legitimately be clamped to zero by DP noise.
+      // Ninety-day cells have enough signal to require positive results.
+      if (!weekly) assertThat(metric.reach).isGreaterThan(0L)
+      if (frequency) {
+        assertThat(metric.kPlusReachList).hasSize(EntityKeyReportTestScenario.MAX_FREQUENCY)
+        assertThat(metric.impressions).isAtLeast(0L)
+        assertThat(metric.averageFrequency.isFinite()).isTrue()
+        assertThat(metric.averageFrequency).isAtLeast(0.0f)
+        // Average frequency is the ratio of two corrected, independently noised values.
+        // A per-cohort comparison with the unnoised ratio can fail even when both
+        // inputs pass their noise-aware checks. Verify the reported ratio exactly up
+        // to float rounding; the aggregate reach/impression checks below still compare
+        // with the known fixture and detect missing cohorts, weeks, or publishers.
+        val expectedAverage =
+          if (metric.reach > 0L) (metric.impressions.toDouble() / metric.reach).toFloat() else 0.0f
+        assertThat(metric.averageFrequency).isWithin(0.00001f).of(expectedAverage)
+        for (value in metric.kPlusReachList) assertThat(value).isAtLeast(0L)
+        assertThat(metric.kPlusReachList.first()).isEqualTo(metric.reach)
+        for ((lower, higher) in metric.kPlusReachList.zipWithNext()) {
+          assertThat(higher).isAtMost(lower)
+        }
+        // Each k-plus count contributes one impression per reached person. Integer
+        // conversion of corrected values can lose at most one per histogram entry.
+        assertThat(metric.impressions)
+          .isAtLeast(
+            maxOf(0L, metric.kPlusReachList.sum() - EntityKeyReportTestScenario.MAX_FREQUENCY)
+          )
+      }
+    }
+    verifyTotals(metrics, expected, frequency, weekly, demographics, impressionProviders)
+  }
+
+  private fun verifyWeeklyCohortTotals(
+    metrics: List<ResultGroup.MetricSet.BasicMetricSet>,
+    expected: EntityKeyReportTestScenario.ExpectedMetrics,
+  ) {
+    verifyTotals(metrics, expected, frequency = true, weekly = true, demographics = true)
+    // Individual noisy weeks can be zero; this populated 90-day cohort must not disappear.
+    // Keep the magnitude bounds, but reject all-zero totals even below the noise floor.
+    if (expected.reach > 0L) assertThat(metrics.sumOf { it.reach }).isGreaterThan(0L)
+    for (index in expected.kPlusReach.indices) {
+      if (expected.kPlusReach[index] > 0L) {
+        assertThat(metrics.sumOf { it.kPlusReachList[index] }).isGreaterThan(0L)
+      }
+    }
+  }
+
+  private fun verifyTotals(
+    metrics: List<ResultGroup.MetricSet.BasicMetricSet>,
+    expected: EntityKeyReportTestScenario.ExpectedMetrics,
+    frequency: Boolean,
+    weekly: Boolean,
+    demographics: Boolean,
+    impressionProviders: Int = 1,
+  ) {
+    close(metrics.sumOf { it.reach }, expected.reach, weekly, demographics)
+    if (frequency) {
+      // Small weekly cohorts have low signal relative to impression-count DP noise.
+      // Correction can bias their sum upward; it is not a new measurement of the
+      // whole period. Check each histogram and reported ratio above, and retain
+      // fixture-value impression checks for directly measured full-period results.
+      if (!weekly || !demographics) {
+        val independentEstimates = metrics.size * impressionProviders
+        close(
+          metrics.sumOf { it.impressions },
+          expected.impressions,
+          weekly,
+          demographics,
+          minimumTolerance =
+            ceil(IMPRESSION_FIVE_SIGMA * sqrt(independentEstimates.toDouble())).toLong(),
+        )
+      }
+      for (i in expected.kPlusReach.indices) close(
+        metrics.sumOf { it.kPlusReachList[i] },
+        expected.kPlusReach[i],
+        weekly,
+        demographics,
+      )
+    }
+  }
+
+  private fun close(
+    actual: Long,
+    expected: Long,
+    weekly: Boolean,
+    demographics: Boolean,
+    minimumTolerance: Long = 0L,
+  ) {
+    val tolerance = tolerance(expected, weekly, demographics, minimumTolerance)
+    assertThat(actual).isAtLeast(maxOf(0L, expected - tolerance))
+    assertThat(actual).isAtMost(expected + tolerance)
+  }
+
+  private fun tolerance(
+    expected: Long,
+    weekly: Boolean,
+    demographics: Boolean,
+    minimumTolerance: Long = 0L,
+  ): Long {
+    // Partial weeks have less signal than totals. Absolute margins allow configured DP
+    // noise (including six independently noised demographic cells); tight total checks
+    // still detect a missing publisher, cohort, or qualification filter.
+    val relative = if (demographics) 0.25 else 0.15
+    val floor =
+      when {
+        weekly -> if (demographics) 250_000L else 100_000L
+        expected == 0L -> if (demographics) 250_000L else 100_000L
+        else -> 0L
+      }
+    return maxOf((expected * relative).toLong(), floor, minimumTolerance)
+  }
+
+  private fun cell(result: ResultGroup.Result): String {
+    val fields = result.metadata.dimensionSpecSummary.groupingsList.associateBy { it.path }
+    if (fields.isEmpty()) return ""
+    assertThat(fields.keys).containsExactly(GENDER, AGE)
+    return fields.getValue(GENDER).value.enumValue + "/" + fields.getValue(AGE).value.enumValue
+  }
+
+  private fun filter(mrc: Boolean) = "impressionQualificationFilters/" + if (mrc) "mrc" else "ami"
+
+  private fun timestamp(value: LocalDate) =
+    value.atStartOfDay(ZoneOffset.UTC).toInstant().toProtoTime()
+
+  private fun reachSpec() = ResultGroupMetricSpecKt.basicMetricSetSpec { reach = true }
+
+  private fun frequencySpec() =
+    ResultGroupMetricSpecKt.basicMetricSetSpec {
+      reach = true
+      kPlusReach = EntityKeyReportTestScenario.MAX_FREQUENCY
+      impressions = true
+      averageFrequency = true
+    }
+
+  companion object {
+    // Test defaults (epsilon .011, delta 1e-12, cap 60, sampling width .2067)
+    // bound impression-count SD by 200k per provider; independent variances add.
+    private const val IMPRESSION_FIVE_SIGMA = 1_000_000.0
+    private const val GENDER = "common.gender"
+    private const val AGE = "common.age_group"
+  }
+}
