@@ -21,6 +21,10 @@ inputs:
   free-disk-space:
     description: Remove unused preinstalled software to make room for build outputs
     default: 'true'
+  packages-token:
+    description: >-
+      Token with packages:read, for Maven artifacts that Bazel fetches from GitHub Packages
+    required: true
 runs:
   using: composite
   steps:
@@ -72,6 +76,17 @@ runs:
         cat << EOF > auth.bazelrc
         build --remote_header=x-buildbuddy-api-key=$BUILDBUDDY_API_KEY
         EOF
+
+    # GitHub Packages needs credentials even for public packages. Bazel's http_file reads ~/.netrc.
+    - name: Write ~/.netrc for GitHub Packages
+      env:
+        PACKAGES_TOKEN: ${{ inputs.packages-token }}
+        PACKAGES_USER: ${{ github.actor }}
+      shell: bash
+      run: |
+        printf 'machine maven.pkg.github.com\nlogin %s\npassword %s\n' \
+          "$PACKAGES_USER" "$PACKAGES_TOKEN" > ~/.netrc
+        chmod 600 ~/.netrc
 
     - name: Write ~/.bazelrc
       shell: bash

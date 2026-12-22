@@ -238,13 +238,6 @@ maven.artifact(
     group = "io.modelcontextprotocol",
     version = "0.12.0",
 )
-
-# Netty transport of Meta's impression-query function, which a test builds from edp-components.
-# Not testonly, as other artifacts such as grpc-alts depend on it.
-maven.artifact(
-    artifact = "grpc-netty-shaded",
-    group = "io.grpc",
-)
 maven.install(
     artifacts = [
         "com.google.http-client:google-http-client:1.47.0",
@@ -482,18 +475,19 @@ http_archive(
     url = "https://github.com/world-federation-of-advertisers/uk-pilot-event-templates/archive/refs/tags/v0.2.0.tar.gz",
 )
 
-# Sources of Meta's impression-query Cloud Function from an edp-components release, for a local
-# end-to-end test of impression validation. The test builds these sources against this repository's
-# dependency versions; it does not run the released uber JAR that Terraform deploys. Keep the
-# version in sync with META_IMPRESSION_QUERY_ARTIFACT_VERSION in .github/env-configs/<env>/cmms.json.
-http_archive(
-    name = "wfa_edp_components",
-    build_file = "//build/edp_components:BUILD.edp_components.bazel",
+# Meta's impression-query Cloud Function uber JAR, the artifact Terraform deploys, for a local
+# end-to-end test of impression validation. GitHub Packages needs credentials even for public
+# packages, so fetching it needs a ~/.netrc entry for maven.pkg.github.com with a token that has
+# read:packages. Keep the version in sync with META_IMPRESSION_QUERY_ARTIFACT_VERSION in
+# .github/env-configs/<env>/cmms.json.
+http_file = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_file")
+
+http_file(
+    name = "meta_impression_query_jar",
     dev_dependency = True,
-    patch_cmds = ["find src -name BUILD.bazel -delete"],
-    sha256 = "db005e7a725f5b70201ac6f3fb8e073b422440e1bc3de4145018a44f7d1e5996",
-    strip_prefix = "edp-components-0.4.0",
-    url = "https://github.com/world-federation-of-advertisers/edp-components/archive/refs/tags/v0.4.0.tar.gz",
+    downloaded_file_path = "meta-impression-query.jar",
+    sha256 = "64f0de566aaea96197a33c0d84ddfe826004a9a22da4dcf3568cf62b233f8ece",
+    url = "https://maven.pkg.github.com/world-federation-of-advertisers/edp-components/org/wfanet/measurement/edpcomponents/meta/meta-impression-query/0.4.0/meta-impression-query-0.4.0.jar",
 )
 
 # Force use of newer version of boringssl.

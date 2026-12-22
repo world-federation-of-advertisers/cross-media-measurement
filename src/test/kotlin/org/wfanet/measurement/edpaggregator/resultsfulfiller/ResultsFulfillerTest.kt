@@ -7254,7 +7254,18 @@ class ResultsFulfillerTest {
       )
     private val META_IMPRESSION_QUERY_FUNCTION =
       ImpressionQueryFunctionBinary(
-        Paths.get("wfa_edp_components", "InvokeMetaImpressionQueryFunction"),
+        Paths.get(
+          "wfa_measurement_system",
+          "src",
+          "test",
+          "kotlin",
+          "org",
+          "wfanet",
+          "measurement",
+          "edpaggregator",
+          "resultsfulfiller",
+          "InvokeMetaImpressionQueryFunction",
+        ),
         "org.wfanet.measurement.edpcomponents.meta.MetaImpressionQueryFunction",
       )
     // Graph API errors for an entity hidden from the token and for a rejected token.
