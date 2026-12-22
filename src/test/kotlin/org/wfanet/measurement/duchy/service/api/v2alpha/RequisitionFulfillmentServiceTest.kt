@@ -656,11 +656,10 @@ class RequisitionFulfillmentServiceTest {
                         populationSpecFingerprint = POPULATION_SPEC_FINGERPRINT
                       }
                     encryptedFulfillmentDetails =
-                      RequisitionDetailsKt.RequisitionProtocolKt.TrusTeeV2Kt
-                        .encryptedFulfillmentDetails {
-                          ciphertext = ENCRYPTED_FULFILLMENT_DETAILS.ciphertext
-                          typeUrl = ENCRYPTED_FULFILLMENT_DETAILS.typeUrl
-                        }
+                      org.wfanet.measurement.internal.duchy.encryptedMessage {
+                        ciphertext = ENCRYPTED_FULFILLMENT_DETAILS.ciphertext
+                        typeUrl = ENCRYPTED_FULFILLMENT_DETAILS.typeUrl
+                      }
                     dataProviderResourceId = DATA_PROVIDER_API_ID
                   }
               }

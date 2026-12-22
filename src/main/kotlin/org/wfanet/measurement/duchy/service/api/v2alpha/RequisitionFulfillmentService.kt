@@ -56,6 +56,7 @@ import org.wfanet.measurement.internal.duchy.RequisitionDetailsKt.RequisitionPro
 import org.wfanet.measurement.internal.duchy.RequisitionDetailsKt.RequisitionProtocolKt.trusTee
 import org.wfanet.measurement.internal.duchy.RequisitionDetailsKt.RequisitionProtocolKt.trusTeeV2
 import org.wfanet.measurement.internal.duchy.RequisitionMetadata
+import org.wfanet.measurement.internal.duchy.encryptedMessage as internalEncryptedMessage
 import org.wfanet.measurement.internal.duchy.externalRequisitionKey
 import org.wfanet.measurement.internal.duchy.getComputationTokenRequest
 import org.wfanet.measurement.internal.duchy.recordRequisitionFulfillmentRequest
@@ -439,11 +440,10 @@ class RequisitionFulfillmentService(
           ) {
             "encrypted_fulfillment_details requires the ENCRYPTED_FREQUENCY_VECTOR data format"
           }
-          encryptedFulfillmentDetails =
-            RequisitionDetailsKt.RequisitionProtocolKt.TrusTeeV2Kt.encryptedFulfillmentDetails {
-              ciphertext = source.encryptedFulfillmentDetails.ciphertext
-              typeUrl = source.encryptedFulfillmentDetails.typeUrl
-            }
+          encryptedFulfillmentDetails = internalEncryptedMessage {
+            ciphertext = source.encryptedFulfillmentDetails.ciphertext
+            typeUrl = source.encryptedFulfillmentDetails.typeUrl
+          }
         }
         Header.TrusTeeV2.DetailsCase.DETAILS_NOT_SET -> {}
       }
