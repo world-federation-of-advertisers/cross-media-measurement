@@ -826,6 +826,7 @@ class ComputationsServiceTest {
             requisitionSpecHash = PLAINTEXT_REQUISITION_SPEC_HASH.bytes
             fulfillingComputationParticipant = SYSTEM_COMPUTATION_PARTICIPATE_NAME
             vectorIndex = 1
+            dataProvider = "dataProviders/${externalIdToApiId(EXTERNAL_DATA_PROVIDER_ID)}"
           }
         )
     }
