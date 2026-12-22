@@ -22,6 +22,7 @@ promtool on PATH, to also run the rendered PromQL behavior tests.
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 from tempfile import TemporaryDirectory
@@ -34,6 +35,7 @@ CMMS = ROOT / "src/main/terraform/gcloud/cmms"
 EDPA = "module.edp_aggregator."
 POLICY = "google_monitoring_alert_policy."
 CHANNEL = "projects/halo-cmm-dev/notificationChannels/"
+OUTCOME_SINK = "google_logging_project_sink.impression_validation_outcomes"
 LEGACY = {
     POLICY + "dashboard_compliance_failures[0]": [CHANNEL + "4567"],
     EDPA + POLICY + "data_availability_cleanup_queue": [CHANNEL + "2345"],
@@ -110,6 +112,13 @@ class EdpaObservabilityTest(unittest.TestCase):
             for event in events
             if event["type"] == "test_plan"
         }
+        cls.outcome_sink = next(
+            resource["change"]["after"]
+            for event in events
+            if event.get("@testrun") == "impression_validation_outcome_logs"
+            for resource in event.get("test_plan", {}).get("resource_changes", [])
+            if resource["address"] == OUTCOME_SINK
+        )
 
     def dashboard(self, name):
         address = EDPA + f'google_monitoring_dashboard.edpa["{name}"]'
@@ -118,6 +127,35 @@ class EdpaObservabilityTest(unittest.TestCase):
     def dashboard_widgets(self, name):
         dashboard = self.dashboard(name)
         return {tile["widget"].get("title"): tile["widget"] for tile in dashboard["mosaicLayout"]["tiles"]}
+
+    def test_outcome_sink_filter_matches_results_fulfiller_entries(self):
+        expression = next(
+            line.strip()
+            for line in self.outcome_sink["filter"].splitlines()
+            if line.strip().startswith("AND textPayload =~ ")
+        )
+        prefix = 'AND textPayload =~ "'
+        self.assertTrue(expression.startswith(prefix) and expression.endswith('"'))
+        pattern = expression[len(prefix) : -1]
+        fixture = (
+            ROOT
+            / "src/test/kotlin/org/wfanet/measurement/edpaggregator/resultsfulfiller"
+            / "impression_validation_outcomes.txt"
+        )
+        outcomes = fixture.read_text().splitlines()
+        entries = [
+            *outcomes,
+            "Dec 21, 2026 5:53:10 PM "
+            "org.wfanet.measurement.edpaggregator.resultsfulfiller."
+            "RequisitionImpressionValidator logOutcome\nINFO: "
+            + outcomes[0]
+            + "\n",
+        ]
+        for entry in entries:
+            with self.subTest(entry=entry):
+                self.assertIsNotNone(re.fullmatch(pattern, entry))
+        diagnostic = "WARNING: entity mentioned EDPA_IMPRESSION_VALIDATION_OUTCOME {}"
+        self.assertIsNone(re.fullmatch(pattern, diagnostic))
 
     @unittest.skipUnless(PROMTOOL, "Set PROMTOOL_BIN to test the rendered PromQL")
     def test_work_item_age_chart_uses_latest_valid_read(self):
