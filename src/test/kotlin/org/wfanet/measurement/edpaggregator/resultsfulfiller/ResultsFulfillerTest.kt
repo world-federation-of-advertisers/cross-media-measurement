@@ -106,6 +106,7 @@ import org.wfanet.measurement.api.v2alpha.MeasurementSpecKt
 import org.wfanet.measurement.api.v2alpha.MeasurementSpecKt.impression
 import org.wfanet.measurement.api.v2alpha.MeasurementSpecKt.reachAndFrequency
 import org.wfanet.measurement.api.v2alpha.MeasurementSpecKt.vidSamplingInterval
+import org.wfanet.measurement.api.v2alpha.MediaType
 import org.wfanet.measurement.api.v2alpha.ModelLine
 import org.wfanet.measurement.api.v2alpha.ModelLinesGrpcKt.ModelLinesCoroutineImplBase
 import org.wfanet.measurement.api.v2alpha.ModelLinesGrpcKt.ModelLinesCoroutineStub
@@ -5693,6 +5694,46 @@ class ResultsFulfillerTest {
   }
 
   @Test
+  fun `impression validation sends an unfiltered query for an all-media filter`() = runBlocking {
+    val run =
+      fulfillWithImpressionValidation(
+        mapOf(
+          FakeImpressionQueryFunction.IMPRESSION_COUNT_ENV to VALIDATION_IMPRESSION_COUNT.toString()
+        ),
+        selector =
+          eventGroupDetails {
+            entityKey =
+              GroupedRequisitionsKt.EventGroupDetailsKt.entityKey {
+                entityType = VALIDATION_ENTITY_TYPE
+                entityId = VALIDATION_ENTITY_ID
+              }
+            mediaTypes += MediaType.VIDEO
+            mediaTypes += MediaType.DISPLAY
+          },
+        requisition = ALL_MEDIA_DIRECT_IMPRESSION_REQUISITION,
+      )
+
+    val sentRequest = checkNotNull(run.sentRequest)
+    assertThat(sentRequest.query.filter.expression).isEqualTo("true")
+  }
+
+  @Test
+  fun `impression validation keeps an all-media filter for an EventGroup without media types`() =
+    runBlocking {
+      val run =
+        fulfillWithImpressionValidation(
+          mapOf(
+            FakeImpressionQueryFunction.IMPRESSION_COUNT_ENV to
+              VALIDATION_IMPRESSION_COUNT.toString()
+          ),
+          requisition = ALL_MEDIA_DIRECT_IMPRESSION_REQUISITION,
+        )
+
+      val sentRequest = checkNotNull(run.sentRequest)
+      assertThat(sentRequest.query.filter.expression).isEqualTo(ALL_MEDIA_FILTER)
+    }
+
+  @Test
   fun `impression validation counts an ID token failure as a request error and still fulfills`() =
     runBlocking {
       val run =
@@ -7074,6 +7115,30 @@ class ResultsFulfillerTest {
       dataProviderCertificate = DATA_PROVIDER_CERTIFICATE_NAME
       dataProviderPublicKey = DATA_PROVIDER_PUBLIC_KEY.pack()
     }
+
+    private const val ALL_MEDIA_FILTER =
+      "(banner_ad != null) || (testing_only != null) || (video_ad != null)"
+    private val ALL_MEDIA_DIRECT_IMPRESSION_REQUISITION: Requisition =
+      DIRECT_IMPRESSION_REQUISITION.copy {
+        encryptedRequisitionSpec =
+          encryptRequisitionSpec(
+            signRequisitionSpec(
+              REQUISITION_SPEC.copy {
+                events = events {
+                  eventGroups += eventGroupEntry {
+                    key = EVENT_GROUP_NAME
+                    value =
+                      REQUISITION_SPEC.events.eventGroupsList.single().value.copy {
+                        filter = eventFilter { expression = ALL_MEDIA_FILTER }
+                      }
+                  }
+                }
+              },
+              MC_SIGNING_KEY,
+            ),
+            DATA_PROVIDER_PUBLIC_KEY,
+          )
+      }
 
     private val CAPPED_DIRECT_IMPRESSION_REQUISITION: Requisition = requisition {
       name = REQUISITION_NAME

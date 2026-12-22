@@ -47,6 +47,7 @@ import org.wfanet.measurement.common.getRuntimePath
 import org.wfanet.measurement.common.identity.withPrincipalName
 import org.wfanet.measurement.common.testing.ProviderRule
 import org.wfanet.measurement.common.testing.TestClockWithNamedInstants
+import org.wfanet.measurement.common.toInstant
 import org.wfanet.measurement.integration.crypto.testing.ThrowingKmsClient
 import org.wfanet.measurement.kingdom.batch.MeasurementSystemProber
 import org.wfanet.measurement.kingdom.deploy.common.service.DataServices
@@ -109,7 +110,6 @@ abstract class InProcessMeasurementSystemProberIntegrationTest(
         )!!
         .toFile()
     val privateKeyDerFile = secretsDir.resolve("${MC_DISPLAY_NAME}_cs_private.der")
-    val durationBetweenMeasurement: Duration = Duration.ofSeconds(5)
     val measurementLookBackDuration = Duration.ofDays(1)
     val measurementUpdateLookBackDuration = Duration.ofHours(2)
     clock = TestClockWithNamedInstants(Instant.now())
@@ -120,7 +120,7 @@ abstract class InProcessMeasurementSystemProberIntegrationTest(
         measurementConsumerData.apiAuthenticationKey,
         privateKeyDerFile,
         measurementLookBackDuration,
-        durationBetweenMeasurement,
+        PROBER_MEASUREMENT_INTERVAL,
         measurementUpdateLookBackDuration,
         publicMeasurementConsumersClient,
         publicMeasurementsClient,
@@ -165,19 +165,19 @@ abstract class InProcessMeasurementSystemProberIntegrationTest(
     var measurements = listMeasurements()
     assertThat(measurements.size).isEqualTo(1)
 
-    try {
+    val canceledMeasurement =
       publicMeasurementsClient
         .withAuthenticationKey(
           inProcessCmmsComponents.getMeasurementConsumerData().apiAuthenticationKey
         )
         .cancelMeasurement(cancelMeasurementRequest { name = measurements.single().name })
-    } catch (e: StatusException) {
-      throw Exception("Unable to cancel measurement ${measurements.single().name}")
-    }
 
+    // Spanner assigns the cancellation timestamp independently of the prober's frozen clock.
+    val nextMeasurementTime =
+      canceledMeasurement.updateTime.toInstant().plus(PROBER_MEASUREMENT_INTERVAL)
     clock.tickSeconds(
-      "Time buffer to allow the first prober measurement to finish",
-      Duration.ofSeconds(6).toSeconds(),
+      "After the minimum interval following cancellation",
+      Duration.between(clock.instant(), nextMeasurementTime).seconds + 1,
     )
 
     prober.run()
@@ -215,6 +215,8 @@ abstract class InProcessMeasurementSystemProberIntegrationTest(
   }
 
   companion object {
+    private val PROBER_MEASUREMENT_INTERVAL = Duration.ofSeconds(5)
+
     @BeforeClass
     @JvmStatic
     fun initConfig() {

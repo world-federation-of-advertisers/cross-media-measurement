@@ -53,6 +53,15 @@ kt_jvm_library(
 )
 
 kt_jvm_library(
+    name = "impression_validation_cases",
+    srcs = ["ImpressionValidationCases.kt"],
+    deps = [
+        "//src/main/kotlin/org/wfanet/measurement/edpaggregator/resultsfulfiller:results_fulfiller_params_validator",
+        "//src/main/proto/wfa/measurement/edpaggregator/v1alpha:results_fulfiller_params_kt_jvm_proto",
+    ],
+)
+
+kt_jvm_library(
     name = "entity_key_fixture_objects",
     srcs = ["EntityKeyFixtureObjects.kt"],
 )
