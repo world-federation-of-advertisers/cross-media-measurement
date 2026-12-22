@@ -73,11 +73,9 @@ import org.wfanet.measurement.api.v2alpha.EventGroupKt
 import org.wfanet.measurement.api.v2alpha.EventGroupsGrpcKt.EventGroupsCoroutineImplBase
 import org.wfanet.measurement.api.v2alpha.EventGroupsGrpcKt.EventGroupsCoroutineStub
 import org.wfanet.measurement.api.v2alpha.GetEventGroupRequest
-import org.wfanet.measurement.api.v2alpha.GetModelLineRequest
 import org.wfanet.measurement.api.v2alpha.GetRequisitionRequest
 import org.wfanet.measurement.api.v2alpha.ListRequisitionsRequest
 import org.wfanet.measurement.api.v2alpha.MeasurementSpecKt
-import org.wfanet.measurement.api.v2alpha.ModelLinesGrpcKt.ModelLinesCoroutineImplBase
 import org.wfanet.measurement.api.v2alpha.RefuseRequisitionRequest
 import org.wfanet.measurement.api.v2alpha.Requisition
 import org.wfanet.measurement.api.v2alpha.RequisitionSpecKt
@@ -85,7 +83,6 @@ import org.wfanet.measurement.api.v2alpha.RequisitionsGrpcKt
 import org.wfanet.measurement.api.v2alpha.copy
 import org.wfanet.measurement.api.v2alpha.eventGroup
 import org.wfanet.measurement.api.v2alpha.listRequisitionsResponse
-import org.wfanet.measurement.api.v2alpha.modelLine
 import org.wfanet.measurement.api.v2alpha.requisition
 import org.wfanet.measurement.api.v2alpha.signedMessage
 import org.wfanet.measurement.api.v2alpha.unpack
@@ -299,16 +296,8 @@ class RequisitionFetcherTest {
         }
     }
 
-  private val modelLinesServiceMock: ModelLinesCoroutineImplBase = mockService {
-    onBlocking { getModelLine(any()) }
-      .thenAnswer { invocation ->
-        modelLine { name = invocation.getArgument<GetModelLineRequest>(0).name }
-      }
-  }
-
   @get:Rule
   val grpcTestServerRule = GrpcTestServerRule {
-    addService(modelLinesServiceMock)
     addService(requisitionsServiceMock)
     addService(eventGroupsServiceMock)
     addService(requisitionMetadataServiceMock)
@@ -3535,7 +3524,6 @@ class RequisitionFetcherTest {
   fun `cutover dispatches both sources and keeps historical alias for a saved report after removal`() =
     runBlocking {
       val cutover = historicalAliasCutover()
-      stubCutoverKingdom(cutover)
       val before = cutover.cutoverInstant.minusSeconds(86400)
       val at = cutover.cutoverInstant
       whenever(requisitionsServiceMock.listRequisitions(any()))
@@ -3588,28 +3576,6 @@ class RequisitionFetcherTest {
       assertThat(ensureWorkItemRequests.map { it.workItemId }.toSet()).hasSize(3)
     }
 
-  @Test
-  fun `a historical alias does not hide an incompatible replacement`() = runBlocking {
-    val cutover = historicalAliasCutover()
-    stubCutoverKingdom(cutover, replacementVersion = 2)
-    whenever(requisitionsServiceMock.listRequisitions(any()))
-      .thenReturn(
-        listRequisitionsResponse {
-          requisitions += cutoverRequisition(cutover, cutover.cutoverInstant.minusSeconds(86400), 1)
-        }
-      )
-    installStatefulMetadataMock()
-
-    createFetcher(modelLineCutovers = listOf(cutover)).fetchAndStoreRequisitions()
-
-    verify(modelLinesServiceMock)
-      .getModelLine(GetModelLineRequest.newBuilder().setName(cutover.replacementModelLine).build())
-    verify(requisitionMetadataServiceMock, times(0)).resolveReportRoutingDecision(any())
-    assertThat(ensureWorkItemRequests).isEmpty()
-    assertThat(blobsList()).isEmpty()
-    assertThat(counterValue("edpa.requisition_fetcher.report_failures")).isEqualTo(1)
-  }
-
   private fun historicalAliasCutover(): ModelLineCutover =
     ModelLineCutover(
       externalModelLine = "modelProviders/provider/modelSuites/suite/modelLines/visible",
@@ -3619,22 +3585,6 @@ class RequisitionFetcherTest {
       legacyRequiredThroughDate = LocalDate.of(2027, 1, 13),
       maximumReportDuration = Duration.ofDays(2),
     )
-
-  private suspend fun stubCutoverKingdom(cutover: ModelLineCutover, replacementVersion: Int = 1) {
-    whenever(modelLinesServiceMock.getModelLine(any())).thenAnswer { invocation ->
-      val name = invocation.getArgument<GetModelLineRequest>(0).name
-      val version =
-        when (name) {
-          cutover.externalModelLine -> 1
-          cutover.replacementModelLine -> replacementVersion
-          else -> throw Status.NOT_FOUND.asRuntimeException()
-        }
-      modelLine {
-        this.name = name
-        eventTemplateVersion = version
-      }
-    }
-  }
 
   private fun cutoverRequisition(
     cutover: ModelLineCutover,
@@ -3667,7 +3617,6 @@ class RequisitionFetcherTest {
     val cutover = historicalAliasCutover()
     val before = cutover.cutoverInstant.minusSeconds(86400)
     val at = cutover.cutoverInstant
-    stubCutoverKingdom(cutover)
     whenever(requisitionsServiceMock.listRequisitions(any()))
       .thenReturn(
         listRequisitionsResponse {

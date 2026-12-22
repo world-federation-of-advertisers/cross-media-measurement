@@ -1396,7 +1396,7 @@ class ResultsFulfillerTest {
   }
 
   @Test
-  fun `runWork rejects a persisted cutover with a different version and identical artifacts`() =
+  fun `runWork rejects a persisted replacement with a different event template version`() =
     runBlocking {
       val failure =
         fulfillVersionedFilter(
@@ -1413,6 +1413,12 @@ class ResultsFulfillerTest {
       assertThat(failure)
         .hasMessageThat()
         .contains("Selected model line selected-model-line resolves to event template version 2")
+      verifyBlocking(modelLinesServiceMock) {
+        getModelLine(getModelLineRequest { name = "selected-model-line" })
+      }
+      verifyBlocking(modelLinesServiceMock) {
+        getModelLine(getModelLineRequest { name = "some-model-line" })
+      }
       verifyBlocking(impressionMetadataServiceMock, never()) { listImpressionMetadata(any()) }
       verifyBlocking(requisitionMetadataServiceMock, never()) { fulfillRequisitionMetadata(any()) }
     }
@@ -1569,7 +1575,10 @@ class ResultsFulfillerTest {
             if (selectedModelLine != null) {
               this.selectedModelLine = selectedModelLine
             }
-            requireModelLineFinalization = visibleVersion != null
+            if (visibleVersion != null) {
+              selectedKingdomModelLine = checkNotNull(selectedModelLine)
+              requireModelLineFinalization = true
+            }
           },
         modelLineInfoMap =
           listOfNotNull("some-model-line", selectedModelLine).associateWith {
@@ -1805,6 +1814,9 @@ class ResultsFulfillerTest {
     }
     verifyBlocking(modelLinesServiceMock, never()) {
       getModelLine(getModelLineRequest { name = mappedModelLine })
+    }
+    if (cutover) {
+      verifyBlocking(modelLinesServiceMock, times(1)) { getModelLine(any()) }
     }
 
     val request: ListImpressionMetadataRequest =

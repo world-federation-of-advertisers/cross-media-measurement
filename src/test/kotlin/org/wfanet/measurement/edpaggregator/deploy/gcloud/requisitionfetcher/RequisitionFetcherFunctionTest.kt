@@ -27,7 +27,6 @@ import io.grpc.ServerCall
 import io.grpc.ServerCallHandler
 import io.grpc.ServerInterceptor
 import io.grpc.ServerInterceptors
-import io.grpc.Status
 import io.netty.handler.ssl.ClientAuth
 import java.net.URI
 import java.net.http.HttpClient
@@ -54,9 +53,7 @@ import org.wfanet.measurement.api.v2alpha.EventGroup
 import org.wfanet.measurement.api.v2alpha.EventGroupKt
 import org.wfanet.measurement.api.v2alpha.EventGroupsGrpcKt
 import org.wfanet.measurement.api.v2alpha.GetEventGroupRequest
-import org.wfanet.measurement.api.v2alpha.GetModelLineRequest
 import org.wfanet.measurement.api.v2alpha.MeasurementSpecKt
-import org.wfanet.measurement.api.v2alpha.ModelLinesGrpcKt
 import org.wfanet.measurement.api.v2alpha.RefuseRequisitionRequest
 import org.wfanet.measurement.api.v2alpha.Requisition
 import org.wfanet.measurement.api.v2alpha.RequisitionSpecKt
@@ -68,7 +65,6 @@ import org.wfanet.measurement.api.v2alpha.copy
 import org.wfanet.measurement.api.v2alpha.eventGroup
 import org.wfanet.measurement.api.v2alpha.listRequisitionsResponse
 import org.wfanet.measurement.api.v2alpha.measurementSpec
-import org.wfanet.measurement.api.v2alpha.modelLine
 import org.wfanet.measurement.api.v2alpha.requisition
 import org.wfanet.measurement.api.v2alpha.requisitionSpec
 import org.wfanet.measurement.api.v2alpha.unpack
@@ -228,8 +224,6 @@ class RequisitionFetcherFunctionTest {
       }
   }
 
-  private val modelLinesServiceMock: ModelLinesGrpcKt.ModelLinesCoroutineImplBase = mockService {}
-
   private val traceparentMetadataKey =
     Metadata.Key.of("traceparent", Metadata.ASCII_STRING_MARSHALLER)
   @Volatile private var capturedTraceparent: String? = null
@@ -273,7 +267,6 @@ class RequisitionFetcherFunctionTest {
                 traceContextCapturingInterceptor,
               ),
               eventGroupsServiceMock.bindService(),
-              modelLinesServiceMock.bindService(),
               requisitionMetadataServiceMock.bindService(),
               workItemsServiceMock.bindService(),
             ),
@@ -357,7 +350,7 @@ class RequisitionFetcherFunctionTest {
   }
 
   @Test
-  fun `service dispatches historical storage alias with external Kingdom line`() {
+  fun `service dispatches historical storage alias without a Kingdom model-line service`() {
     val external = "modelProviders/provider/modelSuites/suite/modelLines/visible"
     val historical = "modelProviders/provider/modelSuites/suite/modelLines/storage-alias"
     val replacement = "modelProviders/provider/modelSuites/suite/modelLines/replacement"
@@ -382,20 +375,6 @@ class RequisitionFetcherFunctionTest {
       onBlocking { listRequisitions(any()) }
         .thenReturn(listRequisitionsResponse { requisitions += requisition })
     }
-    modelLinesServiceMock.stub {
-      onBlocking { getModelLine(any()) }
-        .thenAnswer { invocation ->
-          val requested = invocation.getArgument<GetModelLineRequest>(0).name
-          if (requested != external && requested != replacement) {
-            throw Status.NOT_FOUND.asRuntimeException()
-          }
-          modelLine {
-            name = requested
-            eventTemplateVersion = 1
-          }
-        }
-    }
-
     functionProcess.close()
     val configFile = configFolder.root.resolve("requisition-fetcher-config.textproto")
     val configBuilder = RequisitionFetcherConfig.newBuilder()
