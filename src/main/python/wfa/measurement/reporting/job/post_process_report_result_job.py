@@ -248,10 +248,11 @@ class PostProcessReportResultJob:
             ),
         )
         # Multimeasurement BasicReports are released by TrusTEE v2 without
-        # noise correction, so their results are neither validated nor
-        # corrected. Their 1+ reach is the released reach.
+        # noise correction, so their results are never corrected. Validation
+        # follows the job's setting and only logs the issues it finds. Their
+        # 1+ reach is the released reach.
         self._multimeasurement_post_processor = self._build_post_processor(
-            enable_validation=False,
+            enable_validation=enable_validation,
             enable_correction=False,
             one_plus_reach_from_reach=True,
             potential_direct_result_minimum_thresholds=(
@@ -268,7 +269,7 @@ class PostProcessReportResultJob:
         )
         self._multimeasurement_processing_flags = (
             self._format_processing_flags(
-                enable_validation=False, enable_correction=False
+                enable_validation=enable_validation, enable_correction=False
             )
         )
         self._ami_mrc_exempted_edps = ami_mrc_exempted_edps or []

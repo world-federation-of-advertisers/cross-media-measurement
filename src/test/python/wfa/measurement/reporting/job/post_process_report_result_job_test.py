@@ -458,7 +458,7 @@ class PostProcessReportResultJobTest(unittest.TestCase):
         self.mock_post_processor_class.assert_any_call(
             self.mock_report_results_stub,
             self.mock_reporting_sets_stub,
-            enable_validation=False,
+            enable_validation=True,
             enable_correction=False,
             potential_direct_result_minimum_thresholds=thresholds,
             potential_direct_thresholding_edps=["dataProviders/edp1"],
@@ -480,7 +480,7 @@ class PostProcessReportResultJobTest(unittest.TestCase):
         )
         return job, report_post_processor, multimeasurement_post_processor
 
-    def test_multimeasurement_basic_report_skips_validation_and_correction(
+    def test_multimeasurement_basic_report_validates_without_correction(
         self,
     ):
         job, report_post_processor, multimeasurement_post_processor = (
@@ -507,7 +507,7 @@ class PostProcessReportResultJobTest(unittest.TestCase):
             self.mock_post_processor_class.call_args_list[1].kwargs[
                 "enable_validation"
             ],
-            False,
+            True,
         )
         self.assertEqual(
             self.mock_post_processor_class.call_args_list[1].kwargs[
