@@ -25,8 +25,8 @@ import java.io.IOException
 import java.io.InputStream
 import java.time.Clock
 import java.time.Duration
-import kotlin.test.assertFailsWith
 import kotlin.io.path.Path
+import kotlin.test.assertFailsWith
 import kotlinx.coroutines.runBlocking
 import org.junit.Rule
 import org.junit.Test
