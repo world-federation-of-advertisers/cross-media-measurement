@@ -61,7 +61,7 @@ private object Params {
  * @throws [RequisitionNotFoundByDataProviderException] Requisition not found
  * @throws [DuchyNotFoundException] Duchy not found
  * @throws [RequiredFieldNotSetException] nonce not set for a Requisition that has one
- * @throws [InvalidFieldValueException] nonce set for a multimeasurement Requisition
+ * @throws [InvalidFieldValueException] nonce set for a base vector Requisition
  */
 class FulfillRequisition(private val request: FulfillRequisitionRequest) :
   SpannerWriter<Requisition, Requisition>() {
@@ -69,11 +69,11 @@ class FulfillRequisition(private val request: FulfillRequisitionRequest) :
     val readResult: RequisitionReader.Result = readRequisition()
     val (measurementConsumerId, measurementId, requisitionId, requisition) = readResult
 
-    // A multimeasurement Requisition's RequisitionSpec is plaintext and has no nonce.
+    // A Requisition for a base vector has no nonce.
     if (requisition.hasVectorIndex()) {
       if (request.nonce != 0L) {
         throw InvalidFieldValueException("nonce") {
-          "nonce specified for a multimeasurement Requisition"
+          "nonce specified for a base vector Requisition"
         }
       }
     } else if (request.nonce == 0L) {

@@ -22,12 +22,10 @@ import "wfa/measurement/internal/kingdom/query.proto";
 option java_package = "org.wfanet.measurement.internal.kingdom";
 option java_multiple_files = true;
 
-// Result of a multimeasurement, neither signed nor encrypted.
-message MultimeasurementResult {
+// Result of a `Measurement` of type `MULTI`.
+message MultiMeasurementResult {
   // Result of a single `Query`.
   message QueryResult {
-    reserved 7;
-
     // ID of the `Query`.
     string query_id = 1;
 

@@ -27,6 +27,7 @@ import org.wfanet.measurement.gcloud.spanner.to
 import org.wfanet.measurement.internal.kingdom.ComputationParticipantDetails
 import org.wfanet.measurement.internal.kingdom.Measurement
 import org.wfanet.measurement.internal.kingdom.MeasurementDetails
+import org.wfanet.measurement.internal.kingdom.ModelLineKey
 import org.wfanet.measurement.internal.kingdom.ProtocolConfig
 import org.wfanet.measurement.internal.kingdom.Requisition
 import org.wfanet.measurement.internal.kingdom.RequisitionDetails
@@ -256,6 +257,7 @@ private constructor(override val builder: Statement.Builder, private val metrics
       FulfillingDuchyId,
       RequisitionDetails,
       VectorIndex,
+      ${MeasurementReader.MODEL_LINE_KEY_COLUMN}
       ExternalMeasurementId,
       ExternalMeasurementConsumerId,
       ExternalMeasurementConsumerCertificateId,
@@ -290,8 +292,8 @@ private constructor(override val builder: Statement.Builder, private val metrics
       """
         .trimIndent()
 
-    // Counts DataProviders rather than Requisitions, as a multimeasurement may have several
-    // Requisitions per DataProvider.
+    // Counts DataProviders rather than Requisitions, as a Measurement of type MULTI may have
+    // several Requisitions per DataProvider.
     private val MEASUREMENT_DATA_PROVIDERS_COUNT_COLUMN =
       """
       (
@@ -481,6 +483,16 @@ private constructor(override val builder: Statement.Builder, private val metrics
       measurementSpecSignature = measurementDetails.measurementSpecSignature
       measurementSpecSignatureAlgorithmOid = measurementDetails.measurementSpecSignatureAlgorithmOid
       protocolConfig = measurementDetails.protocolConfig
+      val modelLineKey: ModelLineKey? = MeasurementReader.buildModelLineKey(struct)
+      if (modelLineKey != null) {
+        modelLine = modelLineKey
+      }
+      if (measurementDetails.hasMulti()) {
+        vidSamplingInterval = measurementDetails.multi.vidSamplingInterval
+        if (measurementDetails.multi.hasReportingMetadata()) {
+          reportingMetadata = measurementDetails.multi.reportingMetadata
+        }
+      }
       state = struct.getProtoEnum("MeasurementState", Measurement.State::forNumber)
       dataProvidersCount = dataProviderCount
       createTime = struct.getTimestamp("CreateTime").toProto()

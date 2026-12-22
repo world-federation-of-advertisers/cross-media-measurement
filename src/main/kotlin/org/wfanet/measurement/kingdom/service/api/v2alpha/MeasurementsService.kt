@@ -21,6 +21,7 @@ import com.google.protobuf.InvalidProtocolBufferException
 import com.google.protobuf.kotlin.unpack
 import com.google.protobuf.util.Timestamps
 import com.google.rpc.errorInfo
+import com.google.type.Interval
 import io.grpc.Status
 import io.grpc.StatusException
 import io.opentelemetry.api.common.Attributes
@@ -41,6 +42,7 @@ import org.wfanet.measurement.api.v2alpha.DataProviderCertificateKey
 import org.wfanet.measurement.api.v2alpha.DataProviderKey
 import org.wfanet.measurement.api.v2alpha.DifferentialPrivacyParams
 import org.wfanet.measurement.api.v2alpha.EncryptionPublicKey
+import org.wfanet.measurement.api.v2alpha.EventGroupKey
 import org.wfanet.measurement.api.v2alpha.GetMeasurementRequest
 import org.wfanet.measurement.api.v2alpha.ListMeasurementsPageToken
 import org.wfanet.measurement.api.v2alpha.ListMeasurementsPageTokenKt.previousPageEnd
@@ -57,6 +59,7 @@ import org.wfanet.measurement.api.v2alpha.MeasurementSpec
 import org.wfanet.measurement.api.v2alpha.MeasurementsGrpcKt.MeasurementsCoroutineImplBase
 import org.wfanet.measurement.api.v2alpha.ModelLineKey
 import org.wfanet.measurement.api.v2alpha.ProtocolConfig.NoiseMechanism
+import org.wfanet.measurement.api.v2alpha.RequisitionSpec
 import org.wfanet.measurement.api.v2alpha.SignedMessage
 import org.wfanet.measurement.api.v2alpha.batchCreateMeasurementsResponse
 import org.wfanet.measurement.api.v2alpha.batchGetMeasurementsResponse
@@ -78,6 +81,8 @@ import org.wfanet.measurement.common.identity.ExternalId
 import org.wfanet.measurement.common.identity.apiIdToExternalId
 import org.wfanet.measurement.common.telemetry.ReportTraceAttributes
 import org.wfanet.measurement.common.telemetry.ReportTracing
+import org.wfanet.measurement.internal.kingdom.BaseVectorSpec as InternalBaseVectorSpec
+import org.wfanet.measurement.internal.kingdom.BaseVectorSpecKt
 import org.wfanet.measurement.internal.kingdom.CreateMeasurementRequest as InternalCreateMeasurementRequest
 import org.wfanet.measurement.internal.kingdom.DataProviderCapabilities as InternalDataProviderCapabilities
 import org.wfanet.measurement.internal.kingdom.DataProvidersGrpcKt.DataProvidersCoroutineStub as InternalDataProvidersCoroutineStub
@@ -85,8 +90,8 @@ import org.wfanet.measurement.internal.kingdom.ErrorCode
 import org.wfanet.measurement.internal.kingdom.Measurement as InternalMeasurement
 import org.wfanet.measurement.internal.kingdom.Measurement.DataProviderValue
 import org.wfanet.measurement.internal.kingdom.Measurement.View as InternalMeasurementView
+import org.wfanet.measurement.internal.kingdom.MeasurementKt.baseVector
 import org.wfanet.measurement.internal.kingdom.MeasurementKt.dataProviderValue
-import org.wfanet.measurement.internal.kingdom.MeasurementKt.multimeasurementVector
 import org.wfanet.measurement.internal.kingdom.MeasurementsGrpcKt.MeasurementsCoroutineStub as InternalMeasurementsCoroutineStub
 import org.wfanet.measurement.internal.kingdom.ProtocolConfig as InternalProtocolConfig
 import org.wfanet.measurement.internal.kingdom.ProtocolConfig
@@ -94,6 +99,7 @@ import org.wfanet.measurement.internal.kingdom.ProtocolConfigKt
 import org.wfanet.measurement.internal.kingdom.StreamMeasurementsRequest
 import org.wfanet.measurement.internal.kingdom.StreamMeasurementsRequestKt
 import org.wfanet.measurement.internal.kingdom.StreamMeasurementsRequestKt.filter
+import org.wfanet.measurement.internal.kingdom.baseVectorSpec
 import org.wfanet.measurement.internal.kingdom.batchCreateMeasurementsRequest
 import org.wfanet.measurement.internal.kingdom.batchGetDataProvidersRequest
 import org.wfanet.measurement.internal.kingdom.batchGetMeasurementsRequest
@@ -190,8 +196,8 @@ class MeasurementsService(
       }
     }
 
-    // A multimeasurement's vectors are validated with the rest of the multimeasurement.
-    if (!request.measurement.isMultimeasurement) {
+    // The vectors of a Measurement of type MULTI are validated with the rest of its fields.
+    if (!request.measurement.isMultiMeasurement) {
       grpcRequire(request.measurement.dataProvidersList.isNotEmpty()) {
         "measurement.data_providers is empty"
       }
@@ -749,7 +755,7 @@ class MeasurementsService(
         }
       }
       MeasurementSpec.MeasurementTypeCase.MULTI ->
-        error("Multimeasurements are built by buildInternalCreateMultimeasurementRequest.")
+        error("Measurements of type MULTI are built by buildInternalCreateMultiMeasurementRequest.")
       MeasurementSpec.MeasurementTypeCase.MEASUREMENTTYPE_NOT_SET ->
         error("MeasurementType not set.")
     }
@@ -760,8 +766,8 @@ class MeasurementsService(
     parentKey: MeasurementConsumerKey,
     measurementFieldPath: String,
   ): InternalCreateMeasurementRequest {
-    if (measurement.isMultimeasurement) {
-      return buildInternalCreateMultimeasurementRequest(
+    if (measurement.isMultiMeasurement) {
+      return buildInternalCreateMultiMeasurementRequest(
         dataProviderCapabilities,
         parentKey,
         measurementFieldPath,
@@ -817,7 +823,7 @@ class MeasurementsService(
     }
   }
 
-  private fun CreateMeasurementRequest.buildInternalCreateMultimeasurementRequest(
+  private fun CreateMeasurementRequest.buildInternalCreateMultiMeasurementRequest(
     dataProviderCapabilities: Collection<InternalDataProviderCapabilities>,
     parentKey: MeasurementConsumerKey,
     measurementFieldPath: String,
@@ -825,30 +831,30 @@ class MeasurementsService(
     val measurementConsumerCertificateKey = getMeasurementConsumerCertificateKey(parentKey)
 
     grpcRequire(!measurement.hasMeasurementSpec()) {
-      "$measurementFieldPath.measurement_spec must not be set for a multimeasurement"
+      "$measurementFieldPath.measurement_spec must not be set for a Measurement of type MULTI"
     }
     grpcRequire(measurement.dataProvidersList.isEmpty()) {
-      "$measurementFieldPath.data_providers must be empty for a multimeasurement"
+      "$measurementFieldPath.data_providers must be empty for a Measurement of type MULTI"
     }
     grpcRequire(measurement.hasUnsignedMeasurementSpec()) {
       "$measurementFieldPath.unsigned_measurement_spec is unspecified"
     }
     val measurementSpec: MeasurementSpec = measurement.unsignedMeasurementSpec
     grpcRequire(measurementSpec.hasMulti()) {
-      "$measurementFieldPath.unsigned_measurement_spec must be a multimeasurement spec"
+      "$measurementFieldPath.unsigned_measurement_spec must be of type multi"
     }
     measurementSpec.validate("$measurementFieldPath.unsigned_measurement_spec")
     measurementSpec.validateReportingMetadata(parentKey)
 
-    grpcRequire(measurement.hasMultimeasurement()) {
-      "$measurementFieldPath.multimeasurement is unspecified"
+    grpcRequire(measurement.hasMultiMeasurement()) {
+      "$measurementFieldPath.multi_measurement is unspecified"
     }
-    val multimeasurementVectors: List<InternalMeasurement.MultimeasurementVector> =
-      measurement.multimeasurement.toValidatedInternalVectors(
-        "$measurementFieldPath.multimeasurement"
+    val internalBaseVectors: List<InternalMeasurement.BaseVector> =
+      measurement.multiMeasurement.toValidatedInternalBaseVectors(
+        "$measurementFieldPath.multi_measurement"
       )
-    grpcRequire(measurement.multimeasurement.queriesList.isNotEmpty()) {
-      "$measurementFieldPath.multimeasurement.queries is empty"
+    grpcRequire(measurement.multiMeasurement.queriesList.isNotEmpty()) {
+      "$measurementFieldPath.multi_measurement.queries is empty"
     }
     // TODO(world-federation-of-advertisers/cross-media-measurement#5244): Reject queries with VID
     // filter reach clauses, which the TrusTEE v2 Mill does not support, before creating
@@ -868,10 +874,10 @@ class MeasurementsService(
         "$measurementFieldPath.unsigned_measurement_spec.model_line is unspecified or invalid"
       }
     val internalMeasurement =
-      measurement.toInternalMultimeasurement(
+      measurement.toInternalMultiMeasurement(
         measurementConsumerCertificateKey,
         modelLineKey,
-        multimeasurementVectors,
+        internalBaseVectors,
         internalProtocolConfig,
       )
 
@@ -935,15 +941,15 @@ class MeasurementsService(
   }
 }
 
-/** Whether this [Measurement] is a multimeasurement. */
-private val Measurement.isMultimeasurement: Boolean
-  get() = hasUnsignedMeasurementSpec() || hasMultimeasurement()
+/** Whether this [Measurement] is of type `MULTI`. */
+private val Measurement.isMultiMeasurement: Boolean
+  get() = hasUnsignedMeasurementSpec() || hasMultiMeasurement()
 
 /** Resource names of the `DataProvider`s this [Measurement] names, possibly with duplicates. */
 private val Measurement.dataProviderNames: List<String>
   get() =
-    if (isMultimeasurement) {
-      multimeasurement.dataProviderVectorsList.map { it.dataProvider }
+    if (isMultiMeasurement) {
+      multiMeasurement.dataProviderVectorsList.map { it.dataProvider }
     } else {
       dataProvidersList.map { it.key }
     }
@@ -955,46 +961,102 @@ private val Measurement.effectiveMeasurementSpec: MeasurementSpec
     else measurementSpec.unpack<MeasurementSpec>()
 
 /**
- * Validates this [Measurement.Multimeasurement]'s `data_provider_vectors` and converts them to
- * internal vectors.
+ * Validates this [Measurement.MultiMeasurement]'s `data_provider_vectors` and converts them to
+ * internal base vectors.
  */
-private fun Measurement.Multimeasurement.toValidatedInternalVectors(
+private fun Measurement.MultiMeasurement.toValidatedInternalBaseVectors(
   fieldPath: String
-): List<InternalMeasurement.MultimeasurementVector> {
+): List<InternalMeasurement.BaseVector> {
   grpcRequire(dataProviderVectorsList.isNotEmpty()) { "$fieldPath.data_provider_vectors is empty" }
-  val externalDataProviderIds = mutableSetOf<ExternalId>()
-  val vectors: List<InternalMeasurement.MultimeasurementVector> = buildList {
+  val dataProviderKeys = mutableSetOf<DataProviderKey>()
+  val baseVectors: List<InternalMeasurement.BaseVector> = buildList {
     for ((entryIndex, entry) in dataProviderVectorsList.withIndex()) {
       val entryPath = "$fieldPath.data_provider_vectors[$entryIndex]"
       val dataProviderKey =
         grpcRequireNotNull(DataProviderKey.fromName(entry.dataProvider)) {
           "$entryPath.data_provider is either unspecified or invalid"
         }
-      val externalDataProviderId = ApiId(dataProviderKey.dataProviderId).externalId
-      grpcRequire(externalDataProviderIds.add(externalDataProviderId)) {
+      grpcRequire(dataProviderKeys.add(dataProviderKey)) {
         "$entryPath.data_provider is duplicated"
       }
       grpcRequire(entry.vectorsList.isNotEmpty()) { "$entryPath.vectors is empty" }
-      for ((vectorIndex, vector) in entry.vectorsList.withIndex()) {
-        val vectorPath = "$entryPath.vectors[$vectorIndex]"
+      for ((vectorListIndex, vector) in entry.vectorsList.withIndex()) {
+        val vectorPath = "$entryPath.vectors[$vectorListIndex]"
         grpcRequire(vector.hasIndex()) { "$vectorPath.index is unspecified" }
         grpcRequire(vector.hasRequisitionSpec()) { "$vectorPath.requisition_spec is unspecified" }
         add(
-          multimeasurementVector {
-            this.externalDataProviderId = externalDataProviderId.value
-            index = vector.index
-            requisitionSpec = vector.requisitionSpec.toByteString()
+          baseVector {
+            externalDataProviderId = ApiId(dataProviderKey.dataProviderId).externalId.value
+            vectorIndex = vector.index
+            spec =
+              vector.requisitionSpec.toValidatedInternalBaseVectorSpec(
+                "$vectorPath.requisition_spec",
+                dataProviderKey,
+              )
           }
         )
       }
     }
   }
-  val indexes: List<Int> = vectors.map { it.index }.sorted()
+  val indexes: List<Int> = baseVectors.map { it.vectorIndex }.sorted()
   grpcRequire(indexes == indexes.indices.toList()) {
     "$fieldPath vector indexes must cover 0 to ${indexes.size - 1} exactly once"
   }
-  return vectors
+  return baseVectors
 }
+
+/**
+ * Validates this [RequisitionSpec] of a base vector and converts it to an [InternalBaseVectorSpec].
+ *
+ * Fields that have no effect on a base vector are rejected, as they are not stored.
+ */
+@Suppress("DEPRECATION") // Deprecated fields are read in order to reject them.
+private fun RequisitionSpec.toValidatedInternalBaseVectorSpec(
+  fieldPath: String,
+  dataProviderKey: DataProviderKey,
+): InternalBaseVectorSpec {
+  val source = this
+  grpcRequire(!source.hasMeasurementPublicKey()) {
+    "$fieldPath.measurement_public_key must not be set for a Measurement of type MULTI"
+  }
+  grpcRequire(source.serializedMeasurementPublicKey.isEmpty) {
+    "$fieldPath.serialized_measurement_public_key must not be set"
+  }
+  grpcRequire(source.nonce == 0L) { "$fieldPath.nonce must not be set" }
+  grpcRequire(source.eventGroupsList.isEmpty()) { "$fieldPath.event_groups must not be set" }
+  grpcRequire(source.events.eventGroupsList.isNotEmpty()) {
+    "$fieldPath.events.event_groups is empty"
+  }
+  return baseVectorSpec {
+    for ((index, entry) in source.events.eventGroupsList.withIndex()) {
+      val eventGroupPath = "$fieldPath.events.event_groups[$index]"
+      val eventGroupKey =
+        grpcRequireNotNull(EventGroupKey.fromName(entry.key)) {
+          "$eventGroupPath.key is either unspecified or invalid"
+        }
+      grpcRequire(eventGroupKey.parentKey == dataProviderKey) {
+        "$eventGroupPath.key does not belong to ${dataProviderKey.toName()}"
+      }
+      grpcRequire(entry.value.collectionInterval.isValid()) {
+        "$eventGroupPath.value.collection_interval is unspecified or invalid"
+      }
+      eventGroups +=
+        BaseVectorSpecKt.eventGroupEntry {
+          externalEventGroupId = ApiId(eventGroupKey.eventGroupId).externalId.value
+          collectionInterval = entry.value.collectionInterval
+          filter = entry.value.filter.expression
+        }
+    }
+  }
+}
+
+/** Whether this [Interval] has both a start and an end, and the start is before the end. */
+private fun Interval.isValid(): Boolean =
+  hasStartTime() &&
+    hasEndTime() &&
+    Timestamps.isValid(startTime) &&
+    Timestamps.isValid(endTime) &&
+    Timestamps.compare(startTime, endTime) < 0
 
 private fun MeasurementSpec.validateReportingMetadata(parentKey: MeasurementConsumerKey) {
   val metadata = reportingMetadata
@@ -1014,14 +1076,7 @@ private fun MeasurementSpec.validateReportingMetadata(parentKey: MeasurementCons
   requireChildResource(metadata.report, "report") { ReportKey.fromName(it)?.parentKey }
   requireChildResource(metadata.metric, "metric") { MetricKey.fromName(it)?.parentKey }
   if (metadata.hasReportInterval()) {
-    val reportInterval = metadata.reportInterval
-    grpcRequire(
-      reportInterval.hasStartTime() &&
-        reportInterval.hasEndTime() &&
-        Timestamps.isValid(reportInterval.startTime) &&
-        Timestamps.isValid(reportInterval.endTime) &&
-        Timestamps.compare(reportInterval.startTime, reportInterval.endTime) < 0
-    ) {
+    grpcRequire(metadata.reportInterval.isValid()) {
       "measurement_spec.reporting_metadata.report_interval is invalid"
     }
   }
@@ -1032,14 +1087,24 @@ private fun DifferentialPrivacyParams.hasValidEpsilonAndDelta(): Boolean {
 }
 
 /** Validates a [MeasurementSpec] for a request. */
+@Suppress("DEPRECATION") // Deprecated fields are read in order to reject them.
 private fun MeasurementSpec.validate(fieldPath: String) {
-  grpcRequire(hasMeasurementPublicKey()) { "Measurement public key is unspecified" }
-  try {
-    measurementPublicKey.unpack<EncryptionPublicKey>()
-  } catch (e: InvalidProtocolBufferException) {
-    throw Status.INVALID_ARGUMENT.withCause(e)
-      .withDescription("measurement_public_key does not contain a valid EncryptionPublicKey")
-      .asRuntimeException()
+  if (hasMulti()) {
+    grpcRequire(!hasMeasurementPublicKey()) {
+      "$fieldPath.measurement_public_key must not be set for a Measurement of type MULTI"
+    }
+    grpcRequire(serializedMeasurementPublicKey.isEmpty) {
+      "$fieldPath.serialized_measurement_public_key must not be set for a Measurement of type MULTI"
+    }
+  } else {
+    grpcRequire(hasMeasurementPublicKey()) { "Measurement public key is unspecified" }
+    try {
+      measurementPublicKey.unpack<EncryptionPublicKey>()
+    } catch (e: InvalidProtocolBufferException) {
+      throw Status.INVALID_ARGUMENT.withCause(e)
+        .withDescription("measurement_public_key does not contain a valid EncryptionPublicKey")
+        .asRuntimeException()
+    }
   }
 
   grpcRequire(nonceHashesCount == nonceHashesList.toSet().size) {
@@ -1113,7 +1178,7 @@ private fun MeasurementSpec.validate(fieldPath: String) {
     }
     MeasurementSpec.MeasurementTypeCase.MULTI -> {
       grpcRequire(nonceHashesList.isEmpty()) {
-        "$fieldPath.nonce_hashes must be empty for a multimeasurement"
+        "$fieldPath.nonce_hashes must be empty for a Measurement of type MULTI"
       }
       grpcRequire(vidSamplingInterval.width > 0) { "Vid sampling interval is invalid" }
     }

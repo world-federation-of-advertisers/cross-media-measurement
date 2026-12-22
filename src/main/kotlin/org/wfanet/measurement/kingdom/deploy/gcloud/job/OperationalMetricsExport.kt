@@ -44,6 +44,7 @@ import org.wfanet.measurement.common.toProtoTime
 import org.wfanet.measurement.internal.kingdom.DuchyMeasurementLogEntry
 import org.wfanet.measurement.internal.kingdom.Measurement
 import org.wfanet.measurement.internal.kingdom.MeasurementsGrpcKt
+import org.wfanet.measurement.internal.kingdom.ProtocolConfig
 import org.wfanet.measurement.internal.kingdom.Requisition
 import org.wfanet.measurement.internal.kingdom.RequisitionsGrpcKt
 import org.wfanet.measurement.internal.kingdom.StreamMeasurementsRequest
@@ -186,6 +187,7 @@ class OperationalMetricsExport(
 
                 val measurementType =
                   getMeasurementType(
+                    measurement.details.protocolConfig,
                     measurement.details.measurementSpec,
                     measurement.details.apiVersion,
                   )
@@ -444,6 +446,7 @@ class OperationalMetricsExport(
                   if (measurement.externalComputationId != 0L) {
                     val measurementType =
                       getMeasurementType(
+                        measurement.details.protocolConfig,
                         measurement.details.measurementSpec,
                         measurement.details.apiVersion,
                       )
@@ -721,6 +724,7 @@ class OperationalMetricsExport(
     private fun buildRequisitionMetricsRow(requisition: Requisition): RequisitionsTableRow {
       val measurementType =
         getMeasurementType(
+          requisition.parentMeasurement.protocolConfig,
           requisition.parentMeasurement.measurementSpec,
           requisition.parentMeasurement.apiVersion,
         )
@@ -760,10 +764,16 @@ class OperationalMetricsExport(
     }
 
     private fun getMeasurementType(
+      protocolConfig: ProtocolConfig,
       measurementSpecByteString: com.google.protobuf.ByteString,
       apiVersion: String,
     ): MeasurementType {
       require(Version.fromString(apiVersion) == Version.V2_ALPHA)
+
+      // A Measurement of type MULTI has no serialized MeasurementSpec.
+      if (protocolConfig.hasTrusTeeV2()) {
+        return MeasurementType.MULTI
+      }
 
       val measurementSpec = MeasurementSpec.parseFrom(measurementSpecByteString)
 

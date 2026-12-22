@@ -19,6 +19,8 @@ import com.google.cloud.spanner.SpannerException
 import com.google.common.truth.Truth.assertThat
 import com.google.common.truth.extensions.proto.ProtoTruth.assertThat
 import com.google.protobuf.ByteString
+import com.google.protobuf.timestamp
+import com.google.type.interval
 import io.grpc.Status
 import io.grpc.StatusRuntimeException
 import java.time.Clock
@@ -39,6 +41,7 @@ import org.wfanet.measurement.common.identity.IdGenerator
 import org.wfanet.measurement.common.identity.RandomIdGenerator
 import org.wfanet.measurement.common.toInstant
 import org.wfanet.measurement.internal.kingdom.AccountsGrpcKt.AccountsCoroutineImplBase
+import org.wfanet.measurement.internal.kingdom.BaseVectorSpecKt
 import org.wfanet.measurement.internal.kingdom.CancelMeasurementRequest
 import org.wfanet.measurement.internal.kingdom.Certificate
 import org.wfanet.measurement.internal.kingdom.CertificatesGrpcKt
@@ -53,8 +56,8 @@ import org.wfanet.measurement.internal.kingdom.FulfillRequisitionRequestKt.compu
 import org.wfanet.measurement.internal.kingdom.Measurement
 import org.wfanet.measurement.internal.kingdom.MeasurementConsumer
 import org.wfanet.measurement.internal.kingdom.MeasurementConsumersGrpcKt.MeasurementConsumersCoroutineImplBase
+import org.wfanet.measurement.internal.kingdom.MeasurementKt.baseVector
 import org.wfanet.measurement.internal.kingdom.MeasurementKt.dataProviderValue
-import org.wfanet.measurement.internal.kingdom.MeasurementKt.multimeasurementVector
 import org.wfanet.measurement.internal.kingdom.MeasurementKt.resultInfo
 import org.wfanet.measurement.internal.kingdom.MeasurementLogEntriesGrpcKt.MeasurementLogEntriesCoroutineImplBase
 import org.wfanet.measurement.internal.kingdom.MeasurementLogEntryError
@@ -66,7 +69,7 @@ import org.wfanet.measurement.internal.kingdom.ModelReleasesGrpcKt.ModelReleases
 import org.wfanet.measurement.internal.kingdom.ModelRollout
 import org.wfanet.measurement.internal.kingdom.ModelRolloutsGrpcKt.ModelRolloutsCoroutineImplBase
 import org.wfanet.measurement.internal.kingdom.ModelSuitesGrpcKt.ModelSuitesCoroutineImplBase
-import org.wfanet.measurement.internal.kingdom.MultimeasurementResultKt
+import org.wfanet.measurement.internal.kingdom.MultiMeasurementResultKt
 import org.wfanet.measurement.internal.kingdom.PopulationsGrpcKt.PopulationsCoroutineImplBase
 import org.wfanet.measurement.internal.kingdom.ProtocolConfig
 import org.wfanet.measurement.internal.kingdom.Requisition
@@ -78,6 +81,7 @@ import org.wfanet.measurement.internal.kingdom.StreamMeasurementsRequestKt.filte
 import org.wfanet.measurement.internal.kingdom.StreamModelRolloutsRequestKt
 import org.wfanet.measurement.internal.kingdom.StreamRequisitionsRequestKt
 import org.wfanet.measurement.internal.kingdom.TrusTeeParams
+import org.wfanet.measurement.internal.kingdom.baseVectorSpec
 import org.wfanet.measurement.internal.kingdom.batchCancelMeasurementsRequest
 import org.wfanet.measurement.internal.kingdom.batchCreateMeasurementsRequest
 import org.wfanet.measurement.internal.kingdom.batchDeleteMeasurementsRequest
@@ -103,10 +107,12 @@ import org.wfanet.measurement.internal.kingdom.measurementLogEntryDetails
 import org.wfanet.measurement.internal.kingdom.measurementLogEntryError
 import org.wfanet.measurement.internal.kingdom.modelLineKey
 import org.wfanet.measurement.internal.kingdom.modelRollout
-import org.wfanet.measurement.internal.kingdom.multimeasurementResult
+import org.wfanet.measurement.internal.kingdom.multiMeasurementDetails
+import org.wfanet.measurement.internal.kingdom.multiMeasurementResult
 import org.wfanet.measurement.internal.kingdom.populationKey
 import org.wfanet.measurement.internal.kingdom.protocolConfig
 import org.wfanet.measurement.internal.kingdom.query
+import org.wfanet.measurement.internal.kingdom.reportingMetadata
 import org.wfanet.measurement.internal.kingdom.requisition
 import org.wfanet.measurement.internal.kingdom.requisitionDetails
 import org.wfanet.measurement.internal.kingdom.revokeCertificateRequest
@@ -118,6 +124,7 @@ import org.wfanet.measurement.internal.kingdom.streamModelRolloutsRequest
 import org.wfanet.measurement.internal.kingdom.streamRequisitionsRequest
 import org.wfanet.measurement.internal.kingdom.streamStateTransitionMeasurementLogEntriesRequest
 import org.wfanet.measurement.internal.kingdom.vectorSet
+import org.wfanet.measurement.internal.kingdom.vidSamplingInterval
 import org.wfanet.measurement.kingdom.deploy.common.DuchyIds
 import org.wfanet.measurement.kingdom.deploy.common.HmssProtocolConfig
 import org.wfanet.measurement.kingdom.deploy.common.Llv2ProtocolConfig
@@ -195,19 +202,22 @@ private val TRUS_TEE_V2_MEASUREMENT = measurement {
   providedMeasurementId = PROVIDED_MEASUREMENT_ID
   details = measurementDetails {
     apiVersion = API_VERSION
-    measurementSpec = ByteString.copyFromUtf8("MeasurementSpec")
     protocolConfig = protocolConfig { trusTeeV2 = ProtocolConfig.TrusTeeV2.getDefaultInstance() }
-    queries += QUERY
+    multi = multiMeasurementDetails {
+      queries += QUERY
+      vidSamplingInterval = vidSamplingInterval { width = 1.0f }
+      reportingMetadata = reportingMetadata { report = "measurementConsumers/foo/reports/bar" }
+    }
   }
 }
 
-private val MULTIMEASUREMENT_RESULT = multimeasurementResult {
+private val MULTI_MEASUREMENT_RESULT = multiMeasurementResult {
   queryResults +=
-    MultimeasurementResultKt.queryResult {
+    MultiMeasurementResultKt.queryResult {
       queryId = QUERY.id
       maxFrequency = QUERY.maxFrequency
       cells +=
-        MultimeasurementResultKt.QueryResultKt.cell {
+        MultiMeasurementResultKt.QueryResultKt.cell {
           reach = 100
           impressions = 250
           frequencyBins += listOf(60L, 40L)
@@ -225,6 +235,11 @@ private val UNCHECKED_TRUS_TEE_V2_MEASUREMENT =
   TRUS_TEE_V2_MEASUREMENT.copy {
     externalMeasurementConsumerId = 1L
     externalMeasurementConsumerCertificateId = 2L
+    modelLine = modelLineKey {
+      externalModelProviderId = 4L
+      externalModelSuiteId = 5L
+      externalModelLineId = 6L
+    }
   }
 
 private val INVALID_WORKER_DUCHY =
@@ -322,14 +337,11 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
       }
     )
     return TRUS_TEE_V2_MEASUREMENT.copy {
-      details =
-        details.copy {
-          this.modelLine = modelLineKey {
-            externalModelProviderId = modelLine.externalModelProviderId
-            externalModelSuiteId = modelLine.externalModelSuiteId
-            externalModelLineId = modelLine.externalModelLineId
-          }
-        }
+      this.modelLine = modelLineKey {
+        externalModelProviderId = modelLine.externalModelProviderId
+        externalModelSuiteId = modelLine.externalModelSuiteId
+        externalModelLineId = modelLine.externalModelLineId
+      }
     }
   }
 
@@ -753,7 +765,7 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
   }
 
   @Test
-  fun `createMeasurement for TrusTEE v2 multimeasurement creates a Requisition per vector`(): Unit =
+  fun `createMeasurement for type MULTI creates a Requisition per base vector`(): Unit =
     runBlocking {
       val measurementConsumer =
         population.createMeasurementConsumer(measurementConsumersService, accountsService)
@@ -764,9 +776,9 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
           externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
           externalMeasurementConsumerCertificateId =
             measurementConsumer.certificate.externalCertificateId
-          multimeasurementVectors += testVector(dataProvider1.externalDataProviderId, index = 0)
-          multimeasurementVectors += testVector(dataProvider1.externalDataProviderId, index = 1)
-          multimeasurementVectors += testVector(dataProvider2.externalDataProviderId, index = 2)
+          baseVectors += testBaseVector(dataProvider1.externalDataProviderId, vectorIndex = 0)
+          baseVectors += testBaseVector(dataProvider1.externalDataProviderId, vectorIndex = 1)
+          baseVectors += testBaseVector(dataProvider2.externalDataProviderId, vectorIndex = 2)
         }
 
       val createdMeasurement =
@@ -787,7 +799,7 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
           measurement.copy {
             state = Measurement.State.PENDING_REQUISITION_PARAMS
             // The pinned Population is covered by its own test.
-            details = details.copy { population = createdMeasurement.details.population }
+            population = createdMeasurement.population
           }
         )
       val requisitions: List<Requisition> =
@@ -804,19 +816,24 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
           .toList()
       assertThat(
           requisitions.map {
-            multimeasurementVector {
+            baseVector {
               externalDataProviderId = it.externalDataProviderId
-              index = it.vectorIndex
-              requisitionSpec = it.details.requisitionSpec
+              vectorIndex = it.vectorIndex
+              spec = it.details.baseVectorSpec
             }
           }
         )
-        .containsExactlyElementsIn(measurement.multimeasurementVectorsList)
+        .containsExactlyElementsIn(measurement.baseVectorsList)
       for (requisition in requisitions) {
         assertThat(requisition.state).isEqualTo(Requisition.State.PENDING_PARAMS)
         assertThat(requisition.externalFulfillingDuchyId)
           .isEqualTo(Population.AGGREGATOR_DUCHY.externalDuchyId)
         assertThat(requisition.parentMeasurement.dataProvidersCount).isEqualTo(2)
+        assertThat(requisition.parentMeasurement.modelLine).isEqualTo(measurement.modelLine)
+        assertThat(requisition.parentMeasurement.vidSamplingInterval)
+          .isEqualTo(measurement.details.multi.vidSamplingInterval)
+        assertThat(requisition.parentMeasurement.reportingMetadata)
+          .isEqualTo(measurement.details.multi.reportingMetadata)
       }
     }
 
@@ -835,14 +852,13 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
                 externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
                 externalMeasurementConsumerCertificateId =
                   measurementConsumer.certificate.externalCertificateId
-                multimeasurementVectors +=
-                  testVector(dataProvider.externalDataProviderId, index = 0)
+                baseVectors += testBaseVector(dataProvider.externalDataProviderId, vectorIndex = 0)
               }
           }
         )
 
-      assertThat(created.details.hasPopulation()).isTrue()
-      assertThat(created.details.population.externalPopulationId).isNotEqualTo(0L)
+      assertThat(created.hasPopulation()).isTrue()
+      assertThat(created.population.externalPopulationId).isNotEqualTo(0L)
     }
 
   @Test
@@ -852,7 +868,7 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
         population.createMeasurementConsumer(measurementConsumersService, accountsService)
       val dataProvider = population.createDataProvider(dataProvidersService)
       val measurement: Measurement = trusTeeV2Measurement()
-      val modelLine: ModelLineKey = measurement.details.modelLine
+      val modelLine: ModelLineKey = measurement.modelLine
       val laterPopulation =
         population.createPopulation(
           population.createDataProvider(dataProvidersService),
@@ -901,13 +917,12 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
                 externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
                 externalMeasurementConsumerCertificateId =
                   measurementConsumer.certificate.externalCertificateId
-                multimeasurementVectors +=
-                  testVector(dataProvider.externalDataProviderId, index = 0)
+                baseVectors += testBaseVector(dataProvider.externalDataProviderId, vectorIndex = 0)
               }
           }
         )
 
-      assertThat(created.details.population)
+      assertThat(created.population)
         .isEqualTo(
           populationKey {
             externalDataProviderId = laterPopulation.externalDataProviderId
@@ -935,16 +950,12 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
                 externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
                 externalMeasurementConsumerCertificateId =
                   measurementConsumer.certificate.externalCertificateId
-                details =
-                  details.copy {
-                    this.modelLine = modelLineKey {
-                      externalModelProviderId = modelLine.externalModelProviderId
-                      externalModelSuiteId = modelLine.externalModelSuiteId
-                      externalModelLineId = modelLine.externalModelLineId
-                    }
-                  }
-                multimeasurementVectors +=
-                  testVector(dataProvider.externalDataProviderId, index = 0)
+                this.modelLine = modelLineKey {
+                  externalModelProviderId = modelLine.externalModelProviderId
+                  externalModelSuiteId = modelLine.externalModelSuiteId
+                  externalModelLineId = modelLine.externalModelLineId
+                }
+                baseVectors += testBaseVector(dataProvider.externalDataProviderId, vectorIndex = 0)
               }
           }
         )
@@ -967,8 +978,8 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
               externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
               externalMeasurementConsumerCertificateId =
                 measurementConsumer.certificate.externalCertificateId
-              multimeasurementVectors += testVector(dataProvider.externalDataProviderId, index = 0)
-              multimeasurementVectors += testVector(dataProvider.externalDataProviderId, index = 1)
+              baseVectors += testBaseVector(dataProvider.externalDataProviderId, vectorIndex = 0)
+              baseVectors += testBaseVector(dataProvider.externalDataProviderId, vectorIndex = 1)
             }
         }
       )
@@ -992,8 +1003,7 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
                 externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
                 externalMeasurementConsumerCertificateId =
                   measurementConsumer.certificate.externalCertificateId
-                multimeasurementVectors +=
-                  testVector(dataProvider.externalDataProviderId, index = 0)
+                baseVectors += testBaseVector(dataProvider.externalDataProviderId, vectorIndex = 0)
               }
           }
         )
@@ -1041,93 +1051,90 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
     }
 
   @Test
-  fun `getMeasurement returns the vectors of a TrusTEE v2 multimeasurement`(): Unit = runBlocking {
-    val measurementConsumer =
-      population.createMeasurementConsumer(measurementConsumersService, accountsService)
-    val dataProvider = population.createDataProvider(dataProvidersService)
-    val createdMeasurement =
-      measurementsService.createMeasurement(
-        createMeasurementRequest {
-          measurement =
-            trusTeeV2Measurement().copy {
-              externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
-              externalMeasurementConsumerCertificateId =
-                measurementConsumer.certificate.externalCertificateId
-              multimeasurementVectors += testVector(dataProvider.externalDataProviderId, index = 1)
-              multimeasurementVectors += testVector(dataProvider.externalDataProviderId, index = 0)
-            }
-        }
-      )
-
-    val measurement =
-      measurementsService.getMeasurement(
-        getMeasurementRequest {
-          externalMeasurementConsumerId = createdMeasurement.externalMeasurementConsumerId
-          externalMeasurementId = createdMeasurement.externalMeasurementId
-        }
-      )
-
-    assertThat(measurement).ignoringRepeatedFieldOrder().isEqualTo(createdMeasurement)
-    assertThat(measurement.multimeasurementVectorsList.map { it.index })
-      .containsExactly(0, 1)
-      .inOrder()
-  }
-
-  @Test
-  fun `createMeasurement throws INVALID_ARGUMENT when multimeasurement vector indexes repeat`() =
+  fun `getMeasurement returns the base vectors of a Measurement of type MULTI`(): Unit =
     runBlocking {
       val measurementConsumer =
         population.createMeasurementConsumer(measurementConsumersService, accountsService)
       val dataProvider = population.createDataProvider(dataProvidersService)
+      val createdMeasurement =
+        measurementsService.createMeasurement(
+          createMeasurementRequest {
+            measurement =
+              trusTeeV2Measurement().copy {
+                externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
+                externalMeasurementConsumerCertificateId =
+                  measurementConsumer.certificate.externalCertificateId
+                baseVectors += testBaseVector(dataProvider.externalDataProviderId, vectorIndex = 1)
+                baseVectors += testBaseVector(dataProvider.externalDataProviderId, vectorIndex = 0)
+              }
+          }
+        )
+
       val measurement =
-        TRUS_TEE_V2_MEASUREMENT.copy {
-          externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
-          externalMeasurementConsumerCertificateId =
-            measurementConsumer.certificate.externalCertificateId
-          multimeasurementVectors += testVector(dataProvider.externalDataProviderId, index = 0)
-          multimeasurementVectors += testVector(dataProvider.externalDataProviderId, index = 0)
-        }
+        measurementsService.getMeasurement(
+          getMeasurementRequest {
+            externalMeasurementConsumerId = createdMeasurement.externalMeasurementConsumerId
+            externalMeasurementId = createdMeasurement.externalMeasurementId
+          }
+        )
 
-      val exception =
-        assertFailsWith<StatusRuntimeException> {
-          measurementsService.createMeasurement(
-            createMeasurementRequest { this.measurement = measurement }
-          )
-        }
-
-      assertThat(exception.status.code).isEqualTo(Status.Code.INVALID_ARGUMENT)
+      assertThat(measurement).ignoringRepeatedFieldOrder().isEqualTo(createdMeasurement)
+      assertThat(measurement.baseVectorsList.map { it.vectorIndex }).containsExactly(0, 1).inOrder()
     }
 
   @Test
-  fun `createMeasurement throws INVALID_ARGUMENT when multimeasurement vector indexes skip one`() =
+  fun `createMeasurement throws INVALID_ARGUMENT when base vector indexes repeat`() = runBlocking {
+    val measurementConsumer =
+      population.createMeasurementConsumer(measurementConsumersService, accountsService)
+    val dataProvider = population.createDataProvider(dataProvidersService)
+    val measurement =
+      TRUS_TEE_V2_MEASUREMENT.copy {
+        externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
+        externalMeasurementConsumerCertificateId =
+          measurementConsumer.certificate.externalCertificateId
+        baseVectors += testBaseVector(dataProvider.externalDataProviderId, vectorIndex = 0)
+        baseVectors += testBaseVector(dataProvider.externalDataProviderId, vectorIndex = 0)
+      }
+
+    val exception =
+      assertFailsWith<StatusRuntimeException> {
+        measurementsService.createMeasurement(
+          createMeasurementRequest { this.measurement = measurement }
+        )
+      }
+
+    assertThat(exception.status.code).isEqualTo(Status.Code.INVALID_ARGUMENT)
+  }
+
+  @Test
+  fun `createMeasurement throws INVALID_ARGUMENT when base vector indexes skip one`() =
     runBlocking {
       val measurement =
         UNCHECKED_TRUS_TEE_V2_MEASUREMENT.copy {
-          multimeasurementVectors += testVector(EXTERNAL_DATA_PROVIDER_ID, index = 0)
-          multimeasurementVectors += testVector(EXTERNAL_DATA_PROVIDER_ID, index = 2)
+          baseVectors += testBaseVector(EXTERNAL_DATA_PROVIDER_ID, vectorIndex = 0)
+          baseVectors += testBaseVector(EXTERNAL_DATA_PROVIDER_ID, vectorIndex = 2)
         }
 
       assertCreateMeasurementFailsWithInvalidArgument(measurement)
     }
 
   @Test
-  fun `createMeasurement throws INVALID_ARGUMENT when multimeasurement has no queries`() =
-    runBlocking {
-      val measurement =
-        UNCHECKED_TRUS_TEE_V2_MEASUREMENT.copy {
-          details = details.copy { queries.clear() }
-          multimeasurementVectors += testVector(EXTERNAL_DATA_PROVIDER_ID, index = 0)
-        }
+  fun `createMeasurement throws INVALID_ARGUMENT when type MULTI has no queries`() = runBlocking {
+    val measurement =
+      UNCHECKED_TRUS_TEE_V2_MEASUREMENT.copy {
+        details = details.copy { multi = multi.copy { queries.clear() } }
+        baseVectors += testBaseVector(EXTERNAL_DATA_PROVIDER_ID, vectorIndex = 0)
+      }
 
-      assertCreateMeasurementFailsWithInvalidArgument(measurement)
-    }
+    assertCreateMeasurementFailsWithInvalidArgument(measurement)
+  }
 
   @Test
-  fun `createMeasurement throws INVALID_ARGUMENT when multimeasurement sets data_providers`() =
+  fun `createMeasurement throws INVALID_ARGUMENT when type MULTI sets data_providers`() =
     runBlocking {
       val measurement =
         UNCHECKED_TRUS_TEE_V2_MEASUREMENT.copy {
-          multimeasurementVectors += testVector(EXTERNAL_DATA_PROVIDER_ID, index = 0)
+          baseVectors += testBaseVector(EXTERNAL_DATA_PROVIDER_ID, vectorIndex = 0)
           dataProviders[EXTERNAL_DATA_PROVIDER_ID] = dataProviderValue {
             externalDataProviderCertificateId = 1L
             dataProviderPublicKey = ByteString.copyFromUtf8("public key")
@@ -1140,19 +1147,55 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
     }
 
   @Test
-  fun `createMeasurement throws INVALID_ARGUMENT when multimeasurement has no model_line`() =
+  fun `createMeasurement throws INVALID_ARGUMENT when type MULTI has no model_line`() =
     runBlocking {
       val measurement =
         UNCHECKED_TRUS_TEE_V2_MEASUREMENT.copy {
-          details = details.copy { clearModelLine() }
-          multimeasurementVectors += testVector(EXTERNAL_DATA_PROVIDER_ID, index = 0)
+          clearModelLine()
+          baseVectors += testBaseVector(EXTERNAL_DATA_PROVIDER_ID, vectorIndex = 0)
         }
 
       assertCreateMeasurementFailsWithInvalidArgument(measurement)
     }
 
   @Test
-  fun `streamMeasurements returns a multimeasurement computation with its Population`(): Unit =
+  fun `createMeasurement throws INVALID_ARGUMENT when type MULTI sets measurement_spec`() =
+    runBlocking {
+      val measurement =
+        UNCHECKED_TRUS_TEE_V2_MEASUREMENT.copy {
+          details = details.copy { measurementSpec = ByteString.copyFromUtf8("MeasurementSpec") }
+          baseVectors += testBaseVector(EXTERNAL_DATA_PROVIDER_ID, vectorIndex = 0)
+        }
+
+      assertCreateMeasurementFailsWithInvalidArgument(measurement)
+    }
+
+  @Test
+  fun `createMeasurement throws INVALID_ARGUMENT when type MULTI has no vid_sampling_interval`() =
+    runBlocking {
+      val measurement =
+        UNCHECKED_TRUS_TEE_V2_MEASUREMENT.copy {
+          details = details.copy { multi = multi.copy { clearVidSamplingInterval() } }
+          baseVectors += testBaseVector(EXTERNAL_DATA_PROVIDER_ID, vectorIndex = 0)
+        }
+
+      assertCreateMeasurementFailsWithInvalidArgument(measurement)
+    }
+
+  @Test
+  fun `createMeasurement throws INVALID_ARGUMENT when a base vector has no event groups`() =
+    runBlocking {
+      val measurement =
+        UNCHECKED_TRUS_TEE_V2_MEASUREMENT.copy {
+          baseVectors +=
+            testBaseVector(EXTERNAL_DATA_PROVIDER_ID, vectorIndex = 0).copy { clearSpec() }
+        }
+
+      assertCreateMeasurementFailsWithInvalidArgument(measurement)
+    }
+
+  @Test
+  fun `streamMeasurements returns a type MULTI computation with its Population`(): Unit =
     runBlocking {
       val measurementConsumer =
         population.createMeasurementConsumer(measurementConsumersService, accountsService)
@@ -1167,12 +1210,9 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
                 externalMeasurementConsumerCertificateId =
                   measurementConsumer.certificate.externalCertificateId
                 // Two vectors of the same DataProvider.
-                multimeasurementVectors +=
-                  testVector(dataProvider1.externalDataProviderId, index = 0)
-                multimeasurementVectors +=
-                  testVector(dataProvider1.externalDataProviderId, index = 1)
-                multimeasurementVectors +=
-                  testVector(dataProvider2.externalDataProviderId, index = 2)
+                baseVectors += testBaseVector(dataProvider1.externalDataProviderId, vectorIndex = 0)
+                baseVectors += testBaseVector(dataProvider1.externalDataProviderId, vectorIndex = 1)
+                baseVectors += testBaseVector(dataProvider2.externalDataProviderId, vectorIndex = 2)
               }
           }
         )
@@ -1190,7 +1230,7 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
           .toList()
           .single()
 
-      assertThat(computation.details.population).isEqualTo(createdMeasurement.details.population)
+      assertThat(computation.population).isEqualTo(createdMeasurement.population)
       assertThat(computation.requisitionsList).hasSize(3)
       for (requisition in computation.requisitionsList) {
         assertThat(requisition.parentMeasurement.dataProvidersCount).isEqualTo(2)
@@ -1198,13 +1238,13 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
     }
 
   @Test
-  fun `createMeasurement throws INVALID_ARGUMENT when vectors are set without TrusTEE v2`() =
+  fun `createMeasurement throws INVALID_ARGUMENT when base vectors are set without TrusTEE v2`() =
     runBlocking {
       val measurement =
         TRUS_TEE_MEASUREMENT.copy {
           externalMeasurementConsumerId = 1L
           externalMeasurementConsumerCertificateId = 1L
-          multimeasurementVectors += testVector(EXTERNAL_DATA_PROVIDER_ID, index = 0)
+          baseVectors += testBaseVector(EXTERNAL_DATA_PROVIDER_ID, vectorIndex = 0)
         }
 
       assertCreateMeasurementFailsWithInvalidArgument(measurement)
@@ -1808,8 +1848,7 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
                 externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
                 externalMeasurementConsumerCertificateId =
                   measurementConsumer.certificate.externalCertificateId
-                multimeasurementVectors +=
-                  testVector(dataProvider.externalDataProviderId, index = 0)
+                baseVectors += testBaseVector(dataProvider.externalDataProviderId, vectorIndex = 0)
               }
           }
         )
@@ -1818,7 +1857,7 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
       val request = setMeasurementResultRequest {
         externalComputationId = measurement.externalComputationId
         externalAggregatorDuchyId = aggregatorDuchyId
-        multimeasurementResult = MULTIMEASUREMENT_RESULT
+        multiMeasurementResult = MULTI_MEASUREMENT_RESULT
         publicApiVersion = Version.V2_ALPHA.string
       }
 
@@ -1832,7 +1871,7 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
             state = Measurement.State.SUCCEEDED
             results += resultInfo {
               externalAggregatorDuchyId = aggregatorDuchyId
-              multimeasurementResult = request.multimeasurementResult
+              multiMeasurementResult = request.multiMeasurementResult
               apiVersion = request.publicApiVersion
             }
           }
@@ -1861,8 +1900,7 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
                 externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
                 externalMeasurementConsumerCertificateId =
                   measurementConsumer.certificate.externalCertificateId
-                multimeasurementVectors +=
-                  testVector(dataProvider.externalDataProviderId, index = 0)
+                baseVectors += testBaseVector(dataProvider.externalDataProviderId, vectorIndex = 0)
               }
           }
         )
@@ -1870,7 +1908,7 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
       val request = setMeasurementResultRequest {
         externalComputationId = measurement.externalComputationId
         externalAggregatorDuchyId = Population.AGGREGATOR_DUCHY.externalDuchyId
-        multimeasurementResult = MULTIMEASUREMENT_RESULT
+        multiMeasurementResult = MULTI_MEASUREMENT_RESULT
         publicApiVersion = Version.V2_ALPHA.string
       }
       measurementsService.setMeasurementResult(request)
@@ -1879,12 +1917,95 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
         assertFailsWith<StatusRuntimeException> {
           measurementsService.setMeasurementResult(
             request.copy {
-              multimeasurementResult = MULTIMEASUREMENT_RESULT.copy { queryResults.clear() }
+              multiMeasurementResult = MULTI_MEASUREMENT_RESULT.copy { queryResults.clear() }
             }
           )
         }
 
       assertThat(exception.status.code).isEqualTo(Status.Code.FAILED_PRECONDITION)
+    }
+
+  @Test
+  fun `setMeasurementResult returns the stored TrusTEE v2 result when retried with the same result`() =
+    runBlocking {
+      val measurementConsumer =
+        population.createMeasurementConsumer(measurementConsumersService, accountsService)
+      val dataProvider = population.createDataProvider(dataProvidersService)
+      val measurement =
+        measurementsService.createMeasurement(
+          createMeasurementRequest {
+            measurement =
+              trusTeeV2Measurement().copy {
+                externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
+                externalMeasurementConsumerCertificateId =
+                  measurementConsumer.certificate.externalCertificateId
+                baseVectors += testBaseVector(dataProvider.externalDataProviderId, vectorIndex = 0)
+              }
+          }
+        )
+      fulfillRequisitions(measurement)
+      val request = setMeasurementResultRequest {
+        externalComputationId = measurement.externalComputationId
+        externalAggregatorDuchyId = Population.AGGREGATOR_DUCHY.externalDuchyId
+        multiMeasurementResult = MULTI_MEASUREMENT_RESULT
+        publicApiVersion = Version.V2_ALPHA.string
+      }
+      val firstResponse = measurementsService.setMeasurementResult(request)
+
+      val retryResponse = measurementsService.setMeasurementResult(request)
+
+      assertThat(retryResponse).ignoringRepeatedFieldOrder().isEqualTo(firstResponse)
+      val storedMeasurement =
+        measurementsService.getMeasurement(
+          getMeasurementRequest {
+            externalMeasurementConsumerId = measurement.externalMeasurementConsumerId
+            externalMeasurementId = measurement.externalMeasurementId
+          }
+        )
+      assertThat(storedMeasurement).ignoringRepeatedFieldOrder().isEqualTo(firstResponse)
+    }
+
+  @Test
+  fun `setMeasurementResult throws PERMISSION_DENIED when Duchy is not a TrusTEE v2 participant`() =
+    runBlocking {
+      val measurementConsumer =
+        population.createMeasurementConsumer(measurementConsumersService, accountsService)
+      val dataProvider = population.createDataProvider(dataProvidersService)
+      val measurement =
+        measurementsService.createMeasurement(
+          createMeasurementRequest {
+            measurement =
+              trusTeeV2Measurement().copy {
+                externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
+                externalMeasurementConsumerCertificateId =
+                  measurementConsumer.certificate.externalCertificateId
+                baseVectors += testBaseVector(dataProvider.externalDataProviderId, vectorIndex = 0)
+              }
+          }
+        )
+      val pendingMeasurement = fulfillRequisitions(measurement)
+
+      val exception =
+        assertFailsWith<StatusRuntimeException> {
+          measurementsService.setMeasurementResult(
+            setMeasurementResultRequest {
+              externalComputationId = measurement.externalComputationId
+              externalAggregatorDuchyId = Population.WORKER1_DUCHY.externalDuchyId
+              multiMeasurementResult = MULTI_MEASUREMENT_RESULT
+              publicApiVersion = Version.V2_ALPHA.string
+            }
+          )
+        }
+
+      assertThat(exception.status.code).isEqualTo(Status.Code.PERMISSION_DENIED)
+      val storedMeasurement =
+        measurementsService.getMeasurement(
+          getMeasurementRequest {
+            externalMeasurementConsumerId = measurement.externalMeasurementConsumerId
+            externalMeasurementId = measurement.externalMeasurementId
+          }
+        )
+      assertThat(storedMeasurement).ignoringRepeatedFieldOrder().isEqualTo(pendingMeasurement)
     }
 
   @Test
@@ -1901,8 +2022,7 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
                 externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
                 externalMeasurementConsumerCertificateId =
                   measurementConsumer.certificate.externalCertificateId
-                multimeasurementVectors +=
-                  testVector(dataProvider.externalDataProviderId, index = 0)
+                baseVectors += testBaseVector(dataProvider.externalDataProviderId, vectorIndex = 0)
               }
           }
         )
@@ -1913,7 +2033,7 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
             setMeasurementResultRequest {
               externalComputationId = measurement.externalComputationId
               externalAggregatorDuchyId = Population.AGGREGATOR_DUCHY.externalDuchyId
-              multimeasurementResult = MULTIMEASUREMENT_RESULT
+              multiMeasurementResult = MULTI_MEASUREMENT_RESULT
               publicApiVersion = Version.V2_ALPHA.string
             }
           )
@@ -1923,8 +2043,8 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
     }
 
   /**
-   * Sets the aggregator's requisition params for the multimeasurement [measurement] and fulfills
-   * each of its Requisitions there, returning [measurement] as it then reads.
+   * Sets the aggregator's requisition params for [measurement], of type `MULTI`, and fulfills each
+   * of its Requisitions there, returning [measurement] as it then reads.
    */
   private suspend fun fulfillRequisitions(measurement: Measurement): Measurement {
     val aggregatorDuchyId = Population.AGGREGATOR_DUCHY.externalDuchyId
@@ -1984,8 +2104,7 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
                 externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
                 externalMeasurementConsumerCertificateId =
                   measurementConsumer.certificate.externalCertificateId
-                multimeasurementVectors +=
-                  testVector(dataProvider.externalDataProviderId, index = 0)
+                baseVectors += testBaseVector(dataProvider.externalDataProviderId, vectorIndex = 0)
               }
           }
         )
@@ -2028,7 +2147,7 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
       val request = setMeasurementResultRequest {
         externalComputationId = measurement.externalComputationId
         externalAggregatorDuchyId = Population.AGGREGATOR_DUCHY.externalDuchyId
-        multimeasurementResult = MULTIMEASUREMENT_RESULT
+        multiMeasurementResult = MULTI_MEASUREMENT_RESULT
         publicApiVersion = Version.V2_ALPHA.string
       }
 
@@ -4033,13 +4152,23 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
   }
 
   companion object {
-    private fun testVector(
+    private fun testBaseVector(
       externalDataProviderId: Long,
-      index: Int,
-    ): Measurement.MultimeasurementVector = multimeasurementVector {
+      vectorIndex: Int,
+    ): Measurement.BaseVector = baseVector {
       this.externalDataProviderId = externalDataProviderId
-      this.index = index
-      requisitionSpec = ByteString.copyFromUtf8("RequisitionSpec $index")
+      this.vectorIndex = vectorIndex
+      spec = baseVectorSpec {
+        eventGroups +=
+          BaseVectorSpecKt.eventGroupEntry {
+            externalEventGroupId = 100L + vectorIndex
+            collectionInterval = interval {
+              startTime = timestamp { seconds = 100 }
+              endTime = timestamp { seconds = 200 }
+            }
+            filter = "video_ad.viewed == true"
+          }
+      }
     }
 
     @BeforeClass
