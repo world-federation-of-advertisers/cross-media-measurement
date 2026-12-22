@@ -19,9 +19,12 @@ package org.wfanet.measurement.edpaggregator.deploy.gcloud.eventgroups
 import io.opentelemetry.context.Context
 import io.opentelemetry.extension.kotlin.asContextElement
 import java.util.UUID
+import java.util.logging.Level
+import java.util.logging.Logger
 import kotlinx.coroutines.withContext
 import org.wfanet.measurement.api.v2alpha.DataProviderKey
 import org.wfanet.measurement.common.api.ResourceIds
+import org.wfanet.measurement.edpaggregator.eventgroups.EventGroupSync
 import org.wfanet.measurement.edpaggregator.telemetry.Tracing
 import org.wfanet.measurement.edpaggregator.v1alpha.EventGroupSyncParams
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItem
@@ -129,6 +132,17 @@ internal class EventGroupSyncWorkItemProcessor(
           else null
 
         override fun errorMessage(error: Exception): String = error::class.java.simpleName.take(200)
+
+        override fun onFinished(
+          attempt: WorkItemRunner.Attempt,
+          action: WorkItemRunner.Action,
+          error: Exception?,
+        ) {
+          generateSequence<Throwable>(error) { it.cause }
+            .filterIsInstance<EventGroupSync.UnconfiguredEntityTypeException>()
+            .firstOrNull()
+            ?.let { logger.log(Level.WARNING, it.message, it) }
+        }
       }
     return WorkItemInvocation(
       runner,
@@ -140,5 +154,9 @@ internal class EventGroupSyncWorkItemProcessor(
       },
       close = close,
     )
+  }
+
+  private companion object {
+    val logger: Logger = Logger.getLogger(EventGroupSyncWorkItemProcessor::class.java.name)
   }
 }

@@ -299,7 +299,7 @@ class EventGroupSync(
     message: String,
   ) : IllegalArgumentException(message)
 
-  private class UnconfiguredEntityTypeException(message: String) :
+  class UnconfiguredEntityTypeException internal constructor(message: String) :
     IllegalArgumentException(message)
 
   /** Creates metric attributes with data provider name. */
@@ -511,10 +511,9 @@ class EventGroupSync(
           if (eventGroup.hasEntityKey()) eventGroup.entityKey.entityType
           else LEGACY_EVENT_GROUP_ENTITY_TYPE
         if (entityType !in effectiveEntityKeyTypes) {
-          val message =
+          throw UnconfiguredEntityTypeException(
             "EventGroupSync configuration for $edpName must include entity type '$entityType' in entity_key_types"
-          logger.severe { message }
-          throw UnconfiguredEntityTypeException(message)
+          )
         }
 
         if (deleting) {
