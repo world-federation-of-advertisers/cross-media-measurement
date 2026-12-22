@@ -20,6 +20,7 @@ import com.google.protobuf.Descriptors
 import java.io.InputStream
 import java.time.Clock
 import java.time.Duration
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.logging.Logger
 import org.wfanet.measurement.api.v2alpha.CustomDirectMethodology
 import org.wfanet.measurement.api.v2alpha.FulfillRequisitionRequest
@@ -341,10 +342,21 @@ class TrusTeeV2Mill(
         while (start < vectorSize) {
           val length: Int = minOf(CHUNK_SIZE, vectorSize - start)
           val counts: List<ByteArray> = List(streams.size) { ByteArray(length) }
-          // Each stream decrypts as it is read.
+          // Each stream decrypts as it is read. A failed read is held until every other read of
+          // the chunk has stopped, so no stream is closed while another thread reads it.
+          val failures = ConcurrentLinkedQueue<Throwable>()
           streams.indices.toList().parallelStream().forEach { vector ->
-            val read: Int = streams[vector].readNBytes(counts[vector], 0, length)
-            require(read == length) { wrongSizeMessage(vector) }
+            try {
+              val read: Int = streams[vector].readNBytes(counts[vector], 0, length)
+              require(read == length) { wrongSizeMessage(vector) }
+            } catch (e: Throwable) {
+              failures.add(e)
+            }
+          }
+          val failure: Throwable? = failures.poll()
+          if (failure != null) {
+            failures.forEach(failure::addSuppressed)
+            throw failure
           }
           yield(QueryEvaluator.VectorChunk(start, counts))
           start += length
