@@ -14,6 +14,7 @@
   "GKE_CONFIG_SERVICE_ACCOUNT": "gke-configuration@halo-cmm-head.iam.gserviceaccount.com",
   "HIGH_OVERLAP_MODEL_LINE": "modelProviders/PYauXl6kcsA/modelSuites/IvSb6madWtE/modelLines/Ijl7HSq9VAc",
   "IMPRESSION_DELETION_FIXTURE_ENABLED": "true",
+  "IMPRESSION_VALIDATION_CHECK_ENABLED": "true",
   "KINGDOM_PUBLIC_API_TARGET": "v2alpha.kingdom.head.halo-cmm.org:8443",
   "KINGDOM_SYSTEM_API_TARGET": "v1alpha.system.kingdom.head.halo-cmm.org:8443",
   "MCP_HOST": "mcp.reporting.head.halo-cmm.org",

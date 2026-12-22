@@ -15,4 +15,6 @@ Secret mapping values committed in tfvars name Secret Manager resources and file
 
 Set Spanner capacity with `spanner_processing_units` in the selected tfvars file. Terraform reapplies that value during deployment, so commit sustained capacity increases there to preserve them across deployments.
 
+`IMPRESSION_VALIDATION_CHECK_ENABLED` in `cmms.json` turns the `check-impression-validation` job of the EDPA reporting integration test on or off for the environment. Set it to `"false"` for an environment whose test MeasurementConsumer computes its BasicReports through TrusTEE v2 multimeasurements, which impression validation does not cover yet (#5362).
+
 `REQUISITION_FETCHER_SCHEDULER_JOB_NAME` in `cmms.json` selects the scheduler paused by Update CMMS. The workflow also passes this value to Terraform as `requisition_fetcher_scheduler_job_name`, so both operations address the same job.
