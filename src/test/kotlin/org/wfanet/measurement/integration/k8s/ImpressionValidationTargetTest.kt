@@ -170,6 +170,45 @@ class ImpressionValidationTargetTest {
   }
 
   @Test
+  fun `manifest records the current fixture version`() {
+    assertThat(ImpressionValidationManifest.parse(MANIFEST.toByteString()).version)
+      .isEqualTo(ImpressionValidationManifest.CURRENT_VERSION)
+  }
+
+  @Test
+  fun `checkCurrent passes for current fixtures and the seeded bands`() {
+    ImpressionValidationManifest.parse(MANIFEST.toByteString()).checkCurrent(BANDS)
+  }
+
+  @Test
+  fun `checkCurrent fails for a manifest without a version`() {
+    val unversioned =
+      ImpressionValidationManifest.parse(
+        ByteString.copyFromUtf8(
+          MANIFEST.toByteString()
+            .toStringUtf8()
+            .lines()
+            .filterNot { it.startsWith("version=") }
+            .joinToString("\n")
+        )
+      )
+
+    assertThat(unversioned).isNotEqualTo(MANIFEST)
+    val exception = assertFailsWith<IllegalStateException> { unversioned.checkCurrent(BANDS) }
+    assertThat(exception).hasMessageThat().isEqualTo(ImpressionValidationManifest.FORMAT_CHANGED)
+  }
+
+  @Test
+  fun `checkCurrent fails when the bands changed`() {
+    val exception =
+      assertFailsWith<IllegalStateException> {
+        MANIFEST.checkCurrent(BANDS.copy(failureThresholdFraction = 0.2))
+      }
+
+    assertThat(exception).hasMessageThat().isEqualTo(ImpressionValidationManifest.BANDS_CHANGED)
+  }
+
+  @Test
   fun `impressionTimes spreads the count over the interval`() {
     val interval = interval(start = 18 * HOUR, end = 2 * DAY + 6 * HOUR)
 

@@ -50,9 +50,13 @@ import org.wfanet.measurement.integration.testing.ImpressionValidationCases
  * It creates or updates the campaign's EventGroup with the campaign's interval, writes encrypted
  * impressions of the campaign with its own count, a count in the warning band and a count past the
  * failure band, registers them as inactive impression metadata, and then records where each fixture
- * is in a manifest. Run it from the Seed Impression Validation Fixtures workflow once per
- * environment, and again whenever the campaign, its interval, its count or the `DataProvider`'s
- * impression validation bands change.
+ * is in a manifest.
+ *
+ * When `IMPRESSION_VALIDATION_ONLY_IF_NEEDED` is `true`, as before each EDPA reporting integration
+ * test, it reuses the fixtures if the manifest matches the campaign, its interval, its count, the
+ * `DataProvider`'s impression validation bands and the fixture format. Otherwise, as when the Seed
+ * Impression Validation Fixtures workflow forces a refresh, it checks every fixture, writes any
+ * missing day files and rewrites the manifest. Both make sure the campaign's EventGroup is current.
  *
  * Never log the campaign or its counts: they are advertiser data and the test log is public. The
  * impressions writer does log each date it writes, which reveals the campaign's flight dates but
@@ -64,6 +68,14 @@ class SeedImpressionValidationFixturesCloudTest {
   private val deployment = ImpressionValidationEnvironment()
   private val validationParams: ImpressionValidationParams =
     impressionValidationParams(deployment.dataProvider)
+  /** Whether to reuse fixtures whose manifest is current. */
+  private val onlyIfNeeded: Boolean =
+    when (val value = System.getenv("IMPRESSION_VALIDATION_ONLY_IF_NEEDED").orEmpty()) {
+      "",
+      "false" -> false
+      "true" -> true
+      else -> error("IMPRESSION_VALIDATION_ONLY_IF_NEEDED must be true or false, not $value")
+    }
 
   @Test
   fun `seed PASS, WARNING and FAIL impression validation fixtures`(): Unit = runBlocking {
@@ -79,9 +91,19 @@ class SeedImpressionValidationFixturesCloudTest {
         target.long("expected_impressions"),
         validationParams,
       )
+    val bands = ImpressionValidationBands.of(validationParams)
+    val expectedManifest =
+      ImpressionValidationManifest(
+        counts.mapValues { (verdict, count) -> deployment.fixturePrefix(campaign, verdict, count) },
+        bands,
+      )
     deployment.use {
       withTimeout(SEED_TIMEOUT) {
         ensureEventGroup(campaign)
+        if (onlyIfNeeded && readManifestOrNull(campaign) == expectedManifest) {
+          logger.info("Reusing the PASS, WARNING and FAIL impression validation fixtures")
+          return@withTimeout
+        }
         val prefixes =
           counts.mapValues { (verdict, count) ->
             deployment.ensureFixture(
@@ -95,14 +117,23 @@ class SeedImpressionValidationFixturesCloudTest {
         // Keep the campaign's synthetic impressions out of fulfillment until the cloud test
         // activates one fixture at a time.
         deployment.activateOnly(deployment.fixtureRoot(campaign), emptySet())
-        deployment.writeManifest(
-          campaign,
-          ImpressionValidationManifest(prefixes, ImpressionValidationBands.of(validationParams)),
-        )
+        deployment.writeManifest(campaign, ImpressionValidationManifest(prefixes, bands))
         logger.info("Seeded the PASS, WARNING and FAIL impression validation fixtures")
       }
     }
   }
+
+  /** Returns the campaign's manifest, or null if there is none or it cannot be read as current. */
+  private suspend fun readManifestOrNull(
+    campaign: ImpressionValidationCampaign
+  ): ImpressionValidationManifest? =
+    try {
+      deployment.readManifest(campaign)
+    } catch (e: IllegalStateException) {
+      // Such as a manifest from before the bands were recorded, which needs reseeding.
+      logger.info("Reseeding the impression validation fixtures: ${e.message}")
+      null
+    }
 
   /**
    * Makes sure the campaign's EventGroup exists with the campaign's interval and media types.

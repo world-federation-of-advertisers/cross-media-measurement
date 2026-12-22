@@ -160,10 +160,13 @@ data class ImpressionValidationBands(
  *
  * The seeding job writes it only after every fixture is complete, so the cloud test never reads a
  * partial fixture. A fixture's path is a digest of its count, so the manifest reveals no count.
+ *
+ * @property version the [CURRENT_VERSION] of the fixture format the fixtures were written in
  */
 data class ImpressionValidationManifest(
   val prefixes: Map<Verdict, String>,
   val bands: ImpressionValidationBands,
+  val version: Int = CURRENT_VERSION,
 ) {
   init {
     require(prefixes.keys == Verdict.entries.toSet()) {
@@ -176,8 +179,15 @@ data class ImpressionValidationManifest(
     check(bands == current) { BANDS_CHANGED }
   }
 
+  /** Fails unless the fixtures are in the current format and were seeded for [bands]. */
+  fun checkCurrent(bands: ImpressionValidationBands) {
+    check(version == CURRENT_VERSION) { FORMAT_CHANGED }
+    checkBands(bands)
+  }
+
   fun toByteString(): ByteString {
     val properties = Properties()
+    properties.setProperty(VERSION, version.toString())
     for ((verdict, prefix) in prefixes) {
       properties.setProperty(verdict.slug, prefix)
     }
@@ -191,9 +201,18 @@ data class ImpressionValidationManifest(
   }
 
   companion object {
+    /**
+     * Version of how the fixtures are written, such as their events, VIDs and layout. Increment it
+     * whenever that changes, so existing fixtures are seeded again.
+     */
+    const val CURRENT_VERSION = 1
     const val BANDS_CHANGED =
       "The tolerance bands changed since the fixtures were seeded. Rerun the Seed Impression " +
         "Validation Fixtures workflow."
+    const val FORMAT_CHANGED =
+      "The fixtures were seeded in an older format. Rerun the Seed Impression Validation " +
+        "Fixtures workflow."
+    private const val VERSION = "version"
     private const val WARNING_FRACTION = "warning_threshold_fraction"
     private const val WARNING_MINIMUM = "warning_minimum_absolute_deviation"
     private const val FAILURE_FRACTION = "failure_threshold_fraction"
@@ -216,6 +235,8 @@ data class ImpressionValidationManifest(
           failureThresholdFraction = number(FAILURE_FRACTION).toDouble(),
           failureMinimumAbsoluteDeviation = number(FAILURE_MINIMUM).toLong(),
         ),
+        // A manifest without a valid version is older than any current format.
+        version = properties.getProperty(VERSION)?.trim()?.toIntOrNull() ?: 0,
       )
     }
   }

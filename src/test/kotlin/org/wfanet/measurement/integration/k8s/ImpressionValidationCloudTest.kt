@@ -84,7 +84,7 @@ import org.wfanet.measurement.reporting.v2alpha.resultGroupSpec
  * impression-query function.
  *
  * The only input is the Meta campaign the cloud test targets. Its EventGroup supplies the interval,
- * and the fixtures that [SeedImpressionValidationFixturesCloudTest] seeded offline supply
+ * and the fixtures that [SeedImpressionValidationFixturesCloudTest] seeded before it supply
  * impressions with the campaign's own count, a count in the warning band and a count past the
  * failure band. Each BasicReport's requisitions carry the EventGroup, interval and filter, and
  * Results Fulfiller is the only caller of the function. Its AMI requisition's filter only checks
@@ -131,7 +131,7 @@ class ImpressionValidationCloudTest {
             checkNotNull(deployment.readManifest(campaign)) {
               "No fixtures are seeded for the campaign's interval. $SEED_HINT"
             }
-          manifest.checkBands(
+          manifest.checkCurrent(
             ImpressionValidationBands.of(impressionValidationParams(dataProvider))
           )
           val fixtures: Map<Verdict, Set<String>> =
@@ -167,6 +167,9 @@ class ImpressionValidationCloudTest {
                 skipReason = "FILTER_NOT_SUPPORTED",
               )
             )
+            // Written after each report, so the other suites' check can exclude these requisitions
+            // even if a later report fails.
+            writeExpectations(expectations)
             // A failure band refusal refuses the AMI requisition, which fails the BasicReport.
             if (verdict == Verdict.FAIL) {
               check(
@@ -192,12 +195,6 @@ class ImpressionValidationCloudTest {
                 "${amiMeasurement.state}"
             )
           }
-          val expected =
-            Struct.newBuilder()
-              .putFields("outcomes", Value.newBuilder().setListValue(expectations).build())
-              .build()
-          File(environment("IMPRESSION_VALIDATION_EXPECTATIONS_FILE"))
-            .writeText(JsonFormat.printer().omittingInsignificantWhitespace().print(expected))
         }
       } catch (e: Throwable) {
         failure = e
@@ -293,6 +290,16 @@ class ImpressionValidationCloudTest {
     } while (pageToken.isNotEmpty())
     check(matches.size == 1) { "Expected one Meta Requisition, found ${matches.size}" }
     return matches.single()
+  }
+
+  /** Writes the expected outcomes of the requisitions so far to the workflow's file. */
+  private fun writeExpectations(expectations: ListValue.Builder) {
+    val expected =
+      Struct.newBuilder()
+        .putFields("outcomes", Value.newBuilder().setListValue(expectations.build()).build())
+        .build()
+    File(environment("IMPRESSION_VALIDATION_EXPECTATIONS_FILE"))
+      .writeText(JsonFormat.printer().omittingInsignificantWhitespace().print(expected))
   }
 
   private fun expectedOutcome(

@@ -749,8 +749,8 @@ java_test(
     runtime_deps = [":impression_validation_cloud_test"],
 )
 
-# Seeds the fixtures ImpressionValidationCloudTest runs against. Run by the Seed Impression
-# Validation Fixtures workflow.
+# Seeds the fixtures ImpressionValidationCloudTest runs against. Run by the Prepare Impression
+# Validation Fixtures workflow, before each EDPA reporting integration test and when forced.
 java_test(
     name = "SeedImpressionValidationFixturesCloudTest",
     timeout = "eternal",

@@ -111,6 +111,15 @@ class ImpressionValidationEnvironment : AutoCloseable {
   fun fixtureRoot(campaign: ImpressionValidationCampaign): String =
     "$FIXTURE_NAME/${campaign.digest}/$modelLineId"
 
+  /**
+   * Prefix of the fixture of [verdict] with [count] impressions.
+   *
+   * It is keyed by a digest of the campaign, [verdict] and [count], so a changed count writes a new
+   * fixture rather than reusing a stale one, without putting the count in a logged path.
+   */
+  fun fixturePrefix(campaign: ImpressionValidationCampaign, verdict: Verdict, count: Long): String =
+    "${fixtureRoot(campaign)}/${verdict.slug}-${campaign.digestWith("video/$verdict/$count")}"
+
   private fun manifestKey(campaign: ImpressionValidationCampaign): String =
     "${fixtureRoot(campaign)}/manifest.properties"
 
@@ -283,18 +292,15 @@ class ImpressionValidationEnvironment : AutoCloseable {
   }
 
   /**
-   * Encrypted impressions of the campaign, one file per UTC day of its interval, totalling [count].
-   *
-   * The path is keyed by a digest of the campaign, [verdict] and [count], so a changed count writes
-   * a new fixture rather than reusing a stale one, without putting the count in a logged path.
+   * Encrypted impressions of the campaign, one file per UTC day of its interval, totalling [count],
+   * under [fixturePrefix].
    */
   private inner class Fixture(
     private val campaign: ImpressionValidationCampaign,
     private val verdict: Verdict,
     private val count: Long,
   ) {
-    val prefix =
-      "${fixtureRoot(campaign)}/${verdict.slug}-${campaign.digestWith("video/$verdict/$count")}"
+    val prefix = fixturePrefix(campaign, verdict, count)
     private val times: Map<LocalDate, List<Instant>> = impressionTimes(campaign.interval, count)
     private val dates: List<LocalDate> = times.keys.toList()
     /** Index of each date's first impression, which picks its VIDs. */

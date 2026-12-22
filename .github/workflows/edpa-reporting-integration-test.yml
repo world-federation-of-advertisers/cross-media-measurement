@@ -23,7 +23,7 @@ on:
         type: string
         required: true
       test-suite:
-        description: "Cloud report suite to run; all runs the four default suites in parallel, then impression validation; HMSS is opt-in"
+        description: "Cloud report suite to run; all runs the four default suites and impression validation in parallel; HMSS is opt-in"
         type: string
         default: all
   workflow_dispatch:
@@ -218,6 +218,22 @@ jobs:
           name: bazel-testlogs-shared-fixture-${{ inputs.test-suite }}
           path: ${{ steps.testlogs.outputs.path }}
 
+  # Seeds the impression validation fixtures when their manifest does not match the campaign, its
+  # count, the bands or the fixture format, so no environment needs seeding by hand.
+  prepare-impression-validation-fixtures:
+    needs: record-start
+    if: >-
+      ${{ needs.record-start.outputs.validation == 'true'
+      && (inputs.test-suite == 'all' || inputs.test-suite == 'impression-validation') }}
+    uses: ./.github/workflows/prepare-impression-validation-fixtures.yml
+    secrets: inherit
+    permissions:
+      contents: read
+      id-token: write
+    with:
+      environment: ${{ inputs.environment }}
+      only-if-needed: true
+
   run-tests:
     needs: [record-start, prepare-fixture]
     if: >-
@@ -362,9 +378,12 @@ jobs:
   #
   # The suites run in parallel and report_results has no DataProvider label, so this checks every
   # validation since the suites started rather than one suite's. The concurrency group keeps other
-  # reporting runs in the environment from adding to it.
+  # reporting runs in the environment from adding to it. The impression-validation suite, which
+  # runs alongside, checks its own requisitions, so this waits for their names and ignores their
+  # outcome logs; their Monitoring points then only corroborate exports. A requisition that suite
+  # created without recording, such as after a timeout, still fails this check.
   check-impression-validation:
-    needs: [record-start, run-tests]
+    needs: [record-start, run-tests, impression-validation]
     if: >-
       ${{ !cancelled()
       && (inputs.test-suite == 'all' || inputs.test-suite == 'high-overlap')
@@ -397,12 +416,19 @@ jobs:
           GCLOUD_PROJECT: ${{ fromJSON(steps.cmms-config.outputs.config).GCLOUD_PROJECT }}
           TESTS_STARTED_AT: ${{ needs.record-start.outputs.at }}
           IMPRESSION_VALIDATION_BASELINE: ${{ needs.record-start.outputs.baseline }}
+          IMPRESSION_VALIDATION_REQUISITIONS: ${{ needs.impression-validation.outputs.requisitions }}
         run: |
           set -euo pipefail
           baseline=$(mktemp)
           printf '%s\n' "$IMPRESSION_VALIDATION_BASELINE" > "$baseline"
           config="src/main/terraform/gcloud/cmms/envs/${ENVIRONMENT}/dashboard-config.json"
           data_provider="dataProviders/$(jq -er '.edps[] | select(.name == "meta") | .resource_id' "$config")"
+          exclude_args=()
+          if [[ -n "$IMPRESSION_VALIDATION_REQUISITIONS" ]]; then
+            excluded=$(mktemp)
+            printf '%s\n' "$IMPRESSION_VALIDATION_REQUISITIONS" > "$excluded"
+            exclude_args=(--exclude-requisitions="$excluded")
+          fi
           python3 .github/workflows/scripts/check_impression_validation_metrics.py \
             --project="$GCLOUD_PROJECT" \
             --data-provider="$data_provider" \
@@ -410,21 +436,26 @@ jobs:
             --baseline="$baseline" \
             --expect-result=SKIPPED \
             --expect-skip-reason=FILTER_NOT_SUPPORTED \
-            --allow-skip-reason=ENTITY_NOT_FOUND
+            --allow-skip-reason=ENTITY_NOT_FOUND \
+            "${exclude_args[@]}"
 
   # Runs one ungrouped BasicReport per impression validation verdict for a real Meta campaign whose
-  # count the deployed function knows, over fixtures the Seed Impression Validation Fixtures workflow
+  # count the deployed function knows, over fixtures prepare-impression-validation-fixtures
   # prepared, and checks that Results Fulfiller recorded PASS, WARNING and FAIL for the AMI
-  # requisitions and skipped the MRC requisitions with FILTER_NOT_SUPPORTED. It runs after
-  # check-impression-validation so neither check sees the other's validations.
+  # requisitions and skipped the MRC requisitions with FILTER_NOT_SUPPORTED. Its campaign's data is
+  # separate, so it runs alongside the other suites; its check reads only its own requisitions'
+  # outcome logs, and check-impression-validation ignores them.
   impression-validation:
-    needs: [record-start, check-impression-validation]
+    needs: [record-start, prepare-impression-validation-fixtures]
     if: >-
       ${{ !cancelled()
       && needs.record-start.result == 'success'
       && needs.record-start.outputs.validation == 'true'
+      && needs.prepare-impression-validation-fixtures.result == 'success'
       && (inputs.test-suite == 'all' || inputs.test-suite == 'impression-validation') }}
     runs-on: ubuntu-24.04
+    outputs:
+      requisitions: ${{ steps.requisitions.outputs.requisitions }}
     permissions:
       contents: read
       id-token: write
@@ -528,6 +559,21 @@ jobs:
             --test_env=IMPRESSION_VALIDATION_TARGET_FILE \
             --test_env=REQUISITION_FETCHER_CONFIG_FILE \
             //src/test/kotlin/org/wfanet/measurement/integration/k8s:ImpressionValidationCloudTest
+
+      # The requisitions this suite recorded, even if it failed later, for
+      # check-impression-validation to ignore.
+      - name: Record test requisitions
+        id: requisitions
+        if: ${{ !cancelled() && steps.run-tests.outputs.expected_outcomes != '' }}
+        env:
+          EXPECTED_OUTCOMES: ${{ steps.run-tests.outputs.expected_outcomes }}
+        run: |
+          set -euo pipefail
+          if [[ -s "$EXPECTED_OUTCOMES" ]]; then
+            printf 'requisitions=%s\n' \
+              "$(jq -c '{outcomes: [.outcomes[] | {requisition}]}' "$EXPECTED_OUTCOMES")" \
+              >> "$GITHUB_OUTPUT"
+          fi
 
       # Check the verdict for each test requisition and confirm the four metrics were exported.
       - name: Check impression validation metrics
