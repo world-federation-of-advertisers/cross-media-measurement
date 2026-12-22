@@ -807,3 +807,25 @@ variable "edpa_impression_validation_metric_policies_enabled" {
   default     = false
   nullable    = false
 }
+
+variable "labeled_upload_validator_quality_baseline_uri" {
+  description = "Optional config-bucket GCS object with provider and model VID quality baselines."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = var.labeled_upload_validator_quality_baseline_uri == "" || can(regex("^gs://[^/]+/.+$", var.labeled_upload_validator_quality_baseline_uri))
+    error_message = "The labeled upload validator quality baseline must be a GCS object URI."
+  }
+}
+
+variable "labeled_upload_validator_max_replicas" {
+  description = "Maximum number of concurrent labeled upload validation workers."
+  type        = number
+  default     = 4
+
+  validation {
+    condition     = var.labeled_upload_validator_max_replicas >= 1 && floor(var.labeled_upload_validator_max_replicas) == var.labeled_upload_validator_max_replicas
+    error_message = "labeled_upload_validator_max_replicas must be a positive integer."
+  }
+}

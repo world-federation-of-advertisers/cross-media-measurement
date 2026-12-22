@@ -51,6 +51,13 @@ locals {
     },
   ]
 
+  labeled_upload_validator_edp_tls_secrets = flatten([
+    for certs in values(var.edps_certs) : [
+      { secret_id = certs.tls_key.secret_id, version = "latest" },
+      { secret_id = certs.tls_pem.secret_id, version = "latest" },
+    ]
+  ])
+
   edp_secrets_to_access = flatten([
     for edp_name, certs in var.edps_certs : [
       {
@@ -265,6 +272,7 @@ resource "google_storage_bucket_object" "upload_data_watcher_config" {
   depends_on = [
     module.vid_labeling_dispatch_work_item_queue,
     google_pubsub_topic_iam_member.vid_dispatch_publisher,
+    google_pubsub_topic_iam_member.vid_labeling_publisher,
   ]
   name           = var.data_watcher_config.destination
   bucket         = module.config_files_bucket.storage_bucket.name
@@ -297,10 +305,20 @@ resource "google_storage_bucket_object" "upload_event_group_sync_config" {
   source = var.event_group_sync_config.local_path
 }
 
+resource "google_storage_bucket_object" "upload_model_bindings" {
+  count        = var.model_bindings_json == null ? 0 : 1
+  name         = "model-bindings.json"
+  bucket       = module.config_files_bucket.storage_bucket.name
+  content      = var.model_bindings_json
+  content_type = "application/json"
+}
+
 resource "google_storage_bucket_object" "upload_data_availability_sync_config" {
-  name   = var.data_availability_sync_config.destination
-  bucket = module.config_files_bucket.storage_bucket.name
-  source = var.data_availability_sync_config.local_path
+  name           = var.data_availability_sync_config.destination
+  bucket         = module.config_files_bucket.storage_bucket.name
+  source         = var.data_availability_sync_config.local_path
+  source_md5hash = filemd5(var.data_availability_sync_config.local_path)
+  depends_on     = [google_storage_bucket_object.upload_model_bindings]
 }
 
 resource "google_storage_bucket_object" "upload_results_fulfiller_proto_descriptors" {
@@ -1103,12 +1121,13 @@ module "vid_labeling_queue" {
   source   = "../pubsub"
   for_each = var.vid_labeling_workers
 
-  topic_name            = each.value.queue.topic_name
-  subscription_name     = each.value.queue.subscription_name
-  ack_deadline_seconds  = each.value.queue.ack_deadline_seconds
-  max_delivery_attempts = each.value.queue.max_delivery_attempts
-  minimum_backoff       = each.value.queue.minimum_backoff
-  maximum_backoff       = each.value.queue.maximum_backoff
+  topic_name                 = each.value.queue.topic_name
+  subscription_name          = each.value.queue.subscription_name
+  ack_deadline_seconds       = each.value.queue.ack_deadline_seconds
+  max_delivery_attempts      = each.value.queue.max_delivery_attempts
+  minimum_backoff            = each.value.queue.minimum_backoff
+  maximum_backoff            = each.value.queue.maximum_backoff
+  subscription_never_expires = each.key == "labeled_upload_validator"
 }
 
 resource "google_pubsub_topic_iam_member" "vid_labeling_publisher" {
@@ -1244,13 +1263,19 @@ module "vid_labeling_tee_app" {
   docker_image                  = each.value.worker.docker_image
   mig_distribution_policy_zones = each.value.worker.mig_distribution_policy_zones
   terraform_service_account     = var.terraform_service_account
-  secrets_to_access             = local.common_secrets_to_access
-  tee_cmd                       = each.value.worker.app_flags
-  disk_image_family             = var.results_fulfiller_disk_image_family
-  config_storage_bucket         = module.config_files_bucket.storage_bucket.name
-  subnetwork_name               = google_compute_subnetwork.private_subnetwork.name
-  tee_signed_image_repo         = each.value.worker.tee_signed_image_repo
-  extra_metadata                = local.otel_metadata
+  secrets_to_access = concat(
+    local.common_secrets_to_access,
+    each.key == "labeled_upload_validator" ? local.labeled_upload_validator_edp_tls_secrets : [],
+  )
+  tee_cmd               = each.value.worker.app_flags
+  disk_image_family     = var.results_fulfiller_disk_image_family
+  config_storage_bucket = module.config_files_bucket.storage_bucket.name
+  subnetwork_name       = google_compute_subnetwork.private_subnetwork.name
+  tee_signed_image_repo = each.value.worker.tee_signed_image_repo
+  extra_metadata = merge(
+    local.otel_metadata,
+    each.key == "labeled_upload_validator" ? { "tee-env-OTEL_SERVICE_NAME" = "edpa.labeled_upload_validator" } : {},
+  )
 }
 
 # The VID Labeling TEE apps read raw impressions and read/write/delete their own pipeline outputs
@@ -1259,7 +1284,7 @@ module "vid_labeling_tee_app" {
 # on retry. That requires object delete in addition to create/read, so grant objectUser (create +
 # read + delete + list) rather than the create+read-only objectCreator/objectViewer pair.
 resource "google_storage_bucket_iam_member" "vid_labeling_storage_object_user" {
-  for_each = var.vid_labeling_workers
+  for_each = { for name, worker in var.vid_labeling_workers : name => worker if name != "labeled_upload_validator" }
 
   bucket = module.edp_aggregator_bucket.storage_bucket.name
   role   = "roles/storage.objectUser"
@@ -1274,8 +1299,29 @@ resource "google_storage_bucket_iam_member" "vid_labeling_config_storage_viewer"
   member = "serviceAccount:${module.vid_labeling_tee_app[each.key].mig_service_account.email}"
 }
 
+resource "google_storage_bucket_iam_member" "labeled_upload_validator_source_viewer" {
+  for_each = { for name, worker in var.vid_labeling_workers : name => worker if name == "labeled_upload_validator" }
+
+  bucket = module.edp_aggregator_bucket.storage_bucket.name
+  role   = "roles/storage.objectViewer"
+  member = "serviceAccount:${module.vid_labeling_tee_app[each.key].mig_service_account.email}"
+}
+
+resource "google_storage_bucket_iam_member" "labeled_upload_validator_result_creator" {
+  for_each = { for name, worker in var.vid_labeling_workers : name => worker if name == "labeled_upload_validator" }
+
+  bucket = module.config_files_bucket.storage_bucket.name
+  role   = "roles/storage.objectCreator"
+  member = "serviceAccount:${module.vid_labeling_tee_app[each.key].mig_service_account.email}"
+
+  condition {
+    title      = "Create immutable labeled upload validation results"
+    expression = "resource.name.startsWith('projects/_/buckets/${module.config_files_bucket.storage_bucket.name}/objects/labeled-upload-validation/')"
+  }
+}
+
 resource "google_storage_bucket_iam_member" "vid_labeling_model_storage_viewer" {
-  for_each = var.vid_labeling_workers
+  for_each = { for name, worker in var.vid_labeling_workers : name => worker if name != "labeled_upload_validator" }
 
   bucket = module.vid_models_bucket.storage_bucket.name
   role   = "roles/storage.objectViewer"
