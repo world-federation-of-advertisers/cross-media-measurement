@@ -949,8 +949,8 @@ object BasicReportProcessedResultsTransformation {
    * [ReportingSetResult].
    *
    * The breakdown has a result for each of [groupings] over its fields, in each window that
-   * [resultGroupSpec] requests over [reportStart, reportEnd) and for each of
-   * [impressionQualificationFilterIds]. Every metric is 0.
+   * [resultGroupSpec] requests over
+   * [reportStart, reportEnd) and for each of [impressionQualificationFilterIds]. Every metric is 0.
    */
   private fun buildSuppressedReportingWindowResultValues(
     resultGroupSpec: ResultGroupSpec,
@@ -1000,8 +1000,8 @@ object BasicReportProcessedResultsTransformation {
   }
 
   /**
-   * Returns the window ends of [metricFrequency] over [reportStart, reportEnd), ascending, the last
-   * being [reportEnd].
+   * Returns the window ends of [metricFrequency] over
+   * [reportStart, reportEnd), ascending, the last being [reportEnd].
    *
    * This follows `MultimeasurementCompiler`, which plans the windows of multimeasurement
    * BasicReports: weekly windows end on the given day of the week, with partial first and last
