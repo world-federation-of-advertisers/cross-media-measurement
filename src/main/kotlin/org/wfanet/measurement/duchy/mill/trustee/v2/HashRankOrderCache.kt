@@ -53,6 +53,9 @@ class HashRankOrderCache(private val maxVidCount: Long) {
    *   ranges
    */
   fun get(populationSpec: PopulationSpec): HashRankOrder {
+    // TODO(world-federation-of-advertisers/cross-media-measurement#5363): Track in-progress builds
+    //  apart from cached entries, so that eviction or a population over `maxVidCount` cannot start
+    //  the same build more than once.
     val vidCount: Long = vidCountOf(populationSpec)
     if (vidCount > maxVidCount) {
       return HashRankOrder.build(populationSpec)
