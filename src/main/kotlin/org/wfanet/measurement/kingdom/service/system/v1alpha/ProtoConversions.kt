@@ -17,7 +17,7 @@ package org.wfanet.measurement.kingdom.service.system.v1alpha
 import org.wfanet.measurement.api.Version
 import org.wfanet.measurement.api.v2alpha.DataProviderKey
 import org.wfanet.measurement.api.v2alpha.DuchyCertificateKey
-import org.wfanet.measurement.api.v2alpha.Measurement.Result.MultiMeasurementResult
+import org.wfanet.measurement.api.v2alpha.Measurement.Result.MultimeasurementResult
 import org.wfanet.measurement.api.v2alpha.MeasurementKey
 import org.wfanet.measurement.api.v2alpha.PopulationAttributeValue as PublicPopulationAttributeValue
 import org.wfanet.measurement.api.v2alpha.ProtocolConfig.NoiseMechanism as PublicNoiseMechanism
@@ -31,8 +31,8 @@ import org.wfanet.measurement.internal.kingdom.DuchyMeasurementLogEntryStageAtte
 import org.wfanet.measurement.internal.kingdom.DuchyProtocolConfig as InternalDuchyProtocolConfig
 import org.wfanet.measurement.internal.kingdom.Measurement as InternalMeasurement
 import org.wfanet.measurement.internal.kingdom.MeasurementLogEntryError
-import org.wfanet.measurement.internal.kingdom.MultiMeasurementResult as InternalMultiMeasurementResult
-import org.wfanet.measurement.internal.kingdom.MultiMeasurementResultKt as InternalMultiMeasurementResultKt
+import org.wfanet.measurement.internal.kingdom.MultimeasurementResult as InternalMultimeasurementResult
+import org.wfanet.measurement.internal.kingdom.MultimeasurementResultKt as InternalMultimeasurementResultKt
 import org.wfanet.measurement.internal.kingdom.PopulationAttributeValue as InternalPopulationAttributeValue
 import org.wfanet.measurement.internal.kingdom.PopulationDetails
 import org.wfanet.measurement.internal.kingdom.ProtocolConfig as InternalProtocolConfig
@@ -41,9 +41,8 @@ import org.wfanet.measurement.internal.kingdom.Query as InternalQuery
 import org.wfanet.measurement.internal.kingdom.Requisition as InternalRequisition
 import org.wfanet.measurement.internal.kingdom.VectorSet as InternalVectorSet
 import org.wfanet.measurement.internal.kingdom.measurementLogEntryError
-import org.wfanet.measurement.internal.kingdom.multiMeasurementResult as internalMultiMeasurementResult
+import org.wfanet.measurement.internal.kingdom.multimeasurementResult as internalMultimeasurementResult
 import org.wfanet.measurement.internal.kingdom.populationAttributeValue as internalPopulationAttributeValue
-import org.wfanet.measurement.kingdom.service.api.v2alpha.MultiMeasurementSpecs
 import org.wfanet.measurement.system.v1alpha.Computation
 import org.wfanet.measurement.system.v1alpha.Computation.MpcProtocolConfig.NoiseMechanism
 import org.wfanet.measurement.system.v1alpha.ComputationKey
@@ -92,7 +91,8 @@ fun InternalRequisition.toSystemRequisition(): Requisition {
         )
         .toName()
     if (source.hasVectorIndex()) {
-      // A TrusTEE v2 Requisition is fulfilled by name, so it has no RequisitionSpec hash.
+      // A multimeasurement RequisitionSpec is in plaintext and carries no nonce.
+      requisitionSpecHash = Hashing.hashSha256(source.details.requisitionSpec)
       vectorIndex = source.vectorIndex
     } else {
       requisitionSpecHash = Hashing.hashSha256(source.details.encryptedRequisitionSpec)
@@ -271,21 +271,14 @@ fun InternalMeasurement.toSystemComputation(): Computation {
         )
         .toName()
     publicApiVersion = details.apiVersion
-    measurementSpec =
-      if (details.protocolConfig.hasTrusTeeV2()) {
-        when (apiVersion) {
-          Version.V2_ALPHA -> MultiMeasurementSpecs.buildMeasurementSpec(source).toByteString()
-        }
-      } else {
-        details.measurementSpec
-      }
+    measurementSpec = details.measurementSpec
     state = source.state.toSystemComputationState()
     val resultsList = source.resultsList
-    // A `multi_measurement_result` has no aggregator certificate.
+    // A TrusTEE v2 `multimeasurement_result` has no aggregator certificate.
     if (
       resultsList.isNotEmpty() &&
         resultsList[0].externalAggregatorDuchyId.isNotBlank() &&
-        !resultsList[0].hasMultiMeasurementResult()
+        !resultsList[0].hasMultimeasurementResult()
     ) {
       aggregatorCertificate =
         when (apiVersion) {
@@ -310,11 +303,11 @@ fun InternalMeasurement.toSystemComputation(): Computation {
   }
 }
 
-/** Builds a system [Computation.Multimeasurement] from this `Measurement` of type `MULTI`. */
+/** Builds a system [Computation.Multimeasurement] from this internal multimeasurement. */
 private fun InternalMeasurement.toSystemMultimeasurement(): Computation.Multimeasurement {
   val source = this
   return ComputationKt.multimeasurement {
-    queries += source.details.multi.queriesList.map { it.toSystemQuery() }
+    queries += source.details.queriesList.map { it.toSystemQuery() }
   }
 }
 
@@ -599,20 +592,20 @@ private fun InternalPopulationAttributeValue.toSystemPopulationAttributeValue():
 }
 
 /**
- * Converts this public [MultiMeasurementResult] to an [InternalMultiMeasurementResult].
+ * Converts this public [MultimeasurementResult] to an [InternalMultimeasurementResult].
  *
  * @throws IllegalArgumentException if a noise mechanism is unspecified or unrecognized, or a query
  *   result has no TrusTEE v2 methodology
  */
-fun MultiMeasurementResult.toInternal(): InternalMultiMeasurementResult {
+fun MultimeasurementResult.toInternal(): InternalMultimeasurementResult {
   val source = this
-  return internalMultiMeasurementResult {
+  return internalMultimeasurementResult {
     queryResults +=
       source.queryResultsList.map { queryResult ->
         require(queryResult.hasTrusTeeV2()) {
           "Query result ${queryResult.queryId} has no TrusTEE v2 methodology"
         }
-        InternalMultiMeasurementResultKt.queryResult {
+        InternalMultimeasurementResultKt.queryResult {
           queryId = queryResult.queryId
           groupingPaths += queryResult.groupingPathsList
           maxFrequency = queryResult.maxFrequency
@@ -624,10 +617,10 @@ fun MultiMeasurementResult.toInternal(): InternalMultiMeasurementResult {
   }
 }
 
-private fun MultiMeasurementResult.QueryResult.Cell.toInternal():
-  InternalMultiMeasurementResult.QueryResult.Cell {
+private fun MultimeasurementResult.QueryResult.Cell.toInternal():
+  InternalMultimeasurementResult.QueryResult.Cell {
   val source = this
-  return InternalMultiMeasurementResultKt.QueryResultKt.cell {
+  return InternalMultimeasurementResultKt.QueryResultKt.cell {
     attributeValues += source.attributeValuesList.map { it.toInternal() }
     reach = source.reach
     if (source.hasReachVariance()) {

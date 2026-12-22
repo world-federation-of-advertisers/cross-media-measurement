@@ -74,8 +74,8 @@ import org.wfanet.measurement.system.v1alpha.streamActiveComputationsResponse
 /**
  * System API `Computations` service.
  *
- * @param populationsClient used to read the `PopulationSpec` of the `Population` of a `Measurement`
- *   of type `MULTI`
+ * @param populationsClient used to read the `PopulationSpec` of a TrusTEE v2 multimeasurement's
+ *   pinned `Population`
  */
 class ComputationsService(
   private val measurementsClient: MeasurementsCoroutineStub,
@@ -182,8 +182,6 @@ class ComputationsService(
           throw e.toSystemStatusRuntimeException(
             Status.Code.INVALID_ARGUMENT to
               Status.INVALID_ARGUMENT.withDescription(e.status.description),
-            Status.Code.PERMISSION_DENIED to
-              Status.PERMISSION_DENIED.withDescription(e.status.description),
             Status.Code.FAILED_PRECONDITION to
               Status.FAILED_PRECONDITION.withDescription(e.status.description),
           )
@@ -196,8 +194,8 @@ class ComputationsService(
     }
 
   /**
-   * Builds the internal request for the plaintext `Result` of a TrusTEE v2 computation, which is
-   * neither signed nor encrypted and so has no aggregator certificate.
+   * Builds the internal request for the plaintext multimeasurement `Result` of a TrusTEE v2
+   * computation, which is neither signed nor encrypted and so has no aggregator certificate.
    */
   private fun buildPlaintextResultRequest(
     request: SetComputationResultRequest,
@@ -212,16 +210,16 @@ class ComputationsService(
           .withDescription("result is not a serialized Result")
           .asRuntimeException()
       }
-    grpcRequire(parsedResult.hasMultiMeasurementResult()) {
-      "result must have a multi_measurement_result for a TrusTEE v2 Computation"
+    grpcRequire(parsedResult.hasMultimeasurementResult()) {
+      "result must have a multimeasurement_result for a TrusTEE v2 Computation"
     }
 
     return setMeasurementResultRequest {
       this.externalComputationId = externalComputationId
       externalAggregatorDuchyId = authenticatedDuchy.id
-      multiMeasurementResult =
+      multimeasurementResult =
         try {
-          parsedResult.multiMeasurementResult.toInternal()
+          parsedResult.multimeasurementResult.toInternal()
         } catch (e: IllegalArgumentException) {
           throw Status.INVALID_ARGUMENT.withCause(e).withDescription(e.message).asRuntimeException()
         }
@@ -262,8 +260,8 @@ class ComputationsService(
   }
 
   /**
-   * Converts this [Measurement] to a system [Computation], resolving the `population_spec` of one
-   * of type `MULTI`.
+   * Converts this [Measurement] to a system [Computation], resolving the `population_spec` of a
+   * multimeasurement.
    */
   private suspend fun Measurement.toResolvedSystemComputation(): Computation {
     val computation: Computation = toSystemComputation()
@@ -278,11 +276,11 @@ class ComputationsService(
 
   /** Returns the `PopulationSpec` of the `Population` pinned when [measurement] was created. */
   private suspend fun getPopulationSpec(measurement: Measurement): PopulationSpec {
-    if (!measurement.hasPopulation()) {
-      throw Status.FAILED_PRECONDITION.withDescription("Measurement has no Population")
+    if (!measurement.details.hasPopulation()) {
+      throw Status.FAILED_PRECONDITION.withDescription("Multimeasurement has no Population")
         .asRuntimeException()
     }
-    val key: PopulationKey = measurement.population
+    val key: PopulationKey = measurement.details.population
     // A Population is immutable, so each is read once.
     populationSpecs[key]?.let {
       return it

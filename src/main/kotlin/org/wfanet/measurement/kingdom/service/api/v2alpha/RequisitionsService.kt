@@ -17,6 +17,7 @@
 package org.wfanet.measurement.kingdom.service.api.v2alpha
 
 import com.google.protobuf.any
+import com.google.protobuf.kotlin.unpack
 import io.grpc.Status
 import io.grpc.StatusException
 import io.opentelemetry.api.common.Attributes
@@ -55,6 +56,7 @@ import org.wfanet.measurement.api.v2alpha.RequisitionKt.DuchyEntryKt.value
 import org.wfanet.measurement.api.v2alpha.RequisitionKt.duchyEntry
 import org.wfanet.measurement.api.v2alpha.RequisitionKt.refusal
 import org.wfanet.measurement.api.v2alpha.RequisitionParentKey
+import org.wfanet.measurement.api.v2alpha.RequisitionSpec
 import org.wfanet.measurement.api.v2alpha.RequisitionsGrpcKt.RequisitionsCoroutineImplBase
 import org.wfanet.measurement.api.v2alpha.SignedMessage
 import org.wfanet.measurement.api.v2alpha.encryptedMessage
@@ -390,26 +392,11 @@ private suspend fun InternalRequisition.toTracedRequisition(): Requisition {
         .put(ReportTraceAttributes.OUTCOME, "started")
         .build(),
   ) {
-    val measurementSpec: MeasurementSpec = parentMeasurement.toMeasurementSpec()
+    val measurementSpec = MeasurementSpec.parseFrom(parentMeasurement.measurementSpec)
     Span.current()
       .setAllAttributes(ReportTraceAttributes.fromMeasurementSpec(measurementSpec))
       .setAttribute(ReportTraceAttributes.OUTCOME, "succeeded")
     toRequisition()
-  }
-}
-
-/**
- * Returns the [MeasurementSpec] of the `Measurement` this [InternalRequisition.ParentMeasurement]
- * describes.
- */
-private fun InternalRequisition.ParentMeasurement.toMeasurementSpec(): MeasurementSpec {
-  return when (Version.fromString(apiVersion)) {
-    Version.V2_ALPHA ->
-      if (protocolConfig.hasTrusTeeV2()) {
-        MultiMeasurementSpecs.buildMeasurementSpec(this)
-      } else {
-        MeasurementSpec.parseFrom(measurementSpec)
-      }
   }
 }
 
@@ -421,7 +408,14 @@ private fun InternalRequisition.toRequisition(): Requisition {
       externalIdToApiId(externalRequisitionId),
     )
   val measurementApiVersion = Version.fromString(parentMeasurement.apiVersion)
-  val measurementSpec: MeasurementSpec = parentMeasurement.toMeasurementSpec()
+  val packedMeasurementSpec = any {
+    value = parentMeasurement.measurementSpec
+    typeUrl =
+      when (measurementApiVersion) {
+        Version.V2_ALPHA -> ProtoReflection.getTypeUrl(MeasurementSpec.getDescriptor())
+      }
+  }
+  val measurementSpec: MeasurementSpec = packedMeasurementSpec.unpack()
   val dataProviderPublicKey = any {
     value = details.dataProviderPublicKey
     typeUrl =
@@ -446,27 +440,15 @@ private fun InternalRequisition.toRequisition(): Requisition {
         )
         .toName()
     if (parentMeasurement.protocolConfig.hasTrusTeeV2()) {
-      // Nothing in the Requisition is signed or encrypted to the DataProvider.
+      // A multimeasurement Requisition signs nothing and encrypts nothing to the DataProvider.
       unsignedMeasurementSpec = measurementSpec
       requisitionSpec =
         when (measurementApiVersion) {
-          Version.V2_ALPHA ->
-            MultiMeasurementSpecs.buildRequisitionSpec(
-              externalDataProviderId,
-              details.baseVectorSpec,
-            )
+          Version.V2_ALPHA -> RequisitionSpec.parseFrom(details.requisitionSpec)
         }
     } else {
       this.measurementSpec = signedMessage {
-        setMessage(
-          any {
-            value = parentMeasurement.measurementSpec
-            typeUrl =
-              when (measurementApiVersion) {
-                Version.V2_ALPHA -> ProtoReflection.getTypeUrl(MeasurementSpec.getDescriptor())
-              }
-          }
-        )
+        setMessage(packedMeasurementSpec)
         signature = parentMeasurement.measurementSpecSignature
         signatureAlgorithmOid = parentMeasurement.measurementSpecSignatureAlgorithmOid
       }

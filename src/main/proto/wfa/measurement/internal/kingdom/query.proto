@@ -28,13 +28,13 @@ message PopulationAttributeValue {
   }
 }
 
-// Set of base vectors of a `Measurement` of type `MULTI`.
+// Set of base vectors of a multimeasurement.
 message VectorSet {
   // Vector indexes of `Requisition`s, distinct.
   repeated int32 base_vectors = 1;
 }
 
-// Filter over the VIDs of a `Measurement` of type `MULTI`.
+// Filter over the VIDs of a multimeasurement.
 message VidFilter {
   // Venn region, as the sets that reached the VID and the set that did not.
   message ReachClause {
@@ -49,9 +49,9 @@ message VidFilter {
   map<string, PopulationAttributeValue> attributes = 2;
 }
 
-// Query of a `Measurement` of type `MULTI`.
+// Query of a multimeasurement.
 message Query {
-  // Identifier of the query, unique within the `Measurement`.
+  // Identifier of the query, unique within the multimeasurement.
   string id = 1;
 
   // Base vectors whose counts are summed for each VID.

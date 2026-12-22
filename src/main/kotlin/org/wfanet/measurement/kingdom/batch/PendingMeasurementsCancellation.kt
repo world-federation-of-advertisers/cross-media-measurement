@@ -38,7 +38,6 @@ import org.wfanet.measurement.internal.kingdom.StreamMeasurementsRequestKt
 import org.wfanet.measurement.internal.kingdom.batchCancelMeasurementsRequest
 import org.wfanet.measurement.internal.kingdom.cancelMeasurementRequest
 import org.wfanet.measurement.internal.kingdom.streamMeasurementsRequest
-import org.wfanet.measurement.kingdom.service.api.v2alpha.MultiMeasurementSpecs
 
 private val PENDING_MEASUREMENT_STATES =
   listOf(
@@ -157,13 +156,7 @@ class PendingMeasurementsCancellation(
       )
       .put(ReportTraceAttributes.OUTCOME, outcome)
       .also { builder ->
-        runCatching {
-            if (measurement.details.protocolConfig.hasTrusTeeV2()) {
-              MultiMeasurementSpecs.buildMeasurementSpec(measurement)
-            } else {
-              MeasurementSpec.parseFrom(measurement.details.measurementSpec)
-            }
-          }
+        runCatching { MeasurementSpec.parseFrom(measurement.details.measurementSpec) }
           .getOrNull()
           ?.let { builder.putAll(ReportTraceAttributes.fromMeasurementSpec(it)) }
       }

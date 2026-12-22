@@ -57,7 +57,6 @@ import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.MeasurementNo
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.MeasurementStateIllegalException
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.ModelReleaseNotFoundException
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.ModelRolloutNotFoundException
-import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.PermissionDeniedException
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.RequiredFieldNotSetException
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.queries.StreamMeasurements
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.readers.MeasurementReader
@@ -106,18 +105,17 @@ class SpannerMeasurementsService(
       "external_measurement_consumer_certificate_id unspecified"
     }
     grpcRequire(request.measurement.details.apiVersion.isNotEmpty()) { "api_version unspecified" }
-    if (request.measurement.details.protocolConfig.hasTrusTeeV2()) {
-      validateMultiMeasurement(request.measurement)
-      return
-    }
     grpcRequire(!request.measurement.details.measurementSpec.isEmpty) {
       "measurement_spec unspecified"
     }
-    grpcRequire(request.measurement.baseVectorsList.isEmpty()) {
-      "base_vectors set for a Measurement that is not of type MULTI"
+    if (request.measurement.details.protocolConfig.hasTrusTeeV2()) {
+      // A multimeasurement's MeasurementSpec is unsigned and its RequisitionSpecs are plaintext, so
+      // the signature and per-DataProvider checks below do not apply.
+      validateMultimeasurement(request.measurement)
+      return
     }
-    grpcRequire(!request.measurement.hasModelLine()) {
-      "model_line set for a Measurement that is not of type MULTI"
+    grpcRequire(request.measurement.multimeasurementVectorsList.isEmpty()) {
+      "multimeasurement_vectors set for a measurement that is not a multimeasurement"
     }
     grpcRequire(!request.measurement.details.measurementSpecSignature.isEmpty) {
       "measurement_spec_signature unspecified"
@@ -135,32 +133,27 @@ class SpannerMeasurementsService(
     }
   }
 
-  /** Validates a [measurement] of type `MULTI`, in which nothing is signed or encrypted. */
-  private fun validateMultiMeasurement(measurement: Measurement) {
-    grpcRequire(measurement.details.measurementSpec.isEmpty) {
-      "measurement_spec set for a Measurement of type MULTI"
-    }
+  private fun validateMultimeasurement(measurement: Measurement) {
     grpcRequire(measurement.dataProvidersMap.isEmpty()) {
-      "data_providers set for a Measurement of type MULTI"
+      "data_providers set for a multimeasurement"
     }
-    grpcRequire(measurement.details.multi.queriesList.isNotEmpty()) { "queries unspecified" }
-    grpcRequire(measurement.details.multi.hasVidSamplingInterval()) {
-      "vid_sampling_interval unspecified"
+    grpcRequire(measurement.details.queriesList.isNotEmpty()) { "queries unspecified" }
+    grpcRequire(measurement.multimeasurementVectorsList.isNotEmpty()) {
+      "multimeasurement_vectors unspecified"
     }
-    grpcRequire(measurement.baseVectorsList.isNotEmpty()) { "base_vectors unspecified" }
-    val indexes: List<Int> = measurement.baseVectorsList.map { it.vectorIndex }.sorted()
+    val indexes: List<Int> = measurement.multimeasurementVectorsList.map { it.index }.sorted()
     grpcRequire(indexes == indexes.indices.toList()) {
-      "vector_index values must cover 0 to ${indexes.size - 1} exactly once"
+      "multimeasurement_vectors indexes must cover 0 to ${indexes.size - 1} exactly once"
     }
-    for (baseVector in measurement.baseVectorsList) {
-      grpcRequire(baseVector.externalDataProviderId != 0L) {
-        "external_data_provider_id unspecified for base vector ${baseVector.vectorIndex}"
+    for (vector in measurement.multimeasurementVectorsList) {
+      grpcRequire(vector.externalDataProviderId != 0L) {
+        "external_data_provider_id unspecified for vector ${vector.index}"
       }
-      grpcRequire(baseVector.spec.eventGroupsList.isNotEmpty()) {
-        "spec.event_groups unspecified for base vector ${baseVector.vectorIndex}"
+      grpcRequire(!vector.requisitionSpec.isEmpty) {
+        "requisition_spec unspecified for vector ${vector.index}"
       }
     }
-    grpcRequire(measurement.hasModelLine()) { "model_line unspecified" }
+    grpcRequire(measurement.details.hasModelLine()) { "model_line unspecified" }
   }
 
   override suspend fun getMeasurement(request: GetMeasurementRequest): Measurement {
@@ -200,8 +193,6 @@ class SpannerMeasurementsService(
       return SetMeasurementResult(request).execute(client, idGenerator)
     } catch (e: MeasurementNotFoundException) {
       throw e.asStatusRuntimeException(Status.Code.NOT_FOUND, "Measurement not found.")
-    } catch (e: PermissionDeniedException) {
-      throw e.asStatusRuntimeException(Status.Code.PERMISSION_DENIED)
     } catch (e: DuchyNotFoundException) {
       throw e.asStatusRuntimeException(Status.Code.FAILED_PRECONDITION, "Duchy not found.")
     } catch (e: DuchyCertificateNotFoundException) {

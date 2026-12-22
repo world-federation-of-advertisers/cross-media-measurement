@@ -16,9 +16,10 @@ syntax = "proto3";
 
 package wfa.measurement.internal.kingdom;
 
-import "google/type/interval.proto";
 import "wfa/measurement/internal/kingdom/duchy_protocol_config.proto";
 import "wfa/measurement/internal/kingdom/measurement_failure.proto";
+import "wfa/measurement/internal/kingdom/model_line_key.proto";
+import "wfa/measurement/internal/kingdom/population_key.proto";
 import "wfa/measurement/internal/kingdom/protocol_config.proto";
 import "wfa/measurement/internal/kingdom/query.proto";
 
@@ -30,8 +31,6 @@ message MeasurementDetails {
   string api_version = 1;
 
   // Serialized `MeasurementSpec` from public API.
-  //
-  // Not set for a `Measurement` of type `MULTI`.
   bytes measurement_spec = 2;
   bytes measurement_spec_signature = 3;
   string measurement_spec_signature_algorithm_oid = 9;
@@ -43,35 +42,13 @@ message MeasurementDetails {
   // Set when the state is set to FAILED.
   MeasurementFailure failure = 8;
 
-  // Set only for a `Measurement` of type `MULTI`.
-  MultiMeasurementDetails multi = 10;
-}
+  // Queries of a multimeasurement. Set only for a multimeasurement.
+  repeated Query queries = 10;
 
-// Details specific to a `Measurement` of type `MULTI`.
-message MultiMeasurementDetails {
-  // Queries over the base vectors.
-  repeated Query queries = 1;
+  // The `ModelLine` of a multimeasurement, from its `MeasurementSpec`.
+  ModelLineKey model_line = 11;
 
-  VidSamplingInterval vid_sampling_interval = 2;
-
-  // Metadata about the use of the `Measurement` in the Reporting system.
-  ReportingMetadata reporting_metadata = 3;
-}
-
-// Interval of the VID sampling space, within [0.0, 1.0].
-message VidSamplingInterval {
-  float start = 1;
-  float width = 2;
-}
-
-// Metadata about the use of a `Measurement` in the Reporting system.
-message ReportingMetadata {
-  // Resource name of the Reporting `Report`.
-  string report = 1;
-  // Resource name of the Reporting `Metric`.
-  string metric = 2;
-  // Resource name of the Reporting `BasicReport`.
-  string basic_report = 3;
-  // Reporting interval of the `Report`.
-  google.type.Interval report_interval = 4;
+  // The `Population` of a multimeasurement: that of the latest `ModelRollout`
+  // of `model_line` when the `Measurement` was created. Output-only.
+  PopulationKey population = 12;
 }

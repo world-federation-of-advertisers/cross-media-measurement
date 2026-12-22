@@ -12,7 +12,6 @@ load(
 package(default_visibility = ["//:__subpackages__"])
 
 LIBS = [
-    "base_vector_spec",
     "account",
     "api_key",
     "certificate",
@@ -39,7 +38,7 @@ LIBS = [
     "measurement_log_entry_error",
     "measurement_log_entry",
     "measurement_failure",
-    "multi_measurement_result",
+    "multimeasurement_result",
     "measurement",
     "media_type",
     "model_line",
@@ -76,7 +75,6 @@ DETAILS_LIBS = [
     "measurement_consumer",
     "measurement_log_entry",
     "measurement",
-    "result",
 ]
 
 SERVICES = [
@@ -538,7 +536,6 @@ proto_library(
     srcs = ["requisition_details.proto"],
     strip_import_prefix = IMPORT_PREFIX,
     deps = [
-        ":base_vector_spec_proto",
         ":requisition_refusal_proto",
     ],
 )
@@ -556,9 +553,10 @@ proto_library(
     deps = [
         ":duchy_protocol_config_proto",
         ":measurement_failure_proto",
+        ":model_line_key_proto",
+        ":population_key_proto",
         ":protocol_config_proto",
         ":query_proto",
-        "@com_google_googleapis//google/type:interval_proto",
     ],
 )
 
@@ -567,15 +565,12 @@ proto_library(
     srcs = ["measurement.proto"],
     strip_import_prefix = IMPORT_PREFIX,
     deps = [
-        ":base_vector_spec_proto",
         ":certificate_proto",
         ":computation_participant_proto",
         ":duchy_measurement_log_entry_proto",
         ":measurement_details_proto",
-        ":model_line_key_proto",
-        ":multi_measurement_result_proto",
+        ":multimeasurement_result_proto",
         ":participant_requisition_params_proto",
-        ":population_key_proto",
         ":protocol_config_proto",
         ":requisition_details_proto",
         "@com_google_protobuf//:timestamp_proto",
@@ -588,7 +583,7 @@ proto_library(
     strip_import_prefix = IMPORT_PREFIX,
     deps = [
         ":measurement_proto",
-        ":multi_measurement_result_proto",
+        ":multimeasurement_result_proto",
         "@com_google_protobuf//:empty_proto",
         "@com_google_protobuf//:timestamp_proto",
     ],
@@ -954,29 +949,11 @@ proto_library(
 )
 
 proto_library(
-    name = "multi_measurement_result_proto",
-    srcs = ["multi_measurement_result.proto"],
+    name = "multimeasurement_result_proto",
+    srcs = ["multimeasurement_result.proto"],
     strip_import_prefix = IMPORT_PREFIX,
     deps = [
         ":protocol_config_proto",
         ":query_proto",
-    ],
-)
-
-proto_library(
-    name = "result_details_proto",
-    srcs = ["result_details.proto"],
-    strip_import_prefix = IMPORT_PREFIX,
-    deps = [
-        ":multi_measurement_result_proto",
-    ],
-)
-
-proto_library(
-    name = "base_vector_spec_proto",
-    srcs = ["base_vector_spec.proto"],
-    strip_import_prefix = IMPORT_PREFIX,
-    deps = [
-        "@com_google_googleapis//google/type:interval_proto",
     ],
 )

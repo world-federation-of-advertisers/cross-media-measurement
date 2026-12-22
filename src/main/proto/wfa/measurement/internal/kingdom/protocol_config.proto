@@ -166,7 +166,7 @@ message ProtocolConfig {
     ResultMinimumThresholds result_minimum_thresholds = 2;
   }
 
-  // Configuration for the TrusTEE v2 protocol.
+  // Configuration for the TrusTEE multimeasurement protocol.
   message TrusTeeV2 {}
 
   // Configuration for the specific protocol.
@@ -190,8 +190,10 @@ message ProtocolConfig {
     // TresTEE protocol
     TrusTee trus_tee = 7;
 
-    // TrusTEE v2 protocol. Set if and only if the `Measurement` is of type
-    // `MULTI`.
+    // TrusTEE multimeasurement protocol.
+    //
+    // Must only be set when the measurement type is MULTI. Callers are
+    // responsible for this, as this service does not read the MeasurementSpec.
     TrusTeeV2 trus_tee_v2 = 8;
   }
 }
