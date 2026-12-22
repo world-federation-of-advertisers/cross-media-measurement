@@ -416,8 +416,8 @@ class TrusTeeV2MillTest {
       }
 
     assertFailsWith<IllegalArgumentException> {
-      TrusTeeV2Mill.StreamingVectorSource(sources, VECTORS.first().size, "test").use {
-        vectorSource ->
+      TrusTeeV2Mill.StreamingVectorSource(sources, VECTORS.first().size, "test").use { vectorSource
+        ->
         // The evaluator stops reading at the first chunk it rejects.
         vectorSource.chunks().first()
         throw IllegalArgumentException("Chunk rejected")
