@@ -21,6 +21,8 @@ import com.google.protobuf.Any as ProtoAny
 import com.google.protobuf.ByteString
 import com.google.protobuf.kotlin.toByteString
 import java.io.ByteArrayInputStream
+import java.io.IOException
+import java.io.InputStream
 import java.time.Clock
 import java.time.Duration
 import kotlin.test.assertFailsWith
@@ -426,6 +428,29 @@ class TrusTeeV2MillTest {
     assertThat(streams.map { it.closed }).containsExactly(true, true)
   }
 
+  @Test
+  fun `vector source closes no stream until every read of a failed chunk stops`() {
+    val slowStream = SlowInputStream(VECTORS[1], readDelayMillis = 200L)
+    val sources: List<TrusTeeRequisitionDecryptor.FrequencyVectorSource> =
+      listOf(
+        TrusTeeRequisitionDecryptor.FrequencyVectorSource { FailingInputStream() },
+        TrusTeeRequisitionDecryptor.FrequencyVectorSource { slowStream },
+      )
+
+    val exception =
+      assertFailsWith<IOException> {
+        TrusTeeV2Mill.StreamingVectorSource(sources, VECTORS.first().size, "test").use {
+          vectorSource ->
+          vectorSource.chunks().first()
+        }
+      }
+
+    assertThat(exception).hasMessageThat().contains("Read failed")
+    assertThat(slowStream.readCount).isGreaterThan(0)
+    assertThat(slowStream.closed).isTrue()
+    assertThat(slowStream.closedWhileReading).isFalse()
+  }
+
   /** Returns the single query result of the result the Mill set. */
   private suspend fun capturedQueryResult(): Measurement.Result.MultimeasurementResult.QueryResult {
     val requestCaptor = argumentCaptor<SetComputationResultRequest>()
@@ -574,6 +599,51 @@ private class CloseTrackingInputStream(bytes: ByteArray) : ByteArrayInputStream(
     private set
 
   override fun close() {
+    closed = true
+    super.close()
+  }
+}
+
+/** An [InputStream] whose every read fails. */
+private class FailingInputStream : InputStream() {
+  override fun read(): Int = throw IOException("Read failed")
+
+  override fun read(b: ByteArray, off: Int, len: Int): Int = throw IOException("Read failed")
+}
+
+/** A [ByteArrayInputStream] that takes [readDelayMillis] for each read and records its closing. */
+private class SlowInputStream(bytes: ByteArray, private val readDelayMillis: Long) :
+  ByteArrayInputStream(bytes) {
+  @Volatile private var reading = false
+
+  @Volatile
+  var readCount = 0
+    private set
+
+  @Volatile
+  var closed = false
+    private set
+
+  @Volatile
+  var closedWhileReading = false
+    private set
+
+  @Synchronized
+  override fun read(b: ByteArray, off: Int, len: Int): Int {
+    reading = true
+    try {
+      Thread.sleep(readDelayMillis)
+      readCount++
+      return super.read(b, off, len)
+    } finally {
+      reading = false
+    }
+  }
+
+  override fun close() {
+    if (reading) {
+      closedWhileReading = true
+    }
     closed = true
     super.close()
   }
