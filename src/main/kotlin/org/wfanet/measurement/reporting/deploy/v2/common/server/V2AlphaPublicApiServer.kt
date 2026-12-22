@@ -301,6 +301,7 @@ private object V2AlphaPublicApiServer {
         authorization,
         SecureRandom().asKotlinRandom(),
         metricBatchSize = reportingApiServerFlags.reportingMetricBatchSize,
+        metricCreateBatchSize = reportingApiServerFlags.reportingMetricCreateBatchSize,
         metricBatchConcurrency = reportingApiServerFlags.reportingMetricBatchConcurrency,
         allowSamplingIntervalWrapping = reportingApiServerFlags.allowSamplingIntervalWrapping,
         coroutineContext = serviceDispatcher,

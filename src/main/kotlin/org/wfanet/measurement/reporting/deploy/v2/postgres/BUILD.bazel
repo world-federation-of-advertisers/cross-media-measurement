@@ -11,6 +11,7 @@ kt_jvm_library(
         "//src/test/kotlin/org/wfanet/measurement/reporting/service/api/v2alpha:__pkg__",
     ],
     deps = [
+        "//src/main/kotlin/org/wfanet/measurement/common/api/grpc:batch_resources",
         "//src/main/kotlin/org/wfanet/measurement/reporting/deploy/v2/postgres/readers",
         "//src/main/kotlin/org/wfanet/measurement/reporting/deploy/v2/postgres/writers",
         "//src/main/proto/wfa/measurement/internal/reporting/v2:measurement_consumers_service_kt_jvm_grpc_proto",

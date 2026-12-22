@@ -28,7 +28,8 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 
 /**
- * Calls a batch method, halving batches on identified request/response size errors.
+ * Calls a batch method, reducing batches by [sizeReductionFactor] on identified request/response
+ * size errors.
  *
  * Successful reduced sizes are retained for subsequent batches in this flow. Retries pause briefly
  * and wait for connection readiness under the caller's existing RPC deadline; this helper never
@@ -63,6 +64,7 @@ fun <I, R : Message, S : AbstractCoroutineStub<S>> S.batchResourcesWithAdaptiveB
   minBatchSize: Int = 1,
   onBatchSizeReduced: (oldSize: Int, newSize: Int) -> Unit = { _, _ -> },
   onBatchSucceeded: suspend (resources: List<R>) -> Unit = {},
+  sizeReductionFactor: Int = 2,
   batch: suspend S.(items: List<I>) -> List<R>,
 ): Flow<List<R>> {
   require(startingBatchSize >= minBatchSize) {
@@ -84,6 +86,7 @@ fun <I, R : Message, S : AbstractCoroutineStub<S>> S.batchResourcesWithAdaptiveB
             startingSize = minOf(batchSize, remaining),
             minimumSize = minOf(minBatchSize, remaining),
             shouldReduceSize = BatchSizeErrors::isMessageSizeError,
+            sizeReductionFactor = sizeReductionFactor,
             onSizeReduced = { oldSize, newSize ->
               sizeReduced = true
               pauseBeforeRetry = true

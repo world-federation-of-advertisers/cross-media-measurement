@@ -118,6 +118,7 @@ import org.wfanet.measurement.api.v2alpha.unpack
 import org.wfanet.measurement.api.withAuthenticationKey
 import org.wfanet.measurement.common.LoadingCache
 import org.wfanet.measurement.common.api.ResourceIds
+import org.wfanet.measurement.common.api.grpc.BatchSizeErrors
 import org.wfanet.measurement.common.api.grpc.batchResourcesWithAdaptiveBatchSize
 import org.wfanet.measurement.common.base64UrlDecode
 import org.wfanet.measurement.common.base64UrlEncode
@@ -689,6 +690,7 @@ class MetricsService(
         .batchResourcesWithAdaptiveBatchSize(
           items = pendingCmmsMeasurements,
           startingBatchSize = minOf(pendingCmmsMeasurements.size, batchSize.get()),
+          sizeReductionFactor = 4,
           onBatchSucceeded = onBatchSucceeded,
           onBatchSizeReduced = { oldSize, newSize ->
             batchSize.updateAndGet { minOf(it, newSize) }
@@ -700,14 +702,14 @@ class MetricsService(
           // Reuse the original requests: Kingdom may have committed before the response failed.
           val measurements =
             try {
+              val request =
+                batchCreateMeasurementsRequest {
+                  parent = measurementConsumerCreds.resourceKey.toName()
+                  requests += items.map { it.request }
+                }
+              BatchSizeErrors.checkMessageSize(request)
               kingdomRpcSemaphore.withPermit {
-                batchCreateMeasurements(
-                    batchCreateMeasurementsRequest {
-                      parent = measurementConsumerCreds.resourceKey.toName()
-                      requests += items.map { it.request }
-                    }
-                  )
-                  .measurementsList
+                batchCreateMeasurements(request).measurementsList
               }
             } catch (e: StatusException) {
               if (e.status.code == Status.Code.INVALID_ARGUMENT) {
@@ -729,6 +731,9 @@ class MetricsService(
         .catch { e ->
           if (e !is StatusException) {
             throw e
+          }
+          if (BatchSizeErrors.isMessageSizeError(e)) {
+            throw BatchSizeErrors.asPublicException(e)
           }
           throw when (e.status.code) {
               Status.Code.PERMISSION_DENIED ->
@@ -2253,10 +2258,13 @@ class MetricsService(
             internalBatchCreateMetricsRequest {
               cmmsMeasurementConsumerId = parentKey.measurementConsumerId
               requests += internalCreateMetricRequests
-            }
+            }.also(BatchSizeErrors::checkMessageSize)
           )
           .metricsList
       } catch (e: StatusException) {
+        if (BatchSizeErrors.isMessageSizeError(e)) {
+          throw BatchSizeErrors.asPublicException(e)
+        }
         throw when (e.status.code) {
             Status.Code.NOT_FOUND ->
               Status.NOT_FOUND.withDescription("Reporting set used in metrics not found.")

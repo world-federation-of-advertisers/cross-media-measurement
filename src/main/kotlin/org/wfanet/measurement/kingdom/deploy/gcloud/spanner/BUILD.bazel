@@ -37,6 +37,7 @@ kt_jvm_library(
     name = "measurements_service",
     srcs = ["SpannerMeasurementsService.kt"],
     deps = [
+        "//src/main/kotlin/org/wfanet/measurement/common/api/grpc:batch_resources",
         "//src/main/kotlin/org/wfanet/measurement/kingdom/deploy/gcloud/spanner/common",
         "//src/main/kotlin/org/wfanet/measurement/kingdom/deploy/gcloud/spanner/readers",
         "//src/main/kotlin/org/wfanet/measurement/kingdom/deploy/gcloud/spanner/writers",

@@ -54,6 +54,8 @@ import org.wfanet.measurement.access.client.v1alpha.check
 import org.wfanet.measurement.access.client.v1alpha.withForwardedTrustedCredentials
 import org.wfanet.measurement.api.v2alpha.MeasurementConsumerKey
 import org.wfanet.measurement.common.api.ResourceIds
+import org.wfanet.measurement.common.api.grpc.BatchSizeErrors
+import org.wfanet.measurement.common.api.grpc.batchResourcesWithAdaptiveBatchSize
 import org.wfanet.measurement.common.base64UrlDecode
 import org.wfanet.measurement.common.base64UrlEncode
 import org.wfanet.measurement.common.cel.CelPredicates
@@ -81,7 +83,6 @@ import org.wfanet.measurement.internal.reporting.v2.report as internalReport
 import org.wfanet.measurement.reporting.service.api.BasicReportModelLineMismatchException
 import org.wfanet.measurement.reporting.service.api.submitBatchRequests
 import org.wfanet.measurement.reporting.service.api.v2alpha.ReportScheduleInfoServerInterceptor.Companion.reportScheduleInfoFromCurrentContext
-import org.wfanet.measurement.reporting.v2alpha.BatchCreateMetricsResponse
 import org.wfanet.measurement.reporting.v2alpha.BatchGetMetricsResponse
 import org.wfanet.measurement.reporting.v2alpha.CreateMetricRequest
 import org.wfanet.measurement.reporting.v2alpha.CreateReportRequest
@@ -122,9 +123,11 @@ class ReportsService(
   private val allowSamplingIntervalWrapping: Boolean = false,
   coroutineContext: CoroutineContext = EmptyCoroutineContext,
   private val metricBatchConcurrency: Int = 16,
+  private val metricCreateBatchSize: Int = metricBatchSize,
 ) : ReportsCoroutineImplBase(coroutineContext) {
   init {
     require(metricBatchSize in 1..MAX_METRIC_BATCH_SIZE)
+    require(metricCreateBatchSize in 1..MAX_METRIC_BATCH_SIZE)
     require(metricBatchConcurrency > 0)
   }
 
@@ -594,19 +597,17 @@ class ReportsService(
         }
       }
 
-    val callRpc: suspend (List<CreateMetricRequest>) -> BatchCreateMetricsResponse = { items ->
+    val callRpc: suspend (List<CreateMetricRequest>) -> List<Metric> = { items ->
       batchCreateMetrics(request.parent, items)
     }
     val externalIdToMetricMap: Map<String, Metric> = buildMap {
       // Overlap independent metric batches; MetricsService bounds their combined Kingdom RPCs.
       submitBatchRequests(
           createMetricRequests,
-          metricBatchSize,
+          metricCreateBatchSize,
           callRpc,
           concurrency = metricBatchConcurrency,
-        ) { response ->
-          response.metricsList
-        }
+        ) { it }
         .collect { metrics: List<Metric> ->
           for (metric in metrics) {
             computeIfAbsent(checkNotNull(MetricKey.fromName(metric.name)).metricId) { metric }
@@ -797,17 +798,30 @@ class ReportsService(
   private suspend fun batchCreateMetrics(
     parent: String,
     createMetricRequests: List<CreateMetricRequest>,
-  ): BatchCreateMetricsResponse {
+  ): List<Metric> {
     return try {
+      // The saved Report supplies stable per-Metric request IDs, including on partial success.
       metricsStub
         .withForwardedTrustedCredentials()
-        .batchCreateMetrics(
-          batchCreateMetricsRequest {
-            this.parent = parent
-            requests += createMetricRequests
-          }
-        )
+        .batchResourcesWithAdaptiveBatchSize(
+          items = createMetricRequests,
+          startingBatchSize = createMetricRequests.size,
+          sizeReductionFactor = 4,
+        ) { items ->
+          batchCreateMetrics(
+              batchCreateMetricsRequest {
+                this.parent = parent
+                requests += items
+              }
+            )
+            .metricsList
+        }
+        .toList()
+        .flatten()
     } catch (e: StatusException) {
+      if (BatchSizeErrors.isMessageSizeError(e)) {
+        throw BatchSizeErrors.asPublicException(e)
+      }
       throw when (e.status.code) {
           Status.Code.PERMISSION_DENIED -> Status.PERMISSION_DENIED.withDescription(e.message)
           Status.Code.INVALID_ARGUMENT -> Status.INVALID_ARGUMENT.withDescription(e.message)

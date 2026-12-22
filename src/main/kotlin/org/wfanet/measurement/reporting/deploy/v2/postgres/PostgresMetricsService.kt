@@ -25,6 +25,7 @@ import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.toList
+import org.wfanet.measurement.common.api.grpc.BatchSizeErrors
 import org.wfanet.measurement.common.db.r2dbc.DatabaseClient
 import org.wfanet.measurement.common.db.r2dbc.postgres.SerializableErrors.withSerializableErrorRetries
 import org.wfanet.measurement.common.grpc.failGrpc
@@ -112,7 +113,7 @@ class PostgresMetricsService(
     return try {
       batchCreateMetricsResponse {
         metrics += CreateMetrics(request.requestsList).execute(client, idGenerator)
-      }
+      }.also(BatchSizeErrors::checkMessageSize)
     } catch (e: ReportingSetNotFoundException) {
       throw e.asStatusRuntimeException(Status.Code.NOT_FOUND, "Reporting Set not found.")
     } catch (e: MeasurementConsumerNotFoundException) {

@@ -20,6 +20,7 @@ import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.EmptyCoroutineContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import org.wfanet.measurement.common.api.grpc.BatchSizeErrors
 import org.wfanet.measurement.common.grpc.grpcRequire
 import org.wfanet.measurement.common.identity.ExternalId
 import org.wfanet.measurement.common.identity.IdGenerator
@@ -263,7 +264,7 @@ class SpannerMeasurementsService(
     try {
       return batchCreateMeasurementsResponse {
         measurements += CreateMeasurements(request.requestsList).execute(client, idGenerator)
-      }
+      }.also(BatchSizeErrors::checkMessageSize)
     } catch (e: CertificateIsInvalidException) {
       throw e.asStatusRuntimeException(Status.Code.FAILED_PRECONDITION, "Certificate is invalid.")
     } catch (e: MeasurementConsumerNotFoundException) {

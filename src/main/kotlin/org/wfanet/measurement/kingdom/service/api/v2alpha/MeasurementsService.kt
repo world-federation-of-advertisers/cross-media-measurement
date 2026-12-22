@@ -478,7 +478,7 @@ class MeasurementsService(
             batchCreateMeasurementsRequest {
               externalMeasurementConsumerId = apiIdToExternalId(parentKey.measurementConsumerId)
               requests += internalCreateMeasurementRequests
-            }
+            }.also(BatchSizeErrors::checkMessageSize)
           )
           .measurementsList
       } catch (ex: StatusException) {
@@ -503,7 +503,7 @@ class MeasurementsService(
             request.requestsList.getOrNull(index)?.requestId.orEmpty(),
           )
       }
-    }
+    }.also(BatchSizeErrors::checkMessageSize)
   }
 
   override suspend fun batchGetMeasurements(

@@ -29,10 +29,12 @@ object AdaptiveRequestSize {
     minimumSize: Int,
     shouldReduceSize: (StatusException) -> Boolean,
     onSizeReduced: (oldSize: Int, newSize: Int) -> Unit,
+    sizeReductionFactor: Int = 2,
     callRpc: suspend (size: Int) -> T,
   ): Result<T> {
     require(minimumSize >= 1) { "minimumSize must be at least 1" }
     require(startingSize >= minimumSize) { "startingSize must be >= minimumSize" }
+    require(sizeReductionFactor >= 2) { "sizeReductionFactor must be at least 2" }
     var size = startingSize
     while (true) {
       coroutineContext.ensureActive()
@@ -40,7 +42,7 @@ object AdaptiveRequestSize {
         return Result(callRpc(size), size)
       } catch (e: StatusException) {
         if (!shouldReduceSize(e) || size <= minimumSize) throw e
-        val reducedSize = (size / 2).coerceAtLeast(minimumSize)
+        val reducedSize = (size / sizeReductionFactor).coerceAtLeast(minimumSize)
         onSizeReduced(size, reducedSize)
         size = reducedSize
       }

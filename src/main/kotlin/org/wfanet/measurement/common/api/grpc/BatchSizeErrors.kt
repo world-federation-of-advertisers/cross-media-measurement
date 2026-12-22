@@ -16,6 +16,7 @@
 
 package org.wfanet.measurement.common.api.grpc
 
+import com.google.protobuf.Message
 import com.google.rpc.ErrorInfo
 import io.grpc.Status
 import io.grpc.StatusException
@@ -27,6 +28,16 @@ import org.wfanet.measurement.common.grpc.errorInfo
 object BatchSizeErrors {
   const val DOMAIN = "halo.wfanet.org"
   const val REASON = "BATCH_TOO_LARGE"
+
+  private const val GRPC_MESSAGE_LIMIT_BYTES = 4 * 1024 * 1024
+
+  /** Checks the serialized protobuf against gRPC's default receive limit before sending it. */
+  fun checkMessageSize(message: Message) {
+    if (message.serializedSize > GRPC_MESSAGE_LIMIT_BYTES) {
+      val error = asPublicException()
+      throw error.status.asException(error.trailers)
+    }
+  }
 
   fun isMessageSizeError(exception: StatusException): Boolean {
     if (exception.status.code != Status.Code.RESOURCE_EXHAUSTED) {
@@ -43,7 +54,7 @@ object BatchSizeErrors {
   }
 
   /** Constructs a public size error without forwarding internal descriptions or metadata. */
-  fun asPublicException(cause: StatusException): StatusRuntimeException {
+  fun asPublicException(cause: StatusException? = null): StatusRuntimeException {
     return Status.RESOURCE_EXHAUSTED.withDescription(
         "Batch request or response is too large. Retry with fewer resources."
       )

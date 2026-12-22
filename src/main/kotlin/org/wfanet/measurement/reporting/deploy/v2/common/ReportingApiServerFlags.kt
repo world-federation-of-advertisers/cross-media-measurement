@@ -183,21 +183,27 @@ class ReportingApiServerFlags {
   var systemMeasurementConsumerName: String? = null
     private set
 
-  // A Metric can expand into several Measurements and filter rows. Smaller batches shorten
-  // database transactions and the number of measurement-creation waves inside one public RPC.
+  // An explicit size continues to apply to both creates and reads.
   @set:CommandLine.Option(
     names = ["--reporting-metric-batch-size"],
     description =
       [
-        "Maximum number of Metrics per Reporting BatchCreateMetrics or BatchGetMetrics request (1-1000)."
+        "Maximum number of Metrics per Reporting batch request (1-1000). Defaults to 1000 for creates and 8 for reads."
       ],
-    defaultValue = "8",
   )
-  var reportingMetricBatchSize: Int = 8
+  var reportingMetricBatchSizeOverride: Int? = null
     private set(value) {
-      require(value in 1..1000) { "--reporting-metric-batch-size must be between 1 and 1000" }
+      require(value == null || value in 1..1000) {
+        "--reporting-metric-batch-size must be between 1 and 1000"
+      }
       field = value
     }
+
+  val reportingMetricBatchSize: Int
+    get() = reportingMetricBatchSizeOverride ?: 8
+
+  val reportingMetricCreateBatchSize: Int
+    get() = reportingMetricBatchSizeOverride ?: 1000
 
   @set:CommandLine.Option(
     names = ["--reporting-metric-batch-concurrency"],
@@ -213,15 +219,14 @@ class ReportingApiServerFlags {
       field = value
     }
 
-  // Create requests carry encrypted requisitions. Small batches leave headroom for large
-  // EventGroup selections; adaptive size reduction also covers larger configured batches.
+  // Small Measurements can use the full batch. Large encrypted requisitions trigger size reduction.
   @set:CommandLine.Option(
     names = ["--kingdom-measurement-create-batch-size"],
     description =
       ["Maximum number of Measurements per Kingdom BatchCreateMeasurements request (1-50)."],
-    defaultValue = "2",
+    defaultValue = "50",
   )
-  var kingdomMeasurementCreateBatchSize: Int = 2
+  var kingdomMeasurementCreateBatchSize: Int = 50
     private set(value) {
       require(value in 1..50) { "--kingdom-measurement-create-batch-size must be between 1 and 50" }
       field = value

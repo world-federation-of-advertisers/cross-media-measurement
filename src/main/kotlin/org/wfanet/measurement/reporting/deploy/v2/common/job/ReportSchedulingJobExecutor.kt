@@ -175,6 +175,7 @@ private fun run(
         authorization,
         SecureRandom().asKotlinRandom(),
         metricBatchSize = reportingApiServerFlags.reportingMetricBatchSize,
+        metricCreateBatchSize = reportingApiServerFlags.reportingMetricCreateBatchSize,
         metricBatchConcurrency = reportingApiServerFlags.reportingMetricBatchConcurrency,
       )
       .withTrustedPrincipalAuthentication()

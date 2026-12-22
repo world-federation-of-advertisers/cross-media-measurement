@@ -45,6 +45,46 @@ import org.wfanet.measurement.common.grpc.errorInfo
 @RunWith(JUnit4::class)
 class BatchResourcesTest {
   @Test
+  fun `create batches quarter on size errors and retain their successful size`() = runTest {
+    val calls = mutableListOf<Int>()
+    val items = (1..50).toList()
+    val responses =
+      FakeStub()
+        .batchResourcesWithAdaptiveBatchSize(
+          items,
+          startingBatchSize = 50,
+          sizeReductionFactor = 4,
+        ) { batch ->
+          calls += batch.size
+          if (batch.size > 3) {
+            val error = BatchSizeErrors.asPublicException()
+            throw error.status.asException(error.trailers)
+          }
+          batch.map { StringValue.of(it.toString()) }
+        }
+        .toList()
+
+    assertThat(calls).containsExactlyElementsIn(listOf(50, 12) + List(16) { 3 } + 2).inOrder()
+    assertThat(responses.flatten().map { it.value })
+      .containsExactlyElementsIn(items.map { it.toString() })
+      .inOrder()
+  }
+
+  @Test
+  fun `size check permits the exact receive limit and classifies larger messages`() {
+    val limit = 4 * 1024 * 1024
+    // StringValue has one field tag and a four-byte length prefix at this size.
+    val largest = StringValue.of("x".repeat(limit - 5))
+    assertThat(largest.serializedSize).isEqualTo(limit)
+    BatchSizeErrors.checkMessageSize(largest)
+    val exception =
+      assertFailsWith<StatusException> {
+        BatchSizeErrors.checkMessageSize(StringValue.of(largest.value + "x"))
+      }
+    assertThat(BatchSizeErrors.isMessageSizeError(exception)).isTrue()
+  }
+
+  @Test
   fun `batches return every resource in input order`() = runTest {
     val calls = mutableListOf<List<Int>>()
     val results =
