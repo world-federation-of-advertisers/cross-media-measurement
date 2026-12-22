@@ -3658,6 +3658,31 @@ abstract class EventGroupsServiceTest<T : EventGroupsCoroutineImplBase> {
     }
 
   @Test
+  fun `streamEventGroups returns hierarchy details when relatives are outside the result`() =
+    runBlocking<Unit> {
+      val request = newHierarchicalCreateRequest().withCreativePath("123", "456", "789")
+      val (root, parent) = createHierarchyParents(request)
+      eventGroupsService.createEventGroup(request)
+
+      val expected = fetchEventGroup(parent)
+      assertThat(expected.externalParentEventGroupId).isEqualTo(root.externalEventGroupId)
+      assertThat(expected.hasChildren).isTrue()
+      assertThat(expected.entityMetadata.fieldsMap).doesNotContainKey("campaign_name")
+      assertThat(expected.effectiveEntityMetadata.getFieldsOrThrow("campaign_name"))
+        .isEqualTo(root.entityMetadata.getFieldsOrThrow("campaign_name"))
+
+      val byType = filter {
+        externalMeasurementConsumerId = parent.externalMeasurementConsumerId
+        entityTypeIn += parent.entityKey.entityType
+      }
+      val byPath = byType.copy { entityPathStartsWith += root.entityPathList }
+      for (scope in listOf(byType, byPath)) {
+        val stream = streamEventGroupsRequest { filter = scope }
+        assertThat(eventGroupsService.streamEventGroups(stream).single()).isEqualTo(expected)
+      }
+    }
+
+  @Test
   fun `getEventGroup falls back to local metadata when an ACTIVE owner omits a key`() =
     runBlocking<Unit> {
       val request = newHierarchicalCreateRequest()
@@ -4111,6 +4136,7 @@ abstract class EventGroupsServiceTest<T : EventGroupsCoroutineImplBase> {
 
     assertThat(replayedParent.externalEventGroupId).isEqualTo(parent.externalEventGroupId)
     assertThat(replayedParent.hasChildren).isTrue()
+    assertThat(replayedParent).isEqualTo(fetchEventGroup(parent))
     assertThat(newChild.externalParentEventGroupId).isEqualTo(parent.externalEventGroupId)
   }
 

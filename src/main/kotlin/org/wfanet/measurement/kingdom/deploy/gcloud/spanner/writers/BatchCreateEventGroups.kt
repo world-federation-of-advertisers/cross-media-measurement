@@ -71,13 +71,13 @@ class BatchCreateEventGroups(private val request: BatchCreateEventGroupsRequest)
               ExternalId(subRequest.eventGroup.externalMeasurementConsumerId)
             )
 
-        EventGroupHierarchyWriter.Creation(subRequest, measurementConsumerId, batchIndex = index)
+        EventGroupHierarchyMutations.Creation(subRequest, measurementConsumerId, batchIndex = index)
       }
 
-    val writer = EventGroupHierarchyWriter(this, dataProviderId)
-    val created = writer.create(creations).iterator()
+    val mutations = EventGroupHierarchyMutations(this, dataProviderId)
+    val created = mutations.create(creations).iterator()
     val rows = request.requestsList.map { existingEventGroups[it.requestId] ?: created.next() }
-    return batchCreateEventGroupsResponse { eventGroups += writer.withHierarchyDetails(rows) }
+    return batchCreateEventGroupsResponse { eventGroups += mutations.buildEventGroups(rows) }
   }
 
   override fun ResultScope<BatchCreateEventGroupsResponse>.buildResult():
@@ -91,7 +91,7 @@ class BatchCreateEventGroups(private val request: BatchCreateEventGroupsRequest)
           } else {
             val commitTime: Timestamp = commitTimestamp.toProto()
             it.copy {
-              createTime = commitTime
+              if (!it.hasCreateTime()) createTime = commitTime
               updateTime = commitTime
             }
           }

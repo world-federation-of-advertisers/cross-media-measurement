@@ -17,7 +17,8 @@ package org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common
 import org.wfanet.measurement.internal.kingdom.EventGroup
 import org.wfanet.measurement.internal.kingdom.EventGroupKt.entityKey
 
-object EventGroupHierarchyPath {
+/** Encoding and validation of EventGroup entity paths. */
+object EntityPath {
   private val URL_SAFE_ID = Regex("[A-Za-z0-9._~-]+")
 
   fun isUrlSafeId(id: String): Boolean = URL_SAFE_ID.matches(id)

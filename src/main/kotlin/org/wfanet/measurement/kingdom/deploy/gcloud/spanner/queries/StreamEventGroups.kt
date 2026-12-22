@@ -17,9 +17,14 @@ package org.wfanet.measurement.kingdom.deploy.gcloud.spanner.queries
 import com.google.cloud.Timestamp
 import com.google.cloud.spanner.Statement
 import com.google.cloud.spanner.Type
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
+import org.wfanet.measurement.common.identity.ExternalId
 import org.wfanet.measurement.common.identity.InternalId
 import org.wfanet.measurement.gcloud.common.toCloudDate
 import org.wfanet.measurement.gcloud.common.toGcloudTimestamp
+import org.wfanet.measurement.gcloud.spanner.AsyncDatabaseClient
 import org.wfanet.measurement.gcloud.spanner.appendClause
 import org.wfanet.measurement.gcloud.spanner.bind
 import org.wfanet.measurement.gcloud.spanner.set
@@ -31,26 +36,26 @@ import org.wfanet.measurement.internal.kingdom.EventGroup
 import org.wfanet.measurement.internal.kingdom.EventGroupHierarchyDetails.Level
 import org.wfanet.measurement.internal.kingdom.EventGroupKey
 import org.wfanet.measurement.internal.kingdom.StreamEventGroupsRequest
-import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.EventGroupHierarchyPath
+import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.EntityPath
+import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.readers.EventGroupHierarchyResolver
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.readers.EventGroupReader
 
 class StreamEventGroups(
-  requestFilter: StreamEventGroupsRequest.Filter,
+  private val requestFilter: StreamEventGroupsRequest.Filter,
   private val orderBy: StreamEventGroupsRequest.OrderBy,
-  view: EventGroup.View,
+  private val view: EventGroup.View,
   private val internalDataProviderId: InternalId?,
   private val internalMeasurementConsumerId: InternalId?,
-  limit: Int = 0,
-  hierarchyFilter: HierarchyFilter? = null,
-) : SimpleSpannerQuery<EventGroupReader.Result>() {
-  data class ParentPath(
+  private val limit: Int = 0,
+) : SpannerQuery<EventGroup> {
+  private data class ParentPath(
     val dataProviderId: InternalId,
     val measurementConsumerId: InternalId,
     val path: List<EventGroup.EntityKey>,
     val childType: String,
   )
 
-  data class HierarchyFilter(
+  private data class HierarchyFilter(
     val pathPrefix: List<EventGroup.EntityKey>,
     val parents: List<ParentPath>,
   )
@@ -71,7 +76,80 @@ class StreamEventGroups(
     if (includeDeleted) "IF(State = @$DELETED_STATE, NULL, DataAvailabilityStartTime)"
     else "DataAvailabilityStartTime"
 
-  override val reader =
+  override fun execute(readContext: AsyncDatabaseClient.ReadContext): Flow<EventGroup> = flow {
+    val hierarchy = EventGroupHierarchyResolver(readContext)
+    val parents = resolveHierarchyParents(readContext, requestFilter, hierarchy)
+    if (requestFilter.parentEventGroupInCount > 0 && parents.isEmpty()) return@flow
+    val filter =
+      if (requestFilter.entityPathStartsWithCount > 0 || parents.isNotEmpty()) {
+        HierarchyFilter(requestFilter.entityPathStartsWithList, parents)
+      } else null
+    emitAll(buildReader(filter).readEventGroups(readContext, hierarchy))
+  }
+
+  private suspend fun resolveHierarchyParents(
+    transaction: AsyncDatabaseClient.ReadContext,
+    filter: StreamEventGroupsRequest.Filter,
+    hierarchy: EventGroupHierarchyResolver,
+  ): List<ParentPath> {
+    if (filter.parentEventGroupInCount == 0) return emptyList()
+    val (consumerKeys, providerKeys) =
+      filter.parentEventGroupInList.partition { it.externalMeasurementConsumerId != 0L }
+    val parentRows = buildList {
+      val scopedConsumerKeys =
+        consumerKeys.filter { filter.includesMeasurementConsumer(it.externalMeasurementConsumerId) }
+      if (scopedConsumerKeys.isNotEmpty()) {
+        addAll(
+          EventGroupReader()
+            .batchReadByMeasurementConsumer(transaction, scopedConsumerKeys.distinct())
+        )
+      }
+      for ((providerId, keys) in providerKeys.groupBy { it.externalDataProviderId }) {
+        if (!filter.includesDataProvider(providerId)) continue
+        addAll(
+          EventGroupReader()
+            .batchReadByExternalIds(
+              transaction,
+              ExternalId(providerId),
+              keys.map { ExternalId(it.externalEventGroupId) }.distinct(),
+            )
+            .values
+        )
+      }
+    }
+    val eligibleParents =
+      parentRows.filter { row ->
+        val parent = row.eventGroup
+        parent.state == EventGroup.State.ACTIVE &&
+          parent.entityPathCount > 0 &&
+          filter.includesDataProvider(parent.externalDataProviderId) &&
+          filter.includesMeasurementConsumer(parent.externalMeasurementConsumerId)
+      }
+    hierarchy.loadLevels(eligibleParents.mapTo(mutableSetOf()) { it.internalDataProviderId })
+    return eligibleParents
+      .mapNotNull { row ->
+        val parent = row.eventGroup
+        val path = parent.entityPathList
+        val levels =
+          hierarchy.levels(row.internalDataProviderId).activeByType[parent.entityKey.entityType]
+        val childType = levels?.getOrNull(path.size)?.entityType ?: return@mapNotNull null
+        ParentPath(row.internalDataProviderId, row.internalMeasurementConsumerId, path, childType)
+      }
+      .distinct()
+  }
+
+  private fun StreamEventGroupsRequest.Filter.includesDataProvider(providerId: Long): Boolean =
+    (externalDataProviderId == 0L || providerId == externalDataProviderId) &&
+      (externalDataProviderIdInCount == 0 || providerId in externalDataProviderIdInList)
+
+  private fun StreamEventGroupsRequest.Filter.includesMeasurementConsumer(
+    consumerId: Long
+  ): Boolean =
+    (externalMeasurementConsumerId == 0L || consumerId == externalMeasurementConsumerId) &&
+      (externalMeasurementConsumerIdInCount == 0 ||
+        consumerId in externalMeasurementConsumerIdInList)
+
+  private fun buildReader(hierarchyFilter: HierarchyFilter?): EventGroupReader =
     when {
       requestFilter.metadataSearchQuery.isNotEmpty() -> EventGroupReader(view)
       hierarchyFilter != null ->
@@ -116,7 +194,7 @@ class StreamEventGroups(
     buildList {
       add("EventGroups.EntityPath IS NOT NULL")
       if (filter.pathPrefix.isNotEmpty()) {
-        bind(HIERARCHY_PREFIX).to(EventGroupHierarchyPath.encode(filter.pathPrefix))
+        bind(HIERARCHY_PREFIX).to(EntityPath.encode(filter.pathPrefix))
         add("STARTS_WITH(EventGroups.EntityPath, @$HIERARCHY_PREFIX)")
       }
       if (filter.parents.isEmpty()) {
@@ -161,7 +239,7 @@ class StreamEventGroups(
                 set("DataProviderId").to(parent.dataProviderId.value)
                 set("MeasurementConsumerId").to(parent.measurementConsumerId.value)
                 set("ChildType").to(parent.childType)
-                set("PathPrefix").to(EventGroupHierarchyPath.encode(parent.path))
+                set("PathPrefix").to(EntityPath.encode(parent.path))
               }
             },
           )

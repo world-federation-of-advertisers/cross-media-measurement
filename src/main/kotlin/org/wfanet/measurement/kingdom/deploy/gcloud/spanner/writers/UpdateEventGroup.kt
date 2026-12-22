@@ -31,6 +31,7 @@ import org.wfanet.measurement.gcloud.spanner.to
 import org.wfanet.measurement.internal.kingdom.EventGroup
 import org.wfanet.measurement.internal.kingdom.EventGroupDetails
 import org.wfanet.measurement.internal.kingdom.EventGroupKt
+import org.wfanet.measurement.internal.kingdom.EventGroupOrBuilder
 import org.wfanet.measurement.internal.kingdom.MediaType
 import org.wfanet.measurement.internal.kingdom.copy
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.EventGroupHierarchyConflictException
@@ -40,7 +41,7 @@ import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.EventGroupSta
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.InvalidFieldValueException
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.KingdomInternalException
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.effectiveEventGroupPath
-import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.readers.EventGroupHierarchyReader
+import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.readers.EventGroupHierarchyResolver
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.readers.EventGroupReader
 
 /**
@@ -60,10 +61,10 @@ class UpdateEventGroup(private val request: EventGroup) : SpannerWriter<EventGro
 
     val result: EventGroupReader.Result =
       EventGroupReader()
-        .readByDataProvider(transactionContext, externalDataProviderId, externalEventGroupId)
+        .readStoredByDataProvider(transactionContext, externalDataProviderId, externalEventGroupId)
         ?: throw EventGroupNotFoundException(externalDataProviderId, externalEventGroupId)
 
-    return EventGroupHierarchyWriter(this, result.internalDataProviderId)
+    return EventGroupHierarchyMutations(this, result.internalDataProviderId)
       .update(listOf(EventGroupUpdate(request, result)))
       .single()
   }
@@ -79,8 +80,8 @@ internal data class EventGroupUpdate(
   val batchIndex: Int? = null,
 ) {
   suspend fun validate(
-    hierarchy: EventGroupHierarchyReader,
-    previous: EventGroup,
+    hierarchy: EventGroupHierarchyResolver,
+    previous: EventGroupOrBuilder,
   ): List<EventGroup.EntityKey> {
     val externalEventGroupId = ExternalId(request.externalEventGroupId)
     val externalMeasurementConsumerId = ExternalId(request.externalMeasurementConsumerId)
@@ -105,12 +106,12 @@ internal data class EventGroupUpdate(
   }
 }
 
-/** Buffers the row mutation and returns the updated EventGroup before commit. */
+/** Buffers the mutation and prepares the response for hierarchy resolution. */
 internal fun SpannerWriter.TransactionScope.bufferEventGroupUpdate(
   request: EventGroup,
   result: EventGroupReader.Result,
   effectivePath: List<EventGroup.EntityKey>,
-): EventGroup {
+): EventGroup.Builder {
   val providedEventGroupId: String? = request.providedEventGroupId.ifBlank { null }
 
   transactionContext.bufferUpdateMutation(Table.EVENT_GROUPS) {
@@ -148,13 +149,13 @@ internal fun SpannerWriter.TransactionScope.bufferEventGroupUpdate(
     set("EntityMetadata").to(entityMetadataValue)
   }
 
-  return request.copy {
+  return request.toBuilder().apply {
     clearEffectiveEntityMetadata()
     clearExternalParentEventGroupId()
     clearHasChildren()
     // An update can omit its immutable path. Return the effective path without backfilling it.
-    entityPath.clear()
-    entityPath += effectivePath
+    clearEntityPath()
+    addAllEntityPath(effectivePath)
     if (!request.hasEntityKey()) {
       entityKey = EventGroupKt.entityKey { entityType = Table.DEFAULT_ENTITY_TYPE }
     }
@@ -164,8 +165,8 @@ internal fun SpannerWriter.TransactionScope.bufferEventGroupUpdate(
 private suspend fun validateHierarchyIdentity(
   request: EventGroup,
   result: EventGroupReader.Result,
-  previous: EventGroup,
-  hierarchy: EventGroupHierarchyReader,
+  previous: EventGroupOrBuilder,
+  hierarchy: EventGroupHierarchyResolver,
   eventGroupField: String,
 ): List<EventGroup.EntityKey> {
   val existing = result.eventGroup
@@ -250,7 +251,7 @@ internal fun AsyncDatabaseClient.TransactionContext.syncMediaTypes(
 }
 
 /** Entity type persisted by the create and update writers when the request omits its key. */
-internal val EventGroup.storedEntityType: String
+internal val EventGroupOrBuilder.storedEntityType: String
   get() = if (hasEntityKey()) entityKey.entityType else Table.DEFAULT_ENTITY_TYPE
 
 internal object Table {

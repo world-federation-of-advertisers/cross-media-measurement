@@ -58,7 +58,7 @@ class CreateEventGroup(private val request: CreateEventGroupRequest) :
       DataProviderReader.readDataProviderId(transactionContext, externalDataProviderId)
         ?: throw DataProviderNotFoundException(externalDataProviderId)
 
-    val writer = EventGroupHierarchyWriter(this, dataProviderId)
+    val mutations = EventGroupHierarchyMutations(this, dataProviderId)
     val existing =
       if (request.requestId.isEmpty()) null
       else
@@ -66,8 +66,10 @@ class CreateEventGroup(private val request: CreateEventGroupRequest) :
           .readByCreateRequestId(transactionContext, dataProviderId, request.requestId)
     val rows =
       existing?.let { listOf(it) }
-        ?: writer.create(listOf(EventGroupHierarchyWriter.Creation(request, measurementConsumerId)))
-    return writer.withHierarchyDetails(rows).single()
+        ?: mutations.create(
+          listOf(EventGroupHierarchyMutations.Creation(request, measurementConsumerId))
+        )
+    return mutations.buildEventGroups(rows).single()
   }
 
   override fun ResultScope<EventGroup>.buildResult(): EventGroup {
@@ -141,7 +143,7 @@ internal fun SpannerWriter.TransactionScope.createEventGroup(
   )
 
   val eventGroup =
-    request.eventGroup.copy {
+    request.eventGroup.toBuilder().apply {
       this.externalEventGroupId = externalEventGroupId.value
       this.state = EventGroup.State.ACTIVE
       clearEffectiveEntityMetadata()

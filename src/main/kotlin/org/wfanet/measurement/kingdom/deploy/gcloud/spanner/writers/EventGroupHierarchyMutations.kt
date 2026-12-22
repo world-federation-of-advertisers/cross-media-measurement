@@ -23,21 +23,21 @@ import org.wfanet.measurement.gcloud.spanner.to
 import org.wfanet.measurement.internal.kingdom.CreateEventGroupRequest
 import org.wfanet.measurement.internal.kingdom.EventGroup
 import org.wfanet.measurement.internal.kingdom.EventGroupHierarchyDetails.Level
-import org.wfanet.measurement.internal.kingdom.copy
+import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.EntityPath
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.EventGroupHierarchyConflictException
-import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.EventGroupHierarchyPath
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.InvalidFieldValueException
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.effectiveEventGroupPath
-import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.readers.EventGroupHierarchyReader
+import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.readers.EventGroupHierarchyResolver
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.readers.EventGroupReader
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.readers.EventGroupReader.HierarchyKey
 
-/** Validates hierarchy writes and buffers their mutations in a single transaction. */
-internal class EventGroupHierarchyWriter(
+/** Validation and buffered mutations for EventGroup hierarchies in one transaction. */
+internal class EventGroupHierarchyMutations(
   private val transaction: SpannerWriter.TransactionScope,
   private val dataProviderId: InternalId,
 ) {
-  private val hierarchy = EventGroupHierarchyReader(transaction.transactionContext)
+  private val hierarchy = EventGroupHierarchyResolver(transaction.transactionContext)
+  private val updatedLeafIds = mutableSetOf<InternalId>()
 
   data class Creation(
     val request: CreateEventGroupRequest,
@@ -95,7 +95,7 @@ internal class EventGroupHierarchyWriter(
         dataProviderId,
         creation.measurementConsumerId,
         creation.request,
-        entityPath = member?.path?.let(EventGroupHierarchyPath::encode),
+        entityPath = member?.path?.let(EntityPath::encode),
         isLeaf = member == null || member !in parentsWithChildren,
       )
     }
@@ -118,62 +118,17 @@ internal class EventGroupHierarchyWriter(
         update.request.mediaTypesList.toSet(),
       )
     }
-    val results =
-      validated.map { (update, path) ->
-        transaction.bufferEventGroupUpdate(update.request, update.stored, path)
-      }
     val rows =
-      updates.zip(results) { update, result ->
-        update.stored.copy(eventGroup = result.copy { state = update.stored.eventGroup.state })
+      validated.map { (update, path) ->
+        val builder = transaction.bufferEventGroupUpdate(update.request, update.stored, path)
+        update.stored.copy(builder = builder)
       }
-    val resolved = withHierarchyDetails(rows)
-    return results.zip(resolved) { result, details ->
-      result.copy {
-        entityPath.clear()
-        entityPath += details.entityPathList
-        externalParentEventGroupId = details.externalParentEventGroupId
-        hasChildren = details.hasChildren
-        clearEffectiveEntityMetadata()
-        if (details.hasEffectiveEntityMetadata()) {
-          effectiveEntityMetadata = details.effectiveEntityMetadata
-        }
-      }
-    }
+    return buildEventGroups(rows)
   }
 
-  /** Resolves the response from this transaction's snapshot and the rows in the batch. */
-  suspend fun withHierarchyDetails(rows: List<EventGroupReader.Result>): List<EventGroup> {
-    val activeRows = rows.filter { it.eventGroup.state == EventGroup.State.ACTIVE }
-    val members =
-      activeRows.associateBy {
-        HierarchyKey(it.internalMeasurementConsumerId, it.eventGroup.entityKey)
-      }
-    val reader =
-      EventGroupHierarchyReader(
-        loadLevels = hierarchy::levels,
-        readMembers = { providerId, keys ->
-          val local = members.filterKeys(keys::contains)
-          EventGroupReader()
-            .readHierarchyMembers(transaction.transactionContext, providerId, keys - local.keys) +
-            local
-        },
-        readChildren = { providerId, consumerId, entityType, paths ->
-          EventGroupReader()
-            .readHierarchyChildCandidates(
-              transaction.transactionContext,
-              providerId,
-              consumerId,
-              entityType,
-              paths,
-            ) +
-            activeRows.filter {
-              it.internalMeasurementConsumerId == consumerId &&
-                it.eventGroup.entityKey.entityType == entityType
-            }
-        },
-      )
-    return reader.withHierarchyDetails(rows)
-  }
+  /** Includes the batch's own buffered writes, which are not visible to Spanner reads. */
+  suspend fun buildEventGroups(rows: List<EventGroupReader.Result>): List<EventGroup> =
+    hierarchy.buildEventGroups(rows, pendingUpdateTimes = updatedLeafIds)
 
   suspend fun prepareDeletion(row: EventGroupReader.Result): List<EventGroup.EntityKey> {
     val configuration = hierarchy.levels(dataProviderId)
@@ -203,6 +158,7 @@ internal class EventGroupHierarchyWriter(
 
   private fun updateLeaf(row: EventGroupReader.Result, isLeaf: Boolean) {
     if (row.isLeaf == isLeaf) return
+    updatedLeafIds.add(row.internalEventGroupId)
     transaction.transactionContext.bufferUpdateMutation(Table.EVENT_GROUPS) {
       set("DataProviderId").to(dataProviderId)
       set("EventGroupId").to(row.internalEventGroupId)
@@ -260,7 +216,7 @@ internal class EventGroupHierarchyWriter(
             dataProviderId,
             measurementConsumerId,
             entityType,
-            parents.map { EventGroupHierarchyPath.encode(it.path) },
+            parents.map { EntityPath.encode(it.path) },
           )
       for (row in candidates) {
         val path = effectiveEventGroupPath(row.eventGroup, hierarchies) ?: continue
@@ -292,7 +248,7 @@ internal class EventGroupHierarchyWriter(
     if (
       suppliedPath.map { it.entityType } != expectedLevels.map { it.entityType } ||
         suppliedPath.lastOrNull() != eventGroup.entityKey ||
-        suppliedPath.any { !EventGroupHierarchyPath.isUrlSafeId(it.entityId) }
+        suppliedPath.any { !EntityPath.isUrlSafeId(it.entityId) }
     ) {
       throw InvalidFieldValueException(pathField) {
         "$it must follow the hierarchy from the root, end at the entity key, and contain URL-safe IDs."
@@ -308,8 +264,8 @@ internal class EventGroupHierarchyWriter(
         }
       }
     }
-    val encodedPath = EventGroupHierarchyPath.encode(suppliedPath)
-    if (!EventGroupHierarchyPath.fitsIndexKey(eventGroup.entityKey.entityType, encodedPath)) {
+    val encodedPath = EntityPath.encode(suppliedPath)
+    if (!EntityPath.fitsIndexKey(eventGroup.entityKey.entityType, encodedPath)) {
       throw InvalidFieldValueException(pathField) {
         "$it exceeds the Spanner index key size limit."
       }
@@ -319,11 +275,11 @@ internal class EventGroupHierarchyWriter(
 }
 
 internal fun EventGroup.validateEntityKey(fieldPath: String) {
-  if (!EventGroupHierarchyPath.isUrlSafeId(storedEntityType)) {
+  if (!EntityPath.isUrlSafeId(storedEntityType)) {
     throw InvalidFieldValueException("$fieldPath.entity_type") { "$it must be URL-safe." }
   }
   if (entityKey.entityId.isEmpty() && storedEntityType == Table.DEFAULT_ENTITY_TYPE) return
-  if (!EventGroupHierarchyPath.isUrlSafeId(entityKey.entityId)) {
+  if (!EntityPath.isUrlSafeId(entityKey.entityId)) {
     throw InvalidFieldValueException("$fieldPath.entity_id") {
       "$it must be URL-safe and may be omitted only for campaigns."
     }

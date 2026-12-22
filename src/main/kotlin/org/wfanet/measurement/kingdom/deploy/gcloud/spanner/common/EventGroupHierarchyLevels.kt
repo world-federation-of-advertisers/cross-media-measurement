@@ -15,14 +15,11 @@
 package org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common
 
 import com.google.protobuf.Value
-import org.wfanet.measurement.common.identity.InternalId
-import org.wfanet.measurement.gcloud.spanner.AsyncDatabaseClient
-import org.wfanet.measurement.gcloud.spanner.bind
-import org.wfanet.measurement.gcloud.spanner.statement
 import org.wfanet.measurement.internal.kingdom.EventGroup
 import org.wfanet.measurement.internal.kingdom.EventGroupHierarchyDetails
 import org.wfanet.measurement.internal.kingdom.EventGroupHierarchyDetails.Level
 import org.wfanet.measurement.internal.kingdom.EventGroupKt.entityKey
+import org.wfanet.measurement.internal.kingdom.EventGroupOrBuilder
 
 /** Active prefixes and pending entity types for one DataProvider at a single snapshot. */
 class EventGroupHierarchyLevels(
@@ -36,55 +33,35 @@ class EventGroupHierarchyLevels(
       )
     }
   }
-}
 
-suspend fun readHierarchyLevels(
-  readContext: AsyncDatabaseClient.ReadContext,
-  dataProviderId: InternalId,
-): EventGroupHierarchyLevels {
-  val query =
-    statement(
-      """
-      SELECT EventGroupHierarchyDetails
-      FROM EventGroupHierarchies
-      WHERE DataProviderId = @dataProviderId
-      """
-        .trimIndent()
-    ) {
-      bind("dataProviderId" to dataProviderId)
-    }
-  val activeByType = mutableMapOf<String, List<Level>>()
-  val pendingTypes = mutableSetOf<String>()
-  readContext.executeQuery(query).collect { row ->
-    val levels =
-      row
-        .getProtoMessage(
-          "EventGroupHierarchyDetails",
-          EventGroupHierarchyDetails.getDefaultInstance(),
-        )
-        .levelsList
-    val activePrefix = levels.takeWhile { it.state == Level.State.ACTIVE }
-    for ((index, level) in levels.withIndex()) {
-      val type = level.entityType
-      check(EventGroupHierarchyPath.isUrlSafeId(type)) {
-        "A hierarchy entity type must be URL-safe."
+  companion object {
+    fun from(hierarchies: List<EventGroupHierarchyDetails>): EventGroupHierarchyLevels {
+      val activeByType = mutableMapOf<String, List<Level>>()
+      val pendingTypes = mutableSetOf<String>()
+      for (hierarchy in hierarchies) {
+        val levels = hierarchy.levelsList
+        val activePrefix = levels.takeWhile { it.state == Level.State.ACTIVE }
+        for ((index, level) in levels.withIndex()) {
+          val type = level.entityType
+          check(EntityPath.isUrlSafeId(type)) { "A hierarchy entity type must be URL-safe." }
+          check(type !in activeByType && type !in pendingTypes) {
+            "An entity type occurs more than once in the hierarchy configuration."
+          }
+          if (index < activePrefix.size) {
+            activeByType[type] = activePrefix
+          } else {
+            pendingTypes.add(type)
+          }
+        }
       }
-      check(type !in activeByType && type !in pendingTypes) {
-        "An entity type occurs more than once in the hierarchy configuration."
-      }
-      if (index < activePrefix.size) {
-        activeByType[type] = activePrefix
-      } else {
-        pendingTypes.add(type)
-      }
+      return EventGroupHierarchyLevels(activeByType, pendingTypes)
     }
   }
-  return EventGroupHierarchyLevels(activeByType, pendingTypes)
 }
 
 /** Uses a stored path when present or derives one from the configured legacy ID keys. */
 fun effectiveEventGroupPath(
-  eventGroup: EventGroup,
+  eventGroup: EventGroupOrBuilder,
   hierarchies: Map<String, List<Level>>,
 ): List<EventGroup.EntityKey>? {
   if (eventGroup.entityPathCount > 0) return eventGroup.entityPathList
@@ -95,8 +72,7 @@ fun effectiveEventGroupPath(
     levels.take(levelIndex + 1).map { level ->
       val value = metadata[level.idEntityMetadataKey]
       if (
-        value?.kindCase != Value.KindCase.STRING_VALUE ||
-          !EventGroupHierarchyPath.isUrlSafeId(value.stringValue)
+        value?.kindCase != Value.KindCase.STRING_VALUE || !EntityPath.isUrlSafeId(value.stringValue)
       ) {
         return null
       }

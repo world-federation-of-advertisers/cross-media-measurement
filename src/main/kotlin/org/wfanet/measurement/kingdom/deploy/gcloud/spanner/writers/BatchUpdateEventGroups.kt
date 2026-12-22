@@ -45,7 +45,7 @@ class BatchUpdateEventGroups(private val request: BatchUpdateEventGroupsRequest)
       }
     val first = updates.firstOrNull() ?: return BatchUpdateEventGroupsResponse.getDefaultInstance()
     val updatedEventGroups =
-      EventGroupHierarchyWriter(this, first.stored.internalDataProviderId).update(updates)
+      EventGroupHierarchyMutations(this, first.stored.internalDataProviderId).update(updates)
     return batchUpdateEventGroupsResponse { this.eventGroups += updatedEventGroups }
   }
 
