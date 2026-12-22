@@ -3655,6 +3655,38 @@ class RequisitionFetcherTest {
   }
 
   @Test
+  fun `historical cutover decision without a Kingdom line uses the saved external line`() =
+    runBlocking {
+      val cutover = historicalAliasCutover()
+      val before = cutover.cutoverInstant.minusSeconds(86400)
+      whenever(requisitionsServiceMock.listRequisitions(any()))
+        .thenReturn(
+          listRequisitionsResponse { requisitions += cutoverRequisition(cutover, before, 1) }
+        )
+      installStatefulMetadataMock()
+      whenever(requisitionMetadataServiceMock.resolveReportRoutingDecision(any())).thenAnswer {
+        invocation ->
+        val candidate = invocation.getArgument<ResolveReportRoutingDecisionRequest>(0).candidate
+        resolveReportRoutingDecisionResponse {
+          reportRoutingDecision =
+            candidate.copy {
+              selectedModelLine = cutover.historicalModelLine
+              cutoverTime = cutover.cutoverInstant.toProtoTime()
+            }
+        }
+      }
+
+      createFetcher().fetchAndStoreRequisitions()
+
+      assertThat(ensureWorkItemRequests).hasSize(1)
+      val group =
+        Any.parseFrom(blobsList().single().readBytes()).unpack(GroupedRequisitions::class.java)
+      assertThat(group.requireModelLineFinalization).isTrue()
+      assertThat(group.selectedModelLine).isEqualTo(cutover.historicalModelLine)
+      assertThat(group.selectedKingdomModelLine).isEqualTo(cutover.externalModelLine)
+    }
+
+  @Test
   fun `separate fetch runs preserve one model line after cutover config changes`() = runBlocking {
     val externalModelLine = "modelProviders/provider/modelSuites/suite/modelLines/external"
     val historicalModelLine = "modelProviders/provider/modelSuites/suite/modelLines/historical"

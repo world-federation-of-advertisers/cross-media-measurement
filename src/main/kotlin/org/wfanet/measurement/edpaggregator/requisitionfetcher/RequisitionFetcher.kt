@@ -1067,8 +1067,14 @@ class RequisitionFetcher(
       selectedKingdomModelLine =
         when {
           persisted.hasSelectedKingdomModelLine() -> persisted.selectedKingdomModelLine
-          // Before this field, a cutover's selected source was itself the Kingdom line.
-          persisted.hasCutoverTime() -> persisted.selectedModelLine
+          persisted.hasCutoverTime() ->
+            if (
+              persisted.reportInterval.startTime.toInstant() < persisted.cutoverTime.toInstant()
+            ) {
+              persisted.externalModelLine
+            } else {
+              persisted.selectedModelLine
+            }
           // A saved legacy alias still needs the external line after the legacy map is removed.
           persisted.selectedModelLine != persisted.externalModelLine -> persisted.externalModelLine
           else -> null

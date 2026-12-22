@@ -1756,6 +1756,34 @@ abstract class RequisitionMetadataServiceTest {
   }
 
   @Test
+  fun `resolveReportRoutingDecision accepts an older Fetcher cutover request`() = runBlocking {
+    val request = resolveReportRoutingDecisionRequest {
+      dataProviderResourceId = DATA_PROVIDER_RESOURCE_ID
+      candidate = reportRoutingDecision {
+        report = REPORT
+        reportInterval = interval {
+          startTime = timestamp { seconds = 100 }
+          endTime = timestamp { seconds = 150 }
+        }
+        externalModelLine = "modelProviders/provider/modelSuites/suite/modelLines/external"
+        selectedModelLine = "modelProviders/provider/modelSuites/suite/modelLines/legacy-storage"
+        cutoverTime = timestamp { seconds = 200 }
+      }
+    }
+
+    val first = service.resolveReportRoutingDecision(request)
+    val replay = service.resolveReportRoutingDecision(request)
+
+    assertThat(first.created).isTrue()
+    assertThat(first.reportRoutingDecision.selectedModelLine)
+      .isEqualTo(request.candidate.selectedModelLine)
+    assertThat(first.reportRoutingDecision.cutoverTime).isEqualTo(request.candidate.cutoverTime)
+    assertThat(first.reportRoutingDecision.hasSelectedKingdomModelLine()).isFalse()
+    assertThat(replay.created).isFalse()
+    assertThat(replay.reportRoutingDecision).isEqualTo(first.reportRoutingDecision)
+  }
+
+  @Test
   fun `resolveReportRoutingDecision preserves first selection`() = runBlocking {
     val historical = "modelProviders/provider/modelSuites/suite/modelLines/historical"
     val replacement = "modelProviders/provider/modelSuites/suite/modelLines/replacement"
@@ -1772,16 +1800,16 @@ abstract class RequisitionMetadataServiceTest {
       cutoverTime = timestamp { seconds = 200 }
     }
 
-    val missingKingdomLine =
+    val blankKingdomLine =
       assertFailsWith<StatusRuntimeException> {
         service.resolveReportRoutingDecision(
           resolveReportRoutingDecisionRequest {
             dataProviderResourceId = DATA_PROVIDER_RESOURCE_ID
-            this.candidate = candidate.copy { clearSelectedKingdomModelLine() }
+            this.candidate = candidate.copy { selectedKingdomModelLine = "" }
           }
         )
       }
-    assertThat(missingKingdomLine.status.code).isEqualTo(Status.Code.INVALID_ARGUMENT)
+    assertThat(blankKingdomLine.status.code).isEqualTo(Status.Code.INVALID_ARGUMENT)
 
     val first =
       service.resolveReportRoutingDecision(

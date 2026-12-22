@@ -2043,11 +2043,20 @@ without converting it to a duplicated unversioned wire schema. Beyond the `data_
   impressions. A replacement version mismatch does not block reports using historical storage.
   Completion markers and ImpressionMetadata still use the selected storage key.
 
-  Apply the EDPA Spanner migration and upgrade the RequisitionMetadata service and ResultsFulfiller
-  before upgrading RequisitionFetcher. Before changing a provider's legacy map or cutover config,
-  quiesce dispatch and drain or reconcile affected WorkItems. Existing WorkItems carry their original
-  parameters. After removing the cutover, keep the storage and fulfillment configuration for its
-  selected sources while pinned reports can still receive new groups.
+  Apply the EDPA Spanner migration and upgrade the RequisitionMetadata service first. Before
+  upgrading ResultsFulfiller or changing a provider's legacy map or cutover configuration, pause new
+  report traffic for the affected provider. Compare its saved requisition groups in `STORED` or
+  `QUEUED` with actual WorkItems in the control plane. A WorkItem name recorded in requisition
+  metadata does not confirm that the item exists. Recover any group without a WorkItem while the
+  old configuration is still active. Stop the old Fetcher and verify that no such groups remain.
+
+  Drain affected WorkItems with their original parameters before changing the configuration. Before
+  upgrading ResultsFulfiller, also drain cutover groups whose blobs lack `selected_kingdom_model_line`
+  with a compatible ResultsFulfiller version. Resume dispatch with the upgraded Fetcher after
+  upgrading ResultsFulfiller. If rolling back to a Fetcher that omits this field, quiesce dispatch
+  and use a compatible ResultsFulfiller before resuming. After removing a cutover, keep the storage
+  and fulfillment configuration for its selected sources while pinned reports can still receive new
+  groups.
 
 * `trustee_params.kek_uri_to_key_name` — required for TrusTEE support; maps an input
   KEK URI to a re-encryption key in the same GCP key ring or AWS account and region
