@@ -100,6 +100,9 @@ private constructor(
               }
               val templateName: String = EventTemplates.getTemplateDescriptor(templateType).name
               val message = DynamicMessage.parseFrom(templateType, attribute.value)
+              // TODO(world-federation-of-advertisers/cross-media-measurement#5404): Validate the
+              //  PopulationSpec at the ModelLine's event template version, so that an unset
+              //  population field fails the computation rather than grouping as not set.
               for (field in populationFields) {
                 val isSetEnum =
                   field.type == Descriptors.FieldDescriptor.Type.ENUM && message.hasField(field)

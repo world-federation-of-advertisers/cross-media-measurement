@@ -17,6 +17,7 @@ package org.wfanet.measurement.kingdom.deploy.gcloud.spanner.readers
 import com.google.cloud.spanner.Statement
 import com.google.cloud.spanner.Struct
 import com.google.cloud.spanner.ValueBinder
+import com.google.protobuf.ByteString
 import kotlinx.coroutines.flow.singleOrNull
 import org.wfanet.measurement.common.FillableTemplate
 import org.wfanet.measurement.common.identity.ExternalId
@@ -26,16 +27,20 @@ import org.wfanet.measurement.gcloud.spanner.to
 import org.wfanet.measurement.internal.kingdom.ComputationParticipantDetails
 import org.wfanet.measurement.internal.kingdom.Measurement
 import org.wfanet.measurement.internal.kingdom.MeasurementDetails
+import org.wfanet.measurement.internal.kingdom.ProtocolConfig
 import org.wfanet.measurement.internal.kingdom.Requisition
 import org.wfanet.measurement.internal.kingdom.RequisitionDetails
 import org.wfanet.measurement.internal.kingdom.RequisitionKt.duchyValue
 import org.wfanet.measurement.internal.kingdom.RequisitionKt.parentMeasurement
 import org.wfanet.measurement.internal.kingdom.TrusTeeParams
+import org.wfanet.measurement.internal.kingdom.measurementDetails
 import org.wfanet.measurement.internal.kingdom.requisition
+import org.wfanet.measurement.internal.kingdom.requisitionDetails
 import org.wfanet.measurement.kingdom.deploy.common.DuchyIds
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.ETags
 
-class RequisitionReader private constructor(override val builder: Statement.Builder) :
+class RequisitionReader
+private constructor(override val builder: Statement.Builder, private val metricsView: Boolean) :
   BaseSpannerReader<RequisitionReader.Result>() {
   data class Result(
     val measurementConsumerId: InternalId,
@@ -71,16 +76,18 @@ class RequisitionReader private constructor(override val builder: Statement.Buil
           .trimIndent()
       )
     ),
+    // Limit keys before reading encrypted details or constructing participant arrays.
     DATA_PROVIDER(
       FillableTemplate(
         """
         @{spanner_emulator.disable_query_null_filtered_index_check=TRUE}
         WITH FilteredRequisitions AS (
           SELECT
-            Requisitions.*,
+            Requisitions.MeasurementConsumerId,
+            Requisitions.MeasurementId,
+            Requisitions.RequisitionId,
             ExternalDataProviderId,
-            ExternalMeasurementConsumerId,
-            $COMPUTATION_PARTICIPANTS_COLUMN
+            ExternalMeasurementConsumerId
           FROM
             DataProviders
             JOIN Requisitions USING (DataProviderId)
@@ -91,10 +98,11 @@ class RequisitionReader private constructor(override val builder: Statement.Buil
         )
         SELECT
           $COMMON_COLUMNS
-          ComputationParticipants,
+          $COMPUTATION_PARTICIPANTS_COLUMN
           $MEASUREMENT_REQUISITIONS_COUNT_COLUMN
         FROM
-          FilteredRequisitions AS Requisitions
+          FilteredRequisitions
+          JOIN Requisitions USING (MeasurementConsumerId, MeasurementId, RequisitionId)
           JOIN Measurements USING (MeasurementConsumerId, MeasurementId)
           JOIN MeasurementConsumerCertificates USING (MeasurementConsumerId, CertificateId)
           JOIN DataProviderCertificates ON (
@@ -110,12 +118,13 @@ class RequisitionReader private constructor(override val builder: Statement.Buil
       FillableTemplate(
         """
         @{spanner_emulator.disable_query_null_filtered_index_check=TRUE}
+        {{pageKeysCte}}
         SELECT
           $COMMON_COLUMNS
           $COMPUTATION_PARTICIPANTS_COLUMN
           $MEASUREMENT_REQUISITIONS_COUNT_COLUMN
         FROM
-          Requisitions
+          {{requisitionsFrom}}
           JOIN DataProviders USING (DataProviderId)
           JOIN MeasurementConsumers USING (MeasurementConsumerId)
           JOIN Measurements USING (MeasurementConsumerId, MeasurementId)
@@ -133,9 +142,12 @@ class RequisitionReader private constructor(override val builder: Statement.Buil
     ),
   }
 
-  class Builder(parent: Parent) {
-    private val sqlTemplate: FillableTemplate = parent.sqlTemplate
+  class Builder(private val parent: Parent, private val metricsView: Boolean) {
+    private val sqlTemplate: FillableTemplate =
+      if (metricsView) METRICS_SQL_TEMPLATE else parent.sqlTemplate
     private val statementBuilder = Statement.newBuilder("")
+
+    private var pageKeysQuery: String? = null
 
     var whereClause: String = ""
     var orderByClause: String = ""
@@ -143,27 +155,54 @@ class RequisitionReader private constructor(override val builder: Statement.Buil
 
     fun bind(parameter: String): ValueBinder<Statement.Builder> = statementBuilder.bind(parameter)
 
+    fun selectPageKeys(query: String) {
+      check(parent == Parent.NONE)
+      pageKeysQuery = query
+    }
+
     fun build(): RequisitionReader {
+      val pageKeys = pageKeysQuery
       statementBuilder.append(
         sqlTemplate.fill(
           mapOf(
+            "pageKeysCte" to (pageKeys?.let { "WITH PageKeys AS (\n$it\n)" } ?: ""),
+            "requisitionsFrom" to
+              if (pageKeys != null) {
+                "PageKeys JOIN Requisitions USING (MeasurementConsumerId, MeasurementId, RequisitionId)"
+              } else {
+                "Requisitions"
+              },
             "whereClause" to whereClause,
             "orderByClause" to orderByClause,
             "limitClause" to limitClause,
           )
         )
       )
-      return RequisitionReader(statementBuilder)
+      return RequisitionReader(statementBuilder, metricsView)
     }
   }
 
   override suspend fun translate(struct: Struct): Result {
+    val measurementDetails =
+      if (metricsView) {
+        measurementDetails {
+          apiVersion = struct.getString("ApiVersion")
+          measurementSpec = ByteString.copyFrom(struct.getBytes("MeasurementSpec").toByteArray())
+          if (!struct.isNull("ProtocolConfig")) {
+            protocolConfig =
+              struct.getProtoMessage("ProtocolConfig", ProtocolConfig.getDefaultInstance())
+          }
+        }
+      } else {
+        struct.getProtoMessage("MeasurementDetails", MeasurementDetails.getDefaultInstance())
+      }
     return Result(
       InternalId(struct.getLong("MeasurementConsumerId")),
       InternalId(struct.getLong("MeasurementId")),
       InternalId(struct.getLong("RequisitionId")),
-      buildRequisition(struct),
-      struct.getProtoMessage("MeasurementDetails", MeasurementDetails.getDefaultInstance()),
+      if (metricsView) buildMetricsRequisition(struct, measurementDetails)
+      else buildRequisition(struct),
+      measurementDetails,
     )
   }
 
@@ -173,6 +212,38 @@ class RequisitionReader private constructor(override val builder: Statement.Buil
       const val EXTERNAL_DATA_PROVIDER_ID = "externalDataProviderId"
       const val EXTERNAL_REQUISITION_ID = "externalRequisitionId"
     }
+
+    private val METRICS_SQL_TEMPLATE =
+      FillableTemplate(
+        """
+        @{spanner_emulator.disable_query_null_filtered_index_check=TRUE}
+        {{pageKeysCte}}
+        SELECT
+          MeasurementConsumerId,
+          MeasurementId,
+          RequisitionId,
+          Requisitions.UpdateTime,
+          ExternalRequisitionId,
+          Requisitions.State AS RequisitionState,
+          ExternalMeasurementId,
+          ExternalMeasurementConsumerId,
+          ExternalDataProviderId,
+          RequisitionDetails.fulfillment_context AS FulfillmentContext,
+          MeasurementDetails.api_version AS ApiVersion,
+          MeasurementDetails.measurement_spec AS MeasurementSpec,
+          MeasurementDetails.protocol_config AS ProtocolConfig,
+          Measurements.CreateTime
+        FROM
+          {{requisitionsFrom}}
+          JOIN DataProviders USING (DataProviderId)
+          JOIN MeasurementConsumers USING (MeasurementConsumerId)
+          JOIN Measurements USING (MeasurementConsumerId, MeasurementId)
+        {{whereClause}}
+        {{orderByClause}}
+        {{limitClause}}
+        """
+          .trimIndent()
+      )
 
     private val COMMON_COLUMNS =
       """
@@ -232,8 +303,12 @@ class RequisitionReader private constructor(override val builder: Statement.Buil
       """
         .trimIndent()
 
-    fun build(parent: Parent, fillBuilder: Builder.() -> Unit): RequisitionReader {
-      return Builder(parent).apply(fillBuilder).build()
+    fun build(
+      parent: Parent,
+      metricsView: Boolean = false,
+      fillBuilder: Builder.() -> Unit,
+    ): RequisitionReader {
+      return Builder(parent, metricsView).apply(fillBuilder).build()
     }
 
     suspend fun readByExternalDataProviderId(
@@ -277,6 +352,33 @@ class RequisitionReader private constructor(override val builder: Statement.Buil
         .execute(readContext)
         .singleOrNull()
     }
+
+    private fun buildMetricsRequisition(struct: Struct, measurementDetails: MeasurementDetails) =
+      requisition {
+        externalMeasurementConsumerId = struct.getLong("ExternalMeasurementConsumerId")
+        externalMeasurementId = struct.getLong("ExternalMeasurementId")
+        externalRequisitionId = struct.getLong("ExternalRequisitionId")
+        externalDataProviderId = struct.getLong("ExternalDataProviderId")
+        updateTime = struct.getTimestamp("UpdateTime").toProto()
+        state = struct.getProtoEnum("RequisitionState", Requisition.State::forNumber)
+        if (!struct.isNull("FulfillmentContext")) {
+          details = requisitionDetails {
+            fulfillmentContext =
+              struct.getProtoMessage(
+                "FulfillmentContext",
+                RequisitionDetails.FulfillmentContext.getDefaultInstance(),
+              )
+          }
+        }
+        parentMeasurement = parentMeasurement {
+          apiVersion = measurementDetails.apiVersion
+          measurementSpec = measurementDetails.measurementSpec
+          if (measurementDetails.hasProtocolConfig()) {
+            protocolConfig = measurementDetails.protocolConfig
+          }
+          createTime = struct.getTimestamp("CreateTime").toProto()
+        }
+      }
 
     /** Builds a [Requisition] from [struct]. */
     private fun buildRequisition(struct: Struct): Requisition {

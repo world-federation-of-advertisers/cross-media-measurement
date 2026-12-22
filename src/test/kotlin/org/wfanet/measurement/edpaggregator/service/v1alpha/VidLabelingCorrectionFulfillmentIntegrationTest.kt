@@ -70,7 +70,7 @@ import org.wfanet.measurement.dataprovider.DataProviderData
 import org.wfanet.measurement.duchy.deploy.common.postgres.testing.Schemata.DUCHY_CHANGELOG_PATH
 import org.wfanet.measurement.edpaggregator.StorageConfig
 import org.wfanet.measurement.edpaggregator.dataavailability.DataAvailabilitySync
-import org.wfanet.measurement.edpaggregator.rawimpressions.EventIdDigestExtractor
+import org.wfanet.measurement.edpaggregator.rawimpressions.UserIdDigestExtractor
 import org.wfanet.measurement.edpaggregator.resultsfulfiller.ImpressionDataSourceProvider
 import org.wfanet.measurement.edpaggregator.resultsfulfiller.ModelLineDataSource
 import org.wfanet.measurement.edpaggregator.resultsfulfiller.ModelLineInfo
@@ -498,7 +498,7 @@ class VidLabelingCorrectionFulfillmentIntegrationTest :
       workItemTransport.holdPublications(DataAvailabilitySyncWorkItems.QUEUE)
       // Distinct final memberships exercise all three shards, including empty v1 shards.
       val ids = listOf("event-a-2", "event-c-3", "event-d-4")
-      val extractor = EventIdDigestExtractor()
+      val extractor = UserIdDigestExtractor()
       assertThat(
           ids.map {
             Math.floorMod(extractor.extract(ByteString.copyFromUtf8(it)).high, PHASE0_SHARDS)

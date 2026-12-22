@@ -6,6 +6,7 @@ kt_jvm_library(
     name = "spanner_kingdom_data_server",
     srcs = ["SpannerKingdomDataServer.kt"],
     deps = [
+        "//src/main/kotlin/org/wfanet/measurement/common/spanner",
         "//src/main/kotlin/org/wfanet/measurement/kingdom/deploy/common/server:kingdom_data_server",
         "//src/main/kotlin/org/wfanet/measurement/kingdom/deploy/gcloud/spanner:services",
         "@wfa_common_jvm//imports/java/picocli",

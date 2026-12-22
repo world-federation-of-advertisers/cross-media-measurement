@@ -19,6 +19,7 @@ package org.wfanet.measurement.edpaggregator.resultsfulfiller
 import com.google.common.truth.Truth.assertThat
 import java.io.File
 import java.nio.file.Files
+import org.junit.Assert.assertThrows
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -26,6 +27,7 @@ import org.junit.runner.RunWith
 import org.junit.runners.JUnit4
 import org.wfanet.measurement.config.edpaggregator.EventDataProviderConfig
 import org.wfanet.measurement.config.edpaggregator.EventDataProviderConfigKt.kmsConfig
+import org.wfanet.measurement.config.edpaggregator.eventDataProviderConfig
 
 @RunWith(JUnit4::class)
 class ResultsFulfillerAppRunnerTest {
@@ -62,6 +64,23 @@ class ResultsFulfillerAppRunnerTest {
 
     assertThat(nestedFile.exists()).isTrue()
     assertThat(data).isEqualTo(nestedFile.readBytes())
+  }
+
+  @Test
+  fun `duplicate EDP entries are rejected even if only one enables clipping telemetry`() {
+    val optedIn = eventDataProviderConfig {
+      dataProvider = "dataProviders/example"
+      enableTrusTeeV2ClippingMetric = true
+    }
+    val defaults = eventDataProviderConfig { dataProvider = optedIn.dataProvider }
+
+    val exception =
+      assertThrows(IllegalArgumentException::class.java) {
+        ResultsFulfillerAppRunner.validateUniqueDataProviderConfigs(listOf(optedIn, defaults))
+      }
+    assertThat(exception)
+      .hasMessageThat()
+      .isEqualTo("Duplicate event_data_provider_config entry for dataProviders/example")
   }
 
   @Test

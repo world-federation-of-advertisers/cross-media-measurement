@@ -16,6 +16,12 @@ Both alerts sum the DELTA counts over five minutes and open an incident when at
 least one event is observed. Logging ingestion can be delayed; no exact delivery
 or notification deadline is promised.
 
+During apply, Terraform waits for Cloud Monitoring to see new or changed
+log-based metric descriptors before creating or updating the dependent alerts.
+This check uses the deployment's authenticated `gcloud` session and requires
+`monitoring.metricDescriptors.get`. Unchanged counters do not add a wait to
+routine applies.
+
 Pass approved notification channels when configured. Empty channels create
 incidents without notifications. Channel ownership, configuration and receipt
 verification remain tracked by

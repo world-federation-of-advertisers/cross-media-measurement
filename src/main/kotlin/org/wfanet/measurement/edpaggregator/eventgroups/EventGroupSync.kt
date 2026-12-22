@@ -359,11 +359,71 @@ class EventGroupSync(
       emitUnchangedMappings = true,
     )
 
+  private class OperationCounts(var attempts: Long = 0, var failures: Long = 0) {
+    inline fun <T> recordWrite(replacesFailedAttempt: Boolean = false, write: () -> T): T {
+      val result =
+        try {
+          write()
+        } catch (e: Exception) {
+          if (!replacesFailedAttempt && e !is CancellationException) {
+            attempts++
+            failures++
+          }
+          throw e
+        }
+      if (replacesFailedAttempt) {
+        failures--
+      } else {
+        attempts++
+      }
+      return result
+    }
+  }
+
+  private class RunWriteCounts {
+    val creates = OperationCounts()
+    val updates = OperationCounts()
+    val deletes = OperationCounts()
+  }
+
   private fun syncEventGroups(
     onEventGroupsFetched: (List<CmmsEventGroup>) -> Unit,
     onEventGroupDeleted: (CmmsEventGroup) -> Unit,
     emitUnchangedMappings: Boolean,
   ): Flow<MappedEventGroup> = flow {
+    val counts = RunWriteCounts()
+    try {
+      syncEventGroupsWithCounts(
+        onEventGroupsFetched,
+        onEventGroupDeleted,
+        emitUnchangedMappings,
+        counts,
+      )
+    } finally {
+      // A failed delete aborts the run. Still report the writes that reached a final outcome.
+      recordOperationFailureRatio("create", counts.creates)
+      recordOperationFailureRatio("update", counts.updates)
+      recordOperationFailureRatio("delete", counts.deletes)
+    }
+  }
+
+  private fun recordOperationFailureRatio(operation: String, counts: OperationCounts) {
+    if (counts.attempts == 0L) return
+    metrics.runOperationFailureRatio.record(
+      counts.failures.toDouble() / counts.attempts,
+      Attributes.builder()
+        .putAll(metricAttributes())
+        .put(AttributeKey.stringKey("operation"), operation)
+        .build(),
+    )
+  }
+
+  private suspend fun FlowCollector<MappedEventGroup>.syncEventGroupsWithCounts(
+    onEventGroupsFetched: (List<CmmsEventGroup>) -> Unit,
+    onEventGroupDeleted: (CmmsEventGroup) -> Unit,
+    emitUnchangedMappings: Boolean,
+    counts: RunWriteCounts,
+  ) {
     withSpan(
       tracer,
       "EventGroupSync",
@@ -444,8 +504,8 @@ class EventGroupSync(
                     it.request.eventGroup.measurementConsumer == measurementConsumer
                 }
             if (targetsBufferedWrite) {
-              flushCreates(pendingCreates)
-              flushUpdates(pendingUpdates)
+              flushCreates(pendingCreates, counts.creates)
+              flushUpdates(pendingUpdates, counts.updates)
             }
           }
           try {
@@ -480,7 +540,7 @@ class EventGroupSync(
                 cmmsEventGroupsByEntityKey[entityKeyId]
               }
             if (cmmsEventGroup != null) {
-              deleteCmmsEventGroup(cmmsEventGroup)
+              deleteCmmsEventGroup(cmmsEventGroup, counts.deletes)
               onEventGroupDeleted(cmmsEventGroup)
               metrics.syncDeleted.add(1, metricAttributes())
             }
@@ -537,6 +597,7 @@ class EventGroupSync(
               pendingCreates,
               pendingUpdates,
               emitUnchangedMappings,
+              counts,
             )
           } catch (e: Exception) {
             if (e is BatchSyncException) throw e
@@ -555,8 +616,8 @@ class EventGroupSync(
       }
 
       // Flush any remaining buffered writes after the input stream is exhausted.
-      flushCreates(pendingCreates)
-      flushUpdates(pendingUpdates)
+      flushCreates(pendingCreates, counts.creates)
+      flushUpdates(pendingUpdates, counts.updates)
 
       // Reconcile the full set of unlinked client accounts for this DataProvider. Passed the
       // observed EventGroup count so a run that streamed zero EventGroups skips the reconcile
@@ -580,6 +641,7 @@ class EventGroupSync(
     pendingCreates: MutableList<PendingWrite<CreateEventGroupRequest>>,
     pendingUpdates: MutableList<PendingWrite<UpdateEventGroupRequest>>,
     emitUnchangedMappings: Boolean,
+    counts: RunWriteCounts,
   ) {
     val referenceId = eventGroup.eventGroupReferenceId
     val entityType = eventGroup.entityKey.entityType
@@ -672,19 +734,19 @@ class EventGroupSync(
           PendingWrite(referenceId, entityType, entityId, itemStartTime, action.request)
         )
         if (pendingCreates.size >= MAX_BATCH_SIZE) {
-          flushCreates(pendingCreates)
+          flushCreates(pendingCreates, counts.creates)
         }
       }
       is WriteAction.Update -> {
         // Likewise avoid two updates to the same EventGroup resource within one batch.
         if (pendingUpdates.any { it.request.eventGroup.name == action.request.eventGroup.name }) {
-          flushUpdates(pendingUpdates)
+          flushUpdates(pendingUpdates, counts.updates)
         }
         pendingUpdates.add(
           PendingWrite(referenceId, entityType, entityId, itemStartTime, action.request)
         )
         if (pendingUpdates.size >= MAX_BATCH_SIZE) {
-          flushUpdates(pendingUpdates)
+          flushUpdates(pendingUpdates, counts.updates)
         }
       }
       WriteAction.None -> {}
@@ -695,11 +757,14 @@ class EventGroupSync(
    * Flushes buffered creates as one [batchCreateEventGroups] RPC and emits the resulting mappings.
    */
   private suspend fun FlowCollector<MappedEventGroup>.flushCreates(
-    pendingCreates: MutableList<PendingWrite<CreateEventGroupRequest>>
+    pendingCreates: MutableList<PendingWrite<CreateEventGroupRequest>>,
+    counts: OperationCounts,
   ) {
     if (pendingCreates.isEmpty()) {
       return
     }
+    // A guarded throttler can reject the write before any Kingdom RPC is attempted.
+    var submitted = false
     val response =
       try {
         throttler.onReady {
@@ -714,20 +779,26 @@ class EventGroupSync(
             ),
             errorMessage = "BatchCreateEventGroups failed",
           ) { _ ->
-            eventGroupsStub.batchCreateEventGroups(
-              batchCreateEventGroupsRequest {
-                parent = edpName
-                requests += pendingCreates.map { it.request }
-              }
-            )
+            val request = batchCreateEventGroupsRequest {
+              parent = edpName
+              requests += pendingCreates.map { it.request }
+            }
+            submitted = true
+            eventGroupsStub.batchCreateEventGroups(request)
           }
         }
       } catch (e: Exception) {
         if (e is CancellationException) throw e
+        if (submitted) {
+          // The failed atomic write attempted every item. A successful fallback can recover an
+          // item; one blocked before its RPC must retain the failed batch outcome.
+          counts.attempts += pendingCreates.size
+          counts.failures += pendingCreates.size
+        }
         if (isPerRequestFailure(e)) {
           // A single bad sub-request poisoned the atomic batch. Fall back to per-item creates so
           // one bad EventGroup doesn't block the rest, matching the pre-batching resilience.
-          flushCreatesIndividually(pendingCreates, e)
+          flushCreatesIndividually(pendingCreates, e, counts, replacesFailedAttempt = submitted)
         } else {
           // This failure cannot be attributed to one sub-request. Fail the run without publishing
           // a partial mapping; the caller decides whether the status is retryable.
@@ -738,6 +809,7 @@ class EventGroupSync(
         pendingCreates.clear()
         return
       }
+    counts.attempts += pendingCreates.size
     // Pair responses to requests by whichever identifier the source `EventGroup` was keyed by
     // (entity_key preferred, event_group_reference_id fallback), rather than list position, since
     // the batch response order is not guaranteed. Keying only on `event_group_reference_id` is
@@ -778,13 +850,20 @@ class EventGroupSync(
   private suspend fun FlowCollector<MappedEventGroup>.flushCreatesIndividually(
     pending: List<PendingWrite<CreateEventGroupRequest>>,
     batchError: Exception,
+    counts: OperationCounts,
+    replacesFailedAttempt: Boolean,
   ) {
     logger.log(Level.WARNING, batchError) {
       "Batch create of ${pending.size} Event Groups failed; retrying individually"
     }
     for (item in pending) {
       try {
-        val syncedEventGroup = throttler.onReady { eventGroupsStub.createEventGroup(item.request) }
+        val syncedEventGroup =
+          throttler.onReady {
+            counts.recordWrite(replacesFailedAttempt) {
+              eventGroupsStub.createEventGroup(item.request)
+            }
+          }
         metrics.syncSuccess.add(1, metricAttributes())
         metrics.syncLatency.record(
           item.startTime.elapsedNow().inWholeMilliseconds / 1000.0,
@@ -802,11 +881,14 @@ class EventGroupSync(
    * Flushes buffered updates as one [batchUpdateEventGroups] RPC and emits the resulting mappings.
    */
   private suspend fun FlowCollector<MappedEventGroup>.flushUpdates(
-    pendingUpdates: MutableList<PendingWrite<UpdateEventGroupRequest>>
+    pendingUpdates: MutableList<PendingWrite<UpdateEventGroupRequest>>,
+    counts: OperationCounts,
   ) {
     if (pendingUpdates.isEmpty()) {
       return
     }
+    // A guarded throttler can reject the write before any Kingdom RPC is attempted.
+    var submitted = false
     val response =
       try {
         throttler.onReady {
@@ -821,20 +903,26 @@ class EventGroupSync(
             ),
             errorMessage = "BatchUpdateEventGroups failed",
           ) { _ ->
-            eventGroupsStub.batchUpdateEventGroups(
-              batchUpdateEventGroupsRequest {
-                parent = edpName
-                requests += pendingUpdates.map { it.request }
-              }
-            )
+            val request = batchUpdateEventGroupsRequest {
+              parent = edpName
+              requests += pendingUpdates.map { it.request }
+            }
+            submitted = true
+            eventGroupsStub.batchUpdateEventGroups(request)
           }
         }
       } catch (e: Exception) {
         if (e is CancellationException) throw e
+        if (submitted) {
+          // The failed atomic write attempted every item. A successful fallback can recover an
+          // item; one blocked before its RPC must retain the failed batch outcome.
+          counts.attempts += pendingUpdates.size
+          counts.failures += pendingUpdates.size
+        }
         if (isPerRequestFailure(e)) {
           // A single bad sub-request poisoned the atomic batch. Fall back to per-item updates so
           // one bad EventGroup doesn't block the rest, matching the pre-batching resilience.
-          flushUpdatesIndividually(pendingUpdates, e)
+          flushUpdatesIndividually(pendingUpdates, e, counts, replacesFailedAttempt = submitted)
         } else {
           // This failure cannot be attributed to one sub-request. Fail the run without publishing
           // a partial mapping; the caller decides whether the status is retryable.
@@ -845,6 +933,7 @@ class EventGroupSync(
         pendingUpdates.clear()
         return
       }
+    counts.attempts += pendingUpdates.size
     // Pair responses to requests by EventGroup resource name (unique within the batch via the dedup
     // guard) rather than list position, since the batch response order is not guaranteed.
     val pendingByName = pendingUpdates.associateBy { it.request.eventGroup.name }
@@ -876,13 +965,20 @@ class EventGroupSync(
   private suspend fun FlowCollector<MappedEventGroup>.flushUpdatesIndividually(
     pending: List<PendingWrite<UpdateEventGroupRequest>>,
     batchError: Exception,
+    counts: OperationCounts,
+    replacesFailedAttempt: Boolean,
   ) {
     logger.log(Level.WARNING, batchError) {
       "Batch update of ${pending.size} Event Groups failed; retrying individually"
     }
     for (item in pending) {
       try {
-        val syncedEventGroup = throttler.onReady { eventGroupsStub.updateEventGroup(item.request) }
+        val syncedEventGroup =
+          throttler.onReady {
+            counts.recordWrite(replacesFailedAttempt) {
+              eventGroupsStub.updateEventGroup(item.request)
+            }
+          }
         metrics.syncSuccess.add(1, metricAttributes())
         metrics.syncLatency.record(
           item.startTime.elapsedNow().inWholeMilliseconds / 1000.0,
@@ -1334,9 +1430,14 @@ class EventGroupSync(
   /*
    * Deletes an EventGroup from CMMS.
    */
-  private suspend fun deleteCmmsEventGroup(eventGroup: CmmsEventGroup) {
+  private suspend fun deleteCmmsEventGroup(eventGroup: CmmsEventGroup, counts: OperationCounts) {
     val request = deleteEventGroupRequest { name = eventGroup.name }
-    throttler.onReady { eventGroupsStub.deleteEventGroup(request) }
+    throttler.onReady {
+      counts.recordWrite {
+        eventGroupsStub.deleteEventGroup(request)
+        Unit
+      }
+    }
   }
 
   /*

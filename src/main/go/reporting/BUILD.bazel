@@ -22,6 +22,7 @@ go_library(
 go_binary(
     name = "grpc_gateway",
     embed = [":grpcgateway"],
+    visibility = ["//src/test/go/reporting:__pkg__"],
 )
 
 pkg_tar(

@@ -26,11 +26,14 @@ import org.wfanet.measurement.edpaggregator.v1alpha.RankIndexBlobServiceGrpcKt.R
 import org.wfanet.measurement.edpaggregator.v1alpha.RankerJobServiceGrpcKt.RankerJobServiceCoroutineStub
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadFileServiceGrpcKt.RawImpressionUploadFileServiceCoroutineStub
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadModelLineServiceGrpcKt.RawImpressionUploadModelLineServiceCoroutineStub
+import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadServiceGrpcKt.RawImpressionUploadServiceCoroutineStub
 import org.wfanet.measurement.edpaggregator.v1alpha.VidLabelingJobServiceGrpcKt.VidLabelingJobServiceCoroutineStub
+import org.wfanet.measurement.gcloud.gcs.GcsStorageRetryConfig
 import org.wfanet.measurement.gcloud.pubsub.DefaultGooglePubSubClient
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItem
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItemAttemptsGrpcKt
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItemsGrpcKt
+import org.wfanet.measurement.storage.SelectedStorageClient
 import picocli.CommandLine
 
 /**
@@ -86,6 +89,7 @@ class VidRankBuilderAppRunner :
     val rawImpressionUploadModelLinesClient =
       RawImpressionUploadModelLineServiceCoroutineStub(metadataStorageChannel)
     val vidLabelingJobsClient = VidLabelingJobServiceCoroutineStub(metadataStorageChannel)
+    val rawImpressionUploadsClient = RawImpressionUploadServiceCoroutineStub(metadataStorageChannel)
     val rawImpressionUploadFilesClient =
       RawImpressionUploadFileServiceCoroutineStub(metadataStorageChannel)
 
@@ -104,10 +108,17 @@ class VidRankBuilderAppRunner :
         buildVidRankMapStorageClient = { sp ->
           buildStorageClient(storageConfig(sp.gcsProjectId).copy(blobPrefix = sp.blobPrefix))
         },
+        buildRankPublicationStorage = { sp ->
+          val bucket = SelectedStorageClient.parseBlobUri(sp.blobPrefix).bucket
+          val storage =
+            GcsStorageRetryConfig.DEFAULT.buildStorageOptions(projectId = sp.gcsProjectId).service
+          GcsRankPublicationUploads(storage, bucket)::prepare
+        },
         rankerJobsStub = rankerJobsClient,
         rankIndexBlobsStub = rankIndexBlobsClient,
         rawImpressionUploadModelLinesStub = rawImpressionUploadModelLinesClient,
         vidLabelingJobsStub = vidLabelingJobsClient,
+        rawImpressionUploadsStub = rawImpressionUploadsClient,
         rawImpressionUploadFilesStub = rawImpressionUploadFilesClient,
         vidLabelerQueue = vidLabelerQueue,
         rpcThrottlers = rpcThrottlers,

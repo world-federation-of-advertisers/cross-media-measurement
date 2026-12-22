@@ -22,6 +22,10 @@ import it.unimi.dsi.fastutil.Arrays as FastUtilArrays
 import it.unimi.dsi.fastutil.Swapper
 import it.unimi.dsi.fastutil.ints.IntComparator
 import java.nio.ByteOrder
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.Future
 import org.wfanet.measurement.common.toByteString
 
 /**
@@ -31,6 +35,8 @@ import org.wfanet.measurement.common.toByteString
  * the population, ties broken by VID.
  */
 object VidHashing {
+  private const val MIN_VIDS_PER_THREAD = 1024
+
   /** Default salt. */
   val SALT: ByteString = (1_618_033L + 20_240_417L).toByteString(ByteOrder.BIG_ENDIAN)
 
@@ -44,10 +50,21 @@ object VidHashing {
    * Sorts [vids], every VID of a population, into rank order, so that each VID's frequency vector
    * index is its position.
    *
+   * @param parallelism the maximum number of threads that hash the VIDs, at least 1
    * @param hashFunction the hash of a VID under a salt. Only tests pass another than [hash].
    */
-  fun sortByRank(vids: IntArray, hashFunction: (Long, ByteString) -> Long = ::hash) {
-    val hashes = LongArray(vids.size) { hashFunction(vids[it].toLong(), SALT) }
+  fun sortByRank(
+    vids: IntArray,
+    parallelism: Int,
+    hashFunction: (Long, ByteString) -> Long = ::hash,
+  ) {
+    require(parallelism >= 1) { "parallelism must be at least 1, got $parallelism" }
+    val hashes = LongArray(vids.size)
+    // Each thread hashes at least MIN_VIDS_PER_THREAD VIDs, so that small populations don't start
+    // more threads than the work is worth.
+    val threads: Int =
+      minOf(parallelism, (vids.size + MIN_VIDS_PER_THREAD - 1) / MIN_VIDS_PER_THREAD)
+    hashInParallel(vids, hashes, threads, hashFunction)
     FastUtilArrays.parallelQuickSort(
       0,
       vids.size,
@@ -60,5 +77,43 @@ object VidHashing {
         vids[a] = vids[b].also { vids[b] = vids[a] }
       },
     )
+  }
+
+  /** Sets each of [hashes] to the hash of the VID at the same position of [vids]. */
+  private fun hashInParallel(
+    vids: IntArray,
+    hashes: LongArray,
+    parallelism: Int,
+    hashFunction: (Long, ByteString) -> Long,
+  ) {
+    if (parallelism <= 1) {
+      for (i in vids.indices) {
+        hashes[i] = hashFunction(vids[i].toLong(), SALT)
+      }
+      return
+    }
+    val partitionSize: Int = (vids.size + parallelism - 1) / parallelism
+    val executor: ExecutorService = Executors.newFixedThreadPool(parallelism)
+    try {
+      val partitions: List<Future<*>> =
+        (0 until vids.size step partitionSize).map { start ->
+          executor.submit(
+            Runnable {
+              for (i in start until minOf(start + partitionSize, vids.size)) {
+                hashes[i] = hashFunction(vids[i].toLong(), SALT)
+              }
+            }
+          )
+        }
+      for (partition in partitions) {
+        try {
+          partition.get()
+        } catch (e: ExecutionException) {
+          throw e.cause ?: e
+        }
+      }
+    } finally {
+      executor.shutdownNow()
+    }
   }
 }
