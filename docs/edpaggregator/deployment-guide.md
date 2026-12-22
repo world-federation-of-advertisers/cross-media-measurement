@@ -2036,12 +2036,12 @@ without converting it to a duplicated unversioned wire schema. Beyond the `data_
   as both the `model_line_data_sources` key and `historical_model_line`, and retain its matching
   fulfillment configuration.
 
-  On the cutover path, RequisitionFetcher checks that the external and replacement Kingdom model
-  lines have the same event template version, even for reports selecting historical storage.
-  It saves the selected storage key and its Kingdom model line in the report routing decision
-  and copies both into each group. The historical source uses the cutover's external model line
-  in Kingdom; the replacement uses its own. Completion markers and ImpressionMetadata still use
-  the selected storage key.
+  RequisitionFetcher saves the selected storage key and its Kingdom model line in the cutover
+  routing decision and copies both into each group. ResultsFulfiller resolves the event template
+  version from the external model line for historical reports. For replacement reports it reads
+  the replacement's version and verifies that it matches the external line's before reading
+  impressions. A replacement version mismatch does not block reports using historical storage.
+  Completion markers and ImpressionMetadata still use the selected storage key.
 
   Apply the EDPA Spanner migration and upgrade the RequisitionMetadata service and ResultsFulfiller
   before upgrading RequisitionFetcher. Before changing a provider's legacy map or cutover config,

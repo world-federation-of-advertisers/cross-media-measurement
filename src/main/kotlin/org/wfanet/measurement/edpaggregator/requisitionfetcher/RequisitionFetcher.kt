@@ -47,12 +47,9 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.wfanet.measurement.api.v2alpha.ListRequisitionsRequestKt
 import org.wfanet.measurement.api.v2alpha.MeasurementSpec
-import org.wfanet.measurement.api.v2alpha.ModelLineEventTemplateVersions
-import org.wfanet.measurement.api.v2alpha.ModelLinesGrpcKt.ModelLinesCoroutineStub
 import org.wfanet.measurement.api.v2alpha.Requisition
 import org.wfanet.measurement.api.v2alpha.RequisitionKt.refusal
 import org.wfanet.measurement.api.v2alpha.RequisitionsGrpcKt.RequisitionsCoroutineStub
-import org.wfanet.measurement.api.v2alpha.getModelLineRequest
 import org.wfanet.measurement.api.v2alpha.listRequisitionsRequest
 import org.wfanet.measurement.common.ProtoReflection
 import org.wfanet.measurement.common.api.grpc.ResourceList
@@ -180,9 +177,6 @@ class RequisitionFetcher(
     }
     ModelLineCutoverValidator.validate(modelLineCutovers, legacyModelLineMap.keys)
   }
-
-  private val modelLinesStub =
-    ModelLinesCoroutineStub(requisitionsStub.channel, requisitionsStub.callOptions)
 
   private data class ReportIdentifiers(
     val reportName: String,
@@ -1007,23 +1001,6 @@ class RequisitionFetcher(
   private fun blobKey(storagePathPrefix: String, groupId: String): String =
     "$storagePathPrefix/$groupId"
 
-  private suspend fun validateCutoverEventTemplateVersions(cutover: ModelLineCutover) {
-    val visibleVersion = resolveEventTemplateVersion(cutover.externalModelLine)
-    val replacementVersion = resolveEventTemplateVersion(cutover.replacementModelLine)
-    require(replacementVersion == visibleVersion) {
-      "Cutover model line ${cutover.replacementModelLine} resolves to version $replacementVersion, " +
-        "but ${cutover.externalModelLine} resolves to version $visibleVersion"
-    }
-  }
-
-  private suspend fun resolveEventTemplateVersion(modelLine: String): Int {
-    val returnedLine =
-      kingdomListThrottler.onReady {
-        modelLinesStub.getModelLine(getModelLineRequest { name = modelLine })
-      }
-    return ModelLineEventTemplateVersions.resolve(returnedLine)
-  }
-
   /** Selects and persists the impression source for a report. */
   private suspend fun resolveReportRouting(identifiers: ReportIdentifiers): ResolvedReportRouting {
     val cutover =
@@ -1036,7 +1013,6 @@ class RequisitionFetcher(
           requireNotNull(identifiers.reportInterval) {
             "Report ${identifiers.reportName} is missing reporting_metadata.report_interval"
           }
-        validateCutoverEventTemplateVersions(cutover)
         cutover.selectModelLine(reportInterval.startTime.toInstant())
       }
     val reportInterval = identifiers.reportInterval
