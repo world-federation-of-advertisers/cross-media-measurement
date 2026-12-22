@@ -844,7 +844,9 @@ object BasicReportProcessedResultsTransformation {
                   componentReportingSetIds.reportingUnitReportingSetId],
                 reportResultValuesByExternalReportingSetId[
                   componentReportingSetIds.reportingUnitWithoutComponentReportingSetId],
-              ) { it.nonCumulativeResults.reach }
+              ) {
+                it.nonCumulativeResults.reach
+              }
           }
       }
 
@@ -861,7 +863,9 @@ object BasicReportProcessedResultsTransformation {
                   componentReportingSetIds.reportingUnitReportingSetId],
                 reportResultValuesByExternalReportingSetId[
                   componentReportingSetIds.reportingUnitWithoutComponentReportingSetId],
-              ) { it.cumulativeResults.reach }
+              ) {
+                it.cumulativeResults.reach
+              }
           }
       }
     }
