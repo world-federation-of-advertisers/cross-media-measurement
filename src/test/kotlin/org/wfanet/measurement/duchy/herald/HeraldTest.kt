@@ -433,7 +433,6 @@ private val TRUS_TEE_COMPUTATION_DETAILS = computationDetails {
 }
 
 private val PUBLIC_API_MULTI_MEASUREMENT_SPEC = measurementSpec {
-  measurementPublicKey = PUBLIC_API_ENCRYPTION_PUBLIC_KEY.pack()
   multi = multiMeasurementSpec {}
   vidSamplingInterval = vidSamplingInterval {
     start = 0.1f
@@ -2771,7 +2770,6 @@ class HeraldTest {
           kingdomComputation = kingdomComputationDetails {
             publicApiVersion = PUBLIC_API_VERSION
             measurementSpec = SERIALIZED_MULTI_MEASUREMENT_SPEC
-            measurementPublicKey = PUBLIC_API_ENCRYPTION_PUBLIC_KEY.toDuchyEncryptionPublicKey()
             participantCount = 1
           }
         }
