@@ -23,8 +23,8 @@ import com.google.protobuf.kotlin.toByteString
 import java.io.ByteArrayInputStream
 import java.time.Clock
 import java.time.Duration
-import kotlin.test.assertFailsWith
 import kotlin.io.path.Path
+import kotlin.test.assertFailsWith
 import kotlinx.coroutines.runBlocking
 import org.junit.Rule
 import org.junit.Test
