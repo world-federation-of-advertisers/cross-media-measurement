@@ -119,6 +119,8 @@ class CellNoise(private val params: CellPrivacyParams) {
   companion object {
     private const val UNIT_SENSITIVITY = 1.0
 
+    // TODO(world-federation-of-advertisers/cross-media-measurement#5392): Take this charge from
+    //  `computation`, shared with the EDP Aggregator, rather than from `eventdataprovider`.
     /**
      * The charge of an impression count, from the compiled-in privacy params at the unit
      * sensitivity of one bar of the clip search's cumulative histogram.
