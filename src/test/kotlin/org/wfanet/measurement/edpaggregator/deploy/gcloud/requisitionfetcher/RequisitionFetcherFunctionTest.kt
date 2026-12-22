@@ -36,6 +36,7 @@ import java.nio.file.Path
 import java.nio.file.Paths
 import java.security.MessageDigest
 import java.time.LocalDate
+import java.time.ZoneOffset
 import java.util.Base64
 import java.util.logging.Logger
 import kotlin.random.Random
@@ -95,6 +96,7 @@ import org.wfanet.measurement.edpaggregator.v1alpha.QueueRequisitionMetadataRequ
 import org.wfanet.measurement.edpaggregator.v1alpha.RegisterQueuedRequisitionMetadataRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.RequisitionMetadata
 import org.wfanet.measurement.edpaggregator.v1alpha.RequisitionMetadataServiceGrpcKt.RequisitionMetadataServiceCoroutineImplBase
+import org.wfanet.measurement.edpaggregator.v1alpha.ResolveReportRoutingDecisionRequest
 import org.wfanet.measurement.edpaggregator.v1alpha.ResultsFulfillerParams
 import org.wfanet.measurement.edpaggregator.v1alpha.ResultsFulfillerParamsKt
 import org.wfanet.measurement.edpaggregator.v1alpha.batchCreateRequisitionMetadataResponse
@@ -103,6 +105,7 @@ import org.wfanet.measurement.edpaggregator.v1alpha.groupedRequisitions
 import org.wfanet.measurement.edpaggregator.v1alpha.listRequisitionMetadataResponse
 import org.wfanet.measurement.edpaggregator.v1alpha.registerQueuedRequisitionMetadataResponse
 import org.wfanet.measurement.edpaggregator.v1alpha.requisitionMetadata
+import org.wfanet.measurement.edpaggregator.v1alpha.resolveReportRoutingDecisionResponse
 import org.wfanet.measurement.gcloud.testing.FunctionsFrameworkInvokerProcess
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.EnsureWorkItemRequest
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItem
@@ -134,6 +137,14 @@ class RequisitionFetcherFunctionTest {
   private val requisitionMetadataServiceMock: RequisitionMetadataServiceCoroutineImplBase =
     mockService {
       onBlocking { listRequisitionMetadata(any()) }.thenReturn(listRequisitionMetadataResponse {})
+      onBlocking { resolveReportRoutingDecision(any()) }
+        .thenAnswer { invocation ->
+          val request = invocation.getArgument<ResolveReportRoutingDecisionRequest>(0)
+          resolveReportRoutingDecisionResponse {
+            reportRoutingDecision = request.candidate
+            created = true
+          }
+        }
       onBlocking { batchCreateRequisitionMetadata(any()) }
         .thenAnswer { invocation ->
           val request = invocation.getArgument<BatchCreateRequisitionMetadataRequest>(0)
@@ -336,6 +347,95 @@ class RequisitionFetcherFunctionTest {
     assertThat(workItemRequest.workItemId)
       .isEqualTo("results-fulfiller-${groupedRequisitions.groupId}")
     assertThat(workItemRequest.workItem.queue).isEqualTo("results-fulfiller-queue")
+  }
+
+  @Test
+  fun `service dispatches historical storage alias without a CMMS ModelLines service`() {
+    val external = "modelProviders/provider/modelSuites/suite/modelLines/visible"
+    val historical = "modelProviders/provider/modelSuites/suite/modelLines/storage-alias"
+    val replacement = "modelProviders/provider/modelSuites/suite/modelLines/replacement"
+    val cutover = LocalDate.of(2027, 1, 11)
+    val reportStart = cutover.minusDays(1).atStartOfDay().toInstant(ZoneOffset.UTC)
+    val reportEnd = cutover.atStartOfDay().toInstant(ZoneOffset.UTC)
+    val spec =
+      MEASUREMENT_SPEC.copy {
+        modelLine = external
+        reportingMetadata =
+          MeasurementSpecKt.reportingMetadata {
+            report = "measurementConsumers/mc/reports/cutover-report"
+            reportInterval = interval {
+              startTime = reportStart.toProtoTime()
+              endTime = reportEnd.toProtoTime()
+            }
+          }
+      }
+    val requisition =
+      REQUISITION.copy { measurementSpec = signMeasurementSpec(spec, MC_SIGNING_KEY) }
+    requisitionsServiceMock.stub {
+      onBlocking { listRequisitions(any()) }
+        .thenReturn(listRequisitionsResponse { requisitions += requisition })
+    }
+    functionProcess.close()
+    val configFile = configFolder.root.resolve("requisition-fetcher-config.textproto")
+    val configBuilder = RequisitionFetcherConfig.newBuilder()
+    TextFormat.merge(configFile.readText(), configBuilder)
+    val dispatch = configBuilder.getConfigsBuilder(0).workItemDispatchBuilder
+    TextFormat.merge(
+      """
+      model_line_cutovers {
+        external_model_line: "$external"
+        historical_model_line: "$historical"
+        replacement_model_line: "$replacement"
+        cutover_date { year: 2027 month: 1 day: 11 }
+        legacy_required_through_date { year: 2027 month: 1 day: 13 }
+        maximum_report_duration { seconds: 172800 }
+      }
+      """
+        .trimIndent(),
+      dispatch,
+    )
+    TextFormat.merge(
+      """
+      model_line_map { key: "$external" value: "$historical" }
+      model_line_data_sources {
+        key: "$historical"
+        value {
+          blob_uri_prefix: "gs://impressions/history"
+          valid_end_date { year: 2027 month: 1 day: 13 }
+        }
+      }
+      model_line_data_sources {
+        key: "$replacement"
+        value {
+          blob_uri_prefix: "gs://impressions/replacement"
+          valid_start_date { year: 2027 month: 1 day: 11 }
+        }
+      }
+      """
+        .trimIndent(),
+      dispatch.resultsFulfillerParamsBuilder,
+    )
+    configFile.writeText(TextFormat.printer().printToString(configBuilder))
+    startFunction()
+
+    val response = invokeFunction()
+
+    assertThat(response.statusCode()).isEqualTo(200)
+    assertThat(refuseRequisitionRequests).isEmpty()
+    val storageDir = tempFolder.root.resolve(DIRECT_STORAGE_PATH_PREFIX)
+    val storedBlob = checkNotNull(storageDir.listFiles()).single()
+    val group = Any.parseFrom(storedBlob.readByteString()).unpack(GroupedRequisitions::class.java)
+    assertThat(group.modelLine).isEqualTo(external)
+    assertThat(group.selectedModelLine).isEqualTo(historical)
+    assertThat(group.requireModelLineFinalization).isTrue()
+    val request = checkNotNull(ensureWorkItemRequest)
+    assertThat(request.workItemId).isEqualTo("results-fulfiller-${group.groupId}")
+    val params =
+      request.workItem.workItemParams
+        .unpack(WorkItem.WorkItemParams::class.java)
+        .appParams
+        .unpack(ResultsFulfillerParams::class.java)
+    assertThat(params.modelLineMapMap).containsExactly(external, historical)
   }
 
   @Test

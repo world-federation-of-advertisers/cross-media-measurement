@@ -51,7 +51,9 @@ import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItem.Wo
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItemAttemptsGrpcKt
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItemsGrpcKt
 import org.wfanet.measurement.securecomputation.teesdk.BaseTeeApplication
+import org.wfanet.measurement.storage.BlobUri
 import org.wfanet.measurement.storage.SelectedStorageClient
+import org.wfanet.measurement.storage.StorageClient
 
 /**
  * Application for fulfilling results in the CMMS.
@@ -90,6 +92,8 @@ import org.wfanet.measurement.storage.SelectedStorageClient
  *   `impression_validation`.
  * @param dataProvidersWithTrusTeeV2ClippingMetric DataProvider resource names that opt in to raw
  *   clipping telemetry.
+ * @param modelLineStorageClientFactory builds the client used to read model-line completion
+ *   markers.
  * @constructor Initializes the application with all required dependencies for result fulfillment.
  */
 class ResultsFulfillerApp(
@@ -117,6 +121,10 @@ class ResultsFulfillerApp(
     ValidationCloudFunctionClient()
   },
   private val dataProvidersWithTrusTeeV2ClippingMetric: Set<String>,
+  private val modelLineStorageClientFactory: (BlobUri, StorageConfig) -> StorageClient =
+    { uri, config ->
+      SelectedStorageClient(uri, config.rootDirectory, config.projectId).underlyingClient
+    },
 ) :
   BaseTeeApplication(
     subscriptionId = subscriptionId,
@@ -191,6 +199,9 @@ class ResultsFulfillerApp(
               validEndDate = source.validEndDate.takeIf { source.hasValidEndDate() }?.toLocalDate(),
             )
           },
+        modelLineStorageClientFactory = { uri ->
+          modelLineStorageClientFactory(uri, impressionsMetadataStorageConfig)
+        },
         metadataReadConcurrency = pipelineConfiguration.readConcurrency,
       )
     val noiseSelector =
@@ -306,6 +317,7 @@ class ResultsFulfillerApp(
         eventGroupReferenceIdEntityKeyMapping = eventGroupReferenceIdEntityKeyMapping,
         metrics = metrics,
         impressionValidator = impressionValidatorFor(fulfillerParams),
+        modelLineMap = fulfillerParams.modelLineMapMap,
       )
       .fulfillRequisitions()
   }
