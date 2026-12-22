@@ -232,6 +232,8 @@ internal class EventGroupHierarchyMutations(
   private fun validateCreatePath(creation: Creation, levels: List<Level>?): Member? {
     val eventGroup = creation.request.eventGroup
     eventGroup.validateEntityKey(creation.eventGroupFieldPath("entity_key"))
+    // TODO(world-federation-of-advertisers/cross-media-measurement#5409): Update EDPA to send
+    // entity_path on create before hierarchy activation.
     val suppliedPath = eventGroup.entityPathList
     val pathField = creation.eventGroupFieldPath("entity_path")
     if (levels == null) {
