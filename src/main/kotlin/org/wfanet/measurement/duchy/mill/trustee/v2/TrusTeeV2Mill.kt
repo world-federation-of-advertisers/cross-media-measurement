@@ -22,7 +22,6 @@ import java.time.Clock
 import java.time.Duration
 import java.util.logging.Logger
 import org.wfanet.measurement.api.v2alpha.CustomDirectMethodology
-import org.wfanet.measurement.api.v2alpha.EncryptedMessage
 import org.wfanet.measurement.api.v2alpha.FulfillRequisitionRequest
 import org.wfanet.measurement.api.v2alpha.Measurement.Result.Impression
 import org.wfanet.measurement.api.v2alpha.Measurement.Result.MultimeasurementResult
@@ -158,20 +157,17 @@ class TrusTeeV2Mill(
     //  records, is below min_users before the first pass. The slice test removes them regardless,
     //  so this only saves work.
     val multimeasurementResult: MultimeasurementResult =
-      MultimeasurementEvaluator(
-          queries = details.queriesList,
-          dataProviders = vectorsByIndex.map { it.dataProvider },
-          reportedImpressions = vectorsByIndex.map { it.reportedImpressions },
-          subpopulations = subpopulations,
-          privacyParams = privacyParams,
-        )
-        .evaluate(
-          StreamingVectorSource(
-            vectorsByIndex.map { it.source },
-            subpopulations.vectorSize,
-            logPrefix,
-          )
-        )
+      StreamingVectorSource(vectorsByIndex.map { it.source }, subpopulations.vectorSize, logPrefix)
+        .use { vectorSource ->
+          MultimeasurementEvaluator(
+              queries = details.queriesList,
+              dataProviders = vectorsByIndex.map { it.dataProvider },
+              reportedImpressions = vectorsByIndex.map { it.reportedImpressions },
+              subpopulations = subpopulations,
+              privacyParams = privacyParams,
+            )
+            .evaluate(vectorSource)
+        }
 
     sendUnencryptedResultToKingdom(
       token,
@@ -193,6 +189,9 @@ class TrusTeeV2Mill(
     require(protocol.dataProviderResourceId.isNotEmpty()) {
       "Requisition $requisitionId has no DataProvider"
     }
+    // TODO(world-federation-of-advertisers/cross-media-measurement#2624): Check the fulfillment's
+    //  population fingerprint against the Population the Kingdom pinned, since a vector over the
+    //  wrong VID ranges can still have the right length.
     val blob: Blob = getRequisitionBlob(requisition)
     return BaseVector(
       index = details.vectorIndex,
@@ -223,13 +222,13 @@ class TrusTeeV2Mill(
           )
         RequisitionDetails.RequisitionProtocol.TrusTeeV2.DetailsCase
           .ENCRYPTED_FULFILLMENT_DETAILS -> {
-          val message = EncryptedMessage.parseFrom(protocol.encryptedFulfillmentDetails)
+          val encrypted = protocol.encryptedFulfillmentDetails
           // The DataProvider binds the ciphertext to the message type as associated data.
           FulfillRequisitionRequest.Header.TrusTeeV2.FulfillmentDetails.parseFrom(
             requisitionDecryptor.decrypt(
               protocol.trusTee,
-              message.ciphertext,
-              associatedData = message.typeUrl.toByteArray(Charsets.UTF_8),
+              encrypted.ciphertext,
+              associatedData = encrypted.typeUrl.toByteArray(Charsets.UTF_8),
             )
           )
         }
@@ -240,36 +239,38 @@ class TrusTeeV2Mill(
   }
 
   /**
-   * Returns [impression] with its variance: zero for an exact count, and for a truncated-Laplace
-   * count either the variance it carries or that of a draw at its per-user clip.
+   * Returns [impression] with its variance: zero for an exact count, and for a noised count either
+   * the variance it carries, whatever its noise mechanism, or for truncated-Laplace noise that of a
+   * draw at its per-user clip.
    *
-   * @throws IllegalArgumentException if [impression] has another noise mechanism or its variance
-   *   cannot be derived
+   * @throws IllegalArgumentException if [impression] has no noise mechanism or its variance cannot
+   *   be derived
    */
   private fun reportedImpressions(
     impression: Impression
-  ): MultimeasurementEvaluator.ReportedImpressions =
-    when (impression.noiseMechanism) {
-      ProtocolConfig.NoiseMechanism.NONE ->
-        MultimeasurementEvaluator.ReportedImpressions(impression.value, variance = 0.0)
-      ProtocolConfig.NoiseMechanism.DETERMINISTIC_TRUNCATED_LAPLACE ->
-        MultimeasurementEvaluator.ReportedImpressions(
-          impression.value,
-          variance = truncatedLaplaceVariance(impression),
-        )
-      ProtocolConfig.NoiseMechanism.NOISE_MECHANISM_UNSPECIFIED,
-      ProtocolConfig.NoiseMechanism.GEOMETRIC,
-      ProtocolConfig.NoiseMechanism.DISCRETE_GAUSSIAN,
-      ProtocolConfig.NoiseMechanism.CONTINUOUS_LAPLACE,
-      ProtocolConfig.NoiseMechanism.CONTINUOUS_GAUSSIAN,
-      ProtocolConfig.NoiseMechanism.UNRECOGNIZED ->
-        throw IllegalArgumentException(
-          "Unsupported reported impression noise mechanism ${impression.noiseMechanism}"
-        )
-    }
+  ): MultimeasurementEvaluator.ReportedImpressions {
+    val variance: Double =
+      when (impression.noiseMechanism) {
+        ProtocolConfig.NoiseMechanism.NONE -> 0.0
+        ProtocolConfig.NoiseMechanism.DETERMINISTIC_TRUNCATED_LAPLACE,
+        ProtocolConfig.NoiseMechanism.GEOMETRIC,
+        ProtocolConfig.NoiseMechanism.DISCRETE_GAUSSIAN,
+        ProtocolConfig.NoiseMechanism.CONTINUOUS_LAPLACE,
+        ProtocolConfig.NoiseMechanism.CONTINUOUS_GAUSSIAN -> noiseVariance(impression)
+        ProtocolConfig.NoiseMechanism.NOISE_MECHANISM_UNSPECIFIED,
+        ProtocolConfig.NoiseMechanism.UNRECOGNIZED ->
+          throw IllegalArgumentException(
+            "Unsupported reported impression noise mechanism ${impression.noiseMechanism}"
+          )
+      }
+    return MultimeasurementEvaluator.ReportedImpressions(impression.value, variance)
+  }
 
-  /** Returns the variance of the truncated-Laplace noise on [impression]. */
-  private fun truncatedLaplaceVariance(impression: Impression): Double =
+  /**
+   * Returns the variance of the noise on [impression]: the scalar variance it carries, or, for
+   * truncated-Laplace noise, that of a draw at its per-user clip.
+   */
+  private fun noiseVariance(impression: Impression): Double =
     when (impression.methodologyCase) {
       Impression.MethodologyCase.CUSTOM_DIRECT_METHODOLOGY -> {
         val variance: CustomDirectMethodology.Variance = impression.customDirectMethodology.variance
@@ -279,6 +280,12 @@ class TrusTeeV2Mill(
         variance.scalar
       }
       Impression.MethodologyCase.DETERMINISTIC_COUNT -> {
+        // Only the truncated-Laplace variance is derived from the clip here.
+        require(
+          impression.noiseMechanism == ProtocolConfig.NoiseMechanism.DETERMINISTIC_TRUNCATED_LAPLACE
+        ) {
+          "Reported impressions with ${impression.noiseMechanism} noise must carry their variance"
+        }
         val clip: Int = impression.deterministicCount.customMaximumFrequencyPerUser
         require(clip > 0) { "Noised reported impressions must carry their per-user clip" }
         DeterministicTruncatedLaplaceParams.variance(clip.toDouble())
@@ -305,15 +312,21 @@ class TrusTeeV2Mill(
    * The base vectors read from [sources] in aligned chunks, reopened for each evaluation pass, so
    * that no vector is decrypted whole.
    *
+   * A pass whose consumer stops early, for example because the evaluator rejects a chunk, leaves
+   * its streams open, so closing this source closes every stream still open.
+   *
    * @param sources the source of each base vector, indexed by vector index
    * @param vectorSize the number of positions every vector must hold
    * @param logPrefix identifies the computation in progress logs
    */
-  private class StreamingVectorSource(
+  internal class StreamingVectorSource(
     private val sources: List<TrusTeeRequisitionDecryptor.FrequencyVectorSource>,
     private val vectorSize: Int,
     private val logPrefix: String,
-  ) : MultimeasurementEvaluator.VectorSource {
+  ) : MultimeasurementEvaluator.VectorSource, AutoCloseable {
+    /** The streams opened and not yet closed. */
+    private val openStreams: MutableSet<InputStream> = mutableSetOf()
+
     /** The number of passes started. */
     private var passCount = 0
 
@@ -322,7 +335,7 @@ class TrusTeeV2Mill(
       val pass: Int = ++passCount
       var nextPercent = PROGRESS_LOG_PERCENT
       logger.info { "$logPrefix: Pass $pass started" }
-      val streams: List<InputStream> = sources.map { it.open() }
+      val streams: List<InputStream> = sources.map { source -> open(source) }
       try {
         var start = 0
         while (start < vectorSize) {
@@ -345,9 +358,24 @@ class TrusTeeV2Mill(
           require(stream.read() == -1) { wrongSizeMessage(vector) }
         }
       } finally {
-        for (stream in streams) {
-          stream.close()
-        }
+        closeAll(streams)
+      }
+    }
+
+    override fun close() {
+      closeAll(synchronized(openStreams) { openStreams.toList() })
+    }
+
+    private fun open(source: TrusTeeRequisitionDecryptor.FrequencyVectorSource): InputStream {
+      val stream: InputStream = source.open()
+      synchronized(openStreams) { openStreams.add(stream) }
+      return stream
+    }
+
+    private fun closeAll(streams: List<InputStream>) {
+      for (stream in streams) {
+        synchronized(openStreams) { openStreams.remove(stream) }
+        stream.close()
       }
     }
 

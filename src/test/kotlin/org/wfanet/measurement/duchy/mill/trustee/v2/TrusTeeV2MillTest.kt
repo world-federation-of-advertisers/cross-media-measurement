@@ -20,8 +20,10 @@ import com.google.common.truth.Truth.assertThat
 import com.google.protobuf.Any as ProtoAny
 import com.google.protobuf.ByteString
 import com.google.protobuf.kotlin.toByteString
+import java.io.ByteArrayInputStream
 import java.time.Clock
 import java.time.Duration
+import kotlin.test.assertFailsWith
 import kotlin.io.path.Path
 import kotlinx.coroutines.runBlocking
 import org.junit.Rule
@@ -271,7 +273,7 @@ class TrusTeeV2MillTest {
   }
 
   @Test
-  fun `computing adds the variances of the noised impressions the DataProviders reported`(): Unit =
+  fun `computing adds reported impression variances from different noise mechanisms`(): Unit =
     runBlocking {
       addComputation(
         Stage.COMPUTING,
@@ -294,7 +296,8 @@ class TrusTeeV2MillTest {
               reportedImpressions =
                 MeasurementKt.ResultKt.impression {
                   value = 5L
-                  noiseMechanism = ProtocolConfig.NoiseMechanism.DETERMINISTIC_TRUNCATED_LAPLACE
+                  // A mechanism the Mill cannot derive a variance for, with the variance supplied.
+                  noiseMechanism = ProtocolConfig.NoiseMechanism.CONTINUOUS_GAUSSIAN
                   customDirectMethodology = customDirectMethodology {
                     variance = CustomDirectMethodologyKt.variance { scalar = 1.5 }
                   }
@@ -339,6 +342,33 @@ class TrusTeeV2MillTest {
   }
 
   @Test
+  fun `computing fails when a Gaussian reported count carries only its per-user clip`(): Unit =
+    runBlocking {
+      addComputation(
+        Stage.COMPUTING,
+        VECTORS,
+        requisitions =
+          listOf(
+            requisition(
+              0,
+              vectorIndex = 0,
+              reportedImpressions =
+                MeasurementKt.ResultKt.impression {
+                  value = 3L
+                  noiseMechanism = ProtocolConfig.NoiseMechanism.CONTINUOUS_GAUSSIAN
+                  deterministicCount = deterministicCount { customMaximumFrequencyPerUser = 2 }
+                },
+            ),
+            requisition(1, vectorIndex = 1),
+          ),
+      )
+
+      createMill().claimAndProcessWork()
+
+      assertFailed()
+    }
+
+  @Test
   fun `computing fails when a requisition has no vector index`(): Unit = runBlocking {
     addComputation(
       Stage.COMPUTING,
@@ -371,6 +401,28 @@ class TrusTeeV2MillTest {
     createMill().claimAndProcessWork()
 
     assertFailed()
+  }
+
+  @Test
+  fun `vector source closes every stream when the evaluator rejects a chunk`() {
+    val streams = mutableListOf<CloseTrackingInputStream>()
+    val sources: List<TrusTeeRequisitionDecryptor.FrequencyVectorSource> =
+      VECTORS.map { vector ->
+        TrusTeeRequisitionDecryptor.FrequencyVectorSource {
+          CloseTrackingInputStream(vector).also { streams += it }
+        }
+      }
+
+    assertFailsWith<IllegalArgumentException> {
+      TrusTeeV2Mill.StreamingVectorSource(sources, VECTORS.first().size, "test").use { vectorSource ->
+        // The evaluator stops reading at the first chunk it rejects.
+        vectorSource.chunks().first()
+        throw IllegalArgumentException("Chunk rejected")
+      }
+    }
+
+    assertThat(streams).hasSize(VECTORS.size)
+    assertThat(streams.map { it.closed }).containsExactly(true, true)
   }
 
   /** Returns the single query result of the result the Mill set. */
@@ -424,8 +476,7 @@ class TrusTeeV2MillTest {
     private val POPULATION_SPEC = populationSpec {
       subpopulations +=
         PopulationSpecKt.subPopulation {
-          attributes +=
-            ProtoAny.pack(person { ageGroup = Person.AgeGroup.YEARS_18_TO_34 }).toByteString()
+          attributes += ProtoAny.pack(person { ageGroup = Person.AgeGroup.YEARS_18_TO_34 })
           vidRanges +=
             PopulationSpecKt.vidRange {
               startVid = 1
@@ -434,8 +485,7 @@ class TrusTeeV2MillTest {
         }
       subpopulations +=
         PopulationSpecKt.subPopulation {
-          attributes +=
-            ProtoAny.pack(person { ageGroup = Person.AgeGroup.YEARS_35_TO_54 }).toByteString()
+          attributes += ProtoAny.pack(person { ageGroup = Person.AgeGroup.YEARS_35_TO_54 })
           vidRanges +=
             PopulationSpecKt.vidRange {
               startVid = 5
@@ -514,5 +564,16 @@ class TrusTeeV2MillTest {
         path = RequisitionBlobContext(GLOBAL_ID, requisitionId).blobKey
       }
     }
+  }
+}
+
+/** An [InputStream][java.io.InputStream] over [bytes] that records whether it was closed. */
+private class CloseTrackingInputStream(bytes: ByteArray) : ByteArrayInputStream(bytes) {
+  var closed = false
+    private set
+
+  override fun close() {
+    closed = true
+    super.close()
   }
 }
