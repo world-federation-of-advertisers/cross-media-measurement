@@ -27,19 +27,15 @@ import com.google.protobuf.Descriptors
 import com.google.protobuf.DynamicMessage
 import com.google.protobuf.ExtensionRegistry
 import com.google.protobuf.Message
-import com.google.protobuf.util.JsonFormat
-import com.google.protobuf.util.Timestamps
 import java.io.File
 import java.util.concurrent.Callable
 import java.util.logging.Level
 import java.util.logging.Logger
 import kotlin.system.exitProcess
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import org.wfanet.measurement.api.v2alpha.EventAnnotationsProto
-import org.wfanet.measurement.api.v2alpha.ModelLineKey
 import org.wfanet.measurement.aws.kms.AwsKmsClientFactory
 import org.wfanet.measurement.common.ProtoReflection
 import org.wfanet.measurement.common.crypto.tink.AwsWebIdentityCredentials
@@ -47,8 +43,8 @@ import org.wfanet.measurement.common.crypto.tink.GCloudToAwsWifCredentials
 import org.wfanet.measurement.common.flatten
 import org.wfanet.measurement.edpaggregator.EncryptedStorage
 import org.wfanet.measurement.edpaggregator.v1alpha.BlobDetails
-import org.wfanet.measurement.edpaggregator.v1alpha.EncryptedDek
-import org.wfanet.measurement.edpaggregator.v1alpha.LabeledImpression
+import org.wfanet.measurement.edpaggregator.validation.LabeledImpressionDataException
+import org.wfanet.measurement.edpaggregator.validation.LabeledImpressionFileValidator
 import org.wfanet.measurement.gcloud.kms.GCloudToAwsKmsClientFactory
 import org.wfanet.measurement.storage.SelectedStorageClient
 import picocli.CommandLine
@@ -535,9 +531,6 @@ class VerifyVidLabeledImpressions : Callable<Int> {
     /** Default value of the --metadata-prefix flag. */
     const val DEFAULT_METADATA_PREFIX = "metadata"
 
-    /** Unreserved characters from RFC 3986. */
-    private val URL_SAFE_STRING = Regex("^[a-zA-Z0-9._~-]+$")
-
     /**
      * True if this filename ends, case-insensitively, in a metadata extension the verifier knows
      * how to parse (`.binpb` for binary protobuf or `.json` for JSON).
@@ -709,58 +702,11 @@ class VerifyVidLabeledImpressions : Callable<Int> {
           val metadataBytes = metadataBlob.read().flatten()
 
           stage = VerificationStage.PARSING_METADATA
-          val isJson = metadataFileName.lowercase().endsWith(".json")
-          val blobDetails: BlobDetails
-          val encryptedDek: EncryptedDek
-
-          if (isJson) {
-            val builder = BlobDetails.newBuilder()
-            JsonFormat.parser().ignoringUnknownFields().merge(metadataBytes.toStringUtf8(), builder)
-            blobDetails = builder.build()
-            encryptedDek = blobDetails.encryptedDek
-          } else {
-            blobDetails = BlobDetails.parseFrom(metadataBytes)
-            encryptedDek = blobDetails.encryptedDek
-          }
-
+          val blobDetails =
+            LabeledImpressionFileValidator.parseMetadata(metadataBytes, blobKey = metadataFileName)
+          val encryptedDek = blobDetails.encryptedDek
           stage = VerificationStage.VALIDATING_METADATA
-          check(blobDetails.blobUri.isNotEmpty()) { "BlobDetails.blob_uri is empty" }
-          check(blobDetails.hasEncryptedDek()) { "BlobDetails.encrypted_dek is missing" }
-          check(ModelLineKey.fromName(blobDetails.modelLine) != null) {
-            "Invalid model line resource name: ${blobDetails.modelLine}"
-          }
-          check(blobDetails.interval.hasStartTime() && blobDetails.interval.hasEndTime()) {
-            "BlobDetails.interval must have start_time and end_time"
-          }
-          Timestamps.checkValid(blobDetails.interval.startTime)
-          Timestamps.checkValid(blobDetails.interval.endTime)
-          check(
-            Timestamps.compare(blobDetails.interval.startTime, blobDetails.interval.endTime) < 0
-          ) {
-            "BlobDetails.interval start_time must be before end_time"
-          }
-          check(blobDetails.eventGroupReferenceId.isNotEmpty() || blobDetails.entityKeysCount > 0) {
-            "BlobDetails must contain event_group_reference_id or entity_keys"
-          }
-          val expectedEntityKeys =
-            blobDetails.entityKeysList
-              .flatMap { group ->
-                check(group.entityType.isNotEmpty()) { "BlobDetails contains an empty entity_type" }
-                check(URL_SAFE_STRING.matches(group.entityType)) {
-                  "BlobDetails contains a non-URL-safe entity_type"
-                }
-                check(group.entityIdsCount > 0) {
-                  "BlobDetails contains an entity key group with no entity_ids"
-                }
-                group.entityIdsList.map { entityId ->
-                  check(entityId.isNotEmpty()) { "BlobDetails contains an empty entity_id" }
-                  check(URL_SAFE_STRING.matches(entityId)) {
-                    "BlobDetails contains a non-URL-safe entity_id"
-                  }
-                  EntityKey(group.entityType, entityId)
-                }
-              }
-              .toSet()
+          val expectedEntityKeys = LabeledImpressionFileValidator.validateMetadata(blobDetails)
 
           logger.info("  Blob URI: ${blobDetails.blobUri}")
           logger.info("  KEK URI: ${encryptedDek.kekUri}")
@@ -782,94 +728,44 @@ class VerifyVidLabeledImpressions : Callable<Int> {
           }
           val impressionsStorageClient = SelectedStorageClient(impressionsBlobUri, storagePath)
           stage = VerificationStage.OPENING_DATA_ENCRYPTION_KEY
-          val mesosClient =
+          val encryptedClient =
             EncryptedStorage.buildEncryptedMesosStorageClient(
               impressionsStorageClient,
               kmsClient,
               kekUri,
               encryptedDek,
             )
-
           val blobKey = impressionsBlobUri.key
           logger.info("  Decrypting from blob key: $blobKey")
-
           stage = VerificationStage.READING_IMPRESSIONS
           val impressionsBlob =
-            mesosClient.getBlob(blobKey)
+            encryptedClient.getBlob(blobKey)
               ?: throw IllegalStateException("Impression blob not found: $blobKey")
-          var blobImpressionCount = 0L
-          val blobImpressionsByEntityKey = mutableMapOf<EntityKey, Long>()
-
-          impressionsBlob.read().collect { record ->
-            val index = blobImpressionCount
-            stage = VerificationStage.PARSING_IMPRESSION
-            val impression = LabeledImpression.parseFrom(record)
-            stage = VerificationStage.VALIDATING_IMPRESSION
-            check(impression.vid > 0) { "Invalid VID: ${impression.vid}" }
-            check(impression.hasEvent()) { "Missing event in impression $index" }
-            check(impression.hasEventTime()) { "Missing event time in impression $index" }
-            Timestamps.checkValid(impression.eventTime)
-            check(
-              Timestamps.compare(impression.eventTime, blobDetails.interval.startTime) >= 0 &&
-                Timestamps.compare(impression.eventTime, blobDetails.interval.endTime) < 0
-            ) {
-              "Event time on impression $index is outside BlobDetails.interval"
-            }
-            check(impression.event.typeUrl.isNotEmpty()) {
-              "Missing event type URL in impression $index"
-            }
-            if (expectedEntityKeys.isNotEmpty()) {
-              check(impression.entityKeysCount > 0) {
-                "Impression $index must have at least one entity key"
+          var index = 0L
+          val summary =
+            LabeledImpressionFileValidator.validateRecords(
+              impressionsBlob.read(),
+              blobDetails,
+              expectedEntityKeys,
+            ) { impression ->
+              if (expectedEventTypeUrl.isNotEmpty()) {
+                stage = VerificationStage.PARSING_EVENT
+                check(impression.event.typeUrl == expectedEventTypeUrl) {
+                  "Event type URL mismatch on impression $index"
+                }
+                checkNotNull(eventMessageInstance)
+                  .newBuilderForType()
+                  .mergeFrom(impression.event.value)
+                  .build()
               }
+              index++
+              stage = VerificationStage.READING_IMPRESSIONS
             }
-            val impressionEntityKeys = mutableSetOf<EntityKey>()
-            for ((entityKeyIndex, entityKey) in impression.entityKeysList.withIndex()) {
-              check(entityKey.entityType.isNotEmpty()) {
-                "EntityKey[$entityKeyIndex] on impression $index has empty entity_type"
-              }
-              check(entityKey.entityId.isNotEmpty()) {
-                "EntityKey[$entityKeyIndex] on impression $index has empty entity_id"
-              }
-              check(URL_SAFE_STRING.matches(entityKey.entityType)) {
-                "EntityKey[$entityKeyIndex] on impression $index has non-URL-safe entity_type"
-              }
-              check(URL_SAFE_STRING.matches(entityKey.entityId)) {
-                "EntityKey[$entityKeyIndex] on impression $index has non-URL-safe entity_id"
-              }
-              impressionEntityKeys += EntityKey(entityKey.entityType, entityKey.entityId)
-            }
-            for (entityKey in impressionEntityKeys) {
-              blobImpressionsByEntityKey.merge(entityKey, 1L, Long::plus)
-            }
-
-            if (expectedEventTypeUrl.isNotEmpty()) {
-              check(impression.event.typeUrl == expectedEventTypeUrl) {
-                "Event type URL mismatch on impression $index: " +
-                  "expected $expectedEventTypeUrl, got ${impression.event.typeUrl}"
-              }
-              stage = VerificationStage.PARSING_EVENT
-              checkNotNull(eventMessageInstance)
-                .newBuilderForType()
-                .mergeFrom(impression.event.value)
-                .build()
-            }
-
-            blobImpressionCount++
-            stage = VerificationStage.READING_IMPRESSIONS
-          }
+          val blobImpressionCount = summary.impressionCount
           if (logMeasurementValues) {
             logger.info("  Decrypted $blobImpressionCount impression records")
           } else {
             logger.info("  Decrypted impression records")
-          }
-          stage = VerificationStage.VALIDATING_BLOB
-          check(blobImpressionCount > 0L) { "Impression blob is empty" }
-
-          if (expectedEntityKeys.isNotEmpty()) {
-            check(blobImpressionsByEntityKey.keys == expectedEntityKeys) {
-              "BlobDetails.entity_keys does not match the entity keys in the impression blob"
-            }
           }
 
           totalImpressions += blobImpressionCount
@@ -881,17 +777,36 @@ class VerifyVidLabeledImpressions : Callable<Int> {
               Long::plus,
             )
           }
-          for ((entityKey, count) in blobImpressionsByEntityKey) {
-            impressionsByEntityKey.merge(entityKey, count, Long::plus)
+          for ((entityKey, count) in summary.entityCounts) {
+            impressionsByEntityKey.merge(EntityKey(entityKey.type, entityKey.id), count, Long::plus)
           }
           logger.info("  PASS: $metadataUri - impression records verified")
         } catch (e: CancellationException) {
           throw e
         } catch (e: Exception) {
           errors++
+          val (failureStage, errorType) =
+            if (e is LabeledImpressionDataException) {
+              // Preserve the CLI's redacted stage and error type while sharing validation logic.
+              when {
+                stage == VerificationStage.PARSING_METADATA ->
+                  stage to "InvalidProtocolBufferException"
+                stage == VerificationStage.VALIDATING_METADATA -> stage to "IllegalStateException"
+                e.reason == "invalid_impression" ->
+                  VerificationStage.PARSING_IMPRESSION to "InvalidProtocolBufferException"
+                e.reason in setOf("empty_impression_file", "sidecar_entity_index_mismatch") ->
+                  VerificationStage.VALIDATING_BLOB to "IllegalStateException"
+                e.reason in
+                  setOf("truncated_record", "invalid_record_length", "record_too_large") ->
+                  VerificationStage.READING_IMPRESSIONS to e.javaClass.simpleName
+                else -> VerificationStage.VALIDATING_IMPRESSION to "IllegalStateException"
+              }
+            } else {
+              stage to e.javaClass.simpleName
+            }
           logger.log(
             Level.SEVERE,
-            "  FAIL: $metadataUri while ${stage.description}: ${e.javaClass.simpleName}",
+            "  FAIL: $metadataUri while ${failureStage.description}: $errorType",
           )
         }
       }

@@ -17,6 +17,7 @@ package org.wfanet.measurement.edpaggregator
 import com.google.crypto.tink.KeyTemplates
 import com.google.crypto.tink.KeysetHandle
 import com.google.crypto.tink.KmsClient
+import com.google.crypto.tink.RegistryConfiguration
 import com.google.crypto.tink.TinkProtoKeysetFormat
 import com.google.protobuf.ByteString
 import org.wfanet.measurement.common.crypto.tink.withEnvelopeEncryption
@@ -62,33 +63,51 @@ object EncryptedStorage {
     kmsClient: KmsClient,
     kekUri: String,
     encryptedDek: EncryptedDek,
-  ): MesosRecordIoStorageClient {
+  ): MesosRecordIoStorageClient =
+    MesosRecordIoStorageClient(
+      buildEnvelopeStorageClient(storageClient, kmsClient, kekUri, encryptedDek)
+    )
 
-    val aeadStorageClient =
-      when (encryptedDek.typeUrl to encryptedDek.protobufFormat) {
-        TYPE_URL_TINK_KEYSET to ProtobufFormat.BINARY -> {
-          storageClient.withEnvelopeEncryption(
-            kmsClient = kmsClient,
-            kekUri = kekUri,
-            encryptedDek = encryptedDek.ciphertext,
-          )
-        }
-        TYPE_URL_ENCRYPTION_KEY to ProtobufFormat.JSON -> {
-          storageClient.withEnvelopeEncryption(
-            kmsClient = kmsClient,
-            kekUri = kekUri,
-            encryptedDek = encryptedDek.ciphertext,
-            parseEncryptedKeyset = ::parseJsonEncryptedKey,
-          )
-        }
-        else ->
-          throw IllegalArgumentException(
-            "Unsupported type_url=${encryptedDek.typeUrl} with format=${encryptedDek.protobufFormat}"
-          )
+  /** Builds an envelope encryption client that reads decrypted bytes without RecordIO framing. */
+  fun buildEnvelopeStorageClient(
+    storageClient: ConditionalOperationStorageClient,
+    kmsClient: KmsClient,
+    kekUri: String,
+    encryptedDek: EncryptedDek,
+    validateKeyset: (KeysetHandle) -> Unit = {},
+  ): ConditionalOperationStorageClient =
+    when (encryptedDek.typeUrl to encryptedDek.protobufFormat) {
+      TYPE_URL_TINK_KEYSET to ProtobufFormat.BINARY -> {
+        storageClient.withEnvelopeEncryption(
+          kmsClient = kmsClient,
+          kekUri = kekUri,
+          encryptedDek = encryptedDek.ciphertext,
+          parseEncryptedKeyset = { bytes, aead, aad ->
+            TinkProtoKeysetFormat.parseEncryptedKeyset(
+                bytes,
+                aead,
+                aad,
+                RegistryConfiguration.get(),
+              )
+              .also(validateKeyset)
+          },
+        )
       }
-
-    return MesosRecordIoStorageClient(aeadStorageClient)
-  }
+      TYPE_URL_ENCRYPTION_KEY to ProtobufFormat.JSON -> {
+        storageClient.withEnvelopeEncryption(
+          kmsClient = kmsClient,
+          kekUri = kekUri,
+          encryptedDek = encryptedDek.ciphertext,
+          parseEncryptedKeyset = { bytes, aead, aad ->
+            parseJsonEncryptedKey(bytes, aead, aad).also(validateKeyset)
+          },
+        )
+      }
+      else ->
+        throw IllegalArgumentException(
+          "Unsupported type_url=${encryptedDek.typeUrl} with format=${encryptedDek.protobufFormat}"
+        )
+    }
 
   /** Writes a data encryption key to storage. */
   suspend fun writeDek(
