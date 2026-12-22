@@ -2450,6 +2450,114 @@ class BasicReportProcessedResultsTransformationTest {
   }
 
   @Test
+  fun `buildResultGroups reports zero weekly reach for each age group when only the total passes`() {
+    // Only the ungrouped total passes. Every weekly age group cell is suppressed, so the weekly
+    // breakdown has no ReportingSetResult and no other weekly breakdown has windows either.
+    val singleComponentReportingUnit = reportingUnit {
+      dataProviderKeys =
+        ReportingUnitKt.dataProviderKeys {
+          dataProviderKeys += dataProviderKey { cmmsDataProviderId = DATA_PROVIDER_1_ID }
+        }
+    }
+    val basicReport = basicReport {
+      cmmsMeasurementConsumerId = CMMS_MEASUREMENT_CONSUMER_ID
+      details = basicReportDetails {
+        impressionQualificationFilters += IMPRESSION_QUALIFICATION_FILTER_1
+        effectiveImpressionQualificationFilters += IMPRESSION_QUALIFICATION_FILTER_1
+        reportingInterval = REPORTING_INTERVAL
+        resultGroupSpecs += resultGroupSpec {
+          title = "total"
+          reportingUnit = singleComponentReportingUnit
+          metricFrequency = metricFrequencySpec { total = true }
+          dimensionSpec = dimensionSpec {}
+          resultGroupMetricSpec = resultGroupMetricSpec {
+            reportingUnit =
+              ResultGroupMetricSpecKt.reportingUnitMetricSetSpec {
+                cumulative = ResultGroupMetricSpecKt.basicMetricSetSpec { reach = true }
+              }
+          }
+        }
+        resultGroupSpecs += resultGroupSpec {
+          title = "weekly-by-age"
+          reportingUnit = singleComponentReportingUnit
+          metricFrequency = metricFrequencySpec { weekly = DayOfWeek.MONDAY }
+          dimensionSpec = dimensionSpec {
+            grouping = DimensionSpecKt.grouping { eventTemplateFields += AGE_GROUP_PATH }
+          }
+          resultGroupMetricSpec = resultGroupMetricSpec {
+            reportingUnit =
+              ResultGroupMetricSpecKt.reportingUnitMetricSetSpec {
+                nonCumulative = ResultGroupMetricSpecKt.basicMetricSetSpec { reach = true }
+              }
+          }
+        }
+      }
+    }
+    val reportingSetResults =
+      listOf(
+        buildReportingSetResult(
+          1,
+          PRIMITIVE_REPORTING_SET_1_ID,
+          metricFrequencySpec { total = true },
+          ReportingSetResultKt.reportingWindow { end = REPORTING_INTERVAL.reportEnd },
+          reach = 30,
+        )
+      )
+    val ageGroups = listOf("YEARS_18_TO_34", "YEARS_35_TO_54")
+    val ageGroupings =
+      ageGroups.map { ageGroup ->
+        ReportingSetResultKt.DimensionKt.grouping {
+          valueByPath[AGE_GROUP_PATH] = EventTemplateFieldKt.fieldValue { enumValue = ageGroup }
+        }
+      }
+    val groupings = ageGroupings + ReportingSetResultKt.DimensionKt.grouping {}
+
+    val resultGroups =
+      buildResultGroups(
+        basicReport,
+        reportingSetResults,
+        mapOf(
+          DATA_PROVIDER_1_ID to
+            BasicReportProcessedResultsTransformation.PrimitiveInfo(
+              eventGroupKeys = PRIMITIVE_REPORTING_SET_1.primitive.eventGroupKeysList.toSet(),
+              externalReportingSetId = PRIMITIVE_REPORTING_SET_1_ID,
+            )
+        ),
+        emptyMap(),
+        groupings,
+      )
+
+    val resultGroupByTitle = resultGroups.associateBy { it.title }
+    val totalResult = resultGroupByTitle.getValue("total").resultsList.single()
+    standardAssertThat(totalResult.metricSet.reportingUnit.cumulative.reach).isEqualTo(30L)
+    // The report runs from Wednesday 2025-01-01 to 2025-01-31, in weeks ending on Mondays.
+    fun timestampOn(januaryDay: Int) =
+      REPORTING_INTERVAL.effectiveReportStart.copy { day = januaryDay }.toTimestamp()
+    val weekStartDays = listOf(1, 6, 13, 20, 27)
+    val weekEndDays = listOf(6, 13, 20, 27, 31)
+    val weeklyAgeResults = resultGroupByTitle.getValue("weekly-by-age").resultsList
+    val actualWindows =
+      weeklyAgeResults.map { result ->
+        Triple(
+          result.metadata.dimensionSpecSummary.groupingsList.single().value.enumValue,
+          result.metadata.nonCumulativeMetricStartTime,
+          result.metadata.metricEndTime,
+        )
+      }
+    val expectedWindows =
+      ageGroups.flatMap { ageGroup ->
+        weekStartDays.zip(weekEndDays) { startDay, endDay ->
+          Triple(ageGroup, timestampOn(startDay), timestampOn(endDay))
+        }
+      }
+    standardAssertThat(actualWindows).containsExactlyElementsIn(expectedWindows)
+    for (result in weeklyAgeResults) {
+      standardAssertThat(result.metricSet.reportingUnit.hasNonCumulative()).isTrue()
+      standardAssertThat(result.metricSet.reportingUnit.nonCumulative.reach).isEqualTo(0L)
+    }
+  }
+
+  @Test
   fun `buildResultGroups reports cumulative unique reach when a weekly cell is suppressed`() {
     // Primitive 1's weekly cell is suppressed but its cumulative cell passes. Its window keeps the
     // week's start date, so it lands in the same result as the union.
