@@ -330,8 +330,6 @@ class RequisitionFetcherFunction : HttpFunction {
       clock = Clock.systemUTC(),
       modelLineCutovers = dispatchConfig.modelLineCutoversList.map(ModelLineCutover::from),
       legacyModelLineMap = dispatchConfig.resultsFulfillerParams.modelLineMapMap,
-      kingdomModelLines =
-        ResultsFulfillerParamsValidator.kingdomModelLines(dispatchConfig.resultsFulfillerParams),
       responsePageSize = pageSize,
       flushInterval = flushInterval,
       maxTotalBufferedBytes = maxTotalBufferedBytes,

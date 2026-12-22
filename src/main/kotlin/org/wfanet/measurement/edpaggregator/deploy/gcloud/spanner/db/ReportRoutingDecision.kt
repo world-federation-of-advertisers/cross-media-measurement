@@ -48,6 +48,9 @@ fun AsyncDatabaseClient.TransactionContext.insertReportRoutingDecision(
     set("ReportIntervalEndTime").to(decision.reportInterval.endTime.toGcloudTimestamp())
     set("ExternalModelLine").to(decision.externalModelLine)
     set("SelectedModelLine").to(decision.selectedModelLine)
+    decision.selectedKingdomModelLine
+      .takeIf { decision.hasSelectedKingdomModelLine() }
+      ?.let { set("SelectedKingdomModelLine").to(it) }
     if (decision.hasCutoverTime()) {
       set("CutoverTime").to(decision.cutoverTime.toGcloudTimestamp())
     } else {
@@ -67,6 +70,9 @@ private fun buildReportRoutingDecision(row: Struct): ReportRoutingDecision = rep
     }
   externalModelLine = row.getString("ExternalModelLine")
   selectedModelLine = row.getString("SelectedModelLine")
+  if (!row.isNull("SelectedKingdomModelLine")) {
+    selectedKingdomModelLine = row.getString("SelectedKingdomModelLine")
+  }
   if (!row.isNull("CutoverTime")) {
     cutoverTime = row.getTimestamp("CutoverTime").toProto()
   }
@@ -81,6 +87,7 @@ private val REPORT_ROUTING_DECISION_COLUMNS =
     "ReportIntervalEndTime",
     "ExternalModelLine",
     "SelectedModelLine",
+    "SelectedKingdomModelLine",
     "CutoverTime",
     "CreateTime",
   )

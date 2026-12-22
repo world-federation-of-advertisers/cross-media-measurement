@@ -71,8 +71,12 @@ class RequisitionGrouperByReportId(
     selectedModelLine: String? = null,
     reportInterval: Interval? = null,
     requireModelLineFinalization: Boolean = false,
+    selectedKingdomModelLine: String? = null,
   ): GroupedRequisitions? {
     if (requisitions.isEmpty()) return null
+    require(!requireModelLineFinalization || !selectedKingdomModelLine.isNullOrBlank()) {
+      "Missing Kingdom model line for cutover report $reportId"
+    }
     val perRequisitionGroups =
       requisitions.map { req ->
         val measurementSpec: MeasurementSpec = RequisitionSpecs.readMeasurementSpec(req)
@@ -100,6 +104,7 @@ class RequisitionGrouperByReportId(
       groupId,
       reportInterval,
       requireModelLineFinalization,
+      selectedKingdomModelLine,
     )
   }
 
@@ -114,6 +119,7 @@ class RequisitionGrouperByReportId(
     groupId: String,
     reportInterval: Interval?,
     requireModelLineFinalization: Boolean,
+    selectedKingdomModelLine: String?,
   ): GroupedRequisitions {
     val firstModelLine = perRequisitionGroups.first().modelLine
     val selectedModelLine = perRequisitionGroups.map { it.selectedModelLine }.distinct().single()
@@ -135,6 +141,7 @@ class RequisitionGrouperByReportId(
       this.basicReport = basicReport
       reportInterval?.let { this.reportInterval = it }
       this.requireModelLineFinalization = requireModelLineFinalization
+      selectedKingdomModelLine?.let { this.selectedKingdomModelLine = it }
     }
   }
 

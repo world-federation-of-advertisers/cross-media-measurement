@@ -181,3 +181,6 @@ databaseChangeLog:
   - include:
       file: create-rank-index-publication-attempt.sql
       relativeToChangeLogFile: true
+  - include:
+      file: add-selected-kingdom-model-line.sql
+      relativeToChangeLogFile: true

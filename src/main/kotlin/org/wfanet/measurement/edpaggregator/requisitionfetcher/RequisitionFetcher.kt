@@ -149,7 +149,6 @@ class RequisitionFetcher(
   private val clock: Clock,
   private val modelLineCutovers: List<ModelLineCutover> = emptyList(),
   private val legacyModelLineMap: Map<String, String> = emptyMap(),
-  private val kingdomModelLines: Map<String, String> = emptyMap(),
   private val responsePageSize: Int? = null,
   private val metadataPageSize: Int = DEFAULT_METADATA_PAGE_SIZE,
   private val flushInterval: Duration = DEFAULT_FLUSH_INTERVAL,
@@ -179,11 +178,7 @@ class RequisitionFetcher(
     require(!requisitionRefusalDuration.isZero && !requisitionRefusalDuration.isNegative) {
       "requisitionRefusalDuration must be positive, was $requisitionRefusalDuration"
     }
-    ModelLineCutoverValidator.validate(
-      modelLineCutovers,
-      legacyModelLineMap.keys,
-      kingdomModelLines,
-    )
+    ModelLineCutoverValidator.validate(modelLineCutovers, legacyModelLineMap.keys)
   }
 
   private val modelLinesStub =
@@ -208,6 +203,7 @@ class RequisitionFetcher(
     val selectedModelLine: String,
     val reportInterval: Interval?,
     val requireModelLineFinalization: Boolean,
+    val selectedKingdomModelLine: String?,
   )
 
   private data class GroupLocation(val blobUri: String, val blobKey: String)
@@ -791,6 +787,7 @@ class RequisitionFetcher(
               routing.selectedModelLine,
               routing.reportInterval,
               routing.requireModelLineFinalization,
+              routing.selectedKingdomModelLine,
             )
           } catch (e: InconsistentEventGroupSelectorsException) {
             logger.log(
@@ -857,6 +854,7 @@ class RequisitionFetcher(
               routing.selectedModelLine,
               routing.reportInterval,
               routing.requireModelLineFinalization,
+              routing.selectedKingdomModelLine,
             )
           } catch (e: InconsistentEventGroupSelectorsException) {
             val refusal = refusal {
@@ -1011,18 +1009,10 @@ class RequisitionFetcher(
 
   private suspend fun validateCutoverEventTemplateVersions(cutover: ModelLineCutover) {
     val visibleVersion = resolveEventTemplateVersion(cutover.externalModelLine)
-    for (leg in listOf(cutover.historicalModelLine, cutover.replacementModelLine)) {
-      val kingdomLine = kingdomModelLines[leg] ?: leg
-      val version =
-        if (kingdomLine == cutover.externalModelLine) {
-          visibleVersion
-        } else {
-          resolveEventTemplateVersion(kingdomLine)
-        }
-      require(version == visibleVersion) {
-        "Cutover model line $leg resolves to version $version, but " +
-          "${cutover.externalModelLine} resolves to version $visibleVersion"
-      }
+    val replacementVersion = resolveEventTemplateVersion(cutover.replacementModelLine)
+    require(replacementVersion == visibleVersion) {
+      "Cutover model line ${cutover.replacementModelLine} resolves to version $replacementVersion, " +
+        "but ${cutover.externalModelLine} resolves to version $visibleVersion"
     }
   }
 
@@ -1049,8 +1039,15 @@ class RequisitionFetcher(
         validateCutoverEventTemplateVersions(cutover)
         cutover.selectModelLine(reportInterval.startTime.toInstant())
       }
-    val reportInterval =
-      identifiers.reportInterval ?: return ResolvedReportRouting(selectedModelLine, null, false)
+    val reportInterval = identifiers.reportInterval
+    if (reportInterval == null) {
+      return ResolvedReportRouting(
+        selectedModelLine,
+        null,
+        false,
+        identifiers.externalModelLine.takeIf { it != selectedModelLine },
+      )
+    }
 
     val response =
       metadataThrottler.onReady {
@@ -1064,12 +1061,23 @@ class RequisitionFetcher(
               this.selectedModelLine = selectedModelLine
               if (cutover != null) {
                 cutoverTime = cutover.cutoverInstant.toProtoTime()
+                selectedKingdomModelLine =
+                  if (selectedModelLine == cutover.historicalModelLine) {
+                    cutover.externalModelLine
+                  } else {
+                    cutover.replacementModelLine
+                  }
               }
             }
           }
         )
       }
     val persisted = response.reportRoutingDecision
+    check(
+      !response.created || !persisted.hasCutoverTime() || persisted.hasSelectedKingdomModelLine()
+    ) {
+      "New cutover route for ${identifiers.reportName} is missing its Kingdom model line"
+    }
     if (persisted.selectedModelLine != selectedModelLine) {
       logger.warning(
         "Current routing configuration selects $selectedModelLine for ${identifiers.reportName}, " +
@@ -1080,6 +1088,15 @@ class RequisitionFetcher(
       selectedModelLine = persisted.selectedModelLine,
       reportInterval = persisted.reportInterval,
       requireModelLineFinalization = persisted.hasCutoverTime(),
+      selectedKingdomModelLine =
+        when {
+          persisted.hasSelectedKingdomModelLine() -> persisted.selectedKingdomModelLine
+          // Before this field, a cutover's selected source was itself the Kingdom line.
+          persisted.hasCutoverTime() -> persisted.selectedModelLine
+          // A saved legacy alias still needs the external line after the legacy map is removed.
+          persisted.selectedModelLine != persisted.externalModelLine -> persisted.externalModelLine
+          else -> null
+        },
     )
   }
 

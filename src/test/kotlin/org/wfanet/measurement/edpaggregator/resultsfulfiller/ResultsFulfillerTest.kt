@@ -531,7 +531,6 @@ class ResultsFulfillerTest {
                 }
             },
           modelLineInfoMap = emptyMap(),
-          kingdomModelLines = emptyMap(),
           pipelineConfiguration = DEFAULT_PIPELINE_CONFIGURATION,
           impressionDataSourceProvider =
             ImpressionDataSourceProvider(
@@ -670,7 +669,6 @@ class ResultsFulfillerTest {
         kingdomThrottler = FakeThrottler(),
         groupedRequisitions = groupedRequisitions,
         modelLineInfoMap = mapOf("some-model-line" to MODEL_LINE_INFO),
-        kingdomModelLines = emptyMap(),
         pipelineConfiguration = DEFAULT_PIPELINE_CONFIGURATION,
         impressionDataSourceProvider =
           ImpressionDataSourceProvider(
@@ -754,7 +752,6 @@ class ResultsFulfillerTest {
       privateEncryptionKey = PRIVATE_ENCRYPTION_KEY,
       groupedRequisitions = groupedRequisitions,
       modelLineInfoMap = modelLineInfoMap,
-      kingdomModelLines = emptyMap(),
       pipelineConfiguration = DEFAULT_PIPELINE_CONFIGURATION,
       impressionDataSourceProvider =
         ImpressionDataSourceProvider(
@@ -1163,7 +1160,6 @@ class ResultsFulfillerTest {
         kingdomThrottler = FakeThrottler(),
         groupedRequisitions = groupedRequisitions,
         modelLineInfoMap = mapOf("some-model-line" to MODEL_LINE_INFO),
-        kingdomModelLines = emptyMap(),
         pipelineConfiguration = DEFAULT_PIPELINE_CONFIGURATION,
         impressionDataSourceProvider = impressionsMetadataService,
         impressionsStorageConfig = StorageConfig(rootDirectory = impressionsTmpPath),
@@ -1579,7 +1575,6 @@ class ResultsFulfillerTest {
           listOfNotNull("some-model-line", selectedModelLine).associateWith {
             MODEL_LINE_INFO.copy(eventDescriptor = VersionedEvent.getDescriptor())
           },
-        kingdomModelLines = emptyMap(),
         pipelineConfiguration = DEFAULT_PIPELINE_CONFIGURATION,
         impressionDataSourceProvider =
           ImpressionDataSourceProvider(
@@ -1633,7 +1628,7 @@ class ResultsFulfillerTest {
             kingdomModelLine = unrelated,
           )
         }
-      assertThat(error).hasMessageThat().contains("Invalid kingdom_model_line $unrelated")
+      assertThat(error).hasMessageThat().contains("Invalid selected_kingdom_model_line $unrelated")
       verifyBlocking(modelLinesServiceMock, never()) { getModelLine(any()) }
     }
 
@@ -1766,6 +1761,7 @@ class ResultsFulfillerTest {
           selectedModelLine = mappedModelLine
         }
         if (cutover) {
+          selectedKingdomModelLine = kingdomModelLine
           requireModelLineFinalization = true
           reportInterval = interval {
             startTime = TIME_RANGE.start.toProtoTime()
@@ -1801,7 +1797,6 @@ class ResultsFulfillerTest {
         fulfillerSelector = fulfillerSelector,
         wholeBlobEntityTypes = emptySet(),
         metrics = metrics,
-        kingdomModelLines = if (cutover) mapOf(mappedModelLine to kingdomModelLine) else emptyMap(),
       )
 
     resultsFulfiller.fulfillRequisitions()
@@ -1934,7 +1929,6 @@ class ResultsFulfillerTest {
         kingdomThrottler = FakeThrottler(),
         groupedRequisitions = groupedRequisitions,
         modelLineInfoMap = mapOf("some-model-line" to MODEL_LINE_INFO),
-        kingdomModelLines = emptyMap(),
         pipelineConfiguration = DEFAULT_PIPELINE_CONFIGURATION,
         impressionDataSourceProvider = impressionsMetadataService,
         impressionsStorageConfig = StorageConfig(rootDirectory = impressionsTmpPath),
@@ -2078,7 +2072,6 @@ class ResultsFulfillerTest {
           kingdomThrottler = FakeThrottler(),
           groupedRequisitions = groupedRequisitions,
           modelLineInfoMap = mapOf("some-model-line" to MODEL_LINE_INFO),
-          kingdomModelLines = emptyMap(),
           pipelineConfiguration = DEFAULT_PIPELINE_CONFIGURATION,
           impressionDataSourceProvider = impressionsMetadataService,
           impressionsStorageConfig = StorageConfig(rootDirectory = impressionsTmpPath),
@@ -2233,7 +2226,6 @@ class ResultsFulfillerTest {
           kingdomThrottler = FakeThrottler(),
           groupedRequisitions = groupedRequisitions,
           modelLineInfoMap = mapOf("some-model-line" to MODEL_LINE_INFO),
-          kingdomModelLines = emptyMap(),
           pipelineConfiguration = DEFAULT_PIPELINE_CONFIGURATION,
           impressionDataSourceProvider = impressionsMetadataService,
           impressionsStorageConfig = StorageConfig(rootDirectory = impressionsTmpPath),
@@ -2376,7 +2368,6 @@ class ResultsFulfillerTest {
           kingdomThrottler = FakeThrottler(),
           groupedRequisitions = groupedRequisitions,
           modelLineInfoMap = mapOf("some-model-line" to MODEL_LINE_INFO),
-          kingdomModelLines = emptyMap(),
           pipelineConfiguration = DEFAULT_PIPELINE_CONFIGURATION,
           impressionDataSourceProvider = impressionsMetadataService,
           impressionsStorageConfig = StorageConfig(rootDirectory = impressionsTmpPath),
@@ -2514,7 +2505,6 @@ class ResultsFulfillerTest {
         kingdomThrottler = FakeThrottler(),
         groupedRequisitions = loadGroupedRequisitions(requisitionsTmpPath),
         modelLineInfoMap = mapOf("some-model-line" to MODEL_LINE_INFO),
-        kingdomModelLines = emptyMap(),
         pipelineConfiguration = DEFAULT_PIPELINE_CONFIGURATION,
         impressionDataSourceProvider =
           ImpressionDataSourceProvider(
@@ -2644,7 +2634,6 @@ class ResultsFulfillerTest {
         kingdomThrottler = FakeThrottler(),
         groupedRequisitions = groupedRequisitions,
         modelLineInfoMap = mapOf("some-model-line" to MODEL_LINE_INFO),
-        kingdomModelLines = emptyMap(),
         pipelineConfiguration = DEFAULT_PIPELINE_CONFIGURATION,
         impressionDataSourceProvider = impressionsMetadataService,
         impressionsStorageConfig = StorageConfig(rootDirectory = impressionsTmpPath),
@@ -2763,7 +2752,6 @@ class ResultsFulfillerTest {
         kingdomThrottler = FakeThrottler(),
         groupedRequisitions = groupedRequisitions,
         modelLineInfoMap = mapOf("some-model-line" to MODEL_LINE_INFO),
-        kingdomModelLines = emptyMap(),
         pipelineConfiguration = DEFAULT_PIPELINE_CONFIGURATION,
         impressionDataSourceProvider = impressionsMetadataService,
         impressionsStorageConfig = StorageConfig(rootDirectory = impressionsTmpPath),
@@ -2905,7 +2893,6 @@ class ResultsFulfillerTest {
         kingdomThrottler = FakeThrottler(),
         groupedRequisitions = groupedRequisitions,
         modelLineInfoMap = mapOf("some-model-line" to MODEL_LINE_INFO),
-        kingdomModelLines = emptyMap(),
         pipelineConfiguration = DEFAULT_PIPELINE_CONFIGURATION,
         impressionDataSourceProvider = impressionsMetadataService,
         impressionsStorageConfig = StorageConfig(rootDirectory = impressionsTmpPath),
@@ -3026,7 +3013,6 @@ class ResultsFulfillerTest {
         kingdomThrottler = FakeThrottler(),
         groupedRequisitions = groupedRequisitions,
         modelLineInfoMap = mapOf("some-model-line" to MODEL_LINE_INFO),
-        kingdomModelLines = emptyMap(),
         pipelineConfiguration = DEFAULT_PIPELINE_CONFIGURATION,
         impressionDataSourceProvider = impressionsMetadataService,
         impressionsStorageConfig = StorageConfig(rootDirectory = impressionsTmpPath),
@@ -3145,7 +3131,6 @@ class ResultsFulfillerTest {
         kingdomThrottler = FakeThrottler(),
         groupedRequisitions = groupedRequisitions,
         modelLineInfoMap = mapOf("some-model-line" to MODEL_LINE_INFO),
-        kingdomModelLines = emptyMap(),
         pipelineConfiguration = DEFAULT_PIPELINE_CONFIGURATION,
         impressionDataSourceProvider = impressionsMetadataService,
         impressionsStorageConfig = StorageConfig(rootDirectory = impressionsTmpPath),
@@ -3271,7 +3256,6 @@ class ResultsFulfillerTest {
           kingdomThrottler = FakeThrottler(),
           groupedRequisitions = groupedRequisitions,
           modelLineInfoMap = mapOf("some-model-line" to MODEL_LINE_INFO),
-          kingdomModelLines = emptyMap(),
           pipelineConfiguration = DEFAULT_PIPELINE_CONFIGURATION,
           impressionDataSourceProvider = impressionsMetadataService,
           impressionsStorageConfig = StorageConfig(rootDirectory = impressionsTmpPath),
@@ -3414,7 +3398,6 @@ class ResultsFulfillerTest {
         kingdomThrottler = FakeThrottler(),
         groupedRequisitions = groupedRequisitions,
         modelLineInfoMap = mapOf("some-model-line" to MODEL_LINE_INFO),
-        kingdomModelLines = emptyMap(),
         pipelineConfiguration = DEFAULT_PIPELINE_CONFIGURATION,
         impressionDataSourceProvider = impressionsMetadataService,
         impressionsStorageConfig = StorageConfig(rootDirectory = impressionsTmpPath),
@@ -3601,7 +3584,6 @@ class ResultsFulfillerTest {
         kingdomThrottler = FakeThrottler(),
         groupedRequisitions = groupedRequisitions,
         modelLineInfoMap = mapOf("some-model-line" to MODEL_LINE_INFO),
-        kingdomModelLines = emptyMap(),
         pipelineConfiguration = DEFAULT_PIPELINE_CONFIGURATION,
         impressionDataSourceProvider = impressionsMetadataService,
         impressionsStorageConfig = StorageConfig(rootDirectory = impressionsTmpPath),
@@ -3827,7 +3809,6 @@ class ResultsFulfillerTest {
           kingdomThrottler = FakeThrottler(),
           groupedRequisitions = groupedRequisitions,
           modelLineInfoMap = mapOf("some-model-line" to MODEL_LINE_INFO),
-          kingdomModelLines = emptyMap(),
           pipelineConfiguration = DEFAULT_PIPELINE_CONFIGURATION,
           impressionDataSourceProvider = impressionsMetadataService,
           impressionsStorageConfig = StorageConfig(rootDirectory = impressionsTmpPath),
@@ -3945,7 +3926,6 @@ class ResultsFulfillerTest {
           kingdomThrottler = FakeThrottler(),
           groupedRequisitions = groupedRequisitions,
           modelLineInfoMap = mapOf("some-model-line" to MODEL_LINE_INFO),
-          kingdomModelLines = emptyMap(),
           pipelineConfiguration = DEFAULT_PIPELINE_CONFIGURATION,
           impressionDataSourceProvider = impressionsMetadataService,
           impressionsStorageConfig = StorageConfig(rootDirectory = impressionsTmpPath),
@@ -4062,7 +4042,6 @@ class ResultsFulfillerTest {
           kingdomThrottler = FakeThrottler(),
           groupedRequisitions = groupedRequisitions,
           modelLineInfoMap = mapOf("some-model-line" to MODEL_LINE_INFO),
-          kingdomModelLines = emptyMap(),
           pipelineConfiguration = DEFAULT_PIPELINE_CONFIGURATION,
           impressionDataSourceProvider = impressionsMetadataService,
           impressionsStorageConfig = StorageConfig(rootDirectory = impressionsTmpPath),
@@ -4200,7 +4179,6 @@ class ResultsFulfillerTest {
           kingdomThrottler = FakeThrottler(),
           groupedRequisitions = groupedRequisitions,
           modelLineInfoMap = mapOf("some-model-line" to MODEL_LINE_INFO),
-          kingdomModelLines = emptyMap(),
           pipelineConfiguration = DEFAULT_PIPELINE_CONFIGURATION,
           impressionDataSourceProvider = impressionsMetadataService,
           impressionsStorageConfig = StorageConfig(rootDirectory = impressionsTmpPath),
@@ -4337,7 +4315,6 @@ class ResultsFulfillerTest {
         kingdomThrottler = FakeThrottler(),
         groupedRequisitions = groupedRequisitions,
         modelLineInfoMap = mapOf("some-model-line" to MODEL_LINE_INFO),
-        kingdomModelLines = emptyMap(),
         pipelineConfiguration = DEFAULT_PIPELINE_CONFIGURATION,
         impressionDataSourceProvider = impressionsMetadataService,
         impressionsStorageConfig = StorageConfig(rootDirectory = impressionsTmpPath),
@@ -4568,7 +4545,6 @@ class ResultsFulfillerTest {
         kingdomThrottler = FakeThrottler(),
         groupedRequisitions = groupedRequisitions,
         modelLineInfoMap = mapOf("some-model-line" to MODEL_LINE_INFO),
-        kingdomModelLines = emptyMap(),
         pipelineConfiguration = DEFAULT_PIPELINE_CONFIGURATION,
         impressionDataSourceProvider = impressionsMetadataService,
         impressionsStorageConfig = StorageConfig(rootDirectory = impressionsTmpPath),
@@ -4702,7 +4678,6 @@ class ResultsFulfillerTest {
         kingdomThrottler = FakeThrottler(),
         groupedRequisitions = groupedRequisitions,
         modelLineInfoMap = mapOf("some-model-line" to MODEL_LINE_INFO),
-        kingdomModelLines = emptyMap(),
         pipelineConfiguration = DEFAULT_PIPELINE_CONFIGURATION,
         impressionDataSourceProvider = impressionsMetadataService,
         impressionsStorageConfig = StorageConfig(rootDirectory = impressionsTmpPath),
@@ -4855,7 +4830,6 @@ class ResultsFulfillerTest {
         kingdomThrottler = FakeThrottler(),
         groupedRequisitions = groupedRequisitions,
         modelLineInfoMap = mapOf("some-model-line" to MODEL_LINE_INFO),
-        kingdomModelLines = emptyMap(),
         pipelineConfiguration = DEFAULT_PIPELINE_CONFIGURATION,
         impressionDataSourceProvider = impressionsMetadataService,
         impressionsStorageConfig = StorageConfig(rootDirectory = impressionsTmpPath),
@@ -5248,7 +5222,6 @@ class ResultsFulfillerTest {
           kingdomThrottler = FakeThrottler(),
           groupedRequisitions = groupedRequisitions,
           modelLineInfoMap = mapOf("some-model-line" to MODEL_LINE_INFO),
-          kingdomModelLines = emptyMap(),
           pipelineConfiguration = DEFAULT_PIPELINE_CONFIGURATION,
           impressionDataSourceProvider = impressionsMetadataService,
           impressionsStorageConfig = StorageConfig(rootDirectory = impressionsTmpPath),
@@ -5384,7 +5357,6 @@ class ResultsFulfillerTest {
           kingdomThrottler = FakeThrottler(),
           groupedRequisitions = groupedReqs,
           modelLineInfoMap = mapOf("some-model-line" to MODEL_LINE_INFO),
-          kingdomModelLines = emptyMap(),
           pipelineConfiguration = DEFAULT_PIPELINE_CONFIGURATION,
           impressionDataSourceProvider = impressionsMetadataService,
           impressionsStorageConfig = StorageConfig(rootDirectory = impressionsTmpPath),
@@ -5500,7 +5472,6 @@ class ResultsFulfillerTest {
         kingdomThrottler = FakeThrottler(),
         groupedRequisitions = groupedReqs,
         modelLineInfoMap = mapOf("some-model-line" to MODEL_LINE_INFO),
-        kingdomModelLines = emptyMap(),
         pipelineConfiguration = DEFAULT_PIPELINE_CONFIGURATION,
         impressionDataSourceProvider = impressionsMetadataService,
         impressionsStorageConfig = StorageConfig(rootDirectory = impressionsTmpPath),
@@ -6060,7 +6031,6 @@ class ResultsFulfillerTest {
             kingdomThrottler = FakeThrottler(),
             groupedRequisitions = groupedReqs,
             modelLineInfoMap = mapOf("some-model-line" to MODEL_LINE_INFO),
-            kingdomModelLines = emptyMap(),
             pipelineConfiguration = DEFAULT_PIPELINE_CONFIGURATION,
             impressionDataSourceProvider =
               ImpressionDataSourceProvider(
@@ -6302,7 +6272,6 @@ class ResultsFulfillerTest {
         kingdomThrottler = FakeThrottler(),
         groupedRequisitions = groupedReqs,
         modelLineInfoMap = mapOf("some-model-line" to MODEL_LINE_INFO),
-        kingdomModelLines = emptyMap(),
         pipelineConfiguration = DEFAULT_PIPELINE_CONFIGURATION,
         impressionDataSourceProvider = impressionsMetadataService,
         impressionsStorageConfig = StorageConfig(rootDirectory = impressionsTmpPath),

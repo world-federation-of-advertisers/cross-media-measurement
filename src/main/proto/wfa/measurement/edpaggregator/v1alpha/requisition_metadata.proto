@@ -162,4 +162,12 @@ message ReportRoutingDecision {
   // Time when the decision was persisted.
   google.protobuf.Timestamp create_time = 6
       [(google.api.field_behavior) = OUTPUT_ONLY];
+
+  // Kingdom ModelLine paired with the selected storage source. Required when
+  // creating a cutover decision; older decisions may omit it.
+  optional string selected_kingdom_model_line = 7 [
+    (google.api.field_behavior) = IMMUTABLE,
+    (google.api.field_behavior) = OPTIONAL,
+    (google.api.resource_reference).type = "halo.wfanet.org/ModelLine"
+  ];
 }
