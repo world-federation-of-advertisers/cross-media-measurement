@@ -860,7 +860,6 @@ class ComputationsServiceTest {
             state = Requisition.State.FULFILLED
             fulfillingComputationParticipant = SYSTEM_COMPUTATION_PARTICIPATE_NAME
             vectorIndex = 1
-            dataProvider = "dataProviders/${externalIdToApiId(EXTERNAL_DATA_PROVIDER_ID)}"
           }
         )
     }
