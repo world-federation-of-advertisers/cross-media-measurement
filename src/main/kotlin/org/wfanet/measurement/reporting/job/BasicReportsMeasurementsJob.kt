@@ -31,12 +31,15 @@ import java.util.logging.Level
 import java.util.logging.Logger
 import org.wfanet.measurement.api.v2alpha.CreateMeasurementRequest
 import org.wfanet.measurement.api.v2alpha.Measurement
+import org.wfanet.measurement.api.v2alpha.MeasurementConsumer
+import org.wfanet.measurement.api.v2alpha.MeasurementConsumersGrpcKt.MeasurementConsumersCoroutineStub
 import org.wfanet.measurement.api.v2alpha.MeasurementKey
 import org.wfanet.measurement.api.v2alpha.MeasurementSpecKt
 import org.wfanet.measurement.api.v2alpha.MeasurementsGrpcKt.MeasurementsCoroutineStub
 import org.wfanet.measurement.api.v2alpha.ModelLineKey
 import org.wfanet.measurement.api.v2alpha.copy
 import org.wfanet.measurement.api.v2alpha.createMeasurementRequest
+import org.wfanet.measurement.api.v2alpha.getMeasurementConsumerRequest
 import org.wfanet.measurement.api.v2alpha.measurement
 import org.wfanet.measurement.api.v2alpha.measurementSpec
 import org.wfanet.measurement.api.withAuthenticationKey
@@ -73,6 +76,7 @@ import org.wfanet.measurement.reporting.service.api.v2alpha.toZonedDateTime
 class BasicReportsMeasurementsJob(
   private val measurementConsumerConfigs: MeasurementConsumerConfigs,
   private val internalBasicReportsStub: InternalBasicReportsCoroutineStub,
+  private val measurementConsumersStub: MeasurementConsumersCoroutineStub,
   private val measurementsStub: MeasurementsCoroutineStub,
   private val maxCreatedBasicReportAge: Duration,
   private val vidSamplingIntervalWidth: Float = FULL_SAMPLING_WIDTH,
@@ -215,12 +219,15 @@ class BasicReportsMeasurementsJob(
     measurementConsumerName: String,
     measurementConsumerConfig: MeasurementConsumerConfig,
   ): String {
+    val measurementConsumer: MeasurementConsumer =
+      getMeasurementConsumer(measurementConsumerName, measurementConsumerConfig.apiKey)
     val request: CreateMeasurementRequest =
       buildCreateMeasurementRequest(
         basicReport,
         reportComputation,
         measurementConsumerName,
         measurementConsumerConfig,
+        measurementConsumer.publicKey.message,
       )
     val measurement: Measurement =
       try {
@@ -257,13 +264,26 @@ class BasicReportsMeasurementsJob(
     }
   }
 
+  private suspend fun getMeasurementConsumer(
+    measurementConsumerName: String,
+    apiKey: String,
+  ): MeasurementConsumer {
+    return try {
+      measurementConsumersStub
+        .withAuthenticationKey(apiKey)
+        .getMeasurementConsumer(getMeasurementConsumerRequest { name = measurementConsumerName })
+    } catch (e: StatusException) {
+      throw Exception("Unable to get $measurementConsumerName", e)
+    }
+  }
+
   private fun buildCreateMeasurementRequest(
     basicReport: BasicReport,
     reportComputation: ReportComputation,
     measurementConsumerName: String,
     measurementConsumerConfig: MeasurementConsumerConfig,
+    measurementPublicKey: ProtoAny,
   ): CreateMeasurementRequest {
-    val measurementPublicKey: ProtoAny = measurementConsumer.publicKey.message
     val requestId: String = reportComputation.cmmsCreateMeasurementRequestId
     val basicReportName: String = basicReport.name
     return createMeasurementRequest {

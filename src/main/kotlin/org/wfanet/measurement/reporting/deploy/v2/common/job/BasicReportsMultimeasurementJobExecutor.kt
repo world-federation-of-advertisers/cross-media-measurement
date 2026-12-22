@@ -21,6 +21,7 @@ import java.io.File
 import java.time.Duration
 import kotlin.properties.Delegates
 import kotlinx.coroutines.runBlocking
+import org.wfanet.measurement.api.v2alpha.MeasurementConsumersGrpcKt.MeasurementConsumersCoroutineStub as CmmsMeasurementConsumersCoroutineStub
 import org.wfanet.measurement.api.v2alpha.MeasurementsGrpcKt.MeasurementsCoroutineStub as CmmsMeasurementsCoroutineStub
 import org.wfanet.measurement.common.commandLineMain
 import org.wfanet.measurement.common.crypto.SigningCerts
@@ -135,6 +136,7 @@ private fun run(
     BasicReportsMeasurementsJob(
         measurementConsumerConfigs,
         internalBasicReportsStub,
+        CmmsMeasurementConsumersCoroutineStub(kingdomChannel),
         cmmsMeasurementsStub,
         jobFlags.maxCreatedBasicReportAge,
         jobFlags.vidSamplingIntervalWidth,

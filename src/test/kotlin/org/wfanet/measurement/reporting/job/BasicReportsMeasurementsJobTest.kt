@@ -18,6 +18,8 @@ package org.wfanet.measurement.reporting.job
 
 import com.google.common.truth.Truth.assertThat
 import com.google.common.truth.extensions.proto.ProtoTruth.assertThat
+import com.google.protobuf.Any as ProtoAny
+import com.google.protobuf.Empty
 import com.google.protobuf.util.Durations
 import com.google.type.date
 import com.google.type.dateTime
@@ -44,6 +46,8 @@ import org.wfanet.measurement.api.v2alpha.CancelMeasurementRequest
 import org.wfanet.measurement.api.v2alpha.CreateMeasurementRequest
 import org.wfanet.measurement.api.v2alpha.Measurement
 import org.wfanet.measurement.api.v2alpha.MeasurementConsumerKey
+import org.wfanet.measurement.api.v2alpha.MeasurementConsumersGrpcKt.MeasurementConsumersCoroutineImplBase
+import org.wfanet.measurement.api.v2alpha.MeasurementConsumersGrpcKt.MeasurementConsumersCoroutineStub
 import org.wfanet.measurement.api.v2alpha.MeasurementKey
 import org.wfanet.measurement.api.v2alpha.MeasurementKt
 import org.wfanet.measurement.api.v2alpha.MeasurementSpec
@@ -54,8 +58,10 @@ import org.wfanet.measurement.api.v2alpha.ModelLineKey
 import org.wfanet.measurement.api.v2alpha.copy
 import org.wfanet.measurement.api.v2alpha.createMeasurementRequest
 import org.wfanet.measurement.api.v2alpha.measurement
+import org.wfanet.measurement.api.v2alpha.measurementConsumer
 import org.wfanet.measurement.api.v2alpha.measurementSpec
 import org.wfanet.measurement.api.v2alpha.requisitionSpec
+import org.wfanet.measurement.api.v2alpha.signedMessage
 import org.wfanet.measurement.common.grpc.testing.GrpcTestServerRule
 import org.wfanet.measurement.common.grpc.testing.mockService
 import org.wfanet.measurement.common.testing.verifyAndCapture
@@ -113,6 +119,10 @@ class BasicReportsMeasurementsJobTest {
       .thenReturn(BASIC_REPORT.copy { state = BasicReport.State.FAILED })
   }
 
+  private val measurementConsumersMock: MeasurementConsumersCoroutineImplBase = mockService {
+    onBlocking { getMeasurementConsumer(any()) }.thenReturn(MEASUREMENT_CONSUMER)
+  }
+
   private var measurementCount = 0
   private val measurementsMock: MeasurementsCoroutineImplBase = mockService {
     onBlocking { createMeasurement(any()) }
@@ -128,6 +138,7 @@ class BasicReportsMeasurementsJobTest {
   @get:Rule
   val grpcTestServerRule = GrpcTestServerRule {
     addService(basicReportsMock)
+    addService(measurementConsumersMock)
     addService(measurementsMock)
   }
 
@@ -139,6 +150,7 @@ class BasicReportsMeasurementsJobTest {
       BasicReportsMeasurementsJob(
         MEASUREMENT_CONSUMER_CONFIGS,
         BasicReportsCoroutineStub(grpcTestServerRule.channel),
+        MeasurementConsumersCoroutineStub(grpcTestServerRule.channel),
         MeasurementsCoroutineStub(grpcTestServerRule.channel),
         MAX_CREATED_BASIC_REPORT_AGE,
         clock = CLOCK,
@@ -167,6 +179,7 @@ class BasicReportsMeasurementsJobTest {
       BasicReportsMeasurementsJob(
         MEASUREMENT_CONSUMER_CONFIGS,
         BasicReportsCoroutineStub(grpcTestServerRule.channel),
+        MeasurementConsumersCoroutineStub(grpcTestServerRule.channel),
         MeasurementsCoroutineStub(grpcTestServerRule.channel),
         MAX_CREATED_BASIC_REPORT_AGE,
         vidSamplingIntervalWidth = 0.1f,
@@ -187,7 +200,8 @@ class BasicReportsMeasurementsJobTest {
         BasicReportsMeasurementsJob(
           MEASUREMENT_CONSUMER_CONFIGS,
           BasicReportsCoroutineStub(grpcTestServerRule.channel),
-            MeasurementsCoroutineStub(grpcTestServerRule.channel),
+          MeasurementConsumersCoroutineStub(grpcTestServerRule.channel),
+          MeasurementsCoroutineStub(grpcTestServerRule.channel),
           MAX_CREATED_BASIC_REPORT_AGE,
           vidSamplingIntervalWidth = width,
           clock = CLOCK,
@@ -483,6 +497,7 @@ class BasicReportsMeasurementsJobTest {
           }
         },
         BasicReportsCoroutineStub(grpcTestServerRule.channel),
+        MeasurementConsumersCoroutineStub(grpcTestServerRule.channel),
         MeasurementsCoroutineStub(grpcTestServerRule.channel),
         MAX_CREATED_BASIC_REPORT_AGE,
         clock = CLOCK,
@@ -501,6 +516,13 @@ class BasicReportsMeasurementsJobTest {
     private val BASIC_REPORT_NAME =
       BasicReportKey(MEASUREMENT_CONSUMER_ID, BASIC_REPORT_ID).toName()
     private val MODEL_LINE_NAME = ModelLineKey("provider", "suite", "line").toName()
+
+    private val MEASUREMENT_PUBLIC_KEY: ProtoAny = ProtoAny.pack(Empty.getDefaultInstance())
+
+    private val MEASUREMENT_CONSUMER = measurementConsumer {
+      name = MEASUREMENT_CONSUMER_NAME
+      publicKey = signedMessage { message = MEASUREMENT_PUBLIC_KEY }
+    }
 
     private val MEASUREMENT_CONSUMER_CONFIG = measurementConsumerConfig {
       apiKey = "api-key"
