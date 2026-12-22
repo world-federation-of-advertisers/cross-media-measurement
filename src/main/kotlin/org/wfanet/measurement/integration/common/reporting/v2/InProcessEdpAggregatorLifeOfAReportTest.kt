@@ -1401,7 +1401,6 @@ abstract class InProcessEdpAggregatorLifeOfAReportTest(
     BasicReportsMeasurementsJob(
         measurementConsumerConfigs(),
         reportingServer.internalBasicReportsClient,
-        publicMeasurementConsumersClient,
         publicMeasurementsClient,
         MAX_CREATED_BASIC_REPORT_AGE,
       )
