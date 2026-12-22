@@ -20,11 +20,15 @@ import org.wfanet.measurement.api.v2alpha.DataProviderKey
 import org.wfanet.measurement.common.edpaggregator.VidLabelingDispatchWorkItems
 import org.wfanet.measurement.config.securecomputation.DataWatcherConfig
 import org.wfanet.measurement.edpaggregator.v1alpha.ResultsFulfillerParams
+import org.wfanet.measurement.edpaggregator.v1alpha.ValidateLabeledImpressionsParams
 import org.wfanet.measurement.edpaggregator.v1alpha.VidLabelingDispatchWorkItemParams
 import org.wfanet.measurement.edpaggregator.v1alpha.VidLabelingDispatcherParams
 
 /** Validates DataWatcher configuration. */
 object DataWatcherConfigValidator {
+  private const val VALIDATION_QUEUE = "labeled-impression-validation-queue"
+  private const val GCS_FINALIZED = "google.cloud.storage.object.v1.finalized"
+
   fun validate(config: DataWatcherConfig) {
     for (watchedPath in config.watchedPathsList) {
       require(watchedPath.eventTypesList.all { it.isNotBlank() }) {
@@ -51,6 +55,22 @@ object DataWatcherConfigValidator {
           "Dispatch configuration must use VidLabelingDispatcherParams"
         }
         val params = sink.appParams.unpack(VidLabelingDispatcherParams::class.java)
+        requireNotNull(DataProviderKey.fromName(params.dataProvider)) {
+          "data_provider must identify a DataProvider"
+        }
+      }
+      val isValidation = sink.appParams.`is`(ValidateLabeledImpressionsParams::class.java)
+      if (isValidation || sink.queue == VALIDATION_QUEUE) {
+        require(isValidation && sink.queue == VALIDATION_QUEUE) {
+          "Labeled impression validation requires ValidateLabeledImpressionsParams on the validation queue"
+        }
+        require(!sink.allowMissingSourceIdentity) {
+          "Labeled impression validation requires complete source identity"
+        }
+        require(watchedPath.eventTypesList.toSet() == setOf(GCS_FINALIZED)) {
+          "Labeled impression validation requires GCS finalized events"
+        }
+        val params = sink.appParams.unpack(ValidateLabeledImpressionsParams::class.java)
         requireNotNull(DataProviderKey.fromName(params.dataProvider)) {
           "data_provider must identify a DataProvider"
         }

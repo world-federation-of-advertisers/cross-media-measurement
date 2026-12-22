@@ -21,6 +21,7 @@ import org.wfanet.measurement.edpaggregator.v1alpha.DataAvailabilityCleanupParam
 import org.wfanet.measurement.edpaggregator.v1alpha.EventGroupSyncParams
 import org.wfanet.measurement.edpaggregator.v1alpha.ExternalDataAvailabilitySyncParams
 import org.wfanet.measurement.edpaggregator.v1alpha.ResultsFulfillerParams
+import org.wfanet.measurement.edpaggregator.v1alpha.ValidateLabeledImpressionsParams
 import org.wfanet.measurement.edpaggregator.v1alpha.VidLabelingDispatchWorkItemParams
 import org.wfanet.measurement.edpaggregator.v1alpha.VidLabelingDispatcherParams
 
@@ -31,6 +32,7 @@ object DataWatcherConfigTypes {
       .add(ResultsFulfillerParams.getDescriptor())
       .add(EventGroupSyncParams.getDescriptor())
       .add(ExternalDataAvailabilitySyncParams.getDescriptor())
+      .add(ValidateLabeledImpressionsParams.getDescriptor())
       .add(DataAvailabilityCleanupParams.getDescriptor())
       .add(VidLabelingDispatchWorkItemParams.getDescriptor())
       .add(VidLabelingDispatcherParams.getDescriptor())

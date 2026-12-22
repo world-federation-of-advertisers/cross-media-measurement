@@ -25,8 +25,60 @@ import org.wfanet.measurement.config.securecomputation.WatchedPathKt.controlPlan
 import org.wfanet.measurement.config.securecomputation.dataWatcherConfig
 import org.wfanet.measurement.config.securecomputation.watchedPath
 import org.wfanet.measurement.edpaggregator.v1alpha.resultsFulfillerParams
+import org.wfanet.measurement.edpaggregator.v1alpha.validateLabeledImpressionsParams
 
 class DataWatcherConfigValidatorTest {
+  @Test
+  fun `accepts a finalized route with complete source identity for validation`() {
+    DataWatcherConfigValidator.validate(validationRoute())
+  }
+
+  @Test
+  fun `rejects validation on the wrong queue or with the wrong parameters`() {
+    for (config in
+      listOf(
+        validationRoute(queueName = "data-availability-sync-queue"),
+        validationRoute(params = Any.pack(Struct.getDefaultInstance())),
+      )) {
+      val error =
+        assertFailsWith<IllegalArgumentException> { DataWatcherConfigValidator.validate(config) }
+      assertThat(error).hasMessageThat().contains("on the validation queue")
+    }
+  }
+
+  @Test
+  fun `rejects validation without a finalized generation or expected provider`() {
+    val cases =
+      listOf(
+        validationRoute(allowMissing = true) to "complete source identity",
+        validationRoute(eventType = "google.cloud.storage.object.v1.deleted") to
+          "GCS finalized events",
+        validationRoute(params = Any.pack(validateLabeledImpressionsParams {})) to "a DataProvider",
+      )
+    for ((config, message) in cases) {
+      val error =
+        assertFailsWith<IllegalArgumentException> { DataWatcherConfigValidator.validate(config) }
+      assertThat(error).hasMessageThat().contains(message)
+    }
+  }
+
+  private fun validationRoute(
+    queueName: String = "labeled-impression-validation-queue",
+    eventType: String = "google.cloud.storage.object.v1.finalized",
+    allowMissing: Boolean = false,
+    params: Any =
+      Any.pack(validateLabeledImpressionsParams { dataProvider = "dataProviders/AAAAAAAAAAE" }),
+  ) = dataWatcherConfig {
+    watchedPaths += watchedPath {
+      eventTypes += eventType
+      this.controlPlaneQueueSink = controlPlaneQueueSink {
+        queue = queueName
+        allowMissingSourceIdentity = allowMissing
+        appParams = params
+      }
+    }
+  }
+
   @Test
   fun `rejects blank event type filter`() {
     val config = dataWatcherConfig {

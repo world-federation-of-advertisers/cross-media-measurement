@@ -74,3 +74,13 @@ message ExternalDataAvailabilitySyncParams {
     (google.api.resource_reference).type = "halo.wfanet.org/DataProvider"
   ];
 }
+
+// Parameters for validating a finalized external VID-labeled upload.
+// The WorkItem data_path_params identifies the exact done object generation.
+message ValidateLabeledImpressionsParams {
+  // Resource name of the DataProvider.
+  string data_provider = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference).type = "halo.wfanet.org/DataProvider"
+  ];
+}
