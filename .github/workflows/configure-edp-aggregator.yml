@@ -211,7 +211,7 @@ jobs:
         output.write_text(config.strip() + "\n")
         PY
 
-    - name: Configure recovery policy source and hold the dev pilot job
+    - name: Configure recovery policy source
       env:
         CMMS_ENVIRONMENT: ${{ inputs.environment }}
       run: |
@@ -230,13 +230,6 @@ jobs:
                 name: EDPA_CONFIG_STORAGE_BUCKET
                 value: gs://edpa-configs-storage-${CMMS_ENVIRONMENT}-bucket
         EOF
-        if [[ "$CMMS_ENVIRONMENT" == "dev" ]]; then
-          cat >> "$kustomization" <<'EOF'
-            - op: replace
-              path: /spec/suspend
-              value: true
-        EOF
-        fi
 
     - name: Export KUSTOMIZE_PATH
       run: echo "KUSTOMIZE_PATH=$KUSTOMIZATION_PATH/src/main/k8s/dev/edp_aggregator" >> $GITHUB_ENV

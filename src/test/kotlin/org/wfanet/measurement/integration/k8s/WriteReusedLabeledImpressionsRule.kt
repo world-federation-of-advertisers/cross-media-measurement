@@ -32,6 +32,7 @@ import org.junit.runners.model.Statement
 import org.measurement.integration.k8s.testing.ImpressionTestDataConfig
 import org.wfanet.measurement.api.v2alpha.PopulationSpec
 import org.wfanet.measurement.api.v2alpha.event_group_metadata.testing.SyntheticEventGroupSpec
+import org.wfanet.measurement.api.v2alpha.event_templates.testing.v1.Common
 import org.wfanet.measurement.api.v2alpha.event_templates.testing.v1.TestEvent
 import org.wfanet.measurement.aws.kms.AwsKmsClientFactory
 import org.wfanet.measurement.common.crypto.tink.AwsWebIdentityCredentials
@@ -39,6 +40,7 @@ import org.wfanet.measurement.integration.common.ImpressionTestDataConfigs
 import org.wfanet.measurement.loadtest.dataprovider.EntityKey
 import org.wfanet.measurement.loadtest.dataprovider.EntityKeyedLabeledEventDateShard
 import org.wfanet.measurement.loadtest.dataprovider.EntityKeysWithLabeledEvents
+import org.wfanet.measurement.loadtest.dataprovider.LabeledEvent
 import org.wfanet.measurement.loadtest.dataprovider.LabeledEventDateShard
 import org.wfanet.measurement.loadtest.dataprovider.SyntheticDataGeneration
 import org.wfanet.measurement.loadtest.edpaggregator.testing.ImpressionsWriter
@@ -99,6 +101,46 @@ class WriteReusedLabeledImpressionsRule(
     get() = writtenBlobGenerations.toMap()
 
   private val writtenBlobGenerations = mutableMapOf<String, Long>()
+
+  /** Rewrites the last edp7 shard with valid framing and encryption, optionally with wrong ages. */
+  suspend fun rewriteLastEdp7Shard(markerUri: String, corruptAge: Boolean): Pair<String, Long> {
+    val modelLine = checkNotNull(modelLineProvider())
+    val prefix = markerUri.removeSuffix("/done")
+    val sidecars = writtenBlobGenerations.keys.filter { it.startsWith("$prefix/metadata") }.sorted()
+    check(sidecars.size >= 2) { "The validation pilot needs at least two shards in $prefix" }
+    val sidecar = sidecars.last()
+    val suffix = sidecar.substringAfterLast('/').removePrefix("metadata").removeSuffix(".binpb")
+    val path = prefix.removePrefix("gs://$bucket/").substringBefore("/model-line/")
+    val group =
+      config.eventGroupsList.single {
+        it.edpName == EDP7_NAME &&
+          it.outputBasePath == path &&
+          it.outputKey.let { key -> if (key.isEmpty()) "" else "-$key" } == suffix
+      }
+    val date = LocalDate.parse(prefix.substringAfterLast('/'))
+    val kek = edp7KekUri
+    check(kek.isNotEmpty())
+    writeEventGroup(group, setOf(date), modelLine, GcpKmsClient().withDefaultCredentials(), kek) {
+      labeled ->
+      if (!corruptAge) {
+        labeled
+      } else {
+        val common = labeled.message.common
+        val age =
+          if (common.ageGroup == Common.AgeGroup.YEARS_18_TO_34) {
+            Common.AgeGroup.YEARS_35_TO_54
+          } else {
+            Common.AgeGroup.YEARS_18_TO_34
+          }
+        labeled.copy(
+          message =
+            labeled.message.toBuilder().setCommon(common.toBuilder().setAgeGroup(age)).build()
+        )
+      }
+    }
+    val dataUri = "$prefix/impressions$suffix"
+    return dataUri.removePrefix("gs://$bucket/") to writtenBlobGenerations.getValue(dataUri)
+  }
 
   override fun apply(base: Statement, description: Description): Statement {
     return object : Statement() {
@@ -162,6 +204,7 @@ class WriteReusedLabeledImpressionsRule(
     modelLine: String,
     kmsClient: KmsClient,
     kekUri: String,
+    transform: (LabeledEvent<TestEvent>) -> LabeledEvent<TestEvent> = { it },
   ) {
     val impressionWriter =
       ImpressionsWriter(
@@ -193,7 +236,9 @@ class WriteReusedLabeledImpressionsRule(
           shard.copy(
             entityKeysWithLabeledEvents =
               shard.entityKeysWithLabeledEvents.map { group ->
-                group.copy(labeledEvents = group.labeledEvents.map { vidLabeler.relabel(it) })
+                group.copy(
+                  labeledEvents = group.labeledEvents.map { transform(vidLabeler.relabel(it)) }
+                )
               }
           )
         }

@@ -30,6 +30,7 @@ import org.wfanet.measurement.config.securecomputation.WatchedPath
 import org.wfanet.measurement.edpaggregator.ConfigLoader
 import org.wfanet.measurement.edpaggregator.rawimpressions.LabelerInputMapper
 import org.wfanet.measurement.edpaggregator.v1alpha.ExternalDataAvailabilitySyncParams
+import org.wfanet.measurement.edpaggregator.v1alpha.ValidateLabeledImpressionsParams
 import org.wfanet.measurement.edpaggregator.vidlabeling.DataAvailabilitySyncWorkItems
 
 /** LabelerInput field path required for impression identity. */
@@ -452,20 +453,24 @@ object VidLabelingStorageConfigValidator {
           dataProvider
       }
       val externalRoute = externalRoutes.single()
-      require(externalRoute.identifier == DATA_AVAILABILITY_WATCHER_IDENTIFIER) {
+      require(isExternalAvailabilityRoute(externalRoute)) {
         "DataWatcherConfig.watched_paths.identifier is invalid for $dataProvider"
       }
       require(externalRoute.sourcePathRegex == expectedSourcePathRegex) {
         "DataWatcherConfig.watched_paths.source_path_regex does not match $pathFieldName for " +
           dataProvider
       }
-      requireValidDataAvailabilitySink(externalRoute, syncConfig)
+      if (externalRoute.identifier == VALIDATION_WATCHER_IDENTIFIER) {
+        requireValidValidationSink(externalRoute, syncConfig)
+      } else {
+        requireValidDataAvailabilitySink(externalRoute, syncConfig)
+      }
       validatedRoutes += externalRoute
     }
 
     val unclaimedReservedRoute =
       watcherConfig.watchedPathsList.firstOrNull {
-        it.identifier == DATA_AVAILABILITY_WATCHER_IDENTIFIER && it !in validatedRoutes
+        isExternalAvailabilityRoute(it) && it !in validatedRoutes
       }
     require(unclaimedReservedRoute == null) {
       val dataProvider = declaredDataProvider(unclaimedReservedRoute!!)
@@ -479,10 +484,7 @@ object VidLabelingStorageConfigValidator {
     syncConfigs: DataAvailabilitySyncConfigs,
     watcherConfig: DataWatcherConfig,
   ) {
-    for (watchedPath in
-      watcherConfig.watchedPathsList.filter {
-        it.identifier == DATA_AVAILABILITY_WATCHER_IDENTIFIER
-      }) {
+    for (watchedPath in watcherConfig.watchedPathsList.filter(::isExternalAvailabilityRoute)) {
       val declaredDataProvider =
         declaredDataProvider(watchedPath)
           ?: inferDataProviderFromSourceRegex(watchedPath, syncConfigs.configsList)
@@ -522,26 +524,20 @@ object VidLabelingStorageConfigValidator {
       ?.dataProvider
   }
 
+  private fun isExternalAvailabilityRoute(path: WatchedPath): Boolean =
+    path.identifier == DATA_AVAILABILITY_WATCHER_IDENTIFIER ||
+      path.identifier == VALIDATION_WATCHER_IDENTIFIER
+
   private fun routeTargetsExternalAvailability(
     watchedPath: WatchedPath,
     syncConfig: DataAvailabilitySyncConfig,
   ): Boolean {
     val declaredDataProvider = declaredDataProvider(watchedPath)
     if (
-      watchedPath.identifier == DATA_AVAILABILITY_WATCHER_IDENTIFIER &&
+      (isExternalAvailabilityRoute(watchedPath) || watchedPath.hasControlPlaneQueueSink()) &&
         declaredDataProvider == syncConfig.dataProvider
     ) {
       return true
-    }
-    if (
-      watchedPath.hasControlPlaneQueueSink() &&
-        watchedPath.controlPlaneQueueSink.appParams.`is`(
-          ExternalDataAvailabilitySyncParams::class.java
-        )
-    ) {
-      return watchedPath.controlPlaneQueueSink.appParams
-        .unpack(ExternalDataAvailabilitySyncParams::class.java)
-        .dataProvider == syncConfig.dataProvider
     }
     if (!watchedPath.hasHttpEndpointSink()) return false
     val fields = watchedPath.httpEndpointSink.appParams.fieldsMap
@@ -573,7 +569,38 @@ object VidLabelingStorageConfigValidator {
           .unpack(ExternalDataAvailabilitySyncParams::class.java)
           .dataProvider
           .ifEmpty { null }
+      watchedPath.hasControlPlaneQueueSink() &&
+        watchedPath.controlPlaneQueueSink.appParams.`is`(
+          ValidateLabeledImpressionsParams::class.java
+        ) ->
+        watchedPath.controlPlaneQueueSink.appParams
+          .unpack(ValidateLabeledImpressionsParams::class.java)
+          .dataProvider
+          .ifEmpty { null }
       else -> null
+    }
+  }
+
+  private fun requireValidValidationSink(
+    watchedPath: WatchedPath,
+    config: DataAvailabilitySyncConfig,
+  ) {
+    val dataProvider = config.dataProvider
+    require(config.hasExternalLabeledValidation()) {
+      "Upload validation route requires a deployed proof policy for $dataProvider"
+    }
+    require(watchedPath.hasControlPlaneQueueSink()) {
+      "Upload validation route requires a queue for $dataProvider"
+    }
+    val sink = watchedPath.controlPlaneQueueSink
+    require(sink.queue == VALIDATION_QUEUE && sink.serializationKey.isEmpty()) {
+      "Upload validation route has an invalid queue or serialization key for $dataProvider"
+    }
+    require(
+      sink.appParams.`is`(ValidateLabeledImpressionsParams::class.java) &&
+        declaredDataProvider(watchedPath) == dataProvider
+    ) {
+      "Upload validation route requires matching ValidateLabeledImpressionsParams for $dataProvider"
     }
   }
 
@@ -637,16 +664,8 @@ object VidLabelingStorageConfigValidator {
     syncConfigs: List<DataAvailabilitySyncConfig>,
   ): DataAvailabilitySyncConfig? {
     return when {
-      watchedPath.hasControlPlaneQueueSink() &&
-        watchedPath.controlPlaneQueueSink.appParams.`is`(
-          ExternalDataAvailabilitySyncParams::class.java
-        ) -> {
-        val dataProvider =
-          watchedPath.controlPlaneQueueSink.appParams
-            .unpack(ExternalDataAvailabilitySyncParams::class.java)
-            .dataProvider
-        syncConfigs.singleOrNull { it.dataProvider == dataProvider }
-      }
+      watchedPath.hasControlPlaneQueueSink() ->
+        syncConfigs.singleOrNull { it.dataProvider == declaredDataProvider(watchedPath) }
       watchedPath.hasHttpEndpointSink() ->
         resolveHttpDataAvailabilityConfig(watchedPath, syncConfigs)?.takeIf { it in syncConfigs }
       else -> null
@@ -769,4 +788,6 @@ object VidLabelingStorageConfigValidator {
   private val REGEX_QUANTIFIERS = setOf('?', '*', '+', '{')
   private val REGEX_META_CHARACTERS = setOf('.', '^', '$', '|', '(', ')', '[', ']', '}')
   private const val DATA_AVAILABILITY_WATCHER_IDENTIFIER = "data-availability"
+  private const val VALIDATION_WATCHER_IDENTIFIER = "labeled-upload-validation"
+  private const val VALIDATION_QUEUE = "labeled-impression-validation-queue"
 }
