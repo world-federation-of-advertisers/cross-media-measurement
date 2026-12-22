@@ -94,6 +94,9 @@ class CellReleaser(
     val binVariances = DoubleArray(bins.size) { noise.unitVariance }
 
     val thresholds: ResultMinimumThresholds? = resultMinimumThresholds
+    // TODO(world-federation-of-advertisers/cross-media-measurement#5354): Scale only
+    //  vector-derived impressions by the sampling width here, since reported impressions already
+    //  cover the whole population.
     if (thresholds != null) {
       if (
         !thresholds.meets(
@@ -116,6 +119,9 @@ class CellReleaser(
       }
     }
 
+    // TODO(world-federation-of-advertisers/cross-media-measurement#5354): Scale the values to the
+    //  whole population and add the VID-sampling variance to each variance, so a cell has nonzero
+    //  variance even with no noise, once TrusTEE v2 supports a sampling width below 1.
     return QueryResultKt.cell {
       attributeValues += cell.toAttributeValues()
       this.reach = reach
