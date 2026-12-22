@@ -54,7 +54,6 @@ import org.wfanet.measurement.api.v2alpha.FulfillRequisitionRequest
 import org.wfanet.measurement.api.v2alpha.FulfillRequisitionRequest.Header
 import org.wfanet.measurement.api.v2alpha.FulfillRequisitionRequestKt.HeaderKt.TrusTeeKt.EnvelopeEncryptionKt.awsKmsParams
 import org.wfanet.measurement.api.v2alpha.FulfillRequisitionRequestKt.HeaderKt.TrusTeeKt.envelopeEncryption
-import org.wfanet.measurement.api.v2alpha.FulfillRequisitionRequestKt.HeaderKt.TrusTeeV2Kt.fulfillmentDetails
 import org.wfanet.measurement.api.v2alpha.FulfillRequisitionRequestKt.HeaderKt.honestMajorityShareShuffle
 import org.wfanet.measurement.api.v2alpha.FulfillRequisitionRequestKt.HeaderKt.trusTee
 import org.wfanet.measurement.api.v2alpha.FulfillRequisitionRequestKt.HeaderKt.trusTeeV2
@@ -64,6 +63,7 @@ import org.wfanet.measurement.api.v2alpha.FulfillRequisitionResponse
 import org.wfanet.measurement.api.v2alpha.MeasurementKt.ResultKt.impression
 import org.wfanet.measurement.api.v2alpha.Requisition
 import org.wfanet.measurement.api.v2alpha.SignedMessage
+import org.wfanet.measurement.api.v2alpha.TrusTeeV2FulfillmentSpec
 import org.wfanet.measurement.api.v2alpha.copy
 import org.wfanet.measurement.api.v2alpha.encryptedMessage
 import org.wfanet.measurement.api.v2alpha.encryptionKey
@@ -72,6 +72,7 @@ import org.wfanet.measurement.api.v2alpha.fulfillRequisitionResponse
 import org.wfanet.measurement.api.v2alpha.measurementSpec
 import org.wfanet.measurement.api.v2alpha.randomSeed
 import org.wfanet.measurement.api.v2alpha.signedMessage
+import org.wfanet.measurement.api.v2alpha.trusTeeV2FulfillmentSpec
 import org.wfanet.measurement.api.v2alpha.withPrincipal
 import org.wfanet.measurement.common.HexString
 import org.wfanet.measurement.common.Instrumentation
@@ -205,26 +206,25 @@ private val TRUS_TEE_REQUISITION_METADATA = requisitionMetadata {
     nonceHash = NONCE_HASH.bytes
   }
 }
-private val FULFILLMENT_DETAILS = fulfillmentDetails { impression = impression { value = 1000L } }
-private val ENCRYPTED_FULFILLMENT_DETAILS = encryptedMessage {
+private val FULFILLMENT_SPEC = trusTeeV2FulfillmentSpec {
+  impression = impression { value = 1000L }
+}
+private val ENCRYPTED_FULFILLMENT_SPEC = encryptedMessage {
   ciphertext = "encrypted details".toByteStringUtf8()
-  typeUrl =
-    ProtoReflection.getTypeUrl(
-      FulfillRequisitionRequest.Header.TrusTeeV2.FulfillmentDetails.getDescriptor()
-    )
+  typeUrl = ProtoReflection.getTypeUrl(TrusTeeV2FulfillmentSpec.getDescriptor())
 }
 private val PLAIN_TRUS_TEE_V2_HEADER = header {
   name = CanonicalRequisitionKey(DATA_PROVIDER_API_ID, REQUISITION_API_ID).toName()
   trusTeeV2 = trusTeeV2 {
     trusTee = PLAIN_TRUS_TEE_HEADER.trusTee
-    fulfillmentDetails = FULFILLMENT_DETAILS
+    fulfillmentSpec = FULFILLMENT_SPEC
   }
 }
 private val ENCRYPTED_TRUS_TEE_V2_HEADER = header {
   name = CanonicalRequisitionKey(DATA_PROVIDER_API_ID, REQUISITION_API_ID).toName()
   trusTeeV2 = trusTeeV2 {
     trusTee = ENCRYPTED_TRUS_TEE_HEADER.trusTee
-    encryptedFulfillmentDetails = ENCRYPTED_FULFILLMENT_DETAILS
+    encryptedFulfillmentSpec = ENCRYPTED_FULFILLMENT_SPEC
   }
 }
 private val TRUS_TEE_V2_REQUISITION_KEY = externalRequisitionKey {
@@ -597,7 +597,7 @@ class RequisitionFulfillmentServiceTest {
                         RequisitionDetails.RequisitionProtocol.TrusTee.DataFormat.FREQUENCY_VECTOR
                       populationSpecFingerprint = POPULATION_SPEC_FINGERPRINT
                     }
-                  fulfillmentDetails = FULFILLMENT_DETAILS.toByteString()
+                  fulfillmentSpec = FULFILLMENT_SPEC.toByteString()
                   dataProviderResourceId = DATA_PROVIDER_API_ID
                 }
             }
@@ -655,10 +655,10 @@ class RequisitionFulfillmentServiceTest {
                         impersonatedServiceAccount = IMPERSONATED_SERVICE_ACCOUNT
                         populationSpecFingerprint = POPULATION_SPEC_FINGERPRINT
                       }
-                    encryptedFulfillmentDetails =
+                    encryptedFulfillmentSpec =
                       org.wfanet.measurement.internal.duchy.encryptedMessage {
-                        ciphertext = ENCRYPTED_FULFILLMENT_DETAILS.ciphertext
-                        typeUrl = ENCRYPTED_FULFILLMENT_DETAILS.typeUrl
+                        ciphertext = ENCRYPTED_FULFILLMENT_SPEC.ciphertext
+                        typeUrl = ENCRYPTED_FULFILLMENT_SPEC.typeUrl
                       }
                     dataProviderResourceId = DATA_PROVIDER_API_ID
                   }
@@ -686,7 +686,7 @@ class RequisitionFulfillmentServiceTest {
       // Encrypted details with a plaintext frequency vector.
       val header =
         PLAIN_TRUS_TEE_V2_HEADER.copy {
-          trusTeeV2 = trusTeeV2.copy { encryptedFulfillmentDetails = ENCRYPTED_FULFILLMENT_DETAILS }
+          trusTeeV2 = trusTeeV2.copy { encryptedFulfillmentSpec = ENCRYPTED_FULFILLMENT_SPEC }
         }
 
       val e =
