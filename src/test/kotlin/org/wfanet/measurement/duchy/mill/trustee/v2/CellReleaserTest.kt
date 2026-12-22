@@ -38,6 +38,7 @@ class CellReleaserTest {
         resultMinimumThresholds = null,
         noise = noise(NO_NOISE),
         vidSamplingIntervalWidth = FULL_SAMPLING_WIDTH,
+        populationSize = POPULATION_SIZE,
       )
 
     val released =
@@ -69,6 +70,7 @@ class CellReleaserTest {
         ResultMinimumThresholds(minUsers = 7, minImpressions = 1),
         noise(NO_NOISE),
         FULL_SAMPLING_WIDTH,
+        populationSize = POPULATION_SIZE,
       )
 
     val released =
@@ -87,6 +89,7 @@ class CellReleaserTest {
         ResultMinimumThresholds(minUsers = 7, minImpressions = 1),
         noise(NO_NOISE),
         vidSamplingIntervalWidth = 0.5,
+        populationSize = POPULATION_SIZE,
       )
 
     val released =
@@ -101,12 +104,31 @@ class CellReleaserTest {
   }
 
   @Test
+  fun `release scales 10 users at a 10 percent sample to meet min_users of 100`() {
+    val releaser =
+      CellReleaser(
+        ResultMinimumThresholds(minUsers = 100, minImpressions = 1),
+        noise(NO_NOISE),
+        // A configured 10% sample, which the index reports exactly.
+        vidSamplingIntervalWidth = 0.1,
+        populationSize = POPULATION_SIZE,
+      )
+
+    val released =
+      releaser.release(testCell(longArrayOf(10L), impressions = 10L), reportedImpressions = null)
+
+    assertThat(released.suppressed).isFalse()
+    assertThat(released.reach).isEqualTo(100L)
+  }
+
+  @Test
   fun `release scales figures counted from the vectors by the sampling width`() {
     val releaser =
       CellReleaser(
         resultMinimumThresholds = null,
         noise = noise(NO_NOISE),
         vidSamplingIntervalWidth = 0.5,
+        populationSize = POPULATION_SIZE,
       )
 
     val released =
@@ -137,11 +159,11 @@ class CellReleaserTest {
   fun `release adds the sampling variance to the scaled noise variance`() {
     val cell = testCell(longArrayOf(30L, 10L, 20L), impressions = 130L)
     val full =
-      CellReleaser(null, noise(TRUNCATED_LAPLACE), FULL_SAMPLING_WIDTH)
+      CellReleaser(null, noise(TRUNCATED_LAPLACE), FULL_SAMPLING_WIDTH, POPULATION_SIZE)
         .release(cell, reportedImpressions = null)
 
     val half =
-      CellReleaser(null, noise(TRUNCATED_LAPLACE), vidSamplingIntervalWidth = 0.5)
+      CellReleaser(null, noise(TRUNCATED_LAPLACE), vidSamplingIntervalWidth = 0.5, POPULATION_SIZE)
         .release(cell, reportedImpressions = null)
 
     assertThat(half.reach).isEqualTo(full.reach * 2)
@@ -170,7 +192,7 @@ class CellReleaserTest {
     val noise = noise(TRUNCATED_LAPLACE)
 
     val released =
-      CellReleaser(null, noise, vidSamplingIntervalWidth = 0.5)
+      CellReleaser(null, noise, vidSamplingIntervalWidth = 0.5, POPULATION_SIZE)
         .release(cell, reportedImpressions = null)
 
     assertThat(released.reachVariance)
@@ -187,12 +209,35 @@ class CellReleaserTest {
   }
 
   @Test
+  fun `release computes sampling variance against the whole population`() {
+    // The cell's group holds a fifth of the population.
+    val cell =
+      testCell(longArrayOf(30L, 10L, 20L), impressions = 130L, populationSize = POPULATION_SIZE / 5)
+    val noise = noise(TRUNCATED_LAPLACE)
+
+    val released =
+      CellReleaser(null, noise, vidSamplingIntervalWidth = 0.5, populationSize = POPULATION_SIZE)
+        .release(cell, reportedImpressions = null)
+
+    assertThat(released.populationSize).isEqualTo(POPULATION_SIZE / 5)
+    assertThat(released.reachVariance)
+      .isWithin(TOLERANCE)
+      .of(noise.unitVariance * 4 + halfWidthSamplingVariance(released.reach))
+    for ((index, variance) in released.frequencyBinVarianceList.withIndex()) {
+      assertThat(variance)
+        .isWithin(TOLERANCE)
+        .of(noise.unitVariance * 4 + halfWidthSamplingVariance(released.frequencyBinsList[index]))
+    }
+  }
+
+  @Test
   fun `release keeps the noise variance alone at full sampling width`() {
     val cell = testCell(longArrayOf(30L, 10L, 20L), impressions = 130L)
     val noise = noise(TRUNCATED_LAPLACE)
 
     val released =
-      CellReleaser(null, noise, FULL_SAMPLING_WIDTH).release(cell, reportedImpressions = null)
+      CellReleaser(null, noise, FULL_SAMPLING_WIDTH, POPULATION_SIZE)
+        .release(cell, reportedImpressions = null)
 
     assertThat(released.reachVariance).isEqualTo(noise.unitVariance)
     assertThat(released.frequencyBinVarianceList)
@@ -207,6 +252,7 @@ class CellReleaserTest {
         resultMinimumThresholds = null,
         noise = noise(NO_NOISE),
         vidSamplingIntervalWidth = 0.5,
+        populationSize = POPULATION_SIZE,
       )
 
     val released =
@@ -227,6 +273,7 @@ class CellReleaserTest {
         ResultMinimumThresholds(minUsers = 1, minImpressions = 30),
         noise(NO_NOISE),
         vidSamplingIntervalWidth = 0.5,
+        populationSize = POPULATION_SIZE,
       )
 
     // The reported 20 cover the whole population, so they stay below min_impressions.
@@ -242,10 +289,10 @@ class CellReleaserTest {
   @Test
   fun `constructor throws for a sampling width outside the unit interval`() {
     assertFailsWith<IllegalArgumentException> {
-      CellReleaser(null, noise(NO_NOISE), vidSamplingIntervalWidth = 0.0)
+      CellReleaser(null, noise(NO_NOISE), vidSamplingIntervalWidth = 0.0, POPULATION_SIZE)
     }
     assertFailsWith<IllegalArgumentException> {
-      CellReleaser(null, noise(NO_NOISE), vidSamplingIntervalWidth = 1.5)
+      CellReleaser(null, noise(NO_NOISE), vidSamplingIntervalWidth = 1.5, POPULATION_SIZE)
     }
   }
 
@@ -256,6 +303,7 @@ class CellReleaserTest {
         ResultMinimumThresholds(minUsers = 1, minImpressions = 14),
         noise(NO_NOISE),
         FULL_SAMPLING_WIDTH,
+        populationSize = POPULATION_SIZE,
       )
 
     val released =
@@ -274,6 +322,7 @@ class CellReleaserTest {
         ResultMinimumThresholds(minUsers = 1, minImpressions = 14),
         noise(NO_NOISE),
         FULL_SAMPLING_WIDTH,
+        populationSize = POPULATION_SIZE,
       )
 
     // The cell counts 13 impressions, below min_impressions; the reported 20 clear it.
@@ -296,6 +345,7 @@ class CellReleaserTest {
         ResultMinimumThresholds(minUsers = 1, minImpressions = 10),
         noise(NO_NOISE),
         FULL_SAMPLING_WIDTH,
+        populationSize = POPULATION_SIZE,
       )
 
     // The cell counts 13 impressions, which clear min_impressions; the reported 5 do not.
@@ -315,6 +365,7 @@ class CellReleaserTest {
         ResultMinimumThresholds(minUsers = 2, minImpressions = 1),
         noise(NO_NOISE),
         FULL_SAMPLING_WIDTH,
+        populationSize = POPULATION_SIZE,
       )
 
     val released =
@@ -336,6 +387,7 @@ class CellReleaserTest {
         ResultMinimumThresholds(minUsers = 1, minImpressions = 7),
         noise(NO_NOISE),
         FULL_SAMPLING_WIDTH,
+        populationSize = POPULATION_SIZE,
       )
 
     val released =
@@ -356,6 +408,7 @@ class CellReleaserTest {
         ResultMinimumThresholds(minUsers = 50, minImpressions = 1),
         noise,
         FULL_SAMPLING_WIDTH,
+        populationSize = POPULATION_SIZE,
       )
 
     // The top bin stays below 50 and the others above it whatever the bounded draws are.
@@ -375,10 +428,10 @@ class CellReleaserTest {
     val cell = testCell(longArrayOf(100L, 50L, 25L), impressions = 275L)
 
     val first =
-      CellReleaser(null, noise(TRUNCATED_LAPLACE), FULL_SAMPLING_WIDTH)
+      CellReleaser(null, noise(TRUNCATED_LAPLACE), FULL_SAMPLING_WIDTH, POPULATION_SIZE)
         .release(cell, reportedImpressions = null)
     val second =
-      CellReleaser(null, noise(TRUNCATED_LAPLACE), FULL_SAMPLING_WIDTH)
+      CellReleaser(null, noise(TRUNCATED_LAPLACE), FULL_SAMPLING_WIDTH, POPULATION_SIZE)
         .release(cell, reportedImpressions = null)
 
     assertThat(first).isEqualTo(second)
@@ -391,6 +444,7 @@ class CellReleaserTest {
         resultMinimumThresholds = null,
         noise = noise(NO_NOISE),
         vidSamplingIntervalWidth = FULL_SAMPLING_WIDTH,
+        populationSize = POPULATION_SIZE,
       )
 
     val suppressed = releaser.suppressed(testCell(longArrayOf(3L, 1L), impressions = 5L))
@@ -420,7 +474,11 @@ class CellReleaserTest {
     private fun halfWidthSamplingVariance(count: Long): Double =
       count.toDouble() * (POPULATION_SIZE - count) / (POPULATION_SIZE - 1)
 
-    private fun testCell(histogram: LongArray, impressions: Long) =
+    private fun testCell(
+      histogram: LongArray,
+      impressions: Long,
+      populationSize: Long = POPULATION_SIZE,
+    ) =
       QueryEvaluator.Cell(
         queryId = "query",
         groupingPaths = listOf("person.age_group", "person.gender"),
@@ -428,7 +486,7 @@ class CellReleaserTest {
         histogram = histogram,
         maxFrequency = histogram.size,
         impressions = impressions,
-        populationSize = POPULATION_SIZE,
+        populationSize = populationSize,
         sliceReach = mapOf(),
         dataProviders = setOf(),
         fingerprint = byteArrayOf(0),

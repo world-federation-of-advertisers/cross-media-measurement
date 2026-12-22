@@ -34,16 +34,22 @@ import org.wfanet.measurement.computation.ResultNoiser
  * (`FrequencyVectorBasedVariance` and the deterministic impression variance). Impressions the
  * `DataProvider`s reported already cover the whole population, so they are released as reported,
  * with the variance reported with them.
+ *
+ * @param populationSize the number of VIDs in the whole population. The sampling interval is drawn
+ *   across the whole population rather than within a cell's group, so the sampling variance of
+ *   every count is computed against it.
  */
 class CellReleaser(
   private val resultMinimumThresholds: ResultMinimumThresholds?,
   private val noise: CellNoise,
   private val vidSamplingIntervalWidth: Double,
+  private val populationSize: Long,
 ) {
   init {
     require(vidSamplingIntervalWidth > 0.0 && vidSamplingIntervalWidth <= 1.0) {
       "VID sampling interval width must be in (0, 1], got $vidSamplingIntervalWidth"
     }
+    require(populationSize > 0L) { "Population size must be positive, got $populationSize" }
   }
 
   /**
@@ -64,7 +70,7 @@ class CellReleaser(
   ): QueryResult.Cell {
     val noiser: ResultNoiser = noise.cellNoiser(cell)
     val reach: Long = scale(noiser.noiseReach(cell.reach).coerceAtLeast(0L))
-    val reachVariance: Double = countVariance(reach, noise.unitVariance, cell.populationSize)
+    val reachVariance: Double = countVariance(reach, noise.unitVariance)
     val impressions: Long
     val impressionVariance: Double
     if (reportedImpressions == null) {
@@ -120,7 +126,7 @@ class CellReleaser(
       frequencyBins += scaledBins
       frequencyBinVariance +=
         scaledBins.mapIndexed { index, bin ->
-          countVariance(bin, binVariances[index], cell.populationSize)
+          countVariance(bin, binVariances[index])
         }
       populationSize = cell.populationSize
     }
@@ -130,19 +136,16 @@ class CellReleaser(
   private fun scale(count: Long): Long = (count / vidSamplingIntervalWidth).toLong()
 
   /**
-   * Returns the variance of a released count of VIDs, [scaledCount], out of [populationSize]: the
-   * sampling variance of counting it on the sampling interval plus [noiseVariance], the variance of
-   * the noise drawn on the in-sample count, both scaled up by [scale].
+   * Returns the variance of a released count of VIDs, [scaledCount], out of the whole
+   * [populationSize]: the sampling variance of counting it on the sampling interval plus
+   * [noiseVariance], the variance of the noise drawn on the in-sample count, both scaled up by
+   * [scale].
    *
    * This is `FrequencyVectorBasedVariance.reachVariance`, with the size of the VID universe known
    * rather than derived from the sampled vector's size, and the count kept within it, as noise can
    * push it out.
    */
-  private fun countVariance(
-    scaledCount: Long,
-    noiseVariance: Double,
-    populationSize: Long,
-  ): Double {
+  private fun countVariance(scaledCount: Long, noiseVariance: Double): Double {
     val width: Double = vidSamplingIntervalWidth
     val samplingVariance: Double =
       if (populationSize > 1L) {
