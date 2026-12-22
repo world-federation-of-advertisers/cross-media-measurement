@@ -274,14 +274,8 @@ class ResultsFulfillerAppTest {
   @Test
   fun `runWork looks up the historical source by its Kingdom name but checks storage by alias`() =
     runBlocking {
-      runDirectWork(
-        DirectWorkRouting(
-          VISIBLE_LINE,
-          HISTORICAL_STORAGE_LINE,
-          finalizing = true,
-          persistedKingdomLine = VISIBLE_LINE,
-        )
-      ) {
+      runDirectWork(DirectWorkRouting(VISIBLE_LINE, HISTORICAL_STORAGE_LINE, finalizing = true)) {
+        modelLineMap[VISIBLE_LINE] = HISTORICAL_STORAGE_LINE
         modelLineDataSources[HISTORICAL_STORAGE_LINE] = historicalAliasSource()
       }
     }
@@ -291,7 +285,8 @@ class ResultsFulfillerAppTest {
     val savedGroup = DirectWorkRouting(VISIBLE_LINE, HISTORICAL_STORAGE_LINE)
     runDirectWork(savedGroup) { modelLineMap[VISIBLE_LINE] = HISTORICAL_STORAGE_LINE }
     clearInvocations(modelLinesServiceMock, impressionMetadataServiceMock, requisitionsServiceMock)
-    runDirectWork(savedGroup.copy(persistedKingdomLine = VISIBLE_LINE)) {
+    runDirectWork(savedGroup) {
+      modelLineMap[VISIBLE_LINE] = HISTORICAL_STORAGE_LINE
       modelLineDataSources[HISTORICAL_STORAGE_LINE] = historicalAliasSource()
     }
   }
@@ -329,9 +324,9 @@ class ResultsFulfillerAppTest {
         OTHER_STORAGE_LINE,
         finalizing = true,
         kingdomLine = OTHER_STORAGE_LINE,
-        persistedKingdomLine = OTHER_STORAGE_LINE,
       )
     ) {
+      modelLineMap[VISIBLE_LINE] = HISTORICAL_STORAGE_LINE
       modelLineDataSources[OTHER_STORAGE_LINE] = historicalAliasSource()
     }
   }
@@ -341,7 +336,6 @@ class ResultsFulfillerAppTest {
     val storageLine: String,
     val finalizing: Boolean = false,
     val kingdomLine: String = visibleLine,
-    val persistedKingdomLine: String? = null,
   )
 
   private fun historicalAliasSource(): ResultsFulfillerParams.ModelLineDataSource =
@@ -436,7 +430,6 @@ class ResultsFulfillerAppTest {
         groupedRequisitions
           .toBuilder()
           .setSelectedModelLine(routing.storageLine)
-          .apply { routing.persistedKingdomLine?.let { setSelectedKingdomModelLine(it) } }
           .setRequireModelLineFinalization(routing.finalizing)
           .setReportInterval(
             interval {

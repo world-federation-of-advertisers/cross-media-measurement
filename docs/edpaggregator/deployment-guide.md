@@ -2026,37 +2026,48 @@ without converting it to a duplicated unversioned wire schema. Beyond the `data_
   multi-party suppression is disabled as described below. When this is configured,
   `noise_params.noise_type` must be `NONE`.
 * `impression_max_frequency_per_user` — direct impression measurements only.
-* `model_line_map` — optional external→internal model-line remapping for requisition model lines
-  without a report-level cutover. Report-level cutovers belong in
-  `work_item_dispatch.model_line_cutovers`; ResultsFulfiller consumes the internal line persisted
-  in each `GroupedRequisitions` blob rather than evaluating the cutover again.
-* `model_line_data_sources` — required for both internal contributors of each report-level cutover.
-  It defines the completion-marker prefix and inclusive validity bound that ResultsFulfiller checks
-  before reading the selected line. If the historical source uses a storage alias, use that alias
-  as both the `model_line_data_sources` key and `historical_model_line`, and retain its matching
-  fulfillment configuration.
+* `model_line_map` — optional external-to-storage model-line remapping. When a cutover's
+  historical storage key has no Kingdom record, keep the external line as the map key and set
+  its value to the same alias as `historical_model_line`. A conflicting entry is rejected.
+  The cutover still selects the storage line using the report start, and each WorkItem carries
+  the map in its existing ResultsFulfiller parameters. For example, in
+  `work_item_dispatch.results_fulfiller_params`:
 
-  RequisitionFetcher saves the selected storage key and its Kingdom model line in the cutover
-  routing decision and copies both into each group. ResultsFulfiller resolves the event template
-  version from the external model line for historical reports. For replacement reports it reads
-  the replacement's version and verifies that it matches the external line's before reading
-  impressions. A replacement version mismatch does not block reports using historical storage.
-  Completion markers and ImpressionMetadata still use the selected storage key.
+  ```textproto
+  model_line_map {
+    key: "modelProviders/MP/modelSuites/MS/modelLines/visible"
+    value: "modelProviders/MP/modelSuites/MS/modelLines/legacy-storage"
+  }
+  ```
 
-  Apply the EDPA Spanner migration and upgrade the RequisitionMetadata service first. Before
-  upgrading ResultsFulfiller or changing a provider's legacy map or cutover configuration, pause new
-  report traffic for the affected provider. Compare its saved requisition groups in `STORED` or
-  `QUEUED` with actual WorkItems in the control plane. A WorkItem name recorded in requisition
-  metadata does not confirm that the item exists. Recover any group without a WorkItem while the
-  old configuration is still active. Stop the old Fetcher and verify that no such groups remain.
+* `model_line_data_sources` — required for both contributors of a report-level cutover. Use the
+  historical alias as the data source key when it is the historical storage key. Completion
+  markers and ImpressionMetadata continue to use the storage key selected for the report.
+  ResultsFulfiller checks the external Kingdom record for a mapped historical alias. For a
+  replacement it reads the replacement's own Kingdom record and requires its event template
+  version to match the external line. Historical sources with no alias mapping continue to use
+  their own Kingdom records.
 
-  Drain affected WorkItems with their original parameters before changing the configuration. Before
-  upgrading ResultsFulfiller, also drain cutover groups whose blobs lack `selected_kingdom_model_line`
-  with a compatible ResultsFulfiller version. Resume dispatch with the upgraded Fetcher after
-  upgrading ResultsFulfiller. If rolling back to a Fetcher that omits this field, quiesce dispatch
-  and use a compatible ResultsFulfiller before resuming. After removing a cutover, keep the storage
-  and fulfillment configuration for its selected sources while pinned reports can still receive new
-  groups.
+Deploy ResultsFulfiller with alias support before enabling the overlapping map and cutover in the
+upgraded RequisitionFetcher. Existing WorkItems retry with the map saved in their parameters.
+RequisitionFetcher expects the same parameters when it ensures an existing WorkItem. If activation
+changes the alias map or any other fulfillment parameters, pause new reports for the affected
+provider. Under the old configuration, reconcile recoverable groups against the WorkItems that
+actually exist, recover any missing group blobs or WorkItems, and let those groups finish with their
+original parameters. Stop the old Fetcher before switching the configuration and resuming intake.
+
+Keep the cutover while new reports on the external line should use replacement routing; if you
+remove it and keep the alias map, new reports use the legacy storage source. After retiring the
+cutover for new reports, retain the selected sources' storage and fulfillment configuration while
+saved reports can produce or rebuild groups. Keep alias entries unchanged while saved reports need
+them to create or rebuild WorkItems, including legacy reports saved before the cutover. Do not add
+or repoint an alias to a former replacement while saved reports that selected it can still produce
+or rebuild groups: those groups must keep checking the replacement's own Kingdom record.
+
+Keep an alias-aware ResultsFulfiller as long as outstanding or saved reports depend on it. An older
+ResultsFulfiller looks up the historical storage alias itself in Kingdom for cutover groups, and an
+older RequisitionFetcher rejects the overlapping map and cutover. Only roll back to those versions
+after the affected work has finished and the provider can use a compatible configuration.
 
 * `trustee_params.kek_uri_to_key_name` — required for TrusTEE support; maps an input
   KEK URI to a re-encryption key in the same GCP key ring or AWS account and region

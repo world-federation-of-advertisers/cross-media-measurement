@@ -106,6 +106,7 @@ import org.wfanet.measurement.edpaggregator.validation.EdpValidationPostProcesso
  * @param privateEncryptionKey Private key used to decrypt `RequisitionSpec`s.
  * @param groupedRequisitions The grouped requisitions to fulfill.
  * @param modelLineInfoMap Map of model line to [ModelLineInfo] providing descriptors and indexes.
+ * @param modelLineMap External-to-storage aliases saved in this WorkItem's fulfillment parameters.
  * @param pipelineConfiguration Configuration for the event processing pipeline.
  * @param impressionDataSourceProvider Service to resolve impression metadata and sources.
  * @param kmsClient KMS client for accessing encrypted resources in storage.
@@ -148,6 +149,7 @@ class ResultsFulfiller(
   private val listRetryBackoff: ExponentialBackoff = ExponentialBackoff(),
   private val metrics: ResultsFulfillerMetrics,
   private val impressionValidator: RequisitionImpressionValidator? = null,
+  private val modelLineMap: Map<String, String> = emptyMap(),
 ) {
 
   private val providerMetricAttributes =
@@ -157,35 +159,15 @@ class ResultsFulfiller(
   private val requisitionFailureAttributesByProvider =
     ResultsFulfillerMetrics.statusFailure.toBuilder().putAll(providerMetricAttributes).build()
 
-  private val selectedKingdomModelLine =
-    groupedRequisitions.selectedKingdomModelLine.takeIf {
-      groupedRequisitions.hasSelectedKingdomModelLine()
-    }
-
-  private val selectedModelLine =
-    groupedRequisitions.selectedModelLine.takeIf(String::isNotEmpty)?.takeUnless { selected ->
-      // Legacy routing can persist the configured storage alias in selected_model_line.
-      // Only a recognized storage alias for a non-cutover group uses the visible Kingdom line.
-      !groupedRequisitions.requireModelLineFinalization &&
-        modelLineInfoMap[groupedRequisitions.modelLine]?.localAlias == selected
-    }
+  private val selectedModelLine = groupedRequisitions.selectedModelLine.takeIf(String::isNotEmpty)
+  private val usesLegacyStorageAlias =
+    !groupedRequisitions.requireModelLineFinalization &&
+      selectedModelLine != null &&
+      modelLineInfoMap[groupedRequisitions.modelLine]?.localAlias == selectedModelLine
 
   init {
-    val visibleModelLine = groupedRequisitions.modelLine
     require(
-      selectedKingdomModelLine == null ||
-        selectedKingdomModelLine == visibleModelLine ||
-        selectedKingdomModelLine == selectedModelLine
-    ) {
-      "Invalid selected_kingdom_model_line $selectedKingdomModelLine for storage line " +
-        "$selectedModelLine and external model line $visibleModelLine"
-    }
-    // Newly grouped legacy routes carry their original Kingdom name even after the map is removed.
-    val hasSavedLegacyAlias =
-      !groupedRequisitions.requireModelLineFinalization &&
-        selectedKingdomModelLine == visibleModelLine
-    require(
-      selectedModelLine == null || selectedModelLine in modelLineInfoMap || hasSavedLegacyAlias
+      selectedModelLine == null || selectedModelLine in modelLineInfoMap || usesLegacyStorageAlias
     ) {
       "Selected model line $selectedModelLine has no fulfillment configuration"
     }
@@ -409,8 +391,15 @@ class ResultsFulfiller(
     val modelInfo = modelLineInfoMap.getValue(modelLineKey)
     val modelLine = selectedModelLine ?: modelInfo.localAlias ?: modelLineKey
     val eventDescriptor = modelInfo.eventDescriptor
-    // Older blobs used the selected source itself unless it was a configured legacy alias.
-    val versionModelLine = selectedKingdomModelLine ?: selectedModelLine ?: modelLineKey
+    // The WorkItem map identifies an explicitly configured historical storage alias. If the
+    // selected line differs from that alias (e.g. a replacement), look up its own Kingdom record.
+    val usesCutoverStorageAlias =
+      groupedRequisitions.requireModelLineFinalization &&
+        selectedModelLine != null &&
+        modelLineMap[modelLineKey] == selectedModelLine
+    val versionModelLine =
+      if (usesLegacyStorageAlias || usesCutoverStorageAlias) modelLineKey
+      else selectedModelLine ?: modelLineKey
     val eventTemplateVersion = resolveEventTemplateVersion(versionModelLine)
     if (groupedRequisitions.requireModelLineFinalization && versionModelLine != modelLineKey) {
       val visibleVersion = resolveEventTemplateVersion(modelLineKey)
