@@ -6180,10 +6180,19 @@ class MetricsServiceTest {
     val releaseFirst = CompletableDeferred<Unit>()
     val calls = CopyOnWriteArrayList<String>()
     val client = kingdomMeasurementClientMock()
-    var prepared = 0
-    whenever(client.withCallCredentials(any())).thenAnswer {
-      if (++prepared == 2) secondPrepared.complete(Unit)
-      client
+    if (secondIsGet) {
+      var prepared = 0
+      whenever(client.withCallCredentials(any())).thenAnswer {
+        if (++prepared == 2) secondPrepared.complete(Unit)
+        client
+      }
+    } else {
+      var prepared = 0
+      spanExporter.onExport = { span ->
+        if (span.name == "reporting.measurement.prepare" && ++prepared == 2) {
+          secondPrepared.complete(Unit)
+        }
+      }
     }
     whenever(client.batchCreateMeasurements(any(), any())).doSuspendableAnswer {
       val batch = it.arguments[0] as BatchCreateMeasurementsRequest
@@ -6230,7 +6239,7 @@ class MetricsServiceTest {
         }
       try {
         driveUntil(scheduler, secondPrepared, "second Metrics RPC prepared", second)
-        // The second RPC has reached the Kingdom client but must wait for the shared permit.
+        // The second RPC is ready to dispatch but must wait for capacity to reach Kingdom.
         assertThat(calls).containsExactly("create")
         assertThat(second.isCompleted).isFalse()
         if (cancelFirst) first.cancel() else releaseFirst.complete(Unit)
