@@ -56,6 +56,7 @@ import org.wfanet.measurement.internal.duchy.RequisitionDetailsKt.RequisitionPro
 import org.wfanet.measurement.internal.duchy.RequisitionDetailsKt.RequisitionProtocolKt.trusTee
 import org.wfanet.measurement.internal.duchy.RequisitionDetailsKt.RequisitionProtocolKt.trusTeeV2
 import org.wfanet.measurement.internal.duchy.RequisitionMetadata
+import org.wfanet.measurement.internal.duchy.encryptedMessage as internalEncryptedMessage
 import org.wfanet.measurement.internal.duchy.externalRequisitionKey
 import org.wfanet.measurement.internal.duchy.getComputationTokenRequest
 import org.wfanet.measurement.internal.duchy.recordRequisitionFulfillmentRequest
@@ -426,26 +427,25 @@ class RequisitionFulfillmentService(
     return trusTeeV2 {
       trusTee = source.trusTee.toInternal()
       @Suppress("WHEN_ENUM_CAN_BE_NULL_IN_JAVA") // Protobuf case fields cannot be null.
-      when (source.detailsCase) {
-        Header.TrusTeeV2.DetailsCase.FULFILLMENT_DETAILS -> {
+      when (source.specCase) {
+        Header.TrusTeeV2.SpecCase.FULFILLMENT_SPEC -> {
           grpcRequire(source.trusTee.dataFormat == Header.TrusTee.DataFormat.FREQUENCY_VECTOR) {
-            "fulfillment_details requires the FREQUENCY_VECTOR data format"
+            "fulfillment_spec requires the FREQUENCY_VECTOR data format"
           }
-          fulfillmentDetails = source.fulfillmentDetails.toByteString()
+          fulfillmentSpec = source.fulfillmentSpec.toByteString()
         }
-        Header.TrusTeeV2.DetailsCase.ENCRYPTED_FULFILLMENT_DETAILS -> {
+        Header.TrusTeeV2.SpecCase.ENCRYPTED_FULFILLMENT_SPEC -> {
           grpcRequire(
             source.trusTee.dataFormat == Header.TrusTee.DataFormat.ENCRYPTED_FREQUENCY_VECTOR
           ) {
-            "encrypted_fulfillment_details requires the ENCRYPTED_FREQUENCY_VECTOR data format"
+            "encrypted_fulfillment_spec requires the ENCRYPTED_FREQUENCY_VECTOR data format"
           }
-          encryptedFulfillmentDetails =
-            RequisitionDetailsKt.RequisitionProtocolKt.TrusTeeV2Kt.encryptedFulfillmentDetails {
-              ciphertext = source.encryptedFulfillmentDetails.ciphertext
-              typeUrl = source.encryptedFulfillmentDetails.typeUrl
-            }
+          encryptedFulfillmentSpec = internalEncryptedMessage {
+            ciphertext = source.encryptedFulfillmentSpec.ciphertext
+            typeUrl = source.encryptedFulfillmentSpec.typeUrl
+          }
         }
-        Header.TrusTeeV2.DetailsCase.DETAILS_NOT_SET -> {}
+        Header.TrusTeeV2.SpecCase.SPEC_NOT_SET -> {}
       }
       this.dataProviderResourceId = dataProviderResourceId
     }

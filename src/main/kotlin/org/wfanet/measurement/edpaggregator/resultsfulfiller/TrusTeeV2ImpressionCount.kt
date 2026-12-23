@@ -17,12 +17,12 @@
 package org.wfanet.measurement.edpaggregator.resultsfulfiller
 
 import org.wfanet.measurement.api.v2alpha.CustomDirectMethodologyKt
-import org.wfanet.measurement.api.v2alpha.FulfillRequisitionRequest
-import org.wfanet.measurement.api.v2alpha.FulfillRequisitionRequestKt
 import org.wfanet.measurement.api.v2alpha.MeasurementKt.ResultKt.impression
 import org.wfanet.measurement.api.v2alpha.ProtocolConfig
+import org.wfanet.measurement.api.v2alpha.TrusTeeV2FulfillmentSpec
 import org.wfanet.measurement.api.v2alpha.customDirectMethodology
 import org.wfanet.measurement.api.v2alpha.deterministicCount
+import org.wfanet.measurement.api.v2alpha.trusTeeV2FulfillmentSpec
 import org.wfanet.measurement.computation.DeterministicTruncatedLaplaceResultNoiser
 import org.wfanet.measurement.computation.HistogramComputations
 import org.wfanet.measurement.computation.ImpressionComputations
@@ -51,15 +51,15 @@ object TrusTeeV2ImpressionCount {
    * @throws IllegalArgumentException if [mode] and [maxFrequencyPerUser] are a combination
    *   [validateConfig] rejects
    */
-  fun buildFulfillmentDetails(
+  fun buildFulfillmentSpec(
     mode: TrusTeeV2Config.ImpressionCountMode,
     maxFrequencyPerUser: Int?,
     frequencyData: ByteArray,
     totalUncappedImpressions: Long,
-  ): FulfillRequisitionRequest.Header.TrusTeeV2.FulfillmentDetails {
+  ): TrusTeeV2FulfillmentSpec {
     validateConfig(mode, maxFrequencyPerUser)
 
-    return FulfillRequisitionRequestKt.HeaderKt.TrusTeeV2Kt.fulfillmentDetails {
+    return trusTeeV2FulfillmentSpec {
       impression =
         when {
           mode == TrusTeeV2Config.ImpressionCountMode.UNNOISED ->

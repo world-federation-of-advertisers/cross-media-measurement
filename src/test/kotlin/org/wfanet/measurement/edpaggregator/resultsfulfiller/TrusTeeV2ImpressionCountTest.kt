@@ -30,7 +30,7 @@ class TrusTeeV2ImpressionCountTest {
   @Test
   fun `the unnoised mode reports every impression and no clip`() {
     val details =
-      TrusTeeV2ImpressionCount.buildFulfillmentDetails(
+      TrusTeeV2ImpressionCount.buildFulfillmentSpec(
         ImpressionCountMode.UNNOISED,
         maxFrequencyPerUser = null,
         VECTOR.getByteArray(),
@@ -47,7 +47,7 @@ class TrusTeeV2ImpressionCountTest {
   @Test
   fun `a configured clip is applied, noised and reported`() {
     val details =
-      TrusTeeV2ImpressionCount.buildFulfillmentDetails(
+      TrusTeeV2ImpressionCount.buildFulfillmentSpec(
         ImpressionCountMode.NOISED,
         maxFrequencyPerUser = 3,
         VECTOR.getByteArray(),
@@ -64,7 +64,7 @@ class TrusTeeV2ImpressionCountTest {
     assertThat(details.impression.hasCustomDirectMethodology()).isFalse()
     // The draw is seeded from the vector, so the same population repeats the same count.
     assertThat(
-        TrusTeeV2ImpressionCount.buildFulfillmentDetails(
+        TrusTeeV2ImpressionCount.buildFulfillmentSpec(
           ImpressionCountMode.NOISED,
           maxFrequencyPerUser = 3,
           VECTOR.getByteArray(),
@@ -77,7 +77,7 @@ class TrusTeeV2ImpressionCountTest {
   @Test
   fun `an unset clip is chosen from the data and reported as a variance`() {
     val details =
-      TrusTeeV2ImpressionCount.buildFulfillmentDetails(
+      TrusTeeV2ImpressionCount.buildFulfillmentSpec(
         ImpressionCountMode.NOISED,
         maxFrequencyPerUser = null,
         VECTOR.getByteArray(),
@@ -90,7 +90,7 @@ class TrusTeeV2ImpressionCountTest {
     assertThat(details.impression.customDirectMethodology.variance.scalar).isGreaterThan(0.0)
     assertThat(details.impression.hasDeterministicCount()).isFalse()
     assertThat(
-        TrusTeeV2ImpressionCount.buildFulfillmentDetails(
+        TrusTeeV2ImpressionCount.buildFulfillmentSpec(
           ImpressionCountMode.NOISED,
           maxFrequencyPerUser = null,
           VECTOR.getByteArray(),
