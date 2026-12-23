@@ -1424,11 +1424,14 @@ class SpannerBasicReportsService(
       )
     }
 
+    // A BasicReport without a Report has the results of multimeasurements.
     return buildResultGroups(
       basicReport,
       reportingSetResults,
       primitiveInfoByDataProviderId,
       compositeReportingSetIdBySetExpression,
+      groupingDimensions.groupingByFingerprint.values,
+      multimeasurement = basicReport.externalReportId.isEmpty(),
     )
   }
 
