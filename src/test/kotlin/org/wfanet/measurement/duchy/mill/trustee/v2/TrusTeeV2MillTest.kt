@@ -20,6 +20,7 @@ import com.google.common.truth.Truth.assertThat
 import com.google.protobuf.Any as ProtoAny
 import com.google.protobuf.ByteString
 import com.google.protobuf.kotlin.toByteString
+import io.grpc.Status
 import java.io.ByteArrayInputStream
 import java.time.Clock
 import java.time.Duration
@@ -35,6 +36,8 @@ import org.mockito.kotlin.any
 import org.mockito.kotlin.argumentCaptor
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
+import org.mockito.kotlin.stub
+import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import org.wfanet.measurement.api.v2alpha.CustomDirectMethodologyKt
@@ -89,6 +92,7 @@ import org.wfanet.measurement.internal.duchy.requisitionDetails
 import org.wfanet.measurement.internal.duchy.requisitionMetadata
 import org.wfanet.measurement.internal.duchy.vectorSet
 import org.wfanet.measurement.storage.filesystem.FileSystemStorageClient
+import org.wfanet.measurement.system.v1alpha.Computation
 import org.wfanet.measurement.system.v1alpha.ComputationLogEntriesGrpcKt.ComputationLogEntriesCoroutineImplBase
 import org.wfanet.measurement.system.v1alpha.ComputationLogEntriesGrpcKt.ComputationLogEntriesCoroutineStub
 import org.wfanet.measurement.system.v1alpha.ComputationParticipant
@@ -99,7 +103,9 @@ import org.wfanet.measurement.system.v1alpha.ComputationParticipantsGrpcKt.Compu
 import org.wfanet.measurement.system.v1alpha.ComputationsGrpcKt.ComputationsCoroutineImplBase as SystemComputationsCoroutineImplBase
 import org.wfanet.measurement.system.v1alpha.ComputationsGrpcKt.ComputationsCoroutineStub as SystemComputationsCoroutineStub
 import org.wfanet.measurement.system.v1alpha.SetComputationResultRequest
+import org.wfanet.measurement.system.v1alpha.computation
 import org.wfanet.measurement.system.v1alpha.computationParticipant
+import org.wfanet.measurement.system.v1alpha.getComputationRequest
 import org.wfanet.measurement.system.v1alpha.setParticipantRequisitionParamsRequest
 
 @RunWith(JUnit4::class)
@@ -249,6 +255,65 @@ class TrusTeeV2MillTest {
     assertThat(cell.reach).isEqualTo(EXPECTED_REACH)
     assertThat(cell.impressions).isEqualTo(EXPECTED_IMPRESSIONS)
   }
+
+  @Test
+  fun `computing succeeds when the Kingdom kept a result whose response timed out`(): Unit =
+    runBlocking {
+      // The first write commits but its response times out, so the retried write finds the
+      // Computation no longer pending.
+      mockSystemComputations.stub {
+        onBlocking { setComputationResult(any()) }
+          .thenThrow(Status.DEADLINE_EXCEEDED.asRuntimeException())
+          .thenThrow(Status.FAILED_PRECONDITION.asRuntimeException())
+        onBlocking { getComputation(any()) }
+          .thenReturn(
+            computation {
+              name = COMPUTATION_NAME
+              state = Computation.State.SUCCEEDED
+            }
+          )
+      }
+      addComputation(Stage.COMPUTING, VECTORS)
+      val mill = createMill()
+
+      mill.claimAndProcessWork()
+      mill.claimAndProcessWork()
+
+      val token = fakeComputationDb[LOCAL_ID]!!
+      assertThat(token.computationStage).isEqualTo(Stage.COMPLETE.toProtocolStage())
+      assertThat(token.computationDetails.endingState)
+        .isEqualTo(ComputationDetails.CompletedReason.SUCCEEDED)
+      verify(mockSystemComputations, times(2)).setComputationResult(any())
+      verifyProtoArgument(
+          mockSystemComputations,
+          SystemComputationsCoroutineImplBase::getComputation,
+        )
+        .isEqualTo(getComputationRequest { name = COMPUTATION_NAME })
+    }
+
+  @Test
+  fun `computing fails when the Kingdom rejects the result of a failed Computation`(): Unit =
+    runBlocking {
+      mockSystemComputations.stub {
+        onBlocking { setComputationResult(any()) }
+          .thenThrow(Status.FAILED_PRECONDITION.asRuntimeException())
+        onBlocking { getComputation(any()) }
+          .thenReturn(
+            computation {
+              name = COMPUTATION_NAME
+              state = Computation.State.FAILED
+            }
+          )
+      }
+      addComputation(Stage.COMPUTING, VECTORS)
+
+      createMill().claimAndProcessWork()
+
+      val token = fakeComputationDb[LOCAL_ID]!!
+      assertThat(token.computationStage).isEqualTo(Stage.COMPLETE.toProtocolStage())
+      assertThat(token.computationDetails.endingState)
+        .isEqualTo(ComputationDetails.CompletedReason.FAILED)
+    }
 
   @Test
   fun `computing releases the exact impressions the DataProviders reported`(): Unit = runBlocking {
@@ -449,6 +514,7 @@ class TrusTeeV2MillTest {
     private const val DUCHY_ID = "aggregator"
     private const val LOCAL_ID = 1234L
     private const val GLOBAL_ID = LOCAL_ID.toString()
+    private const val COMPUTATION_NAME = "computations/$GLOBAL_ID"
     private const val MEASUREMENT_NAME = "measurementConsumers/123/measurements/$GLOBAL_ID"
     private const val DUCHY_CERT_NAME = "cert 1"
     private const val QUERY_ID = "reach"

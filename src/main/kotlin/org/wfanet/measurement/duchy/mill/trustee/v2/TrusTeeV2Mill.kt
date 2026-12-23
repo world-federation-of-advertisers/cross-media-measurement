@@ -164,12 +164,13 @@ class TrusTeeV2Mill(
           .evaluate(vectorSource)
       }
 
-    sendUnencryptedResultToKingdom(
-      token,
-      MeasurementKt.result { this.multimeasurementResult = multimeasurementResult },
-    )
+    val completedReason: ComputationDetails.CompletedReason =
+      sendUnencryptedResultToKingdom(
+        token,
+        MeasurementKt.result { this.multimeasurementResult = multimeasurementResult },
+      )
 
-    return completeComputation(token, ComputationDetails.CompletedReason.SUCCEEDED)
+    return completeComputation(token, completedReason)
   }
 
   /** Reads the base vector [requisition] was fulfilled with. */
