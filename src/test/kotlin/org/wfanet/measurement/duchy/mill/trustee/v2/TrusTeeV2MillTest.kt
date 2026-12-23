@@ -41,7 +41,6 @@ import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import org.wfanet.measurement.api.v2alpha.CustomDirectMethodologyKt
-import org.wfanet.measurement.api.v2alpha.FulfillRequisitionRequestKt
 import org.wfanet.measurement.api.v2alpha.Measurement
 import org.wfanet.measurement.api.v2alpha.MeasurementKt
 import org.wfanet.measurement.api.v2alpha.ProtocolConfig
@@ -50,6 +49,7 @@ import org.wfanet.measurement.api.v2alpha.deterministicCount
 import org.wfanet.measurement.api.v2alpha.event_templates.testing.Person
 import org.wfanet.measurement.api.v2alpha.event_templates.testing.TestEvent
 import org.wfanet.measurement.api.v2alpha.event_templates.testing.person
+import org.wfanet.measurement.api.v2alpha.trusTeeV2FulfillmentSpec
 import org.wfanet.measurement.common.crypto.SigningKeyHandle
 import org.wfanet.measurement.common.crypto.readCertificate
 import org.wfanet.measurement.common.crypto.readPrivateKey
@@ -249,7 +249,7 @@ class TrusTeeV2MillTest {
     assertThat(request.name).isEqualTo("computations/$GLOBAL_ID")
     assertThat(request.publicApiVersion).isEqualTo(PUBLIC_API_VERSION)
     val queryResult =
-      Measurement.Result.parseFrom(request.result).multimeasurementResult.queryResultsList.single()
+      Measurement.Result.parseFrom(request.result).multiMeasurementResult.queryResultsList.single()
     assertThat(queryResult.queryId).isEqualTo(QUERY_ID)
     val cell = queryResult.cellsList.single()
     assertThat(cell.reach).isEqualTo(EXPECTED_REACH)
@@ -491,11 +491,11 @@ class TrusTeeV2MillTest {
   }
 
   /** Returns the single query result of the result the Mill set. */
-  private suspend fun capturedQueryResult(): Measurement.Result.MultimeasurementResult.QueryResult {
+  private suspend fun capturedQueryResult(): Measurement.Result.MultiMeasurementResult.QueryResult {
     val requestCaptor = argumentCaptor<SetComputationResultRequest>()
     verify(mockSystemComputations).setComputationResult(requestCaptor.capture())
     return Measurement.Result.parseFrom(requestCaptor.firstValue.result)
-      .multimeasurementResult
+      .multiMeasurementResult
       .queryResultsList
       .single()
   }
@@ -618,11 +618,8 @@ class TrusTeeV2MillTest {
                     RequisitionProtocolKt.trusTee { dataFormat = DataFormat.FREQUENCY_VECTOR }
                   dataProviderResourceId = DATA_PROVIDERS[index]
                   if (reportedImpressions != null) {
-                    fulfillmentDetails =
-                      FulfillRequisitionRequestKt.HeaderKt.TrusTeeV2Kt.fulfillmentDetails {
-                          impression = reportedImpressions
-                        }
-                        .toByteString()
+                    fulfillmentSpec =
+                      trusTeeV2FulfillmentSpec { impression = reportedImpressions }.toByteString()
                   }
                 }
             }

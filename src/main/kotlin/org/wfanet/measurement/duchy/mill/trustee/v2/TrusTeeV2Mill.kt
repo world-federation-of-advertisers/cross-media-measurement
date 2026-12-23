@@ -22,11 +22,11 @@ import java.time.Clock
 import java.time.Duration
 import java.util.logging.Logger
 import org.wfanet.measurement.api.v2alpha.CustomDirectMethodology
-import org.wfanet.measurement.api.v2alpha.FulfillRequisitionRequest
 import org.wfanet.measurement.api.v2alpha.Measurement.Result.Impression
-import org.wfanet.measurement.api.v2alpha.Measurement.Result.MultimeasurementResult
+import org.wfanet.measurement.api.v2alpha.Measurement.Result.MultiMeasurementResult
 import org.wfanet.measurement.api.v2alpha.MeasurementKt
 import org.wfanet.measurement.api.v2alpha.ProtocolConfig
+import org.wfanet.measurement.api.v2alpha.TrusTeeV2FulfillmentSpec
 import org.wfanet.measurement.common.crypto.SigningKeyHandle
 import org.wfanet.measurement.computation.DeterministicTruncatedLaplaceParams
 import org.wfanet.measurement.duchy.db.computation.ComputationDataClients
@@ -52,7 +52,7 @@ import org.wfanet.measurement.system.v1alpha.ComputationsGrpcKt
  *
  * It reads the base vector of every fulfilled requisition, evaluates every query of the computation
  * over them with [MultimeasurementEvaluator], and sets the result on the Kingdom's `Computation` as
- * an unsigned, unencrypted `MultimeasurementResult`.
+ * an unsigned, unencrypted `MultiMeasurementResult`.
  *
  * @param requisitionDecryptor reads, and where encrypted decrypts, each requisition's vector
  * @param privacyParams the noise mechanism and thresholds fixed in the attested image
@@ -148,10 +148,10 @@ class TrusTeeV2Mill(
         details.vidSamplingInterval.width,
       )
     // TODO(world-federation-of-advertisers/cross-media-measurement#4532): Remove the slices of a
-    //  DataProvider whose reported impression count, from the fulfillment details the Duchy
+    //  DataProvider whose reported impression count, from the fulfillment spec the Duchy
     //  records, is below min_users before the first pass. The slice test removes them regardless,
     //  so this only saves work.
-    val multimeasurementResult: MultimeasurementResult =
+    val multiMeasurementResult: MultiMeasurementResult =
       StreamingVectorSource(vectorsByIndex.map { it.source }, subpopulations.vectorSize).use {
         vectorSource ->
         MultimeasurementEvaluator(
@@ -167,7 +167,7 @@ class TrusTeeV2Mill(
     val completedReason: ComputationDetails.CompletedReason =
       sendUnencryptedResultToKingdom(
         token,
-        MeasurementKt.result { this.multimeasurementResult = multimeasurementResult },
+        MeasurementKt.result { this.multiMeasurementResult = multiMeasurementResult },
       )
 
     return completeComputation(token, completedReason)
@@ -202,7 +202,7 @@ class TrusTeeV2Mill(
   }
 
   /**
-   * Returns the impression count the `DataProvider` reported in the fulfillment details of
+   * Returns the impression count the `DataProvider` reported in the fulfillment spec of
    * [protocol], or `null` if it reported none.
    *
    * @throws IllegalArgumentException if the count's variance cannot be derived
@@ -210,17 +210,14 @@ class TrusTeeV2Mill(
   private fun readReportedImpressions(
     protocol: RequisitionDetails.RequisitionProtocol.TrusTeeV2
   ): MultimeasurementEvaluator.ReportedImpressions? {
-    val details: FulfillRequisitionRequest.Header.TrusTeeV2.FulfillmentDetails =
-      when (protocol.detailsCase) {
-        RequisitionDetails.RequisitionProtocol.TrusTeeV2.DetailsCase.FULFILLMENT_DETAILS ->
-          FulfillRequisitionRequest.Header.TrusTeeV2.FulfillmentDetails.parseFrom(
-            protocol.fulfillmentDetails
-          )
-        RequisitionDetails.RequisitionProtocol.TrusTeeV2.DetailsCase
-          .ENCRYPTED_FULFILLMENT_DETAILS -> {
-          val encrypted = protocol.encryptedFulfillmentDetails
+    val details: TrusTeeV2FulfillmentSpec =
+      when (protocol.specCase) {
+        RequisitionDetails.RequisitionProtocol.TrusTeeV2.SpecCase.FULFILLMENT_SPEC ->
+          TrusTeeV2FulfillmentSpec.parseFrom(protocol.fulfillmentSpec)
+        RequisitionDetails.RequisitionProtocol.TrusTeeV2.SpecCase.ENCRYPTED_FULFILLMENT_SPEC -> {
+          val encrypted = protocol.encryptedFulfillmentSpec
           // The DataProvider binds the ciphertext to the message type as associated data.
-          FulfillRequisitionRequest.Header.TrusTeeV2.FulfillmentDetails.parseFrom(
+          TrusTeeV2FulfillmentSpec.parseFrom(
             requisitionDecryptor.decrypt(
               protocol.trusTee,
               encrypted.ciphertext,
@@ -228,7 +225,7 @@ class TrusTeeV2Mill(
             )
           )
         }
-        RequisitionDetails.RequisitionProtocol.TrusTeeV2.DetailsCase.DETAILS_NOT_SET,
+        RequisitionDetails.RequisitionProtocol.TrusTeeV2.SpecCase.SPEC_NOT_SET,
         null -> return null
       }
     return if (details.hasImpression()) reportedImpressions(details.impression) else null
