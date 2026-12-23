@@ -19,8 +19,6 @@ import com.google.common.truth.Truth.assertWithMessage
 import com.google.common.truth.extensions.proto.ProtoTruth.assertThat
 import com.google.protobuf.timestamp
 import com.google.type.interval
-import io.grpc.Status
-import io.grpc.StatusException
 import kotlin.test.assertFailsWith
 import kotlinx.coroutines.runBlocking
 import org.junit.Test
@@ -80,6 +78,7 @@ abstract class InProcessEdpAggregatorLifeOfAnEventGroupTest(
     entityType: String?,
     entityId: String?,
     campaign: String,
+    endTimeSeconds: Long = 300L,
   ): EdpaEventGroup = edpaEventGroup {
     if (!referenceId.isNullOrEmpty()) {
       eventGroupReferenceId = referenceId
@@ -101,7 +100,7 @@ abstract class InProcessEdpAggregatorLifeOfAnEventGroupTest(
     }
     dataAvailabilityInterval = interval {
       startTime = timestamp { seconds = 200 }
-      endTime = timestamp { seconds = 300 }
+      endTime = timestamp { seconds = endTimeSeconds }
     }
     mediaTypes += EdpaEventGroup.MediaType.VIDEO
   }
@@ -370,157 +369,80 @@ abstract class InProcessEdpAggregatorLifeOfAnEventGroupTest(
     }
 
   @Test
-  fun `EDPA EventGroup migration without entity_key_types fails to re-sync the migrated row (blocked by unique index)`() =
+  fun `EDPA EventGroup migration requires the new entity type before updating the legacy row`() =
     runBlocking {
-      // Guards the migration footgun documented on EventGroupSyncConfig.entity_key_types: when the
-      // sync is NOT configured with entity_key_types, listEventGroups defaults to entity_type=
-      // "campaign" only, so once an EventGroup migrates to a non-"campaign" entity type the next
-      // sync can no longer see it, treats it as new, and issues a CREATE that collides on the
-      // unique EventGroupsByEntityKey index. This test pins that behavior so the requirement to set
-      // entity_key_types is explicit and regressions are caught. It intentionally uses the default
-      // (empty) entityKeyTypes.
       val edp = "edp1"
-      val migRefId = "mig-nofilter-ref"
-      val migEntityId = "mig-nofilter-entity"
-      // The sync is deliberately left unconfigured (the footgun under test), but the raw
-      // lister must still enumerate every type the row could carry to observe true Kingdom
-      // state.
-      val presentEntityTypes = listOf("campaign", CREATIVE_ID_ENTITY_TYPE)
-
-      val baselineCount = listCmmsEventGroups(edp, presentEntityTypes).size
-
-      // Phase 1: refId-only — CREATE. Visible under the default campaign filter.
-      val phase1 =
-        syncEventGroups(
-          edp,
-          listOf(
-            buildMigrationSourceEventGroup(
-              referenceId = migRefId,
-              entityType = null,
-              entityId = null,
-              campaign = "c1",
-            )
-          ),
+      val referenceId = "mig-nofilter-ref"
+      val legacy =
+        buildMigrationSourceEventGroup(
+          referenceId = referenceId,
+          entityType = null,
+          entityId = null,
+          campaign = "original",
         )
-      assertThat(phase1).hasSize(1)
-      val resourceName = phase1.single().eventGroupResource
-      assertThat(listCmmsEventGroups(edp, presentEntityTypes)).hasSize(baselineCount + 1)
-
-      // Phase 2: migrate to entity_key. Matched by refId (still campaign-typed at fetch time), so
-      // this UPDATE succeeds and backfills the creative-id entity_key. No new row yet.
-      val phase2 =
-        syncEventGroups(
-          edp,
-          listOf(
-            buildMigrationSourceEventGroup(
-              referenceId = migRefId,
-              entityType = CREATIVE_ID_ENTITY_TYPE,
-              entityId = migEntityId,
-              campaign = "c1",
-            )
-          ),
+      val resourceName = syncEventGroups(edp, listOf(legacy)).single().eventGroupResource
+      val migrated =
+        buildMigrationSourceEventGroup(
+          referenceId = referenceId,
+          entityType = CREATIVE_ID_ENTITY_TYPE,
+          entityId = "mig-nofilter-entity",
+          campaign = "updated",
         )
-      assertThat(phase2).hasSize(1)
-      assertThat(phase2.single().eventGroupResource).isEqualTo(resourceName)
-      assertThat(listCmmsEventGroups(edp, presentEntityTypes)).hasSize(baselineCount + 1)
 
-      // Phase 3: entity_key-only re-sync. The row is now creative-id-typed, invisible to the
-      // campaign-only default fetch, so the sync tries to CREATE it again and the Kingdom rejects
-      // the duplicate on EventGroupsByEntityKey. EventGroupSync fails the run without publishing a
-      // partial mapping. This is the misconfiguration signature.
-      val exception =
-        assertFailsWith<RuntimeException> {
-          syncEventGroups(
-            edp,
-            listOf(
-              buildMigrationSourceEventGroup(
-                referenceId = null,
-                entityType = CREATIVE_ID_ENTITY_TYPE,
-                entityId = migEntityId,
-                campaign = "c1-final",
-              )
-            ),
-          )
+      val error =
+        assertFailsWith<IllegalArgumentException> { syncEventGroups(edp, listOf(migrated)) }
+      assertThat(error)
+        .hasMessageThat()
+        .contains("entity type '$CREATIVE_ID_ENTITY_TYPE' in entity_key_types")
+
+      val stored =
+        listCmmsEventGroups(edp, listOf("campaign", CREATIVE_ID_ENTITY_TYPE)).single {
+          it.name == resourceName
         }
-      assertThat(exception.cause).isInstanceOf(StatusException::class.java)
-      assertThat((exception.cause as StatusException).status.code).isEqualTo(Status.Code.UNKNOWN)
-      // No duplicate landed (the unique index blocked it), but the item never synced: the mutation
-      // (campaign renamed to "c1-final") did not apply.
-      assertThat(listCmmsEventGroups(edp, presentEntityTypes)).hasSize(baselineCount + 1)
-      // The stored row still shows the pre-failure campaign ("c1"), proving the phase-3 mutation
-      // was not applied.
-      val afterPhase3 =
-        listCmmsEventGroups(edp, presentEntityTypes).single { it.name == resourceName }
-      assertThat(afterPhase3.eventGroupMetadata.adMetadata.campaignMetadata.campaignName)
-        .isEqualTo("c1")
+      assertThat(stored.entityKey.entityId).isEmpty()
+      assertThat(stored.eventGroupMetadata.adMetadata.campaignMetadata.campaignName)
+        .isEqualTo("original")
     }
 
   @Test
-  fun `EDPA EventGroup with non-campaign entity_type silently drops updates when entity_key_types is unset`() =
+  fun `EDPA EventGroup availability updates after configuring the omitted adset type`() =
     runBlocking {
-      // Documents the (undesirable) behavior of a MISCONFIGURED EventGroupSync — entity_key_types
-      // left unset — for an EventGroup created directly with a non-"campaign" entity_type (a
-      // publisher onboarding a new campaign/entity type, with no refId migration involved). This is
-      // the counterpart to the migration footgun above: the correct configuration sets
-      // entity_key_types so these rows stay visible to the sync (see the migration tests, which
-      // do).
-      //
-      // Because the row is entity-keyed from creation, its CREATE request_id is derived from the
-      // entity_key and is stable across syncs. The campaign-default fetch never sees the
-      // creative-id
-      // row, so every sync takes the CREATE path. The first CREATE lands the row; every later
-      // CREATE
-      // carries the same request_id, so the Kingdom idempotent-replays it and returns the ORIGINAL
-      // resource. Two consequences of the misconfiguration, both proven below:
-      //   1. No duplicate rows / no explosion and no ALREADY_EXISTS failure — idempotency absorbs
-      //      the redundant CREATE (unlike the migrated-then-dropped-refId case, where the differing
-      //      request_id hits the unique index instead).
-      //   2. Because every sync replays the original CREATE instead of issuing an UPDATE, later
-      //      changes to the source (here, a renamed campaign) are SILENTLY DROPPED — they never
-      //      reach the Kingdom row and no error signals the misconfiguration.
       val edp = "edp1"
-      val entityId = "born-creative-entity"
-      val presentEntityTypes = listOf("campaign", CREATIVE_ID_ENTITY_TYPE)
+      val entityTypes = listOf("campaign", "ad", "adset")
+      val baselineCount = listCmmsEventGroups(edp, entityTypes).size
 
-      val baselineCount = listCmmsEventGroups(edp, presentEntityTypes).size
-
-      fun source(campaign: String) =
+      fun source(endTimeSeconds: Long) =
         listOf(
           buildMigrationSourceEventGroup(
             referenceId = null,
-            entityType = CREATIVE_ID_ENTITY_TYPE,
-            entityId = entityId,
-            campaign = campaign,
+            entityType = "adset",
+            entityId = "test-adset",
+            campaign = "campaign",
+            endTimeSeconds = endTimeSeconds,
           )
         )
 
-      // Sync 1: entity_key_types unset (the misconfiguration). The row is new — CREATE succeeds.
-      val sync1 = syncEventGroups(edp, source("c1"))
-      assertThat(sync1).hasSize(1)
-      val resourceName = sync1.single().eventGroupResource
-      assertThat(resourceName).isNotEmpty()
-      assertThat(listCmmsEventGroups(edp, presentEntityTypes)).hasSize(baselineCount + 1)
+      val resourceName = syncEventGroups(edp, source(300L), entityTypes).single().eventGroupResource
+      val error =
+        assertFailsWith<IllegalArgumentException> {
+          syncEventGroups(edp, source(400L), listOf("campaign", "ad"))
+        }
+      assertThat(error).hasMessageThat().contains("entity type 'adset' in entity_key_types")
+      val afterFailure = listCmmsEventGroups(edp, entityTypes)
+      assertThat(afterFailure).hasSize(baselineCount + 1)
+      assertThat(
+          afterFailure.single { it.name == resourceName }.dataAvailabilityInterval.endTime.seconds
+        )
+        .isEqualTo(300L)
 
-      // Sync 2: identical source. The campaign-default fetch still can't see the creative-id row,
-      // so
-      // the sync re-issues a CREATE with the same entity-key request_id; the Kingdom idempotent-
-      // replays and returns the same resource. No duplicate row, no failure.
-      val sync2 = syncEventGroups(edp, source("c1"))
-      assertThat(sync2).hasSize(1)
-      assertThat(sync2.single().eventGroupResource).isEqualTo(resourceName)
-      assertThat(listCmmsEventGroups(edp, presentEntityTypes)).hasSize(baselineCount + 1)
-
-      // Sync 3: the source renames the campaign to "c2". Still invisible to the fetch, so the sync
-      // replays the original CREATE instead of updating — the rename is silently dropped.
-      val sync3 = syncEventGroups(edp, source("c2"))
-      assertThat(sync3).hasSize(1)
-      assertThat(sync3.single().eventGroupResource).isEqualTo(resourceName)
-      assertThat(listCmmsEventGroups(edp, presentEntityTypes)).hasSize(baselineCount + 1)
-      // The stored row still shows the original campaign ("c1"); the "c2" update never landed.
-      val afterSync3 =
-        listCmmsEventGroups(edp, presentEntityTypes).single { it.name == resourceName }
-      assertThat(afterSync3.eventGroupMetadata.adMetadata.campaignMetadata.campaignName)
-        .isEqualTo("c1")
+      val result = syncEventGroups(edp, source(400L), entityTypes)
+      assertThat(result.single().eventGroupResource).isEqualTo(resourceName)
+      val afterRetry = listCmmsEventGroups(edp, entityTypes)
+      assertThat(afterRetry).hasSize(baselineCount + 1)
+      assertThat(
+          afterRetry.single { it.name == resourceName }.dataAvailabilityInterval.endTime.seconds
+        )
+        .isEqualTo(400L)
     }
 
   @Test
@@ -591,84 +513,28 @@ abstract class InProcessEdpAggregatorLifeOfAnEventGroupTest(
     }
 
   @Test
-  fun `EDPA EventGroup keeping refId while adding entity_key fails safely when entity_key_types is unset`() =
-    runBlocking {
-      // The proper migration procedure — keep event_group_reference_id while adding entity_key
-      // (dual-keyed), so the existing row is matched by refId and UPDATED to carry the entity_key —
-      // still breaks when entity_key_types is left unset, but it does NOT explode: the unique
-      // EventGroupsByEntityKey index blocks the redundant CREATE, so the item stalls instead.
-      //
-      // The subtle part this pins: once the first dual-keyed sync backfills the entity_key, the row
-      // becomes non-"campaign"-typed and drops out of the campaign-default fetch. On the next sync
-      // the refId in the source no longer helps, because the row is no longer returned by the fetch
-      // at all, so it can be matched neither by entity_key nor by refId. The sync issues a CREATE
-      // that collides on the unique index and fails the item (no mapping emitted). No duplicate row
-      // is created — the migration is stuck, not exploded. Setting entity_key_types keeps the row
-      // visible so the re-sync is a no-op UPDATE instead.
-      val edp = "edp1"
-      val migRefId = "keep-ref"
-      val migEntityId = "keep-entity"
-
-      val listTypes = listOf("campaign", CREATIVE_ID_ENTITY_TYPE)
-      val baselineCount = listCmmsEventGroups(edp, listTypes).size
-
-      // Sync 1: refId-only, entity_key_types unset — CREATE (campaign-typed).
-      val sync1 =
-        syncEventGroups(
-          edp,
-          listOf(
-            buildMigrationSourceEventGroup(
-              referenceId = migRefId,
-              entityType = null,
-              entityId = null,
-              campaign = "c1",
-            )
-          ),
+  fun `EDPA EventGroup with both identifiers requires its entity type on re-sync`() = runBlocking {
+    val edp = "edp1"
+    val entityTypes = listOf("campaign", CREATIVE_ID_ENTITY_TYPE)
+    val baselineCount = listCmmsEventGroups(edp, entityTypes).size
+    val source =
+      listOf(
+        buildMigrationSourceEventGroup(
+          referenceId = "keep-ref",
+          entityType = CREATIVE_ID_ENTITY_TYPE,
+          entityId = "keep-entity",
+          campaign = "campaign",
         )
-      assertThat(sync1).hasSize(1)
-      val resourceName = sync1.single().eventGroupResource
-      assertThat(listCmmsEventGroups(edp, listTypes)).hasSize(baselineCount + 1)
+      )
+    val resourceName = syncEventGroups(edp, source, entityTypes).single().eventGroupResource
 
-      // Sync 2: add entity_key while KEEPING refId. The row is still campaign-typed at fetch time,
-      // so it is matched by refId and UPDATED (entity_key backfilled). No new row.
-      val sync2 =
-        syncEventGroups(
-          edp,
-          listOf(
-            buildMigrationSourceEventGroup(
-              referenceId = migRefId,
-              entityType = CREATIVE_ID_ENTITY_TYPE,
-              entityId = migEntityId,
-              campaign = "c1",
-            )
-          ),
-        )
-      assertThat(sync2).hasSize(1)
-      assertThat(sync2.single().eventGroupResource).isEqualTo(resourceName)
-      assertThat(listCmmsEventGroups(edp, listTypes)).hasSize(baselineCount + 1)
-      val afterSync2 = listCmmsEventGroups(edp, listTypes).single { it.name == resourceName }
-      assertThat(afterSync2.entityKey.entityId).isEqualTo(migEntityId)
-
-      // Sync 3: identical dual-keyed source. The row is now creative-id-typed, so the campaign-
-      // default fetch misses it and the refId in the source can't rescue the match either. The sync
-      // issues a CREATE that the unique index rejects. The sync fails without publishing a partial
-      // mapping, and no duplicate row is created.
-      val exception =
-        assertFailsWith<RuntimeException> {
-          syncEventGroups(
-            edp,
-            listOf(
-              buildMigrationSourceEventGroup(
-                referenceId = migRefId,
-                entityType = CREATIVE_ID_ENTITY_TYPE,
-                entityId = migEntityId,
-                campaign = "c1",
-              )
-            ),
-          )
-        }
-      assertThat(exception.cause).isInstanceOf(StatusException::class.java)
-      assertThat((exception.cause as StatusException).status.code).isEqualTo(Status.Code.UNKNOWN)
-      assertThat(listCmmsEventGroups(edp, listTypes)).hasSize(baselineCount + 1)
-    }
+    val error = assertFailsWith<IllegalArgumentException> { syncEventGroups(edp, source) }
+    assertThat(error)
+      .hasMessageThat()
+      .contains("entity type '$CREATIVE_ID_ENTITY_TYPE' in entity_key_types")
+    val stored = listCmmsEventGroups(edp, entityTypes)
+    assertThat(stored).hasSize(baselineCount + 1)
+    assertThat(stored.single { it.name == resourceName }.entityKey.entityId)
+      .isEqualTo("keep-entity")
+  }
 }

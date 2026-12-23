@@ -254,13 +254,10 @@ subpopulation. Note a consequence — a single sliced event group carries a subs
 of the 30 demographic tuples, so the full-mix guarantee below holds per Venn
 region, not per event group.
 
-**Every event group must carry an entity key.** `EventGroupSync` filters its
-Kingdom listing by entity type when `entity_key_types` is configured, so an event
-group whose type is absent from that list is invisible to the existence check and
-gets **created again on every sync**, silently duplicating the reference ID. The
-configured types live in the selected environment's
-`event-group-sync-config.textproto` under
-`src/main/terraform/gcloud/cmms/envs/` and must include every type used here.
+**Every event group must carry an entity key.** `EventGroupSync` fails the sync
+if an uploaded entity type is outside its Kingdom listing filter. The configured
+types live in the selected environment's `event-group-sync-config.textproto`
+under `src/main/terraform/gcloud/cmms/envs/` and must cover every type used here.
 
 ## Pre-Labeled, Not Pipelined
 

@@ -118,11 +118,15 @@ import org.wfanet.measurement.edpaggregator.v1alpha.eventGroupSyncParams
 import org.wfanet.measurement.gcloud.testing.FunctionsFrameworkInvokerProcess
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.CompleteWorkItemAttemptRequest
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.CreateWorkItemAttemptRequest
+import org.wfanet.measurement.securecomputation.controlplane.v1alpha.FailWorkItemAttemptRequest
+import org.wfanet.measurement.securecomputation.controlplane.v1alpha.FailWorkItemRequest
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.RenewWorkItemAttemptRequest
+import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItem
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItemAttempt
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItemAttemptsGrpcKt.WorkItemAttemptsCoroutineImplBase
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItemKt.WorkItemParamsKt.dataPathParams
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItemKt.workItemParams
+import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItemsGrpcKt.WorkItemsCoroutineImplBase
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.workItem
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.workItemAttempt
 import org.wfanet.measurement.storage.MesosRecordIoStorageClient
@@ -135,6 +139,17 @@ class EventGroupSyncFunctionTest() {
   private lateinit var functionProcess: FunctionsFrameworkInvokerProcess
   private var workItemCompleted = false
   @Volatile private var workItemLeaseLost = false
+  @Volatile private var failedWorkItem: WorkItem? = null
+  private val workItemsService =
+    object : WorkItemsCoroutineImplBase() {
+      override suspend fun failWorkItem(request: FailWorkItemRequest): WorkItem =
+        workItem {
+            name = request.name
+            generation = request.expectedWorkItemGeneration
+            state = WorkItem.State.FAILED
+          }
+          .also { failedWorkItem = it }
+    }
   private val workItemAttemptsService =
     object : WorkItemAttemptsCoroutineImplBase() {
       override suspend fun createWorkItemAttempt(
@@ -170,6 +185,13 @@ class EventGroupSyncFunctionTest() {
           name = request.name
           state = WorkItemAttempt.State.SUCCEEDED
         }
+      }
+
+      override suspend fun failWorkItemAttempt(
+        request: FailWorkItemAttemptRequest
+      ): WorkItemAttempt = workItemAttempt {
+        name = request.name
+        state = WorkItemAttempt.State.FAILED
       }
     }
   private var firstBatchCreateStarted: CountDownLatch? = null
@@ -356,7 +378,7 @@ class EventGroupSyncFunctionTest() {
           certs = controlPlaneServerCerts,
           clientAuth = ClientAuth.REQUIRE,
           nameForLogging = "SecureComputationServer",
-          services = listOf(workItemAttemptsService.bindService()),
+          services = listOf(workItemAttemptsService.bindService(), workItemsService.bindService()),
         )
         .start()
     functionProcess =
@@ -404,6 +426,42 @@ class EventGroupSyncFunctionTest() {
       .containsExactly("reference-id-1", "reference-id-2", "reference-id-3", "work-item-reference")
     verifyBlocking(eventGroupsServiceMock, times(1)) { listEventGroups(any()) }
   }
+
+  @Test
+  fun `binary push WorkItem records one failure and preserves the map for an unconfigured type`() =
+    runBlocking {
+      val mapKey = "mapped/event-groups.binpb"
+      val previousMapping = mappedEventGroup {
+        eventGroupReferenceId = "previous-reference"
+        eventGroupResource = "dataProviders/example/eventGroups/previous"
+      }
+      File(tempFolder.root, "mapped").mkdirs()
+      val storage = MesosRecordIoStorageClient(FileSystemStorageClient(tempFolder.root))
+      storage.writeBlob(mapKey, flowOf(previousMapping.toByteString()))
+      val eventGroup =
+        buildConcurrentEventGroup("unconfigured-adset").copy {
+          clearEventGroupReferenceId()
+          entityKey = entityKey {
+            entityType = "adset"
+            entityId = "test-adset"
+          }
+        }
+
+      val result =
+        captureFunctionFailure("dataProviders/example") { invokeBinaryWorkItem(listOf(eventGroup)) }
+
+      assertThat(result.statusCode).isEqualTo(200)
+      assertThat(failedWorkItem?.state).isEqualTo(WorkItem.State.FAILED)
+      assertThat(workItemCompleted).isFalse()
+      val mapping =
+        checkNotNull(storage.getBlob(mapKey)).read().map { MappedEventGroup.parseFrom(it) }.toList()
+      assertThat(mapping).containsExactly(previousMapping)
+      val failureMetric =
+        checkNotNull(result.failureMetricLog) {
+          "No EventGroupSync function failure metric for dataProviders/example"
+        }
+      assertThat(failureMetric).contains("value=1,")
+    }
 
   @Test
   fun `binary push WorkItem mapping reflects updates and deletes`() = runBlocking {
@@ -654,11 +712,25 @@ class EventGroupSyncFunctionTest() {
         .POST(HttpRequest.BodyPublishers.ofString(config.toJson()))
         .build()
 
+    return captureFunctionFailure(config.dataProvider) {
+      HttpClient.newHttpClient().send(request, HttpResponse.BodyHandlers.ofString())
+    }
+  }
+
+  private inline fun captureFunctionFailure(
+    dataProvider: String,
+    invoke: () -> HttpResponse<String>,
+  ): FailedInvocation {
+    val providerPoint = "attributes={data_provider_name=\"$dataProvider\"}, value="
     val failureMetricLogs = LinkedBlockingQueue<String>()
     val metricLogHandler =
       object : Handler() {
         override fun publish(record: LogRecord) {
-          if (record.message.contains(FUNCTION_FAILURE_METRIC_NAME)) {
+          if (
+            record.message.contains(FUNCTION_FAILURE_METRIC_NAME) &&
+              record.message.contains(providerPoint) &&
+              !record.message.contains("${providerPoint}0,")
+          ) {
             failureMetricLogs.offer(record.message)
           }
         }
@@ -670,7 +742,7 @@ class EventGroupSyncFunctionTest() {
     val rootLogger = Logger.getLogger("")
     rootLogger.addHandler(metricLogHandler)
     return try {
-      val response = HttpClient.newHttpClient().send(request, HttpResponse.BodyHandlers.ofString())
+      val response = invoke()
       FailedInvocation(response.statusCode(), failureMetricLogs.poll(5, TimeUnit.SECONDS))
     } finally {
       rootLogger.removeHandler(metricLogHandler)
@@ -1941,6 +2013,7 @@ class EventGroupSyncFunctionTest() {
 
     val config = eventGroupSyncConfig {
       dataProvider = "some-data-provider"
+      entityKeyTypes += listOf("campaign", "creative")
       eventGroupsBlobUri = "file:///some/path/campaigns-blob-uri.binpb"
       eventGroupMapBlobUri = "file:///some/other/path/event-groups-map-uri"
       this.cmmsConnection = transportLayerSecurityParams {

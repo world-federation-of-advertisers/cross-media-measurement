@@ -444,6 +444,8 @@ class InProcessEdpAggregatorComponents(
         return@forEach
       }
       val eventGroups = buildEventGroups(measurementConsumerData, edpAggregatorShortName)
+      val initialEntityKeyTypes =
+        eventGroups.map { it.entityKey.entityType.ifEmpty { "campaign" } }.distinct()
       eventGroupSync =
         EventGroupSync(
           edpResourceName,
@@ -452,7 +454,7 @@ class InProcessEdpAggregatorComponents(
           unlinkedClientAccountsClient,
           eventGroups.asFlow(),
           throttler,
-          entityKeyTypes = emptyList(),
+          entityKeyTypes = initialEntityKeyTypes,
           listEventGroupPageSize = 500,
           eventGroupReferenceIdEntityKeyMapping = null,
         )

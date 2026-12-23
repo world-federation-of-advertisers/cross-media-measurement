@@ -36,6 +36,7 @@ import java.time.Clock
 import java.time.Duration
 import java.util.UUID
 import java.util.concurrent.TimeUnit
+import java.util.logging.Level
 import java.util.logging.Logger
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -134,7 +135,15 @@ class EventGroupSyncFunction() : WorkItemCloudFunction() {
       response.writer.write("EventGroup sync failed due to a transient error")
       return
     }
-    logger.warning("EventGroupSync failed: errorType=$errorType, errorCode=$errorCode")
+    val configurationError =
+      generateSequence<Throwable>(e) { it.cause }
+        .filterIsInstance<EventGroupSync.UnconfiguredEntityTypeException>()
+        .firstOrNull()
+    if (configurationError == null) {
+      logger.warning("EventGroupSync failed: errorType=$errorType, errorCode=$errorCode")
+    } else {
+      logger.log(Level.WARNING, configurationError.message, configurationError)
+    }
     response.setStatusCode(HttpURLConnection.HTTP_INTERNAL_ERROR)
     response.writer.write("EventGroup sync failed")
     return
@@ -236,6 +245,8 @@ class EventGroupSyncFunction() : WorkItemCloudFunction() {
     val input = EventGroupSyncWorkItem.parse(workItem)
     val config =
       runtimeConfigs.configsList.single { it.dataProvider == input.appParams.dataProvider }
+    val failureAttributes = Attributes.of(DATA_PROVIDER_NAME_ATTRIBUTE, config.dataProvider)
+    functionFailureCounter.add(0, failureAttributes)
     val channel =
       createSecureComputationControlPlaneChannel(
         EnvVars.checkNotNullOrEmpty("SECURE_COMPUTATION_CONTROL_PLANE_TARGET"),
@@ -260,6 +271,7 @@ class EventGroupSyncFunction() : WorkItemCloudFunction() {
           updateRetryDelay = { attempt ->
             delay(ExponentialBackoff().durationForAttempt(attempt).toMillis())
           },
+          recordConfigurationFailure = { functionFailureCounter.add(1, failureAttributes) },
         )
       return processor.createInvocation(
         input,

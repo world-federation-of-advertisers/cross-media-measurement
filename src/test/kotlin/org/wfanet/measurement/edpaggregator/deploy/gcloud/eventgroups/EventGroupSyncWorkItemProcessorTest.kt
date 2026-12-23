@@ -72,6 +72,7 @@ class EventGroupSyncWorkItemProcessorTest {
       activeDelay,
       renewalDelay,
       retryDelay,
+      recordConfigurationFailure = {},
     )
 
   private suspend fun process(
