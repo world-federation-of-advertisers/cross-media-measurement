@@ -88,6 +88,7 @@ import org.wfanet.measurement.internal.duchy.finishComputationRequest
 import org.wfanet.measurement.internal.duchy.getComputationTokenRequest
 import org.wfanet.measurement.storage.Store.Blob
 import org.wfanet.measurement.system.v1alpha.AdvanceComputationRequest
+import org.wfanet.measurement.system.v1alpha.Computation
 import org.wfanet.measurement.system.v1alpha.ComputationControlGrpcKt.ComputationControlCoroutineStub
 import org.wfanet.measurement.system.v1alpha.ComputationKey
 import org.wfanet.measurement.system.v1alpha.ComputationLogEntriesGrpcKt.ComputationLogEntriesCoroutineStub
@@ -104,6 +105,7 @@ import org.wfanet.measurement.system.v1alpha.StageKey
 import org.wfanet.measurement.system.v1alpha.computationLogEntry
 import org.wfanet.measurement.system.v1alpha.createComputationLogEntryRequest
 import org.wfanet.measurement.system.v1alpha.failComputationParticipantRequest
+import org.wfanet.measurement.system.v1alpha.getComputationRequest
 import org.wfanet.measurement.system.v1alpha.getComputationParticipantRequest
 import org.wfanet.measurement.system.v1alpha.getComputationStageRequest
 import org.wfanet.measurement.system.v1alpha.setComputationResultRequest
@@ -732,12 +734,19 @@ abstract class MillBase(
    * Sends the result of a multimeasurement Computation to the Kingdom, neither signed nor
    * encrypted.
    *
+   * The Kingdom rejects the result with `FAILED_PRECONDITION` once the Computation is no longer
+   * pending, as when an earlier attempt set it but its response was lost. The Computation is then
+   * read to find how it ended.
+   *
    * @param measurementResult a public API `Result` holding a `MultimeasurementResult`
+   * @return the reason to complete the local computation with: [CompletedReason.SUCCEEDED] once the
+   *   Kingdom has a result, or [CompletedReason.FAILED] or [CompletedReason.CANCELED] when the
+   *   Kingdom's Computation already ended that way
    */
   protected suspend fun sendUnencryptedResultToKingdom(
     token: ComputationToken,
     measurementResult: Measurement.Result,
-  ) {
+  ): CompletedReason {
     val publicApiVersion =
       Version.fromString(token.computationDetails.kingdomComputation.publicApiVersion)
     val request = setComputationResultRequest {
@@ -745,7 +754,43 @@ abstract class MillBase(
       result = measurementResult.toByteString()
       this.publicApiVersion = publicApiVersion.string
     }
-    setComputationResult(request)
+    try {
+      systemComputationsClient.setComputationResult(request)
+    } catch (e: StatusException) {
+      if (e.status.code == Status.Code.FAILED_PRECONDITION) {
+        return getEndedComputationReason(request.name, e)
+      }
+      throw setComputationResultError(e)
+    }
+    return CompletedReason.SUCCEEDED
+  }
+
+  /**
+   * Returns the reason to complete the local computation with, from the state of the Kingdom's
+   * Computation [computationName] after it rejected a result with [rejection].
+   */
+  private suspend fun getEndedComputationReason(
+    computationName: String,
+    rejection: StatusException,
+  ): CompletedReason {
+    val computation: Computation =
+      try {
+        systemComputationsClient.getComputation(getComputationRequest { name = computationName })
+      } catch (e: StatusException) {
+        val message = "Error reading $computationName after the Kingdom rejected its result"
+        throw when (e.status.code) {
+          Status.Code.UNAVAILABLE,
+          Status.Code.DEADLINE_EXCEEDED,
+          Status.Code.ABORTED -> ComputationDataClients.TransientErrorException(message, e)
+          else -> ComputationDataClients.PermanentErrorException(message, e)
+        }
+      }
+    return when (computation.state) {
+      Computation.State.SUCCEEDED -> CompletedReason.SUCCEEDED
+      Computation.State.FAILED -> CompletedReason.FAILED
+      Computation.State.CANCELLED -> CompletedReason.CANCELED
+      else -> throw setComputationResultError(rejection)
+    }
   }
 
   /** Sends measurement result to the kingdom's system computationsService. */
@@ -771,13 +816,18 @@ abstract class MillBase(
     try {
       systemComputationsClient.setComputationResult(request)
     } catch (e: StatusException) {
-      val message = "Error sending result to Kingdom"
-      throw when (e.status.code) {
-        Status.Code.UNAVAILABLE,
-        Status.Code.DEADLINE_EXCEEDED,
-        Status.Code.ABORTED -> ComputationDataClients.TransientErrorException(message, e)
-        else -> ComputationDataClients.PermanentErrorException(message, e)
-      }
+      throw setComputationResultError(e)
+    }
+  }
+
+  /** Returns the transient or permanent error for a failed SetComputationResult call. */
+  private fun setComputationResultError(e: StatusException): Exception {
+    val message = "Error sending result to Kingdom"
+    return when (e.status.code) {
+      Status.Code.UNAVAILABLE,
+      Status.Code.DEADLINE_EXCEEDED,
+      Status.Code.ABORTED -> ComputationDataClients.TransientErrorException(message, e)
+      else -> ComputationDataClients.PermanentErrorException(message, e)
     }
   }
 
