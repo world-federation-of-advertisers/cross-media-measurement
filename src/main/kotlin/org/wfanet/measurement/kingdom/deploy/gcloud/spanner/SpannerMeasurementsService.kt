@@ -47,13 +47,19 @@ import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.DataProviderN
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.DuchyCertificateNotFoundException
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.DuchyNotActiveException
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.DuchyNotFoundException
+import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.InvalidFieldValueException
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.KingdomInternalException
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.MeasurementConsumerNotFoundException
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.MeasurementEtagMismatchException
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.MeasurementNotFoundByComputationException
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.MeasurementNotFoundByMeasurementConsumerException
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.MeasurementNotFoundException
+import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.MeasurementResultTypeIllegalException
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.MeasurementStateIllegalException
+import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.ModelReleaseNotFoundException
+import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.ModelRolloutNotFoundException
+import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.PermissionDeniedException
+import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.RequiredFieldNotSetException
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.queries.StreamMeasurements
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.readers.MeasurementReader
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.writers.BatchCancelMeasurements
@@ -72,7 +78,13 @@ class SpannerMeasurementsService(
 ) : MeasurementsCoroutineImplBase(coroutineContext) {
 
   override suspend fun createMeasurement(request: CreateMeasurementRequest): Measurement {
-    validateCreateMeasurementRequest(request)
+    try {
+      validateCreateMeasurementRequest(request, fieldPathPrefix = "")
+    } catch (e: RequiredFieldNotSetException) {
+      throw e.asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
+    } catch (e: InvalidFieldValueException) {
+      throw e.asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
+    }
     try {
       return CreateMeasurements(listOf(request)).execute(client, idGenerator).first()
     } catch (e: CertificateIsInvalidException) {
@@ -87,18 +99,46 @@ class SpannerMeasurementsService(
       throw e.asStatusRuntimeException(Status.Code.FAILED_PRECONDITION, "Certificate not found.")
     } catch (e: DuchyNotActiveException) {
       throw e.asStatusRuntimeException(Status.Code.FAILED_PRECONDITION, "Inactive required duchy.")
+    } catch (e: ModelRolloutNotFoundException) {
+      throw e.asStatusRuntimeException(Status.Code.FAILED_PRECONDITION)
+    } catch (e: ModelReleaseNotFoundException) {
+      throw e.asStatusRuntimeException(Status.Code.FAILED_PRECONDITION)
     } catch (e: KingdomInternalException) {
       throw e.asStatusRuntimeException(Status.Code.INTERNAL, "Unexpected internal error.")
     }
   }
 
-  private fun validateCreateMeasurementRequest(request: CreateMeasurementRequest) {
+  /**
+   * Validates [request], which is at [fieldPathPrefix] in the top-level request.
+   *
+   * @throws RequiredFieldNotSetException
+   * @throws InvalidFieldValueException
+   */
+  private fun validateCreateMeasurementRequest(
+    request: CreateMeasurementRequest,
+    fieldPathPrefix: String,
+  ) {
     grpcRequire(request.measurement.externalMeasurementConsumerCertificateId != 0L) {
       "external_measurement_consumer_certificate_id unspecified"
     }
     grpcRequire(request.measurement.details.apiVersion.isNotEmpty()) { "api_version unspecified" }
+    val measurementPath = "${fieldPathPrefix}measurement"
+    if (request.measurement.details.protocolConfig.hasTrusTeeV2()) {
+      validateMultiMeasurement(request.measurement, measurementPath)
+      return
+    }
     grpcRequire(!request.measurement.details.measurementSpec.isEmpty) {
       "measurement_spec unspecified"
+    }
+    if (request.measurement.baseVectorsCount > 0) {
+      throw InvalidFieldValueException("$measurementPath.base_vectors") { fieldPath ->
+        "$fieldPath must not be set for a Measurement that is not of type MULTI"
+      }
+    }
+    if (request.measurement.hasModelLine()) {
+      throw InvalidFieldValueException("$measurementPath.model_line") { fieldPath ->
+        "$fieldPath must not be set for a Measurement that is not of type MULTI"
+      }
     }
     grpcRequire(!request.measurement.details.measurementSpecSignature.isEmpty) {
       "measurement_spec_signature unspecified"
@@ -113,6 +153,53 @@ class SpannerMeasurementsService(
       grpcRequire(!dataProvider.nonceHash.isEmpty) {
         "nonce_hash unspecified for ${ExternalId(externalDataProviderId)}"
       }
+    }
+  }
+
+  /**
+   * Validates [requestMeasurement], a [Measurement] of type `MULTI` from a request at
+   * [measurementPath], in which nothing is signed or encrypted.
+   *
+   * @throws RequiredFieldNotSetException
+   * @throws InvalidFieldValueException
+   */
+  private fun validateMultiMeasurement(requestMeasurement: Measurement, measurementPath: String) {
+    if (!requestMeasurement.details.measurementSpec.isEmpty) {
+      throw InvalidFieldValueException("$measurementPath.details.measurement_spec") { fieldPath ->
+        "$fieldPath must not be set for a Measurement of type MULTI"
+      }
+    }
+    if (requestMeasurement.dataProvidersCount > 0) {
+      throw InvalidFieldValueException("$measurementPath.data_providers") { fieldPath ->
+        "$fieldPath must not be set for a Measurement of type MULTI"
+      }
+    }
+    if (requestMeasurement.details.multi.queriesCount == 0) {
+      throw RequiredFieldNotSetException("$measurementPath.details.multi.queries")
+    }
+    if (!requestMeasurement.details.multi.hasVidSamplingInterval()) {
+      throw RequiredFieldNotSetException("$measurementPath.details.multi.vid_sampling_interval")
+    }
+    if (requestMeasurement.baseVectorsCount == 0) {
+      throw RequiredFieldNotSetException("$measurementPath.base_vectors")
+    }
+    val indexes: List<Int> = requestMeasurement.baseVectorsList.map { it.vectorIndex }.sorted()
+    if (indexes != indexes.indices.toList()) {
+      throw InvalidFieldValueException("$measurementPath.base_vectors") { fieldPath ->
+        "vector_index values in $fieldPath must cover 0 to ${indexes.size - 1} exactly once"
+      }
+    }
+    for ((index, baseVector) in requestMeasurement.baseVectorsList.withIndex()) {
+      val baseVectorPath = "$measurementPath.base_vectors.$index"
+      if (baseVector.externalDataProviderId == 0L) {
+        throw RequiredFieldNotSetException("$baseVectorPath.external_data_provider_id")
+      }
+      if (baseVector.spec.eventGroupsCount == 0) {
+        throw RequiredFieldNotSetException("$baseVectorPath.spec.event_groups")
+      }
+    }
+    if (!requestMeasurement.hasModelLine()) {
+      throw RequiredFieldNotSetException("$measurementPath.model_line")
     }
   }
 
@@ -148,17 +235,37 @@ class SpannerMeasurementsService(
   }
 
   override suspend fun setMeasurementResult(request: SetMeasurementResultRequest): Measurement {
-    grpcRequire(request.publicApiVersion.isNotEmpty()) { "public_api_version not specified" }
+    @Suppress("WHEN_ENUM_CAN_BE_NULL_IN_JAVA") // Protobuf oneof case fields cannot be null.
+    when (request.resultCase) {
+      SetMeasurementResultRequest.ResultCase.ENCRYPTED_RESULT ->
+        if (request.publicApiVersion.isEmpty()) {
+          throw RequiredFieldNotSetException("public_api_version")
+            .asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
+        }
+      SetMeasurementResultRequest.ResultCase.MULTI_MEASUREMENT_RESULT -> {}
+      SetMeasurementResultRequest.ResultCase.RESULT_NOT_SET ->
+        throw RequiredFieldNotSetException("result")
+          .asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
+    }
     try {
       return SetMeasurementResult(request).execute(client, idGenerator)
     } catch (e: MeasurementNotFoundException) {
       throw e.asStatusRuntimeException(Status.Code.NOT_FOUND, "Measurement not found.")
+    } catch (e: PermissionDeniedException) {
+      throw e.asStatusRuntimeException(Status.Code.PERMISSION_DENIED)
     } catch (e: DuchyNotFoundException) {
       throw e.asStatusRuntimeException(Status.Code.FAILED_PRECONDITION, "Duchy not found.")
     } catch (e: DuchyCertificateNotFoundException) {
       throw e.asStatusRuntimeException(
         Status.Code.FAILED_PRECONDITION,
         "Aggregator's Certificate not found.",
+      )
+    } catch (e: MeasurementResultTypeIllegalException) {
+      throw e.asStatusRuntimeException(Status.Code.FAILED_PRECONDITION)
+    } catch (e: MeasurementStateIllegalException) {
+      throw e.asStatusRuntimeException(
+        Status.Code.FAILED_PRECONDITION,
+        "Measurement state illegal.",
       )
     } catch (e: KingdomInternalException) {
       throw e.asStatusRuntimeException(Status.Code.INTERNAL, "Unexpected internal error.")
@@ -250,14 +357,20 @@ class SpannerMeasurementsService(
   override suspend fun batchCreateMeasurements(
     request: BatchCreateMeasurementsRequest
   ): BatchCreateMeasurementsResponse {
-    for (createMeasurementRequest in request.requestsList) {
+    for ((index, createMeasurementRequest) in request.requestsList.withIndex()) {
       grpcRequire(
         request.externalMeasurementConsumerId ==
           createMeasurementRequest.measurement.externalMeasurementConsumerId
       ) {
         "Child request external_measurement_consumer_id does not match parent request external_measurement_consumer_id."
       }
-      validateCreateMeasurementRequest(createMeasurementRequest)
+      try {
+        validateCreateMeasurementRequest(createMeasurementRequest, "requests.$index.")
+      } catch (e: RequiredFieldNotSetException) {
+        throw e.asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
+      } catch (e: InvalidFieldValueException) {
+        throw e.asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
+      }
     }
 
     try {
@@ -276,6 +389,10 @@ class SpannerMeasurementsService(
       throw e.asStatusRuntimeException(Status.Code.FAILED_PRECONDITION, "Certificate not found.")
     } catch (e: DuchyNotActiveException) {
       throw e.asStatusRuntimeException(Status.Code.FAILED_PRECONDITION, "Inactive required duchy.")
+    } catch (e: ModelRolloutNotFoundException) {
+      throw e.asStatusRuntimeException(Status.Code.FAILED_PRECONDITION)
+    } catch (e: ModelReleaseNotFoundException) {
+      throw e.asStatusRuntimeException(Status.Code.FAILED_PRECONDITION)
     } catch (e: KingdomInternalException) {
       throw e.asStatusRuntimeException(Status.Code.INTERNAL, "Unexpected internal error.")
     }

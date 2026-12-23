@@ -25,6 +25,7 @@ import com.google.protobuf.Timestamp
 import com.google.protobuf.any as protoAny
 import com.google.protobuf.kotlin.toByteStringUtf8
 import com.google.protobuf.timestamp
+import com.google.type.interval
 import io.grpc.Status
 import io.grpc.StatusRuntimeException
 import io.opentelemetry.api.GlobalOpenTelemetry
@@ -52,6 +53,7 @@ import org.wfanet.measurement.api.v2alpha.CanonicalRequisitionKey
 import org.wfanet.measurement.api.v2alpha.DataProviderCertificateKey
 import org.wfanet.measurement.api.v2alpha.DuchyKey
 import org.wfanet.measurement.api.v2alpha.EncryptionPublicKey
+import org.wfanet.measurement.api.v2alpha.EventGroupKey
 import org.wfanet.measurement.api.v2alpha.GetRequisitionRequest
 import org.wfanet.measurement.api.v2alpha.ListRequisitionsPageToken
 import org.wfanet.measurement.api.v2alpha.ListRequisitionsPageTokenKt.previousPageEnd
@@ -62,6 +64,7 @@ import org.wfanet.measurement.api.v2alpha.MeasurementConsumerCertificateKey
 import org.wfanet.measurement.api.v2alpha.MeasurementConsumerKey
 import org.wfanet.measurement.api.v2alpha.MeasurementKey
 import org.wfanet.measurement.api.v2alpha.MeasurementSpecKt
+import org.wfanet.measurement.api.v2alpha.ModelLineKey
 import org.wfanet.measurement.api.v2alpha.ProtocolConfig
 import org.wfanet.measurement.api.v2alpha.ProtocolConfigKt
 import org.wfanet.measurement.api.v2alpha.Requisition
@@ -72,6 +75,7 @@ import org.wfanet.measurement.api.v2alpha.RequisitionKt.DuchyEntryKt.liquidLegio
 import org.wfanet.measurement.api.v2alpha.RequisitionKt.DuchyEntryKt.value
 import org.wfanet.measurement.api.v2alpha.RequisitionKt.duchyEntry
 import org.wfanet.measurement.api.v2alpha.RequisitionKt.refusal
+import org.wfanet.measurement.api.v2alpha.RequisitionSpecKt
 import org.wfanet.measurement.api.v2alpha.SignedMessage
 import org.wfanet.measurement.api.v2alpha.copy
 import org.wfanet.measurement.api.v2alpha.differentialPrivacyParams
@@ -88,6 +92,7 @@ import org.wfanet.measurement.api.v2alpha.measurementSpec
 import org.wfanet.measurement.api.v2alpha.protocolConfig
 import org.wfanet.measurement.api.v2alpha.refuseRequisitionRequest
 import org.wfanet.measurement.api.v2alpha.requisition
+import org.wfanet.measurement.api.v2alpha.requisitionSpec
 import org.wfanet.measurement.api.v2alpha.setMessage
 import org.wfanet.measurement.api.v2alpha.signedMessage
 import org.wfanet.measurement.api.v2alpha.testing.makeDataProvider
@@ -110,6 +115,7 @@ import org.wfanet.measurement.common.testing.captureFirst
 import org.wfanet.measurement.common.testing.verifyProtoArgument
 import org.wfanet.measurement.common.toInstant
 import org.wfanet.measurement.common.toProtoTime
+import org.wfanet.measurement.internal.kingdom.BaseVectorSpecKt
 import org.wfanet.measurement.internal.kingdom.FulfillRequisitionRequestKt.directRequisitionParams
 import org.wfanet.measurement.internal.kingdom.HonestMajorityShareShuffleParams
 import org.wfanet.measurement.internal.kingdom.Measurement as InternalMeasurement
@@ -124,17 +130,22 @@ import org.wfanet.measurement.internal.kingdom.RequisitionsGrpcKt.RequisitionsCo
 import org.wfanet.measurement.internal.kingdom.RequisitionsGrpcKt.RequisitionsCoroutineStub
 import org.wfanet.measurement.internal.kingdom.StreamRequisitionsRequest
 import org.wfanet.measurement.internal.kingdom.StreamRequisitionsRequestKt
+import org.wfanet.measurement.internal.kingdom.TrusTeeParams
+import org.wfanet.measurement.internal.kingdom.baseVectorSpec
 import org.wfanet.measurement.internal.kingdom.certificate as internalCertificate
 import org.wfanet.measurement.internal.kingdom.copy
 import org.wfanet.measurement.internal.kingdom.fulfillRequisitionRequest as internalFulfillRequisitionRequest
 import org.wfanet.measurement.internal.kingdom.honestMajorityShareShuffleParams
 import org.wfanet.measurement.internal.kingdom.liquidLegionsV2Params
+import org.wfanet.measurement.internal.kingdom.modelLineKey
 import org.wfanet.measurement.internal.kingdom.protocolConfig as internalProtocolConfig
 import org.wfanet.measurement.internal.kingdom.refuseRequisitionRequest as internalRefuseRequisitionRequest
+import org.wfanet.measurement.internal.kingdom.reportingMetadata as internalReportingMetadata
 import org.wfanet.measurement.internal.kingdom.requisition as internalRequisition
 import org.wfanet.measurement.internal.kingdom.requisitionDetails
 import org.wfanet.measurement.internal.kingdom.requisitionRefusal as internalRequisitionRefusal
 import org.wfanet.measurement.internal.kingdom.streamRequisitionsRequest
+import org.wfanet.measurement.internal.kingdom.vidSamplingInterval as internalVidSamplingInterval
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.DuchyNotFoundException
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.MeasurementStateIllegalException
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.RequisitionNotFoundByDataProviderException
@@ -689,6 +700,63 @@ class RequisitionsServiceTest {
 
     assertThat(requisition).isEqualTo(REQUISITION)
   }
+
+  @Test
+  fun `getRequisition returns plaintext specs for a Measurement of type MULTI`() = runBlocking {
+    whenever(internalRequisitionMock.getRequisition(any()))
+      .thenReturn(INTERNAL_BASE_VECTOR_REQUISITION)
+
+    val request = getRequisitionRequest { name = REQUISITION_NAME }
+
+    val requisition =
+      withDataProviderPrincipal(DATA_PROVIDER_NAME) {
+        runBlocking { service.getRequisition(request) }
+      }
+
+    assertThat(requisition.unsignedMeasurementSpec).isEqualTo(MULTI_MEASUREMENT_SPEC)
+    assertThat(requisition.requisitionSpec).isEqualTo(PLAINTEXT_REQUISITION_SPEC)
+    assertThat(requisition.hasMeasurementSpec()).isFalse()
+    assertThat(requisition.hasEncryptedRequisitionSpec()).isFalse()
+    assertThat(requisition.protocolConfig)
+      .isEqualTo(
+        protocolConfig {
+          measurementType = ProtocolConfig.MeasurementType.MULTI
+          protocols +=
+            ProtocolConfigKt.protocol { trusTeeV2 = ProtocolConfig.TrusTeeV2.getDefaultInstance() }
+        }
+      )
+  }
+
+  @Test
+  fun `getRequisition returns a TrusTEE v2 Duchy entry for a Measurement of type MULTI`(): Unit =
+    runBlocking {
+      whenever(internalRequisitionMock.getRequisition(any()))
+        .thenReturn(
+          INTERNAL_BASE_VECTOR_REQUISITION.copy {
+            duchies[DUCHY_ID] =
+              InternalRequisitionKt.duchyValue {
+                externalDuchyCertificateId = 6L
+                trusTee = TrusTeeParams.getDefaultInstance()
+              }
+          }
+        )
+
+      val requisition =
+        withDataProviderPrincipal(DATA_PROVIDER_NAME) {
+          runBlocking { service.getRequisition(getRequisitionRequest { name = REQUISITION_NAME }) }
+        }
+
+      assertThat(requisition.duchiesList)
+        .containsExactly(
+          duchyEntry {
+            key = DUCHY_ID
+            value = value {
+              duchyCertificate = DUCHY_CERTIFICATE_NAME
+              trusTeeV2 = Requisition.DuchyEntry.TrusTeeV2.getDefaultInstance()
+            }
+          }
+        )
+    }
 
   @Test
   fun `getRequisition throws UNAUTHENTICATED when no principal is not found`() {
@@ -1567,6 +1635,77 @@ class RequisitionsServiceTest {
             }
             dataProvidersCount = 2
           }
+      }
+
+    private val MULTI_MEASUREMENT_SPEC = measurementSpec {
+      multi = MeasurementSpecKt.multiMeasurementSpec {}
+      vidSamplingInterval = MeasurementSpecKt.vidSamplingInterval { width = 1.0f }
+      modelLine =
+        ModelLineKey(externalIdToApiId(11L), externalIdToApiId(12L), externalIdToApiId(13L))
+          .toName()
+      reportingMetadata =
+        MeasurementSpecKt.reportingMetadata { report = "measurementConsumers/foo/reports/bar" }
+    }
+
+    private const val EXTERNAL_EVENT_GROUP_ID = 14L
+    private const val EVENT_FILTER = "video_ad.viewed == true"
+    private val COLLECTION_INTERVAL = interval {
+      startTime = timestamp { seconds = 100 }
+      endTime = timestamp { seconds = 200 }
+    }
+
+    private val PLAINTEXT_REQUISITION_SPEC = requisitionSpec {
+      events =
+        RequisitionSpecKt.events {
+          eventGroups +=
+            RequisitionSpecKt.eventGroupEntry {
+              key =
+                EventGroupKey(
+                    externalIdToApiId(EXTERNAL_DATA_PROVIDER_ID),
+                    externalIdToApiId(EXTERNAL_EVENT_GROUP_ID),
+                  )
+                  .toName()
+              value =
+                RequisitionSpecKt.EventGroupEntryKt.value {
+                  collectionInterval = COLLECTION_INTERVAL
+                  filter = RequisitionSpecKt.eventFilter { expression = EVENT_FILTER }
+                }
+            }
+        }
+    }
+
+    private val INTERNAL_BASE_VECTOR_REQUISITION =
+      INTERNAL_REQUISITION.copy {
+        val source = this@copy
+
+        duchies.clear()
+        parentMeasurement =
+          source.parentMeasurement.copy {
+            clearMeasurementSpec()
+            modelLine = modelLineKey {
+              externalModelProviderId = 11L
+              externalModelSuiteId = 12L
+              externalModelLineId = 13L
+            }
+            vidSamplingInterval = internalVidSamplingInterval { width = 1.0f }
+            reportingMetadata = internalReportingMetadata {
+              report = MULTI_MEASUREMENT_SPEC.reportingMetadata.report
+            }
+            protocolConfig = internalProtocolConfig {
+              trusTeeV2 = InternalProtocolConfig.TrusTeeV2.getDefaultInstance()
+            }
+          }
+        details = requisitionDetails {
+          baseVectorSpec = baseVectorSpec {
+            eventGroups +=
+              BaseVectorSpecKt.eventGroupEntry {
+                externalEventGroupId = EXTERNAL_EVENT_GROUP_ID
+                collectionInterval = COLLECTION_INTERVAL
+                filter = EVENT_FILTER
+              }
+          }
+        }
+        vectorIndex = 1
       }
 
     private val REQUISITION: Requisition = requisition {

@@ -363,6 +363,19 @@ class MeasurementStateIllegalException(
       )
 }
 
+class MeasurementResultTypeIllegalException(
+  val externalMeasurementConsumerId: ExternalId,
+  val externalMeasurementId: ExternalId,
+  provideDescription: () -> String = { "Measurement result type illegal" },
+) : KingdomInternalException(ErrorCode.MEASUREMENT_RESULT_TYPE_ILLEGAL, provideDescription) {
+  override val context
+    get() =
+      mapOf(
+        "external_measurement_consumer_id" to externalMeasurementConsumerId.value.toString(),
+        "external_measurement_id" to externalMeasurementId.value.toString(),
+      )
+}
+
 class MeasurementEtagMismatchException(
   val requestedMeasurementEtag: String,
   val actualMeasurementEtag: String,
@@ -568,6 +581,14 @@ class RequisitionStateIllegalException(
         "external_requisition_id" to externalRequisitionId.value.toString(),
         "requisition_state" to state.toString(),
       )
+}
+
+class RequisitionNonceIllegalException(
+  val externalRequisitionId: ExternalId,
+  provideDescription: () -> String = { "Requisition nonce illegal" },
+) : KingdomInternalException(ErrorCode.REQUISITION_NONCE_ILLEGAL, provideDescription) {
+  override val context
+    get() = mapOf("external_requisition_id" to externalRequisitionId.value.toString())
 }
 
 class RequisitionEtagMismatchException(

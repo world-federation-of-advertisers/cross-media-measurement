@@ -16,6 +16,7 @@ syntax = "proto3";
 
 package wfa.measurement.internal.kingdom;
 
+import "wfa/measurement/internal/kingdom/base_vector_spec.proto";
 import "wfa/measurement/internal/kingdom/requisition_refusal.proto";
 
 option java_package = "org.wfanet.measurement.internal.kingdom";
@@ -67,13 +68,9 @@ message RequisitionDetails {
   // [FULFILLED][Requisition.State.FULFILLED].
   FulfillmentContext fulfillment_context = 11;
 
-  // Index of the base vector this `Requisition` fulfills, from the public API
-  // `Measurement.Multimeasurement.Vector.index`. Set only for a
-  // multimeasurement.
-  optional int32 vector_index = 12;
+  reserved 12, 13;
 
-  // Serialized plaintext `RequisitionSpec` from the public API, from
-  // `Measurement.Multimeasurement.Vector.requisition_spec`. Set only for a
-  // multimeasurement, in place of [encrypted_requisition_spec][].
-  bytes requisition_spec = 13;
+  // Specification of the base vector. Set only when the parent `Measurement` is
+  // of type `MULTI`, in place of [encrypted_requisition_spec][].
+  BaseVectorSpec base_vector_spec = 14;
 }

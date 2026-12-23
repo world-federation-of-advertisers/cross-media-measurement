@@ -344,6 +344,20 @@ fun Status.toExternalStatusRuntimeException(
         put("state", measurementState)
         errorMessage = "Measurement $measurementName is in illegal state: $measurementState"
       }
+      ErrorCode.MEASUREMENT_RESULT_TYPE_ILLEGAL -> {
+        val measurementName =
+          MeasurementKey(
+              externalIdToApiId(
+                checkNotNull(errorInfo.metadataMap["external_measurement_consumer_id"]).toLong()
+              ),
+              externalIdToApiId(
+                checkNotNull(errorInfo.metadataMap["external_measurement_id"]).toLong()
+              ),
+            )
+            .toName()
+        put("measurement", measurementName)
+        errorMessage = "Result type is illegal for Measurement $measurementName"
+      }
       ErrorCode.MODEL_PROVIDER_NOT_FOUND -> {
         val modelProviderName =
           ModelProviderKey(
@@ -413,6 +427,12 @@ fun Status.toExternalStatusRuntimeException(
         put("state", requisitionState)
         errorMessage =
           "Requisition with id: $requisitionApiId is in illegal state: $requisitionState"
+      }
+      ErrorCode.REQUISITION_NONCE_ILLEGAL -> {
+        val requisitionApiId =
+          externalIdToApiId(checkNotNull(errorInfo.metadataMap["external_requisition_id"]).toLong())
+        put("requisitionId", requisitionApiId)
+        errorMessage = "Presence of nonce is illegal for Requisition with id: $requisitionApiId"
       }
       ErrorCode.REQUISITION_ETAG_MISMATCH -> {
         put("requestEtag", checkNotNull(errorInfo.metadataMap["request_etag"]))

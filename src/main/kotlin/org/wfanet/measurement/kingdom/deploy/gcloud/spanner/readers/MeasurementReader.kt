@@ -34,13 +34,19 @@ import org.wfanet.measurement.internal.kingdom.DuchyMeasurementLogEntryDetails
 import org.wfanet.measurement.internal.kingdom.Measurement
 import org.wfanet.measurement.internal.kingdom.MeasurementDetails
 import org.wfanet.measurement.internal.kingdom.MeasurementKt
+import org.wfanet.measurement.internal.kingdom.MeasurementKt.baseVector
 import org.wfanet.measurement.internal.kingdom.MeasurementKt.dataProviderValue
 import org.wfanet.measurement.internal.kingdom.MeasurementKt.resultInfo
 import org.wfanet.measurement.internal.kingdom.MeasurementLogEntryDetails
+import org.wfanet.measurement.internal.kingdom.ModelLineKey
+import org.wfanet.measurement.internal.kingdom.PlaintextResultDetails
+import org.wfanet.measurement.internal.kingdom.PopulationKey
 import org.wfanet.measurement.internal.kingdom.RequisitionDetails
 import org.wfanet.measurement.internal.kingdom.duchyMeasurementLogEntry
 import org.wfanet.measurement.internal.kingdom.measurement
 import org.wfanet.measurement.internal.kingdom.measurementLogEntry
+import org.wfanet.measurement.internal.kingdom.modelLineKey
+import org.wfanet.measurement.internal.kingdom.populationKey
 import org.wfanet.measurement.kingdom.deploy.common.DuchyIds
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.ETags
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.MeasurementNotFoundException
@@ -336,6 +342,62 @@ class MeasurementReader(
       return ETags.computeETag(updateTime)
     }
 
+    /** Column holding the key of the `ModelLine` of `Measurements`, or an empty array. */
+    internal val MODEL_LINE_KEY_COLUMN =
+      """
+      ARRAY(
+        SELECT AS STRUCT
+          ExternalModelProviderId,
+          ExternalModelSuiteId,
+          ExternalModelLineId
+        FROM
+          ModelLines
+          JOIN ModelSuites USING (ModelProviderId, ModelSuiteId)
+          JOIN ModelProviders USING (ModelProviderId)
+        WHERE
+          ModelLines.ModelProviderId = Measurements.ModelProviderId
+          AND ModelLines.ModelSuiteId = Measurements.ModelSuiteId
+          AND ModelLines.ModelLineId = Measurements.ModelLineId
+      ) AS MeasurementModelLine,
+      """
+        .trimIndent()
+
+    /** Column holding the key of the `Population` of `Measurements`, or an empty array. */
+    private val POPULATION_KEY_COLUMN =
+      """
+      ARRAY(
+        SELECT AS STRUCT
+          ExternalDataProviderId,
+          ExternalPopulationId
+        FROM
+          Populations
+          JOIN DataProviders USING (DataProviderId)
+        WHERE
+          Populations.DataProviderId = Measurements.PopulationDataProviderId
+          AND Populations.PopulationId = Measurements.PopulationId
+      ) AS MeasurementPopulation,
+      """
+        .trimIndent()
+
+    /** Returns the [ModelLineKey] in [MODEL_LINE_KEY_COLUMN], or `null` if there is none. */
+    internal fun buildModelLineKey(struct: Struct): ModelLineKey? =
+      struct.getStructList("MeasurementModelLine").singleOrNull()?.let {
+        modelLineKey {
+          externalModelProviderId = it.getLong("ExternalModelProviderId")
+          externalModelSuiteId = it.getLong("ExternalModelSuiteId")
+          externalModelLineId = it.getLong("ExternalModelLineId")
+        }
+      }
+
+    /** Returns the [PopulationKey] in [POPULATION_KEY_COLUMN], or `null` if there is none. */
+    internal fun buildPopulationKey(struct: Struct): PopulationKey? =
+      struct.getStructList("MeasurementPopulation").singleOrNull()?.let {
+        populationKey {
+          externalDataProviderId = it.getLong("ExternalDataProviderId")
+          externalPopulationId = it.getLong("ExternalPopulationId")
+        }
+      }
+
     private val DEFAULT_VIEW_SQL = defaultViewSql("FilteredMeasurements AS Measurements")
 
     private val DEFAULT_VIEW_WITH_INDEX_SQL =
@@ -353,6 +415,9 @@ class MeasurementReader(
         Measurements.ProvidedMeasurementId,
         Measurements.CreateRequestId,
         Measurements.MeasurementDetails,
+        Measurements.PlaintextResultDetails,
+        $MODEL_LINE_KEY_COLUMN
+        $POPULATION_KEY_COLUMN
         Measurements.CreateTime,
         Measurements.UpdateTime,
         Measurements.State AS MeasurementState,
@@ -362,7 +427,8 @@ class MeasurementReader(
           SELECT AS STRUCT
             ExternalDataProviderId,
             ExternalDataProviderCertificateId,
-            RequisitionDetails
+            RequisitionDetails,
+            VectorIndex
           FROM
             Requisitions
             JOIN DataProviders USING (DataProviderId)
@@ -405,6 +471,9 @@ class MeasurementReader(
         Measurements.ProvidedMeasurementId,
         Measurements.CreateRequestId,
         Measurements.MeasurementDetails,
+        Measurements.PlaintextResultDetails,
+        $MODEL_LINE_KEY_COLUMN
+        $POPULATION_KEY_COLUMN
         Measurements.CreateTime,
         Measurements.UpdateTime,
         Measurements.State AS MeasurementState,
@@ -416,6 +485,7 @@ class MeasurementReader(
             Requisitions.State AS RequisitionState,
             Requisitions.FulfillingDuchyId,
             Requisitions.RequisitionDetails,
+            Requisitions.VectorIndex,
             ExternalDataProviderCertificateId,
             SubjectKeyIdentifier,
             NotValidBefore,
@@ -501,6 +571,9 @@ class MeasurementReader(
         Measurements.ProvidedMeasurementId,
         Measurements.CreateRequestId,
         Measurements.MeasurementDetails,
+        Measurements.PlaintextResultDetails,
+        $MODEL_LINE_KEY_COLUMN
+        $POPULATION_KEY_COLUMN
         Measurements.CreateTime,
         Measurements.UpdateTime,
         Measurements.State AS MeasurementState,
@@ -575,6 +648,14 @@ private fun MeasurementKt.Dsl.fillMeasurementCommon(struct: Struct) {
   updateTime = struct.getTimestamp("UpdateTime").toProto()
   state = struct.getProtoEnum("MeasurementState", Measurement.State::forNumber)
   details = struct.getProtoMessage("MeasurementDetails", MeasurementDetails.getDefaultInstance())
+  val modelLineKey: ModelLineKey? = MeasurementReader.buildModelLineKey(struct)
+  if (modelLineKey != null) {
+    modelLine = modelLineKey
+  }
+  val populationKey: PopulationKey? = MeasurementReader.buildPopulationKey(struct)
+  if (populationKey != null) {
+    population = populationKey
+  }
   if (state == Measurement.State.SUCCEEDED) {
     for (duchyResultStruct in struct.getStructList("DuchyResults")) {
       results += resultInfo {
@@ -588,6 +669,17 @@ private fun MeasurementKt.Dsl.fillMeasurementCommon(struct: Struct) {
         apiVersion = duchyResultStruct.getString("PublicApiVersion")
       }
     }
+    if (!struct.isNull("PlaintextResultDetails")) {
+      val resultDetails: PlaintextResultDetails =
+        struct.getProtoMessage(
+          "PlaintextResultDetails",
+          PlaintextResultDetails.getDefaultInstance(),
+        )
+      results += resultInfo {
+        externalAggregatorDuchyId = resultDetails.externalAggregatorDuchyId
+        multiMeasurementResult = resultDetails.multiMeasurementResult
+      }
+    }
   }
   etag = ETags.computeETag(struct.getTimestamp("UpdateTime"))
 }
@@ -596,6 +688,7 @@ private fun MeasurementKt.Dsl.fillDefaultView(struct: Struct) {
   fillMeasurementCommon(struct)
 
   val measurementSucceeded = state == Measurement.State.SUCCEEDED
+  val vectors = mutableListOf<Measurement.BaseVector>()
   for (requisitionStruct in struct.getStructList("Requisitions")) {
     val requisitionDetails =
       requisitionStruct.getProtoMessage(
@@ -605,17 +698,25 @@ private fun MeasurementKt.Dsl.fillDefaultView(struct: Struct) {
     val externalDataProviderId = requisitionStruct.getLong("ExternalDataProviderId")
     val externalDataProviderCertificateId =
       requisitionStruct.getLong("ExternalDataProviderCertificateId")
-    dataProviders[externalDataProviderId] = dataProviderValue {
-      this.externalDataProviderCertificateId = externalDataProviderCertificateId
-      dataProviderPublicKey = requisitionDetails.dataProviderPublicKey
-      encryptedRequisitionSpec = requisitionDetails.encryptedRequisitionSpec
-      nonceHash = requisitionDetails.nonceHash
+    if (details.protocolConfig.hasTrusTeeV2()) {
+      vectors += baseVector {
+        this.externalDataProviderId = externalDataProviderId
+        vectorIndex = requisitionStruct.getLong("VectorIndex").toInt()
+        spec = requisitionDetails.baseVectorSpec
+      }
+    } else {
+      dataProviders[externalDataProviderId] = dataProviderValue {
+        this.externalDataProviderCertificateId = externalDataProviderCertificateId
+        dataProviderPublicKey = requisitionDetails.dataProviderPublicKey
+        encryptedRequisitionSpec = requisitionDetails.encryptedRequisitionSpec
+        nonceHash = requisitionDetails.nonceHash
 
-      // TODO(world-federation-of-advertisers/cross-media-measurement#1301): Stop setting these
-      // fields.
-      dataProviderPublicKeySignature = requisitionDetails.dataProviderPublicKeySignature
-      dataProviderPublicKeySignatureAlgorithmOid =
-        requisitionDetails.dataProviderPublicKeySignatureAlgorithmOid
+        // TODO(world-federation-of-advertisers/cross-media-measurement#1301): Stop setting these
+        // fields.
+        dataProviderPublicKeySignature = requisitionDetails.dataProviderPublicKeySignature
+        dataProviderPublicKeySignatureAlgorithmOid =
+          requisitionDetails.dataProviderPublicKeySignatureAlgorithmOid
+      }
     }
 
     if (measurementSucceeded && !requisitionDetails.encryptedData.isEmpty) {
@@ -632,12 +733,14 @@ private fun MeasurementKt.Dsl.fillDefaultView(struct: Struct) {
       }
     }
   }
+  baseVectors += vectors.sortedBy { it.vectorIndex }
 }
 
 private fun MeasurementKt.Dsl.fillComputationView(struct: Struct) {
   fillMeasurementCommon(struct)
   val requisitionsStructs = struct.getStructList("Requisitions")
-  val dataProvidersCount = requisitionsStructs.size
+  val dataProvidersCount =
+    requisitionsStructs.map { it.getLong("ExternalDataProviderId") }.distinct().size
 
   val externalMeasurementId = ExternalId(struct.getLong("ExternalMeasurementId"))
   val externalMeasurementConsumerId = ExternalId(struct.getLong("ExternalMeasurementConsumerId"))

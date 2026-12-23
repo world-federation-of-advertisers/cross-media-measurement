@@ -36,6 +36,7 @@ import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.ETags
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.KingdomInternalException
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.MeasurementStateIllegalException
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.RequisitionEtagMismatchException
+import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.RequisitionNonceIllegalException
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.RequisitionNotFoundByComputationException
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.RequisitionNotFoundByDataProviderException
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.RequisitionStateIllegalException
@@ -58,12 +59,24 @@ private object Params {
  * @throws [RequisitionNotFoundByComputationException] Requisition not found
  * @throws [RequisitionNotFoundByDataProviderException] Requisition not found
  * @throws [DuchyNotFoundException] Duchy not found
+ * @throws [RequisitionNonceIllegalException] presence of nonce is illegal for the Requisition
  */
 class FulfillRequisition(private val request: FulfillRequisitionRequest) :
   SpannerWriter<Requisition, Requisition>() {
   override suspend fun TransactionScope.runTransaction(): Requisition {
     val readResult: RequisitionReader.Result = readRequisition()
     val (measurementConsumerId, measurementId, requisitionId, requisition) = readResult
+
+    // A Requisition for a base vector has no nonce.
+    if (requisition.hasVectorIndex() == (request.nonce != 0L)) {
+      throw RequisitionNonceIllegalException(ExternalId(requisition.externalRequisitionId)) {
+        if (requisition.hasVectorIndex()) {
+          "nonce specified for a base vector Requisition"
+        } else {
+          "nonce not specified for a Requisition that is not for a base vector"
+        }
+      }
+    }
 
     if (request.etag.isNotEmpty()) {
       val currentEtag = ETags.computeETag(requisition.updateTime.toGcloudTimestamp())
@@ -113,7 +126,8 @@ class FulfillRequisition(private val request: FulfillRequisitionRequest) :
               ProtocolConfig.ProtocolCase.REACH_ONLY_LIQUID_LEGIONS_V2 ->
                 Measurement.State.PENDING_PARTICIPANT_CONFIRMATION
               ProtocolConfig.ProtocolCase.HONEST_MAJORITY_SHARE_SHUFFLE,
-              ProtocolConfig.ProtocolCase.TRUS_TEE -> Measurement.State.PENDING_COMPUTATION
+              ProtocolConfig.ProtocolCase.TRUS_TEE,
+              ProtocolConfig.ProtocolCase.TRUS_TEE_V2 -> Measurement.State.PENDING_COMPUTATION
               ProtocolConfig.ProtocolCase.DIRECT,
               ProtocolConfig.ProtocolCase.PROTOCOL_NOT_SET -> error("Invalid multi-party protocol.")
             }

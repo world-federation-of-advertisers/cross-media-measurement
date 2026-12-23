@@ -27,7 +27,12 @@ import org.wfanet.measurement.internal.kingdom.modelRelease
 
 class ModelReleaseReader : SpannerReader<ModelReleaseReader.Result>() {
 
-  data class Result(val modelRelease: ModelRelease, val modelReleaseId: InternalId)
+  data class Result(
+    val modelRelease: ModelRelease,
+    val modelReleaseId: InternalId,
+    val populationDataProviderId: InternalId,
+    val populationId: InternalId,
+  )
 
   override val baseSql: String =
     """
@@ -52,7 +57,12 @@ class ModelReleaseReader : SpannerReader<ModelReleaseReader.Result>() {
       .trimIndent()
 
   override suspend fun translate(struct: Struct): Result =
-    Result(buildModelRelease(struct), InternalId(struct.getLong("ModelReleaseId")))
+    Result(
+      buildModelRelease(struct),
+      InternalId(struct.getLong("ModelReleaseId")),
+      InternalId(struct.getLong("PopulationDataProviderId")),
+      InternalId(struct.getLong("PopulationId")),
+    )
 
   private fun buildModelRelease(struct: Struct): ModelRelease = modelRelease {
     externalModelReleaseId = struct.getLong("ExternalModelReleaseId")

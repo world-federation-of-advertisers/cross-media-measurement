@@ -27,6 +27,7 @@ import org.wfanet.measurement.gcloud.spanner.to
 import org.wfanet.measurement.internal.kingdom.ComputationParticipantDetails
 import org.wfanet.measurement.internal.kingdom.Measurement
 import org.wfanet.measurement.internal.kingdom.MeasurementDetails
+import org.wfanet.measurement.internal.kingdom.ModelLineKey
 import org.wfanet.measurement.internal.kingdom.ProtocolConfig
 import org.wfanet.measurement.internal.kingdom.Requisition
 import org.wfanet.measurement.internal.kingdom.RequisitionDetails
@@ -58,7 +59,7 @@ private constructor(override val builder: Statement.Builder, private val metrics
         SELECT
           $COMMON_COLUMNS
           $COMPUTATION_PARTICIPANTS_COLUMN
-          $MEASUREMENT_REQUISITIONS_COUNT_COLUMN
+          $MEASUREMENT_DATA_PROVIDERS_COUNT_COLUMN
         FROM
           Measurements
           JOIN MeasurementConsumers USING (MeasurementConsumerId)
@@ -99,7 +100,7 @@ private constructor(override val builder: Statement.Builder, private val metrics
         SELECT
           $COMMON_COLUMNS
           $COMPUTATION_PARTICIPANTS_COLUMN
-          $MEASUREMENT_REQUISITIONS_COUNT_COLUMN
+          $MEASUREMENT_DATA_PROVIDERS_COUNT_COLUMN
         FROM
           FilteredRequisitions
           JOIN Requisitions USING (MeasurementConsumerId, MeasurementId, RequisitionId)
@@ -122,7 +123,7 @@ private constructor(override val builder: Statement.Builder, private val metrics
         SELECT
           $COMMON_COLUMNS
           $COMPUTATION_PARTICIPANTS_COLUMN
-          $MEASUREMENT_REQUISITIONS_COUNT_COLUMN
+          $MEASUREMENT_DATA_PROVIDERS_COUNT_COLUMN
         FROM
           {{requisitionsFrom}}
           JOIN DataProviders USING (DataProviderId)
@@ -255,6 +256,8 @@ private constructor(override val builder: Statement.Builder, private val metrics
       Requisitions.State AS RequisitionState,
       FulfillingDuchyId,
       RequisitionDetails,
+      VectorIndex,
+      ${MeasurementReader.MODEL_LINE_KEY_COLUMN}
       ExternalMeasurementId,
       ExternalMeasurementConsumerId,
       ExternalMeasurementConsumerCertificateId,
@@ -289,17 +292,19 @@ private constructor(override val builder: Statement.Builder, private val metrics
       """
         .trimIndent()
 
-    private val MEASUREMENT_REQUISITIONS_COUNT_COLUMN =
+    // Counts DataProviders rather than Requisitions, as a Measurement of type MULTI may have
+    // several Requisitions per DataProvider.
+    private val MEASUREMENT_DATA_PROVIDERS_COUNT_COLUMN =
       """
       (
         SELECT
-          COUNT(DataProviderId),
+          COUNT(DISTINCT DataProviderId),
         FROM
           Requisitions
         WHERE
           Requisitions.MeasurementConsumerId = Measurements.MeasurementConsumerId
           AND Requisitions.MeasurementId = Measurements.MeasurementId
-      ) AS MeasurementRequisitionCount,
+      ) AS MeasurementDataProviderCount,
       """
         .trimIndent()
 
@@ -390,7 +395,7 @@ private constructor(override val builder: Statement.Builder, private val metrics
             "Duchy with internal ID $duchyId not found"
           }
         }
-      val dataProvidersCount = struct.getLong("MeasurementRequisitionCount")
+      val dataProvidersCount = struct.getLong("MeasurementDataProviderCount")
 
       return buildRequisition(struct, struct, participantStructs, dataProvidersCount.toInt())
     }
@@ -425,6 +430,9 @@ private constructor(override val builder: Statement.Builder, private val metrics
           "RequisitionDetails",
           RequisitionDetails.getDefaultInstance(),
         )
+      if (!requisitionStruct.isNull("VectorIndex")) {
+        vectorIndex = requisitionStruct.getLong("VectorIndex").toInt()
+      }
       dataProviderCertificate = CertificateReader.buildDataProviderCertificate(requisitionStruct)
 
       parentMeasurement = buildParentMeasurement(measurementStruct, dataProviderCount)
@@ -475,6 +483,16 @@ private constructor(override val builder: Statement.Builder, private val metrics
       measurementSpecSignature = measurementDetails.measurementSpecSignature
       measurementSpecSignatureAlgorithmOid = measurementDetails.measurementSpecSignatureAlgorithmOid
       protocolConfig = measurementDetails.protocolConfig
+      val modelLineKey: ModelLineKey? = MeasurementReader.buildModelLineKey(struct)
+      if (modelLineKey != null) {
+        modelLine = modelLineKey
+      }
+      if (measurementDetails.hasMulti()) {
+        vidSamplingInterval = measurementDetails.multi.vidSamplingInterval
+        if (measurementDetails.multi.hasReportingMetadata()) {
+          reportingMetadata = measurementDetails.multi.reportingMetadata
+        }
+      }
       state = struct.getProtoEnum("MeasurementState", Measurement.State::forNumber)
       dataProvidersCount = dataProviderCount
       createTime = struct.getTimestamp("CreateTime").toProto()

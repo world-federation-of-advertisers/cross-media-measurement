@@ -38,6 +38,8 @@ enum ErrorCode {
   MEASUREMENT_NOT_FOUND = 5;
   /** Measurement is in an illegal state for the operation. */
   MEASUREMENT_STATE_ILLEGAL = 6;
+  /** Type of the result is illegal for the Measurement. */
+  MEASUREMENT_RESULT_TYPE_ILLEGAL = 57;
   /** Certificate with the same subject key identifier (SKID) already exists.
    */
   CERT_SUBJECT_KEY_ID_ALREADY_EXISTS = 7;
@@ -58,6 +60,8 @@ enum ErrorCode {
   REQUISITION_NOT_FOUND = 13;
   /** Requisition is in an illegal state for the operation. */
   REQUISITION_STATE_ILLEGAL = 14;
+  /** Presence of the nonce is illegal for the Requisition. */
+  REQUISITION_NONCE_ILLEGAL = 58;
   /** Requisition etag requested does not match actual Requisition etag. */
   REQUISITION_ETAG_MISMATCH = 47;
   /** Account resource queried could not be found. */

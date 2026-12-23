@@ -1,0 +1,41 @@
+// Copyright 2026 The Cross-Media Measurement Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+syntax = "proto3";
+
+package wfa.measurement.internal.kingdom;
+
+import "google/type/interval.proto";
+
+option java_package = "org.wfanet.measurement.internal.kingdom";
+option java_multiple_files = true;
+
+// Events that a base vector of a `Measurement` of type `MULTI` covers.
+message BaseVectorSpec {
+  message EventGroupEntry {
+    // External ID of the `EventGroup`, which belongs to the `DataProvider` of
+    // the base vector.
+    fixed64 external_event_group_id = 1;
+
+    google.type.Interval collection_interval = 2;
+
+    // Common Expression Language (CEL) expression over the event message. All
+    // events match when empty.
+    string filter = 3;
+  }
+  // TODO(world-federation-of-advertisers/cross-media-measurement#5337):
+  // Consider storing these in a table with a foreign key to `EventGroups`, so
+  // that the schema enforces that they exist.
+  repeated EventGroupEntry event_groups = 1;
+}
