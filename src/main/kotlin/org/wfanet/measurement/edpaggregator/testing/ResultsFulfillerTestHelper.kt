@@ -183,6 +183,7 @@ object ResultsFulfillerTestHelper {
           selection,
           emptySet(),
           metrics = metrics,
+          modelLineMap = aliases,
         )
         .fulfillRequisitions()
       for (entry in group.requisitionsList) {

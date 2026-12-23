@@ -32,6 +32,7 @@ import com.google.protobuf.Timestamp
 import com.google.protobuf.TypeRegistry
 import com.google.protobuf.timestamp
 import com.google.type.interval
+import io.grpc.Status
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.Path
@@ -56,6 +57,7 @@ import org.junit.ClassRule
 import org.junit.Rule
 import org.junit.Test
 import org.mockito.kotlin.any
+import org.mockito.kotlin.clearInvocations
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.stub
 import org.mockito.kotlin.times
@@ -69,6 +71,7 @@ import org.wfanet.measurement.api.v2alpha.FulfillDirectRequisitionRequest
 import org.wfanet.measurement.api.v2alpha.FulfillRequisitionRequest
 import org.wfanet.measurement.api.v2alpha.FulfillRequisitionResponse
 import org.wfanet.measurement.api.v2alpha.GetEventGroupRequest
+import org.wfanet.measurement.api.v2alpha.GetModelLineRequest
 import org.wfanet.measurement.api.v2alpha.Measurement
 import org.wfanet.measurement.api.v2alpha.MeasurementSpecKt
 import org.wfanet.measurement.api.v2alpha.MeasurementSpecKt.reachAndFrequency
@@ -266,8 +269,90 @@ class ResultsFulfillerAppTest {
     }
   }
 
+  @Test fun `runWork processes requisition successfully`() = runBlocking { runDirectWork() }
+
   @Test
-  fun `runWork processes requisition successfully`() = runBlocking {
+  fun `runWork validates the external CMMS line before checking the historical storage alias`() =
+    runBlocking {
+      runDirectWork(DirectWorkRouting(VISIBLE_LINE, HISTORICAL_STORAGE_LINE, finalizing = true)) {
+        modelLineMap[VISIBLE_LINE] = HISTORICAL_STORAGE_LINE
+        modelLineDataSources[HISTORICAL_STORAGE_LINE] = historicalAliasSource()
+      }
+    }
+
+  @Test
+  fun `runWork fulfills a saved legacy group after adding cutover data sources`() = runBlocking {
+    val savedGroup = DirectWorkRouting(VISIBLE_LINE, HISTORICAL_STORAGE_LINE)
+    runDirectWork(savedGroup) { modelLineMap[VISIBLE_LINE] = HISTORICAL_STORAGE_LINE }
+    clearInvocations(modelLinesServiceMock, impressionMetadataServiceMock, requisitionsServiceMock)
+    runDirectWork(savedGroup) {
+      modelLineMap[VISIBLE_LINE] = HISTORICAL_STORAGE_LINE
+      modelLineDataSources[HISTORICAL_STORAGE_LINE] = historicalAliasSource()
+    }
+  }
+
+  @Test
+  fun `runWork keeps legacy routing when another line's cutover data sources are added`() =
+    runBlocking {
+      val routing = DirectWorkRouting(OTHER_VISIBLE_LINE, OTHER_STORAGE_LINE)
+      runDirectWork(routing) { modelLineMap[OTHER_VISIBLE_LINE] = OTHER_STORAGE_LINE }
+      clearInvocations(
+        modelLinesServiceMock,
+        impressionMetadataServiceMock,
+        requisitionsServiceMock,
+      )
+      runDirectWork(routing) {
+        modelLineMap[OTHER_VISIBLE_LINE] = OTHER_STORAGE_LINE
+        modelLineDataSources[HISTORICAL_STORAGE_LINE] = historicalAliasSource()
+      }
+    }
+
+  @Test
+  fun `runWork validates an older cutover group's selected CMMS line`() = runBlocking {
+    runDirectWork(
+      DirectWorkRouting(
+        VISIBLE_LINE,
+        HISTORICAL_STORAGE_LINE,
+        finalizing = true,
+        cmmsModelLine = HISTORICAL_STORAGE_LINE,
+      )
+    ) {
+      modelLineDataSources[HISTORICAL_STORAGE_LINE] = historicalAliasSource()
+    }
+  }
+
+  @Test
+  fun `runWork validates the replacement CMMS line and checks its completion marker`() =
+    runBlocking {
+      runDirectWork(
+        DirectWorkRouting(
+          VISIBLE_LINE,
+          OTHER_STORAGE_LINE,
+          finalizing = true,
+          cmmsModelLine = OTHER_STORAGE_LINE,
+        )
+      ) {
+        modelLineMap[VISIBLE_LINE] = HISTORICAL_STORAGE_LINE
+        modelLineDataSources[OTHER_STORAGE_LINE] = historicalAliasSource()
+      }
+    }
+
+  private data class DirectWorkRouting(
+    val visibleLine: String,
+    val storageLine: String,
+    val finalizing: Boolean = false,
+    val cmmsModelLine: String = visibleLine,
+  )
+
+  private fun historicalAliasSource(): ResultsFulfillerParams.ModelLineDataSource =
+    ResultsFulfillerParams.ModelLineDataSource.newBuilder()
+      .setBlobUriPrefix("$IMPRESSIONS_METADATA_FILE_URI_PREFIX/history")
+      .build()
+
+  private suspend fun runDirectWork(
+    routing: DirectWorkRouting? = null,
+    configure: ResultsFulfillerParamsKt.Dsl.() -> Unit = {},
+  ) {
     val subscriber =
       Subscriber(
         projectId = PROJECT_ID,
@@ -299,11 +384,16 @@ class ResultsFulfillerAppTest {
     val testWorkItemAttempt = workItemAttempt {
       name = "workItems/workItem/workItemAttempts/workItemAttempt"
     }
+    val visibleLine = routing?.visibleLine ?: "some-model-line"
+    val storageLine = routing?.storageLine
+    val start = FIRST_EVENT_DATE.atStartOfDay().toInstant(ZoneOffset.UTC)
+    val end = FIRST_EVENT_DATE.plusDays(1).atStartOfDay().toInstant(ZoneOffset.UTC)
     val workItemParams =
       createWorkItemParams(
         ResultsFulfillerParams.NoiseParams.NoiseType.NONE,
         resultMinimumThresholds = null,
         disableMultiPartyFrequencyVectorSuppression = false,
+        configure = configure,
       )
     val workItem = createWorkItem(workItemParams)
     workItemAttemptsServiceMock.stub {
@@ -319,6 +409,13 @@ class ResultsFulfillerAppTest {
     Files.createDirectories(tmpPath.resolve(REQUISITIONS_BUCKET).toPath())
     val requisitionsStorageClient = SelectedStorageClient(REQUISITIONS_FILE_URI, tmpPath)
 
+    val requisition =
+      if (storageLine == null) REQUISITION
+      else
+        REQUISITION.copy {
+          measurementSpec =
+            signMeasurementSpec(MEASUREMENT_SPEC.copy { modelLine = visibleLine }, MC_SIGNING_KEY)
+        }
     val requisitionValidator =
       RequisitionsValidator(
         privateEncryptionKey = TestRequisitionData.EDP_DATA.privateEncryptionKey,
@@ -331,12 +428,24 @@ class ResultsFulfillerAppTest {
           requisitionValidator = requisitionValidator,
           throttler = throttler,
         )
-        .groupRequisitions(listOf(REQUISITION))
+        .groupRequisitions(listOf(requisition))
+        .single()
+    val group =
+      if (routing == null) groupedRequisitions
+      else
+        groupedRequisitions
+          .toBuilder()
+          .setSelectedModelLine(routing.storageLine)
+          .setRequireModelLineFinalization(routing.finalizing)
+          .setReportInterval(
+            interval {
+              startTime = start.toProtoTime()
+              endTime = end.toProtoTime()
+            }
+          )
+          .build()
     // Add requisitions to storage
-    requisitionsStorageClient.writeBlob(
-      REQUISITIONS_BLOB_KEY,
-      Any.pack(groupedRequisitions.single()).toByteString(),
-    )
+    requisitionsStorageClient.writeBlob(REQUISITIONS_BLOB_KEY, Any.pack(group).toByteString())
 
     val kmsClients = getKmsClientMap()
     val kmsClient = kmsClients.getValue(EDP_NAME)
@@ -363,8 +472,28 @@ class ResultsFulfillerAppTest {
 
     writeImpressionMetadata(tmpPath, serializedEncryptionKey)
 
-    val start = FIRST_EVENT_DATE.atStartOfDay().toInstant(ZoneOffset.UTC)
-    val end = FIRST_EVENT_DATE.plusDays(1).atStartOfDay().toInstant(ZoneOffset.UTC)
+    if (routing?.finalizing == true) {
+      val historicalStorageId = routing.storageLine.substringAfterLast('/')
+      // Filesystem storage does not carry blob metadata. An unprocessed marker proves the app
+      // reached the finalization check in the alias directory after the CMMS ModelLine lookup
+      // succeeded.
+      val done =
+        tmpPath.resolve(
+          "$IMPRESSIONS_METADATA_BUCKET/history/model-line/$historicalStorageId/$FIRST_EVENT_DATE/done"
+        )
+      done.parentFile.mkdirs()
+      done.writeText("done")
+    }
+    val cmmsModelLine = routing?.cmmsModelLine ?: visibleLine
+    if (routing != null) {
+      whenever(modelLinesServiceMock.getModelLine(any())).thenAnswer { invocation ->
+        val requested = invocation.getArgument<GetModelLineRequest>(0).name
+        if (requested != cmmsModelLine && !(routing.finalizing && requested == visibleLine)) {
+          throw Status.NOT_FOUND.asRuntimeException()
+        }
+        modelLine { name = requested }
+      }
+    }
 
     whenever(impressionMetadataServiceMock.listImpressionMetadata(any()))
       .thenReturn(
@@ -404,13 +533,24 @@ class ResultsFulfillerAppTest {
         getStorageConfig(tmpPath),
         getStorageConfig(tmpPath),
         getStorageConfig(tmpPath),
-        mapOf("some-model-line" to MODEL_LINE_INFO),
+        listOfNotNull(visibleLine, storageLine).associateWith { MODEL_LINE_INFO },
         metrics = ResultsFulfillerMetrics.create(),
         requisitionsThrottler = FakeThrottler(),
         kingdomThrottler = FakeThrottler(),
         logMeasurementValues = false,
         dataProvidersWithTrusTeeV2ClippingMetric = emptySet(),
       )
+    if (routing?.finalizing == true) {
+      val exception =
+        assertFailsWith<IllegalStateException> { app.runWork(Any.pack(workItemParams)) }
+      assertThat(exception)
+        .hasMessageThat()
+        .contains("Selected model line $storageLine has an unprocessed completion marker")
+      verifyBlocking(modelLinesServiceMock) {
+        getModelLine(getModelLineRequest { name = cmmsModelLine })
+      }
+      return
+    }
     app.runWork(Any.pack(workItemParams))
 
     verifyBlocking(requisitionsServiceMock, times(1)) { fulfillDirectRequisition(any()) }
@@ -431,8 +571,14 @@ class ResultsFulfillerAppTest {
     assertThat(result.frequency.relativeFrequencyDistribution)
       .isEqualTo(mapOf(1L to 0.75, 2L to 0.25))
     verifyBlocking(modelLinesServiceMock) {
-      getModelLine(getModelLineRequest { name = "some-model-line" })
+      getModelLine(getModelLineRequest { name = cmmsModelLine })
     }
+    val metadataRequest =
+      verifyAndCapture(
+        impressionMetadataServiceMock,
+        ImpressionMetadataServiceCoroutineImplBase::listImpressionMetadata,
+      )
+    assertThat(metadataRequest.filter.modelLine).isEqualTo(storageLine ?: visibleLine)
   }
 
   @Test
@@ -1737,11 +1883,13 @@ class ResultsFulfillerAppTest {
     noiseType: ResultsFulfillerParams.NoiseParams.NoiseType,
     resultMinimumThresholds: ResultMinimumThresholds?,
     disableMultiPartyFrequencyVectorSuppression: Boolean,
+    configure: ResultsFulfillerParamsKt.Dsl.() -> Unit = {},
   ): WorkItemParams {
     return workItemParams {
       appParams =
         resultsFulfillerParams {
             dataProvider = EDP_NAME
+            configure()
             this.storageParams =
               ResultsFulfillerParamsKt.storageParams {
                 labeledImpressionsBlobDetailsUriPrefix = IMPRESSIONS_METADATA_FILE_URI_PREFIX
@@ -1804,6 +1952,11 @@ class ResultsFulfillerAppTest {
 
     private val LAST_EVENT_DATE = LocalDate.now()
     private val FIRST_EVENT_DATE = LAST_EVENT_DATE
+    private const val MODEL_LINE_PREFIX = "modelProviders/provider/modelSuites/suite/modelLines"
+    private const val VISIBLE_LINE = "$MODEL_LINE_PREFIX/visible"
+    private const val HISTORICAL_STORAGE_LINE = "$MODEL_LINE_PREFIX/legacy-storage"
+    private const val OTHER_VISIBLE_LINE = "$MODEL_LINE_PREFIX/other-visible"
+    private const val OTHER_STORAGE_LINE = "$MODEL_LINE_PREFIX/other-storage"
     private const val REACH_TOLERANCE = 6.0
     private const val FREQUENCY_DISTRIBUTION_TOLERANCE = 1.0
 

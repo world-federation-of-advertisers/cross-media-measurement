@@ -196,6 +196,35 @@ class RequisitionFetcherConfigValidatorTest {
   }
 
   @Test
+  fun `deployment config accepts a historical alias alongside its cutover`() {
+    RequisitionFetcherConfigValidator.validate(
+      cutoverConfigWithMapping(HISTORICAL_MODEL_LINE),
+      CONTROL_PLANE_TARGET,
+    )
+  }
+
+  @Test
+  fun `deployment config rejects an alias that points to the replacement`() {
+    val exception =
+      assertFailsWith<IllegalArgumentException> {
+        RequisitionFetcherConfigValidator.validate(
+          cutoverConfigWithMapping(REPLACEMENT_MODEL_LINE),
+          CONTROL_PLANE_TARGET,
+        )
+      }
+    assertThat(exception).hasMessageThat().contains("must match historical_model_line")
+  }
+
+  private fun cutoverConfigWithMapping(mappedLine: String): RequisitionFetcherConfig {
+    val provider = validCutoverDataProviderConfig().toBuilder()
+    provider.workItemDispatchBuilder.resultsFulfillerParamsBuilder.putModelLineMap(
+      EXTERNAL_MODEL_LINE,
+      mappedLine,
+    )
+    return RequisitionFetcherConfig.newBuilder().addConfigs(provider).build()
+  }
+
+  @Test
   fun `deployment config requires both cutover data sources`() {
     val dataProviderConfig = validCutoverDataProviderConfig()
     val params =
