@@ -701,6 +701,43 @@ class RequisitionFulfillmentServiceTest {
     }
 
   @Test
+  fun `fulfillRequisition rejects a TrusTEE v2 encrypted spec without its type URL`() =
+    runBlocking {
+      computationsServiceMock.stub {
+        onBlocking { getComputationToken(any()) }
+          .thenReturn(
+            getComputationTokenResponse {
+              token = computationToken {
+                globalComputationId = COMPUTATION_ID
+                computationStage = computationStage { trusTeeV2 = TrusTeeV2Stage.INITIALIZED }
+                computationDetails = COMPUTATION_DETAILS
+                requisitions += TRUS_TEE_V2_REQUISITION_METADATA
+              }
+            }
+          )
+      }
+      // An empty type URL would give the spec the same associated data as the frequency vector.
+      val header =
+        ENCRYPTED_TRUS_TEE_V2_HEADER.copy {
+          trusTeeV2 =
+            trusTeeV2.copy {
+              encryptedFulfillmentSpec = ENCRYPTED_FULFILLMENT_SPEC.copy { typeUrl = "" }
+            }
+        }
+
+      val e =
+        assertFailsWith<StatusRuntimeException> {
+          withPrincipal(DATA_PROVIDER_PRINCIPAL) {
+            service.fulfillRequisition(header.withContent(TEST_REQUISITION_DATA))
+          }
+        }
+
+      assertThat(e.status.code).isEqualTo(Status.Code.INVALID_ARGUMENT)
+      assertThat(e.status.description).contains("type_url")
+      assertThat(requisitionStore.get(REQUISITION_BLOB_CONTEXT)).isNull()
+    }
+
+  @Test
   fun `fulfillRequisition fails when a TrusTEE v2 header carries a nonce`() = runBlocking {
     computationsServiceMock.stub {
       onBlocking { getComputationToken(any()) }

@@ -32,7 +32,9 @@ import org.wfanet.measurement.api.v2alpha.FulfillRequisitionResponse
 import org.wfanet.measurement.api.v2alpha.MeasurementSpec
 import org.wfanet.measurement.api.v2alpha.Requisition
 import org.wfanet.measurement.api.v2alpha.RequisitionFulfillmentGrpcKt.RequisitionFulfillmentCoroutineImplBase
+import org.wfanet.measurement.api.v2alpha.TrusTeeV2FulfillmentSpec
 import org.wfanet.measurement.api.v2alpha.principalFromCurrentContext
+import org.wfanet.measurement.common.ProtoReflection
 import org.wfanet.measurement.common.consumeFirst
 import org.wfanet.measurement.common.grpc.failGrpc
 import org.wfanet.measurement.common.grpc.grpcRequire
@@ -63,6 +65,9 @@ import org.wfanet.measurement.internal.duchy.recordRequisitionFulfillmentRequest
 import org.wfanet.measurement.system.v1alpha.RequisitionKey as SystemRequisitionKey
 import org.wfanet.measurement.system.v1alpha.RequisitionsGrpcKt.RequisitionsCoroutineStub
 import org.wfanet.measurement.system.v1alpha.fulfillRequisitionRequest as systemFulfillRequisitionRequest
+
+private val FULFILLMENT_SPEC_TYPE_URL: String =
+  ProtoReflection.getTypeUrl(TrusTeeV2FulfillmentSpec.getDescriptor())
 
 private val FULFILLED_RESPONSE =
   FulfillRequisitionResponse.newBuilder().apply { state = Requisition.State.FULFILLED }.build()
@@ -439,6 +444,11 @@ class RequisitionFulfillmentService(
             source.trusTee.dataFormat == Header.TrusTee.DataFormat.ENCRYPTED_FREQUENCY_VECTOR
           ) {
             "encrypted_fulfillment_spec requires the ENCRYPTED_FREQUENCY_VECTOR data format"
+          }
+          // The type URL is the associated data, so it must not let the spec be decrypted as
+          // anything else.
+          grpcRequire(source.encryptedFulfillmentSpec.typeUrl == FULFILLMENT_SPEC_TYPE_URL) {
+            "encrypted_fulfillment_spec.type_url must be $FULFILLMENT_SPEC_TYPE_URL"
           }
           encryptedFulfillmentSpec = internalEncryptedMessage {
             ciphertext = source.encryptedFulfillmentSpec.ciphertext
