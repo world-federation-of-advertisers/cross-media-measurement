@@ -71,6 +71,18 @@ class BasicReportsMultimeasurementJobFlags {
   )
   lateinit var maxCreatedBasicReportAge: Duration
     private set
+
+  @set:CommandLine.Option(
+    names = ["--multimeasurement-vid-sampling-width"],
+    defaultValue = "1.0",
+    description =
+      [
+        "Width of the VID sampling interval of each multimeasurement, in (0, 1]. The interval " +
+          "starts at 0."
+      ],
+  )
+  var vidSamplingIntervalWidth by Delegates.notNull<Float>()
+    private set
 }
 
 @CommandLine.Command(
@@ -125,6 +137,7 @@ private fun run(
         internalBasicReportsStub,
         cmmsMeasurementsStub,
         jobFlags.maxCreatedBasicReportAge,
+        jobFlags.vidSamplingIntervalWidth,
       )
       .execute()
     BasicReportsMultimeasurementResultsJob(
