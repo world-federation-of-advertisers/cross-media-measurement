@@ -128,6 +128,7 @@ import org.wfanet.measurement.api.v2alpha.RequisitionSpecKt.eventGroupEntry
 import org.wfanet.measurement.api.v2alpha.RequisitionSpecKt.events
 import org.wfanet.measurement.api.v2alpha.RequisitionsGrpcKt.RequisitionsCoroutineImplBase
 import org.wfanet.measurement.api.v2alpha.RequisitionsGrpcKt.RequisitionsCoroutineStub
+import org.wfanet.measurement.api.v2alpha.TrusTeeV2FulfillmentSpec
 import org.wfanet.measurement.api.v2alpha.certificate
 import org.wfanet.measurement.api.v2alpha.copy
 import org.wfanet.measurement.api.v2alpha.differentialPrivacyParams
@@ -4814,8 +4815,8 @@ class ResultsFulfillerTest {
         .isEqualTo(FulfillRequisitionRequest.Header.TrusTee.DataFormat.ENCRYPTED_FREQUENCY_VECTOR)
       assertThat(header.trusTeeV2.trusTee.envelopeEncryption.hasEncryptedDek()).isTrue()
       // No impression_counts_params is configured here, so the TEE derives the count itself.
-      assertThat(header.trusTeeV2.hasFulfillmentDetails()).isFalse()
-      assertThat(header.trusTeeV2.hasEncryptedFulfillmentDetails()).isFalse()
+      assertThat(header.trusTeeV2.hasFulfillmentSpec()).isFalse()
+      assertThat(header.trusTeeV2.hasEncryptedFulfillmentSpec()).isFalse()
       assertThat(fulfillment.requests[1].bodyChunk.data).isNotEmpty()
       verifyBlocking(requisitionMetadataServiceMock, times(1)) {
         startProcessingRequisitionMetadata(any())
@@ -4843,12 +4844,10 @@ class ResultsFulfillerTest {
       .use { it.readAllBytes() }
   }
 
-  /** Unwraps the DEK from the header and decrypts the `FulfillmentDetails` it carried. */
-  private fun decryptFulfillmentDetails(
-    fulfillment: TrusTeeFulfillment
-  ): FulfillRequisitionRequest.Header.TrusTeeV2.FulfillmentDetails {
+  /** Unwraps the DEK from the header and decrypts the `TrusTeeV2FulfillmentSpec` it carried. */
+  private fun decryptFulfillmentSpec(fulfillment: TrusTeeFulfillment): TrusTeeV2FulfillmentSpec {
     val trusTeeV2 = fulfillment.requests[0].header.trusTeeV2
-    val encryptedDetails = trusTeeV2.encryptedFulfillmentDetails
+    val encryptedDetails = trusTeeV2.encryptedFulfillmentSpec
     val dekKeysetHandle =
       KeysetHandle.read(
         BinaryKeysetReader.withInputStream(
@@ -4864,7 +4863,7 @@ class ResultsFulfillerTest {
           encryptedDetails.typeUrl.toByteArray(),
         )
         .use { it.readAllBytes() }
-    return FulfillRequisitionRequest.Header.TrusTeeV2.FulfillmentDetails.parseFrom(plaintext)
+    return TrusTeeV2FulfillmentSpec.parseFrom(plaintext)
   }
 
   /** VID 1 seen 5 times, VID 2 seen 200 times, VIDs 3 to 130 once each. Totals 333 impressions. */
@@ -4890,7 +4889,7 @@ class ResultsFulfillerTest {
         enableTrusTeeV2ClippingMetric = true,
       )
 
-    val details = decryptFulfillmentDetails(fulfillment)
+    val details = decryptFulfillmentSpec(fulfillment)
     assertThat(details.impression.value).isEqualTo(460L)
     assertThat(details.impression.noiseMechanism).isEqualTo(ProtocolConfig.NoiseMechanism.NONE)
     assertThat(details.impression.deterministicCount.customMaximumFrequencyPerUser).isEqualTo(0)
@@ -4915,7 +4914,7 @@ class ResultsFulfillerTest {
         enableTrusTeeV2ClippingMetric = false,
       )
 
-    assertThat(decryptFulfillmentDetails(fulfillment).impression.value).isEqualTo(460L)
+    assertThat(decryptFulfillmentSpec(fulfillment).impression.value).isEqualTo(460L)
     assertThat(collectMetrics().map { it.name })
       .doesNotContain("edpa.results_fulfiller.frequency_vector_impressions_clipped")
   }
@@ -4932,7 +4931,7 @@ class ResultsFulfillerTest {
           enableTrusTeeV2ClippingMetric = true,
         )
 
-      assertThat(decryptFulfillmentDetails(fulfillment).impression.value).isEqualTo(460L)
+      assertThat(decryptFulfillmentSpec(fulfillment).impression.value).isEqualTo(460L)
       assertThat(collectMetrics().map { it.name })
         .doesNotContain("edpa.results_fulfiller.frequency_vector_impressions_clipped")
     }
@@ -4979,7 +4978,7 @@ class ResultsFulfillerTest {
         logMeasurementValues = true,
       )
 
-    val details = decryptFulfillmentDetails(fulfillment)
+    val details = decryptFulfillmentSpec(fulfillment)
     // Clipped to 3 + 3 + 128 before a seeded draw, so the clip travels rather than the value.
     assertThat(details.impression.noiseMechanism)
       .isEqualTo(ProtocolConfig.NoiseMechanism.DETERMINISTIC_TRUNCATED_LAPLACE)

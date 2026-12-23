@@ -35,22 +35,19 @@ message Requisition {
   // Resource name.
   string name = 1;
 
-  // SHA256 hash of encrypted `RequisitionSpec` from public API.
+  // SHA256 hash of the encrypted `RequisitionSpec` from the public API.
   //
-  // For a multimeasurement, the hash of the serialized plaintext
-  // `RequisitionSpec`.
-  bytes requisition_spec_hash = 2 [
-    (google.api.field_behavior) = REQUIRED,
-    (google.api.field_behavior) = IMMUTABLE
-  ];
+  // Not set if
+  // [trus_tee_v2][Computation.MpcProtocolConfig.trus_tee_v2] is set on the
+  // parent [Computation][].
+  bytes requisition_spec_hash = 2 [(google.api.field_behavior) = IMMUTABLE];
 
   // SHA256 hash of the `nonce` from the encrypted `RequisitionSpec` from the
   // public API.
   //
-  // Required unless this is a multimeasurement `Requisition`, whose
-  // `RequisitionSpec` carries no nonce. A multimeasurement `RequisitionSpec`
-  // is in plaintext, so `requisition_spec_hash` and the authenticated
-  // `DataProvider` bind a fulfillment to its `Requisition` instead.
+  // Not set if
+  // [trus_tee_v2][Computation.MpcProtocolConfig.trus_tee_v2] is set on the
+  // parent [Computation][].
   bytes nonce_hash = 3 [(google.api.field_behavior) = IMMUTABLE];
 
   // State of a `Requisition`.
@@ -81,8 +78,9 @@ message Requisition {
 
   // `nonce` value from the encrypted `RequisitionSpec` from the public API.
   //
-  // Set when `state` is `FULFILLED`, unless this is a multimeasurement
-  // `Requisition`, whose `RequisitionSpec` has no nonce.
+  // Set when [state][] is [FULFILLED][Requisition.State.FULFILLED], unless
+  // [trus_tee_v2][Computation.MpcProtocolConfig.trus_tee_v2] is set on the
+  // parent [Computation][].
   //
   // (-- api-linter: core::0141::forbidden-types=disabled
   //     aip.dev/not-precedent: This is a random 64-bit value. --)
@@ -106,12 +104,15 @@ message Requisition {
   // Index of this [Requisition][]'s base vector among the `Computation`'s
   // vectors, which is what [VectorSet.base_vectors][] references.
   //
-  // Copied by the Kingdom from the `Measurement.Multimeasurement.Vector.index`
+  // Copied by the Kingdom from the `Measurement.MultiMeasurement.Vector.index`
   // the `MeasurementConsumer` assigned. A Duchy resolves a base vector from
   // the [Requisition][] its blob arrived on. Set only for a multimeasurement.
   optional int32 vector_index = 8;
 
   // Resource name of the public API `DataProvider` that owns this
   // [Requisition][].
-  string data_provider = 9 [(google.api.field_behavior) = IMMUTABLE];
+  string data_provider = 9 [
+    (google.api.resource_reference).type = "halo.wfanet.org/DataProvider",
+    (google.api.field_behavior) = OUTPUT_ONLY
+  ];
 }
