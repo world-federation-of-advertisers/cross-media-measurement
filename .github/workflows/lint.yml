@@ -22,7 +22,8 @@ jobs:
       with:
         fetch-depth: 0
 
-    - uses: world-federation-of-advertisers/actions/lint@96594fd0c685bd49875bc25dc256fc1947d4d200 # ktfmt download mirror (actions#53)
+    - uses: world-federation-of-advertisers/actions/lint@e12aa269eb6c7baa897435d7f1492ee5ba75df06 # SPDX header validation (actions#54)
       with:
         license-type: apache
         copyright-holder: The Cross-Media Measurement Authors
+        check-spdx-headers: 'true'
