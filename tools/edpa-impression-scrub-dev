@@ -36,11 +36,9 @@ case "${1:-}" in
       exit 2
     fi
     # Seeding, worker execution, verification, and fixture cleanup share the test budget.
-    # Long runs can outlast the build-event connection.
     scale_test_options=(
       --test_timeout=14400
       --test_env="IMPRESSION_DELETION_SCALE_FILES=$scale_files"
-      --bes_backend=
     )
     ;;
   *)
@@ -61,7 +59,10 @@ EOF
 export IMPRESSION_SCRUB_CLOUD_FIXTURE="$scratch/fixture.properties"
 export IMPRESSION_SCRUB_CLOUD_ENVIRONMENT="$environment"
 # The fixture and Application Default Credentials are files on this runner.
-tools/bazel-with-results bazel test //src/test/kotlin/org/wfanet/measurement/edpaggregator/impressionscrub:"$target" \
+# Long fixture runs can outlast BuildBuddy's event upload connection. Keep the
+# shared build cache and report the Bazel test result directly to the workflow.
+bazel test //src/test/kotlin/org/wfanet/measurement/edpaggregator/impressionscrub:"$target" \
+  --bes_backend= \
   --test_env="LD_LIBRARY_PATH=$(bazel info output_base)/external/cloud-spanner-emulator-bin+" \
   --test_env=IMPRESSION_SCRUB_CLOUD_FIXTURE --test_env=IMPRESSION_SCRUB_CLOUD_ENVIRONMENT \
   "${scale_test_options[@]}" --test_env=GOOGLE_APPLICATION_CREDENTIALS \
