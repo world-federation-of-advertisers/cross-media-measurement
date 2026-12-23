@@ -37,8 +37,7 @@ class SpannerKingdomDataServer : KingdomDataServer() {
 
   @CommandLine.Option(
     names = ["--max-event-group-read-staleness"],
-    description =
-      ["Snapshot age for EventGroup requests that allow stale reads. Use 0s for strong reads."],
+    description = ["Maximum age of stale EventGroup reads. Use 0s for strong reads."],
     required = false,
     defaultValue = "30s",
   )

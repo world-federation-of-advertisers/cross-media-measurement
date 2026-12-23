@@ -75,40 +75,45 @@ class SpannerEventGroupsServiceTest : EventGroupsServiceTest<SpannerEventGroupsS
   }
 
   @Test
-  fun `streamEventGroups uses the configured staleness when requested`() {
-    assertStreamReadBound(
-      maxStaleness = Duration.ofMillis(1500),
-      allowStaleReads = true,
-      expected = TimestampBound.ofExactStaleness(1500, TimeUnit.MILLISECONDS),
-    )
+  fun `streamEventGroups reads at the timestamp chosen within the staleness bound`() = runBlocking {
+    val client = mock<AsyncDatabaseClient>()
+    val bound = TimestampBound.ofMaxStaleness(1500, TimeUnit.MILLISECONDS)
+    val snapshot = spannerDatabase.databaseClient.singleUseReadOnlyTransaction()
+    whenever(client.singleUseReadOnlyTransaction(bound)).thenReturn(snapshot)
+    whenever(client.readOnlyTransaction(any())).thenAnswer {
+      spannerDatabase.databaseClient.readOnlyTransaction(it.getArgument(0))
+    }
+    val service =
+      SpannerDataServices(
+          clock,
+          idGenerator,
+          client,
+          maxEventGroupReadStaleness = Duration.ofMillis(1500),
+        )
+        .buildDataServices()
+        .eventGroupsService
+
+    service.streamEventGroups(streamEventGroupsRequest { allowStaleReads = true }).toList()
+
+    verify(client).singleUseReadOnlyTransaction(bound)
+    verify(client).readOnlyTransaction(TimestampBound.ofReadTimestamp(snapshot.readTimestamp))
+    verifyNoMoreInteractions(client)
   }
 
   @Test
   fun `streamEventGroups uses a strong snapshot by default`() {
-    assertStreamReadBound(
-      maxStaleness = Duration.ofSeconds(2),
-      allowStaleReads = false,
-      expected = TimestampBound.strong(),
-    )
+    assertStrongRead(maxStaleness = Duration.ofSeconds(2), allowStaleReads = false)
   }
 
   @Test
   fun `streamEventGroups uses a strong snapshot when staleness is zero`() {
-    assertStreamReadBound(
-      maxStaleness = Duration.ZERO,
-      allowStaleReads = true,
-      expected = TimestampBound.strong(),
-    )
+    assertStrongRead(maxStaleness = Duration.ZERO, allowStaleReads = true)
   }
 
-  private fun assertStreamReadBound(
-    maxStaleness: Duration,
-    allowStaleReads: Boolean,
-    expected: TimestampBound,
-  ) = runBlocking {
+  private fun assertStrongRead(maxStaleness: Duration, allowStaleReads: Boolean) = runBlocking {
     val client = mock<AsyncDatabaseClient>()
     whenever(client.readOnlyTransaction(any())).thenAnswer {
-      spannerDatabase.databaseClient.readOnlyTransaction()
+      spannerDatabase.databaseClient.readOnlyTransaction(it.getArgument(0))
     }
     val service =
       SpannerDataServices(clock, idGenerator, client, maxEventGroupReadStaleness = maxStaleness)
@@ -119,7 +124,7 @@ class SpannerEventGroupsServiceTest : EventGroupsServiceTest<SpannerEventGroupsS
       .streamEventGroups(streamEventGroupsRequest { this.allowStaleReads = allowStaleReads })
       .toList()
 
-    verify(client).readOnlyTransaction(expected)
+    verify(client).readOnlyTransaction(TimestampBound.strong())
     verifyNoMoreInteractions(client)
   }
 

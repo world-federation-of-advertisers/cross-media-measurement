@@ -3706,6 +3706,39 @@ abstract class EventGroupsServiceTest<T : EventGroupsCoroutineImplBase> {
     }
 
   @Test
+  fun `streamEventGroups preserves order and inherited metadata across a large page`() =
+    runBlocking<Unit> {
+      val request = newHierarchicalCreateRequest()
+      createHierarchyParents(request)
+      createHierarchyParents(request.withCreativePath("Y", "L2", "other"))
+      val batch = batchCreateEventGroupsRequest {
+        externalDataProviderId = request.eventGroup.externalDataProviderId
+        repeat(51) {
+          requests += request.withCreativePath("X", "L1", "X$it", campaignName = "local")
+          requests += request.withCreativePath("Y", "L2", "Y$it", campaignName = "local")
+        }
+      }
+      val expected =
+        eventGroupsService.batchCreateEventGroups(batch).eventGroupsList.sortedBy {
+          it.externalEventGroupId
+        }
+      val page = streamEventGroupsRequest {
+        filter = filter {
+          externalDataProviderId = batch.externalDataProviderId
+          entityTypeIn += "creative"
+        }
+        limit = 101
+      }
+
+      assertThat(eventGroupsService.streamEventGroups(page).toList())
+        .containsExactlyElementsIn(expected.take(page.limit))
+        .inOrder()
+      assertThat(eventGroupsService.streamEventGroups(page.copy { clearLimit() }).toList())
+        .containsExactlyElementsIn(expected)
+        .inOrder()
+    }
+
+  @Test
   fun `streamEventGroups returns hierarchy details when relatives are outside the result`() =
     runBlocking<Unit> {
       val request = newHierarchicalCreateRequest().withCreativePath("123", "456", "789")

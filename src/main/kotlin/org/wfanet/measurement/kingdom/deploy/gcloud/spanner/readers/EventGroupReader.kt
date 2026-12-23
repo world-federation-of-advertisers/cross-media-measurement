@@ -26,12 +26,8 @@ import com.google.type.Interval
 import com.google.type.interval
 import java.time.LocalDate
 import java.time.temporal.ChronoUnit
-import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.chunked
 import kotlinx.coroutines.flow.singleOrNull
 import kotlinx.coroutines.flow.toList
-import kotlinx.coroutines.flow.transform
 import org.wfanet.measurement.common.identity.ExternalId
 import org.wfanet.measurement.common.identity.InternalId
 import org.wfanet.measurement.common.toProtoDate
@@ -185,16 +181,6 @@ private constructor(private val view: EventGroup.View, private val index: Index,
     builder.fill()
     return this
   }
-
-  /** Builds complete EventGroups in query order, batching related rows outside the result set. */
-  @OptIn(ExperimentalCoroutinesApi::class)
-  fun readEventGroups(
-    readContext: AsyncDatabaseClient.ReadContext,
-    hierarchy: EventGroupHierarchyResolver = EventGroupHierarchyResolver(readContext),
-  ): Flow<EventGroup> =
-    execute(readContext).chunked(HIERARCHY_BATCH_SIZE).transform { rows ->
-      for (eventGroup in hierarchy.buildEventGroups(rows)) emit(eventGroup)
-    }
 
   suspend fun readByCreateRequestId(
     readContext: AsyncDatabaseClient.ReadContext,
@@ -565,8 +551,6 @@ private constructor(private val view: EventGroup.View, private val index: Index,
   }
 
   companion object {
-    private const val HIERARCHY_BATCH_SIZE = 100
-
     private val MEASUREMENT_CONSUMER_EVENT_GROUP_KEY_STRUCT =
       Type.struct(
         Type.StructField.of("ExternalMeasurementConsumerId", Type.int64()),

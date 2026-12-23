@@ -16,6 +16,7 @@ package org.wfanet.measurement.kingdom.deploy.gcloud.spanner
 
 import com.google.cloud.spanner.ErrorCode
 import com.google.cloud.spanner.SpannerException
+import com.google.cloud.spanner.Statement
 import com.google.cloud.spanner.TimestampBound
 import com.google.protobuf.util.Timestamps
 import io.grpc.Status
@@ -28,6 +29,7 @@ import kotlin.coroutines.EmptyCoroutineContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.single
 import org.wfanet.measurement.common.grpc.grpcRequire
 import org.wfanet.measurement.common.identity.ExternalId
 import org.wfanet.measurement.common.identity.IdGenerator
@@ -71,10 +73,9 @@ class SpannerEventGroupsService(
   maxReadStaleness: Duration,
   coroutineContext: CoroutineContext = EmptyCoroutineContext,
 ) : EventGroupsCoroutineImplBase(coroutineContext) {
-  // Spanner only supports bounded staleness for single-use reads.
   private val staleReadTimestampBound =
     if (maxReadStaleness.isZero) TimestampBound.strong()
-    else TimestampBound.ofExactStaleness(maxReadStaleness.toNanos(), TimeUnit.NANOSECONDS)
+    else TimestampBound.ofMaxStaleness(maxReadStaleness.toNanos(), TimeUnit.NANOSECONDS)
 
   private fun EventGroup.validateEntityFields(fieldPath: String) {
     EntityPaths.validateEntityFields(this, fieldPath) { field, reason ->
@@ -445,10 +446,8 @@ class SpannerEventGroupsService(
         hasCompatibleDataProviderIndexFilters(request.filter) &&
         (afterDataProviderId == 0L || afterDataProviderId == request.filter.externalDataProviderId)
 
-    val timestampBound =
-      if (request.allowStaleReads) staleReadTimestampBound else TimestampBound.strong()
     return flow {
-      client.readOnlyTransaction(timestampBound).use { transaction ->
+      client.readOnlyTransaction(streamReadBound(request.allowStaleReads)).use { transaction ->
         val dataProviderId =
           if (filter.externalDataProviderId != 0L && (hasHierarchyFilter || useDataProviderIndex)) {
             DataProviderReader.readDataProviderId(
@@ -476,6 +475,18 @@ class SpannerEventGroupsService(
             .execute(transaction)
         )
       }
+    }
+  }
+
+  private suspend fun streamReadBound(allowStaleReads: Boolean): TimestampBound {
+    if (!allowStaleReads || staleReadTimestampBound.mode == TimestampBound.Mode.STRONG) {
+      return TimestampBound.strong()
+    }
+    // MAX_STALENESS is single-use only. Let Spanner choose the timestamp without reading any
+    // application data, then use it for one transaction covering the page and its hierarchy.
+    return client.singleUseReadOnlyTransaction(staleReadTimestampBound).use { snapshot ->
+      snapshot.executeQuery(Statement.of("SELECT 1")).single()
+      TimestampBound.ofReadTimestamp(snapshot.readTimestamp)
     }
   }
 

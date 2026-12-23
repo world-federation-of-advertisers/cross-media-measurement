@@ -17,8 +17,9 @@ package org.wfanet.measurement.kingdom.deploy.gcloud.spanner.queries
 import com.google.cloud.Timestamp
 import com.google.cloud.spanner.Statement
 import com.google.cloud.spanner.Type
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.chunked
 import kotlinx.coroutines.flow.flow
 import org.wfanet.measurement.common.identity.ExternalId
 import org.wfanet.measurement.common.identity.InternalId
@@ -76,6 +77,7 @@ class StreamEventGroups(
     if (includeDeleted) "IF(State = @$DELETED_STATE, NULL, DataAvailabilityStartTime)"
     else "DataAvailabilityStartTime"
 
+  @OptIn(ExperimentalCoroutinesApi::class)
   override fun execute(readContext: AsyncDatabaseClient.ReadContext): Flow<EventGroup> = flow {
     val hierarchy = EventGroupHierarchyResolver(readContext)
     val parents = resolveHierarchyParents(readContext, requestFilter, hierarchy)
@@ -84,7 +86,11 @@ class StreamEventGroups(
       if (requestFilter.entityPathStartsWithCount > 0 || parents.isNotEmpty()) {
         HierarchyFilter(requestFilter.entityPathStartsWithList, parents)
       } else null
-    emitAll(buildReader(filter).readEventGroups(readContext, hierarchy))
+    // Resolve shared ancestors once per page. Keep larger or unlimited streams bounded.
+    val batchSize = if (limit in 1..MAX_PAGE_ROWS) limit else STREAM_BATCH_SIZE
+    buildReader(filter).execute(readContext).chunked(batchSize).collect { rows ->
+      for (eventGroup in hierarchy.buildEventGroups(rows)) emit(eventGroup)
+    }
   }
 
   private suspend fun resolveHierarchyParents(
@@ -510,6 +516,9 @@ class StreamEventGroups(
   }
 
   companion object {
+    // ListEventGroups requests one extra row for its next page token.
+    private const val MAX_PAGE_ROWS = 2_000 + 1
+    private const val STREAM_BATCH_SIZE = 100
     private const val UPDATED_AFTER = "updatedAfter"
     private const val UPDATED_BEFORE = "updatedBefore"
     const val LIMIT = "limit"
