@@ -2420,6 +2420,7 @@ class BasicReportProcessedResultsTransformationTest {
         ),
         emptyMap(),
         groupings,
+        multimeasurement = true,
       )
 
     val resultGroupByTitle = resultGroups.associateBy { it.title }
@@ -2525,6 +2526,7 @@ class BasicReportProcessedResultsTransformationTest {
         ),
         emptyMap(),
         groupings,
+        multimeasurement = true,
       )
 
     val resultGroupByTitle = resultGroups.associateBy { it.title }
@@ -2630,6 +2632,7 @@ class BasicReportProcessedResultsTransformationTest {
         threePrimitiveInfoByDataProviderId,
         threeComponentCompositeReportingSetIdBySetExpression,
         ageGroupings + ReportingSetResultKt.DimensionKt.grouping {},
+        multimeasurement = true,
       )
 
     fun timestampOn(januaryDay: Int) =
@@ -2760,6 +2763,7 @@ class BasicReportProcessedResultsTransformationTest {
         ),
         emptyMap(),
         ageGroupings + ReportingSetResultKt.DimensionKt.grouping {},
+        multimeasurement = true,
       )
 
     fun timestampOn(januaryDay: Int) =
@@ -2887,6 +2891,7 @@ class BasicReportProcessedResultsTransformationTest {
         threePrimitiveInfoByDataProviderId,
         threeComponentCompositeReportingSetIdBySetExpression,
         ageGroupings + ReportingSetResultKt.DimensionKt.grouping {},
+        multimeasurement = true,
       )
 
     fun timestampOn(januaryDay: Int) =
