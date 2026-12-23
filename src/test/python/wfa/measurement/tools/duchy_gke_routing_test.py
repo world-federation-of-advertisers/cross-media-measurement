@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Verify the GKE Duchy internal API routing in the rendered manifests."""
+"""Verify GKE Duchy internal API routing and availability in rendered manifests."""
 
 import json
 import os
@@ -26,13 +26,16 @@ _MANIFEST_DIR = (
 )
 
 
-def _internal_api(duchy):
-    manifest = json.loads(
+def _manifest(duchy):
+    return json.loads(
         (_MANIFEST_DIR / f"{duchy}_duchy_gke_routing_test.json").read_text()
     )
+
+
+def _internal_api(duchy):
     services = {
         item["metadata"]["name"]: item["spec"]
-        for item in manifest["items"]
+        for item in _manifest(duchy)["items"]
         if item["kind"] == "Service"
     }
     return services[f"{duchy}-internal-api-server"]
@@ -44,6 +47,21 @@ class DuchyGkeRoutingTest(unittest.TestCase):
         service = _internal_api("aggregator")
         self.assertEqual(service["type"], "LoadBalancer")
         self.assertEqual(service.get("externalTrafficPolicy", "Cluster"), "Local")
+
+    def test_internal_apis_configure_replicas_and_disruption_budgets(self):
+        for duchy in ("aggregator", "worker1", "worker2"):
+            with self.subTest(duchy=duchy):
+                objects = {
+                    (item["kind"], item["metadata"]["name"]): item["spec"]
+                    for item in _manifest(duchy)["items"]
+                    if item["kind"] in ("Deployment", "PodDisruptionBudget")
+                }
+                name = f"{duchy}-internal-api-server-deployment"
+                deployment = objects["Deployment", name]
+                budget = objects["PodDisruptionBudget", name]
+                self.assertEqual(deployment.get("replicas", 1), 2)
+                self.assertEqual(budget["minAvailable"], 1)
+                self.assertEqual(budget["selector"], deployment["selector"])
 
     def test_worker_internal_apis_remain_cluster_ip(self):
         for duchy in ("worker1", "worker2"):
