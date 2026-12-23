@@ -133,13 +133,27 @@ duchy: #SpannerDuchy & {
 
 	configMaps: "java": #JavaConfigMap
 
+	deploymentPodDisruptionBudgets: {
+		"internal-api-server-deployment": spec: minAvailable: 1
+	}
+
 	deployments: {
 		"internal-api-server-deployment": {
 			_container: {
 				resources: #InternalServerResourceRequirements
 			}
-			spec: template: spec: #ServiceAccountPodSpec & {
-				serviceAccountName: #InternalServerServiceAccount
+			spec: {
+				replicas: 2
+				template: spec: #ServiceAccountPodSpec & {
+					serviceAccountName: #InternalServerServiceAccount
+					// Prefer different nodes without blocking scheduling when capacity is limited.
+					topologySpreadConstraints: [{
+						maxSkew:           1
+						topologyKey:       "kubernetes.io/hostname"
+						whenUnsatisfiable: "ScheduleAnyway"
+						labelSelector:     duchy.deployments["internal-api-server-deployment"].spec.selector
+					}]
+				}
 			}
 		}
 		"herald-daemon-deployment": {
