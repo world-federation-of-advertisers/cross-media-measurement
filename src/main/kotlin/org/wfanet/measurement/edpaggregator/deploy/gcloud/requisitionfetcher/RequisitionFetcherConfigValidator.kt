@@ -149,9 +149,9 @@ object RequisitionFetcherConfigValidator {
     }
     ResultsFulfillerParamsValidator.validate(dispatchConfig.resultsFulfillerParams, dataProvider)
     val cutovers = dispatchConfig.modelLineCutoversList.map(ModelLineCutover::from)
-    ModelLineCutoverValidator.validate(
+    ModelLineCutoverValidator.validateRequisitionRouting(
       cutovers,
-      dispatchConfig.resultsFulfillerParams.modelLineMapMap.keys,
+      dispatchConfig.resultsFulfillerParams.modelLineMapMap,
     )
     for (cutover in cutovers) {
       val historical =

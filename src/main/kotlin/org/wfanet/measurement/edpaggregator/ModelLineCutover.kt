@@ -119,6 +119,23 @@ data class ModelLineCutover(
 
 /** Validates cutovers and their interaction with legacy model-line mappings. */
 object ModelLineCutoverValidator {
+  /** Validates cutovers; any optional alias mapping must select the historical storage line. */
+  fun validateRequisitionRouting(
+    cutovers: List<ModelLineCutover>,
+    modelLineMap: Map<String, String>,
+  ) {
+    validate(cutovers)
+    for (cutover in cutovers) {
+      val mappedLine = modelLineMap[cutover.externalModelLine]
+      if (mappedLine != null) {
+        require(mappedLine == cutover.historicalModelLine) {
+          "model_line_map for ${cutover.externalModelLine} selects $mappedLine; " +
+            "it must match historical_model_line ${cutover.historicalModelLine} in model_line_cutovers"
+        }
+      }
+    }
+  }
+
   fun validate(
     cutovers: List<ModelLineCutover>,
     legacyExternalModelLines: Set<String> = emptySet(),

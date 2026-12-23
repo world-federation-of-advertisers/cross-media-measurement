@@ -18,15 +18,30 @@ import com.google.common.truth.Truth.assertThat
 import com.google.common.truth.extensions.proto.ProtoTruth.assertThat
 import com.google.protobuf.Any
 import com.google.protobuf.ByteString
+import com.google.protobuf.Message
+import com.google.protobuf.Parser
 import com.google.type.DayOfWeek
 import com.google.type.date
 import com.google.type.dateTime
 import com.google.type.interval
 import com.google.type.timeZone
+import io.grpc.CallOptions
+import io.grpc.Channel as GrpcChannel
+import io.grpc.ClientCall
+import io.grpc.ClientInterceptor
+import io.grpc.ClientInterceptors
+import io.grpc.ForwardingClientCall.SimpleForwardingClientCall
+import io.grpc.MethodDescriptor
+import io.grpc.Status
+import io.grpc.StatusException
 import java.io.File
+import java.time.Clock
 import java.time.Duration
 import java.time.LocalDate
 import java.time.ZoneOffset
+import kotlin.test.assertFailsWith
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.channels.ReceiveChannel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
@@ -39,6 +54,7 @@ import org.wfanet.measurement.api.v2alpha.DataProviderCertificateKey
 import org.wfanet.measurement.api.v2alpha.DataProvidersGrpcKt.DataProvidersCoroutineStub
 import org.wfanet.measurement.api.v2alpha.EventGroupKt
 import org.wfanet.measurement.api.v2alpha.EventGroupsGrpcKt.EventGroupsCoroutineStub
+import org.wfanet.measurement.api.v2alpha.GetModelLineRequest
 import org.wfanet.measurement.api.v2alpha.MeasurementSpec
 import org.wfanet.measurement.api.v2alpha.ModelLine
 import org.wfanet.measurement.api.v2alpha.ModelLineKey
@@ -48,6 +64,7 @@ import org.wfanet.measurement.api.v2alpha.ModelRolloutsGrpcKt.ModelRolloutsCorou
 import org.wfanet.measurement.api.v2alpha.PopulationSpecKt
 import org.wfanet.measurement.api.v2alpha.PopulationsGrpcKt.PopulationsCoroutineStub
 import org.wfanet.measurement.api.v2alpha.ReplaceDataAvailabilityIntervalsRequest
+import org.wfanet.measurement.api.v2alpha.RequisitionsGrpcKt.RequisitionsCoroutineStub
 import org.wfanet.measurement.api.v2alpha.copy
 import org.wfanet.measurement.api.v2alpha.createModelLineRequest
 import org.wfanet.measurement.api.v2alpha.createModelReleaseRequest
@@ -75,10 +92,12 @@ import org.wfanet.measurement.common.flatten
 import org.wfanet.measurement.common.grpc.testing.GrpcTestServerRule
 import org.wfanet.measurement.common.identity.withPrincipalName
 import org.wfanet.measurement.common.testing.chainRulesSequentially
+import org.wfanet.measurement.common.throttler.testing.FakeThrottler
 import org.wfanet.measurement.common.toInstant
 import org.wfanet.measurement.common.toProtoTime
 import org.wfanet.measurement.config.reporting.MetricSpecConfigKt
 import org.wfanet.measurement.config.reporting.metricSpecConfig
+import org.wfanet.measurement.config.securecomputation.QueuesConfig
 import org.wfanet.measurement.dataprovider.DataProviderData
 import org.wfanet.measurement.duchy.deploy.common.postgres.testing.Schemata.DUCHY_CHANGELOG_PATH
 import org.wfanet.measurement.edpaggregator.ModelLineCutover
@@ -86,12 +105,17 @@ import org.wfanet.measurement.edpaggregator.StorageConfig
 import org.wfanet.measurement.edpaggregator.client.LabeledImpressionWriter
 import org.wfanet.measurement.edpaggregator.dataavailability.DataAvailabilitySyncLeaseRunner
 import org.wfanet.measurement.edpaggregator.dataavailability.GrpcDataAvailabilitySyncLeaseClient
-import org.wfanet.measurement.edpaggregator.resultsfulfiller.ImpressionDataSourceProvider
-import org.wfanet.measurement.edpaggregator.resultsfulfiller.ModelLineDataSource
+import org.wfanet.measurement.edpaggregator.requisitionfetcher.RequisitionFetcher
+import org.wfanet.measurement.edpaggregator.requisitionfetcher.RequisitionGrouperByReportId
+import org.wfanet.measurement.edpaggregator.requisitionfetcher.RequisitionsValidator
+import org.wfanet.measurement.edpaggregator.requisitionfetcher.SecureComputationRequisitionWorkItemDispatcher
 import org.wfanet.measurement.edpaggregator.resultsfulfiller.ModelLineInfo
-import org.wfanet.measurement.edpaggregator.testing.ResultsFulfillerTestHelper
+import org.wfanet.measurement.edpaggregator.resultsfulfiller.ResultsFulfillerApp
+import org.wfanet.measurement.edpaggregator.resultsfulfiller.ResultsFulfillerMetrics
+import org.wfanet.measurement.edpaggregator.resultsfulfiller.testing.TestRequisitionStubFactory
 import org.wfanet.measurement.edpaggregator.v1alpha.BlobDetails
 import org.wfanet.measurement.edpaggregator.v1alpha.DataAvailabilitySyncLeaseServiceGrpcKt.DataAvailabilitySyncLeaseServiceCoroutineStub
+import org.wfanet.measurement.edpaggregator.v1alpha.GroupedRequisitions
 import org.wfanet.measurement.edpaggregator.v1alpha.ImpressionMetadataServiceGrpcKt
 import org.wfanet.measurement.edpaggregator.v1alpha.LabeledImpressionKt
 import org.wfanet.measurement.edpaggregator.v1alpha.ListImpressionMetadataRequest
@@ -99,19 +123,25 @@ import org.wfanet.measurement.edpaggregator.v1alpha.ListImpressionMetadataRespon
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUpload
 import org.wfanet.measurement.edpaggregator.v1alpha.RawImpressionUploadModelLine
 import org.wfanet.measurement.edpaggregator.v1alpha.RequisitionMetadataServiceGrpcKt.RequisitionMetadataServiceCoroutineStub
+import org.wfanet.measurement.edpaggregator.v1alpha.ResultsFulfillerParams
 import org.wfanet.measurement.edpaggregator.v1alpha.copy
 import org.wfanet.measurement.edpaggregator.v1alpha.labeledImpression
 import org.wfanet.measurement.eventdataprovider.requisition.v2alpha.common.InMemoryVidIndexMap
 import org.wfanet.measurement.integration.common.ALL_DUCHY_NAMES
 import org.wfanet.measurement.integration.common.IMPRESSION_QUALIFICATION_FILTER_MAPPING
+import org.wfanet.measurement.integration.common.InProcessSecureComputationPublicApi
+import org.wfanet.measurement.integration.common.getResultsFulfillerParams
 import org.wfanet.measurement.integration.common.loadEncryptionPrivateKey
 import org.wfanet.measurement.integration.common.loadSigningKey
 import org.wfanet.measurement.integration.common.reporting.v2.InProcessLifeOfAReportIntegrationTest
 import org.wfanet.measurement.integration.deploy.common.postgres.PostgresDuchyDependencyProviderRule
 import org.wfanet.measurement.integration.deploy.gcloud.InternalReportingServicesProviderRule
 import org.wfanet.measurement.integration.deploy.gcloud.KingdomDataServicesProviderRule
+import org.wfanet.measurement.integration.deploy.gcloud.SecureComputationServicesProviderRule
 import org.wfanet.measurement.integration.deploy.gcloud.SpannerAccessServicesFactory
 import org.wfanet.measurement.internal.reporting.v2.getBasicReportRequest as internalGetBasicReportRequest
+import org.wfanet.measurement.queue.MessageConsumer
+import org.wfanet.measurement.queue.QueueSubscriber
 import org.wfanet.measurement.reporting.deploy.v2.postgres.testing.Schemata.REPORTING_CHANGELOG_PATH
 import org.wfanet.measurement.reporting.service.api.v2alpha.BasicReportKey
 import org.wfanet.measurement.reporting.service.api.v2alpha.ReportKey
@@ -128,8 +158,19 @@ import org.wfanet.measurement.reporting.v2alpha.reportingInterval
 import org.wfanet.measurement.reporting.v2alpha.reportingUnit
 import org.wfanet.measurement.reporting.v2alpha.resultGroupMetricSpec
 import org.wfanet.measurement.reporting.v2alpha.resultGroupSpec
+import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItem
+import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItemAttemptsGrpcKt.WorkItemAttemptsCoroutineStub
+import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItemsGrpcKt.WorkItemsCoroutineStub
+import org.wfanet.measurement.securecomputation.controlplane.v1alpha.getWorkItemRequest
+import org.wfanet.measurement.securecomputation.service.internal.QueueMapping
+import org.wfanet.measurement.securecomputation.service.internal.WorkItemPublisher
+import org.wfanet.measurement.storage.SelectedStorageClient
+import org.wfanet.measurement.storage.StorageClient
+import org.wfanet.measurement.storage.filesystem.FileSystemStorageClient
 
-/** Operator comparison through the VID pipeline and public Reporting APIs before cutover. */
+/**
+ * Operator comparison through the VID pipeline, persisted fulfillment, and public Reporting APIs.
+ */
 class VidLabelingOperatorComparisonIntegrationTest :
   InProcessLifeOfAReportIntegrationTest(
     KingdomDataServicesProviderRule(spannerEmulator),
@@ -146,7 +187,7 @@ class VidLabelingOperatorComparisonIntegrationTest :
   ) {
 
   @Test
-  fun `operator compares native PROD and DEV pipeline sources before future cutover`() =
+  fun `operator compares PROD and DEV across a cutover using persisted fulfillment work`() =
     runBlocking {
       inProcessCmmsComponents.stopEdpSimulators()
       val eventGroup = listEventGroups().first()
@@ -187,7 +228,7 @@ class VidLabelingOperatorComparisonIntegrationTest :
             }
           }
         )
-      val legacy = createLine(ModelLine.Type.PROD)
+      val external = createLine(ModelLine.Type.PROD)
       val replacement = createLine(ModelLine.Type.PROD)
       val dev = createLine(ModelLine.Type.DEV)
       val populationProvider =
@@ -210,7 +251,7 @@ class VidLabelingOperatorComparisonIntegrationTest :
               modelRelease = modelRelease { population = comparisonPopulation.name }
             }
           )
-      for (line in listOf(legacy, replacement, dev)) {
+      for (line in listOf(external, replacement, dev)) {
         ModelRolloutsCoroutineStub(inProcessCmmsComponents.kingdom.publicApiChannel)
           .withPrincipalName(inProcessCmmsComponents.modelProviderResourceName)
           .createModelRollout(
@@ -228,19 +269,26 @@ class VidLabelingOperatorComparisonIntegrationTest :
           )
       }
 
+      // A valid external ID deliberately absent from CMMS.
+      val historical = "$modelSuite/modelLines/AAAAAAAAAGQ"
+      val missingLine =
+        assertFailsWith<StatusException> {
+          modelLines.getModelLine(getModelLineRequest { name = historical })
+        }
+      assertThat(missingLine.status.code).isEqualTo(Status.Code.NOT_FOUND)
       val cutover =
         ModelLineCutover(
-          legacy.name,
-          legacy.name,
+          external.name,
+          historical,
           replacement.name,
-          FIRST_DATE.plusYears(10),
-          FIRST_DATE.plusYears(10).plusDays(2),
+          FIRST_DATE.plusDays(2),
+          FIRST_DATE.plusDays(4),
           Duration.ofDays(2),
         )
       val pipeline =
         ComparisonPipeline(
           dataProvider.name,
-          legacy.name,
+          historical,
           replacement.name,
           dev.name,
           cutover,
@@ -270,41 +318,25 @@ class VidLabelingOperatorComparisonIntegrationTest :
                 }
             }
           )
-        pipeline.exerciseAvailability {
+        pipeline.exerciseAvailability { prodEnd, devEnd ->
           val current =
             DataProvidersCoroutineStub(inProcessCmmsComponents.kingdom.publicApiChannel)
               .withPrincipalName(dataProvider.name)
               .getDataProvider(getDataProviderRequest { name = dataProvider.name })
               .dataAvailabilityIntervalsList
               .associate { it.key to it.value }
-          assertThat(current.keys).containsExactly(legacy.name, dev.name)
+          assertThat(current.keys).containsExactly(external.name, dev.name)
+          for (coverage in current.values) {
+            assertThat(coverage.startTime.toInstant()).isEqualTo(FIRST_DATE.atUtcMidnight())
+          }
+          assertThat(current.getValue(external.name).endTime.toInstant())
+            .isEqualTo(prodEnd.atUtcMidnight())
           assertThat(current.getValue(dev.name).endTime.toInstant())
-            .isEqualTo(FIRST_DATE.plusDays(1).atStartOfDay(ZoneOffset.UTC).toInstant())
-          assertThat(current.getValue(legacy.name).endTime.toInstant())
-            .isEqualTo(FIRST_DATE.plusDays(3).atStartOfDay(ZoneOffset.UTC).toInstant())
+            .isEqualTo(devEnd.atUtcMidnight())
         }
-        val availability =
-          DataProvidersCoroutineStub(inProcessCmmsComponents.kingdom.publicApiChannel)
-            .withPrincipalName(dataProvider.name)
-            .getDataProvider(getDataProviderRequest { name = dataProvider.name })
-        assertThat(availability.dataAvailabilityIntervalsList.map { it.key })
-          .containsExactly(legacy.name, dev.name)
 
         val template =
           buildCreateBasicReportRequest(listOf(eventGroup)).basicReport.copy {
-            reportingInterval = reportingInterval {
-              reportStart = dateTime {
-                year = FIRST_DATE.year
-                month = FIRST_DATE.monthValue
-                day = FIRST_DATE.dayOfMonth
-                timeZone = timeZone { id = "UTC" }
-              }
-              reportEnd = date {
-                year = FIRST_DATE.year
-                month = FIRST_DATE.monthValue
-                day = FIRST_DATE.plusDays(2).dayOfMonth
-              }
-            }
             resultGroupSpecs += resultGroupSpec {
               title = "comparison"
               reportingUnit = reportingUnit { components += dataProvider.name }
@@ -313,44 +345,75 @@ class VidLabelingOperatorComparisonIntegrationTest :
               resultGroupMetricSpec = resultGroupMetricSpec {
                 reportingUnit =
                   ResultGroupMetricSpecKt.reportingUnitMetricSetSpec {
-                    nonCumulative = ResultGroupMetricSpecKt.basicMetricSetSpec { reach = true }
+                    nonCumulative =
+                      ResultGroupMetricSpecKt.basicMetricSetSpec {
+                        reach = true
+                        impressions = true
+                      }
                   }
               }
             }
           }
-        suspend fun createReport(id: String, line: String): BasicReport =
+        suspend fun createReport(id: String, line: String, start: LocalDate): BasicReport =
           publicBasicReportsClient
             .withCallCredentials(credentials)
             .createBasicReport(
               createBasicReportRequest {
                 parent = inProcessCmmsComponents.getMeasurementConsumerData().name
                 basicReportId = id
-                basicReport = template.copy { modelLine = line }
+                basicReport =
+                  template.copy {
+                    modelLine = line
+                    reportingInterval = reportingInterval {
+                      reportStart = dateTime {
+                        year = start.year
+                        month = start.monthValue
+                        day = start.dayOfMonth
+                        timeZone = timeZone { this.id = "UTC" }
+                      }
+                      reportEnd = start.plusDays(2).toDate()
+                    }
+                  }
               }
             )
-        val prod = createReport("operator-prod", legacy.name)
-        val comparison = createReport("operator-dev", dev.name)
-        assertThat(prod.effectiveModelLine).isEqualTo(legacy.name)
-        assertThat(comparison.effectiveModelLine).isEqualTo(dev.name)
-        assertThat(prod.reportingInterval).isEqualTo(comparison.reportingInterval)
-        assertThat(prod.resultGroupSpecsList).isEqualTo(comparison.resultGroupSpecsList)
 
-        val measurements = listMeasurements()
-        val byLine = measurements.groupBy { it.measurementSpec.unpack<MeasurementSpec>().modelLine }
-        assertThat(byLine.keys).containsExactly(legacy.name, dev.name)
-        pipeline.fulfillReports(
-          providerData,
-          inProcessCmmsComponents.kingdom.publicApiChannel,
-          legacy.name,
-          replacement.name,
-          dev.name,
-          cutover,
-        )
-        assertThat(pipeline.selectedSources).containsExactly(legacy.name, replacement.name)
-        assertThat(pipeline.nativeReadSources).containsExactly(legacy.name, replacement.name)
-        assertThat(pipeline.fulfilledModelLines).containsExactly(legacy.name, dev.name)
-        val prodResources = computationResources(prod)
-        val devResources = computationResources(comparison)
+        val kingdomChannel = inProcessCmmsComponents.kingdom.publicApiChannel
+        val fetcher = pipeline.createFetcher(providerData, displayName, kingdomChannel)
+        val startDates =
+          listOf(
+            "before" to cutover.cutoverDate.minusDays(1),
+            "at" to cutover.cutoverDate,
+            "after" to cutover.cutoverDate.plusDays(1),
+          )
+        val resourcesByReport = mutableMapOf<Pair<String, String>, ComputationResources>()
+        for ((period, start) in startDates) {
+          for ((id, line) in listOf("prod" to external.name, "dev" to dev.name)) {
+            val report = createReport("operator-$id-$period", line, start)
+            assertThat(report.effectiveModelLine).isEqualTo(line)
+            val readsHistorical = line == external.name && period == "before"
+            val selected = if (readsHistorical) historical else replacement.name
+            val lookups =
+              if (line == external.name && !readsHistorical) {
+                listOf(replacement.name, external.name)
+              } else {
+                listOf(line)
+              }
+            pipeline.fulfillReport(
+              fetcher,
+              kingdomChannel,
+              line,
+              selected,
+              lookups,
+              start,
+              providerData,
+            )
+            resourcesByReport[id to period] =
+              computationResources(report, expectedImpressions = if (readsHistorical) 4L else 2L)
+          }
+        }
+
+        val prodResources = resourcesByReport.getValue("prod" to "before")
+        val devResources = resourcesByReport.getValue("dev" to "before")
         assertThat(prodResources.specs).isNotEmpty()
         assertThat(devResources.specs).isNotEmpty()
         assertThat(prodResources.specs.intersect(devResources.specs)).isEmpty()
@@ -360,7 +423,8 @@ class VidLabelingOperatorComparisonIntegrationTest :
         assertThat(prodResources.measurements).isNotEmpty()
         assertThat(devResources.measurements).isNotEmpty()
         assertThat(prodResources.measurements.intersect(devResources.measurements)).isEmpty()
-        for ((resources, line) in listOf(prodResources to legacy.name, devResources to dev.name)) {
+        for ((resources, line) in
+          listOf(prodResources to external.name, devResources to dev.name)) {
           for (name in resources.specs) {
             val spec =
               publicMetricCalculationSpecsClient
@@ -395,7 +459,10 @@ class VidLabelingOperatorComparisonIntegrationTest :
     val measurements: Set<String>,
   )
 
-  private suspend fun computationResources(basicReport: BasicReport): ComputationResources {
+  private suspend fun computationResources(
+    basicReport: BasicReport,
+    expectedImpressions: Long,
+  ): ComputationResources {
     val key = checkNotNull(BasicReportKey.fromName(basicReport.name))
     val internal =
       reportingServer.internalBasicReportsClient.getBasicReport(
@@ -414,13 +481,18 @@ class VidLabelingOperatorComparisonIntegrationTest :
         .map { it.metric }
         .toSet()
     val measurementNames = mutableSetOf<String>()
+    val impressionCounts = mutableListOf<Long>()
     for (name in metricNames) {
       val metric =
         publicMetricsClient
           .withCallCredentials(credentials)
           .getMetric(getMetricRequest { this.name = name })
       measurementNames += metric.result.cmmsMeasurementsList
+      if (metric.result.hasImpressionCount()) {
+        impressionCounts += metric.result.impressionCount.value
+      }
     }
+    assertThat(impressionCounts).containsExactly(expectedImpressions)
     return ComputationResources(
       report.reportingMetricEntriesList.flatMap { it.value.metricCalculationSpecsList }.toSet(),
       metricNames,
@@ -430,7 +502,7 @@ class VidLabelingOperatorComparisonIntegrationTest :
 
   private class ComparisonPipeline(
     dataProviderName: String,
-    private val legacy: String,
+    private val historical: String,
     private val replacement: String,
     private val dev: String,
     private val cutover: ModelLineCutover,
@@ -445,7 +517,7 @@ class VidLabelingOperatorComparisonIntegrationTest :
         eventTemplateFieldMapping = mapOf("display.viewable_fraction" to "viewable_fraction"),
         fixedDoubleColumns = mapOf("viewable_fraction" to 1.0),
         includeDefaultModelLines = false,
-        externalModelLines = setOf(legacy),
+        externalModelLines = setOf(historical),
         publishAvailability = publishAvailability,
         extraModelLines =
           listOf(
@@ -463,11 +535,33 @@ class VidLabelingOperatorComparisonIntegrationTest :
         modelLineMap = mapOf(replacement to listOf(dev)),
       )
     ) {
-    val selectedSources = mutableSetOf<String>()
-    val nativeReadSources = mutableSetOf<String>()
-    val fulfilledModelLines = mutableSetOf<String>()
-    val lastPublication: ReplaceDataAvailabilityIntervalsRequest
-      get() = dataProvidersService.requests.last()
+    private val nativeReadSources = mutableSetOf<String>()
+    private val publishedWork = Channel<WorkItem>(Channel.UNLIMITED)
+    private val fulfillmentServices =
+      SecureComputationServicesProviderRule(
+        workItemPublisher =
+          object : WorkItemPublisher {
+            override suspend fun publishMessage(queueName: String, message: Message) {
+              check(queueName == FULFILLMENT_QUEUE)
+              publishedWork.send(message as WorkItem)
+            }
+          },
+        queueMapping =
+          QueueMapping(
+            QueuesConfig.newBuilder()
+              .addQueueInfos(
+                QueuesConfig.QueueInfo.newBuilder()
+                  .setQueueResourceId(FULFILLMENT_QUEUE)
+                  .setAppParamsTypeUrl(
+                    Any.pack(ResultsFulfillerParams.getDefaultInstance()).typeUrl
+                  )
+              )
+              .build()
+          ),
+        emulatorDatabaseAdmin = spannerEmulator,
+      )
+    private val fulfillmentApi = InProcessSecureComputationPublicApi({ fulfillmentServices.value })
+    private val fulfillmentItems by lazy { WorkItemsCoroutineStub(fulfillmentApi.publicApiChannel) }
 
     private val readServer = GrpcTestServerRule {
       addService(
@@ -483,7 +577,7 @@ class VidLabelingOperatorComparisonIntegrationTest :
     }
 
     fun run(block: suspend () -> Unit) {
-      chainRulesSequentially(ruleChain, readServer)
+      chainRulesSequentially(ruleChain, readServer, fulfillmentServices, fulfillmentApi)
         .apply(
           object : Statement() {
             override fun evaluate() {
@@ -500,42 +594,42 @@ class VidLabelingOperatorComparisonIntegrationTest :
         .evaluate()
     }
 
-    suspend fun exerciseAvailability(onGap: suspend () -> Unit) {
-      for (day in 0..2) writeLegacy(FIRST_DATE.plusDays(day.toLong()))
+    suspend fun exerciseAvailability(
+      assertPublishedThrough: suspend (LocalDate, LocalDate) -> Unit
+    ) {
+      for (day in 0..1) writeLegacy(FIRST_DATE.plusDays(day.toLong()))
       uploadReplacement(0)
-      val third = uploadReplacement(2)
-      val entries = lastPublication.dataAvailabilityIntervalsList.associate { it.key to it.value }
-      assertThat(entries.keys).containsExactly(legacy, dev)
-      assertThat(entries.getValue(legacy).endTime.toInstant())
-        .isEqualTo(FIRST_DATE.plusDays(3).atStartOfDay(ZoneOffset.UTC).toInstant())
-      assertThat(entries.getValue(dev).endTime.toInstant())
-        .isEqualTo(FIRST_DATE.plusDays(1).atStartOfDay(ZoneOffset.UTC).toInstant())
-      onGap()
-      val artifacts = snapshotOutputArtifacts(listMetadata())
+      // PROD's historical coverage is ahead of DEV's independent replacement coverage.
+      assertPublishedThrough(cutover.cutoverDate, FIRST_DATE.plusDays(1))
       uploadReplacement(1)
+      assertPublishedThrough(cutover.cutoverDate, cutover.cutoverDate)
+
+      for (day in 2..4) writeLegacy(FIRST_DATE.plusDays(day.toLong()))
+      uploadReplacement(2)
+      assertPublishedThrough(FIRST_DATE.plusDays(3), FIRST_DATE.plusDays(3))
+      val beyondGap = uploadReplacement(4)
+      // Output after the gap must not make either public identity advertise incomplete coverage.
+      assertPublishedThrough(FIRST_DATE.plusDays(3), FIRST_DATE.plusDays(3))
+
+      val artifacts = snapshotOutputArtifacts(listMetadata())
+      uploadReplacement(3)
       repeat(3) {
         buildVidLabelingMonitor().runDispatch()
         awaitPipelineIdle(allowFailures = true)
       }
-      assertThat(listModelLines(third.name).single().state)
+      assertThat(listModelLines(beyondGap.name).single().state)
         .isEqualTo(RawImpressionUploadModelLine.State.COMPLETED)
-      assertThat(
-          lastPublication.dataAvailabilityIntervalsList
-            .associate { it.key to it.value }
-            .getValue(dev)
-            .endTime
-            .toInstant()
-        )
-        .isEqualTo(FIRST_DATE.plusDays(3).atStartOfDay(ZoneOffset.UTC).toInstant())
+      assertPublishedThrough(FIRST_DATE.plusDays(5), FIRST_DATE.plusDays(5))
       assertThat(snapshotOutputArtifacts(listMetadata()).filterKeys { it in artifacts })
         .isEqualTo(artifacts)
-      assertThat(listMetadata().map { it.modelLine }.toSet()).containsExactly(legacy, replacement)
+      assertThat(listMetadata().map { it.modelLine }.toSet())
+        .containsExactly(historical, replacement)
       assertThat(listUploads().flatMap { listModelLines(it.name) }.map { it.cmmsModelLine }.toSet())
         .containsExactly(replacement)
     }
 
     private suspend fun writeLegacy(date: LocalDate) {
-      val folder = "$externalOutputPrefix/model-line/${legacy.substringAfterLast('/')}/$date"
+      val folder = "$externalOutputPrefix/model-line/${historical.substringAfterLast('/')}/$date"
       val blobUri = "$folder/impressions.enc.recordio"
       val sidecar = "$folder/metadata.binpb"
       val impressions =
@@ -557,7 +651,7 @@ class VidLabelingOperatorComparisonIntegrationTest :
           blobUri.replace("gs://", "file:///"),
           sidecar.replace("gs://", "file:///"),
           kekUri,
-          legacy,
+          historical,
           interval {
             startTime = date.atStartOfDay(ZoneOffset.UTC).toInstant().toProtoTime()
             endTime = date.plusDays(1).atStartOfDay(ZoneOffset.UTC).toInstant().toProtoTime()
@@ -603,14 +697,125 @@ class VidLabelingOperatorComparisonIntegrationTest :
       return upload
     }
 
-    suspend fun fulfillReports(
+    private val aliases: Map<String, String>
+      get() = mapOf(cutover.externalModelLine to historical, dev to replacement)
+
+    fun createFetcher(
       provider: DataProviderData,
-      kingdomChannel: io.grpc.Channel,
-      l1: String,
-      r1: String,
-      d1: String,
-      cutover: ModelLineCutover,
+      displayName: String,
+      kingdomChannel: GrpcChannel,
+    ): RequisitionFetcher {
+      val params =
+        getResultsFulfillerParams(
+            edpDisplayName = displayName,
+            edpResourceName = provider.name,
+            edpCertificateKey = provider.certificateKey,
+            labeledImpressionBlobUriPrefix = "file:///",
+            noiseType = ResultsFulfillerParams.NoiseParams.NoiseType.NONE,
+            supportedMultiPartyNoiseTypes = emptyList(),
+            eventGroupReferenceIdEntityKeyMapping = null,
+            wholeBlobEntityTypes = emptySet(),
+          )
+          .toBuilder()
+          .putAllModelLineMap(aliases)
+          .putModelLineDataSources(
+            historical,
+            ResultsFulfillerParams.ModelLineDataSource.newBuilder()
+              .setBlobUriPrefix(externalOutputPrefix)
+              .setValidEndDate(cutover.legacyRequiredThroughDate.toDate())
+              .build(),
+          )
+          .putModelLineDataSources(
+            replacement,
+            ResultsFulfillerParams.ModelLineDataSource.newBuilder()
+              .setBlobUriPrefix(outputPrefix)
+              .setValidStartDate(cutover.cutoverDate.toDate())
+              .build(),
+          )
+          .build()
+      val dispatcher =
+        SecureComputationRequisitionWorkItemDispatcher(
+          workItemsStub = fulfillmentItems,
+          queue = FULFILLMENT_QUEUE,
+          resultsFulfillerParams = params,
+          controlPlaneThrottler = FakeThrottler(),
+        )
+      val requisitions = RequisitionsCoroutineStub(kingdomChannel).withPrincipalName(provider.name)
+      val validator =
+        RequisitionsValidator(provider.privateEncryptionKey, allowMixedEventGroupSelectors = false)
+      val directory = tempFolder.newFolder("comparison-requisitions")
+      return RequisitionFetcher(
+        requisitionsStub = requisitions,
+        requisitionMetadataStub = RequisitionMetadataServiceCoroutineStub(edpaPublicServer.channel),
+        storageClient = FileSystemStorageClient(directory),
+        dataProviderName = provider.name,
+        directStoragePathPrefix = "groups",
+        blobUriPrefix = "file://${directory.absolutePath}",
+        requisitionValidator = validator,
+        requisitionGrouper =
+          RequisitionGrouperByReportId(
+            validator,
+            requisitions,
+            EventGroupsCoroutineStub(kingdomChannel).withPrincipalName(provider.name),
+            FakeThrottler(),
+            FakeThrottler(),
+          ),
+        metadataThrottler = FakeThrottler(),
+        kingdomListThrottler = FakeThrottler(),
+        workItemDispatcher = dispatcher,
+        requisitionRefusalDuration = RequisitionFetcher.DEFAULT_REQUISITION_REFUSAL_DURATION,
+        clock = Clock.systemUTC(),
+        modelLineCutovers = listOf(cutover),
+        legacyModelLineMap = aliases,
+      )
+    }
+
+    suspend fun fulfillReport(
+      fetcher: RequisitionFetcher,
+      kingdomChannel: GrpcChannel,
+      externalLine: String,
+      selected: String,
+      expectedLookups: List<String>,
+      reportStart: LocalDate,
+      provider: DataProviderData,
     ) {
+      fetcher.fetchAndStoreRequisitions()
+      val published = withTimeout(60_000L) { publishedWork.receive() }
+      val saved = fulfillmentItems.getWorkItem(getWorkItemRequest { name = published.name })
+      assertThat(saved.state).isEqualTo(WorkItem.State.QUEUED)
+      assertThat(published.workItemParams).isEqualTo(saved.workItemParams)
+      val workParams = saved.workItemParams.unpack(WorkItem.WorkItemParams::class.java)
+      assertThat(workParams.appParams.unpack(ResultsFulfillerParams::class.java).modelLineMapMap)
+        .containsExactlyEntriesIn(aliases)
+      val uri = SelectedStorageClient.parseBlobUri(workParams.dataPathParams.dataPath)
+      val grouped =
+        Any.parseFrom(
+            checkNotNull(SelectedStorageClient(uri, File("/")).getBlob(uri.key)).read().flatten()
+          )
+          .unpack(GroupedRequisitions::class.java)
+      assertThat(grouped.modelLine).isEqualTo(externalLine)
+      assertThat(grouped.selectedModelLine).isEqualTo(selected)
+      assertThat(grouped.reportInterval.startTime.toInstant())
+        .isEqualTo(reportStart.atUtcMidnight())
+
+      val lookups = mutableListOf<String>()
+      val observedChannel =
+        ClientInterceptors.intercept(
+          kingdomChannel,
+          object : ClientInterceptor {
+            override fun <ReqT, RespT> interceptCall(
+              method: MethodDescriptor<ReqT, RespT>,
+              callOptions: CallOptions,
+              next: GrpcChannel,
+            ): ClientCall<ReqT, RespT> =
+              object : SimpleForwardingClientCall<ReqT, RespT>(next.newCall(method, callOptions)) {
+                override fun sendMessage(message: ReqT) {
+                  if (message is GetModelLineRequest) lookups += message.name
+                  super.sendMessage(message)
+                }
+              }
+          },
+        )
       val modelInfo =
         ModelLineInfo(
           comparisonPopulationSpec,
@@ -618,41 +823,114 @@ class VidLabelingOperatorComparisonIntegrationTest :
           InMemoryVidIndexMap.build(comparisonPopulationSpec),
           localAlias = null,
         )
-      val groupCount =
-        ResultsFulfillerTestHelper.fulfillTestRequisitions(
-          provider,
-          kingdomChannel,
-          RequisitionMetadataServiceCoroutineStub(edpaPublicServer.channel),
-          ImpressionDataSourceProvider(
+      val subscriber = SingleWorkItemSubscriber(published)
+      val markerPrefixes = mutableListOf<String>()
+      nativeReadSources.clear()
+      // This worker is constructed only after persistence and receives no alias map at startup.
+      val app =
+        ResultsFulfillerApp(
+          subscriptionId = FULFILLMENT_QUEUE,
+          queueSubscriber = subscriber,
+          parser = WorkItem.parser(),
+          workItemsClient = fulfillmentItems,
+          workItemAttemptsClient = WorkItemAttemptsCoroutineStub(fulfillmentApi.publicApiChannel),
+          requisitionMetadataStub =
+            RequisitionMetadataServiceCoroutineStub(edpaPublicServer.channel),
+          impressionMetadataStub =
             ImpressionMetadataServiceGrpcKt.ImpressionMetadataServiceCoroutineStub(
               readServer.channel
             ),
-            providerName,
-            StorageConfig(rootDirectory = File("/")),
-            modelLineDataSources =
-              mapOf(
-                l1 to ModelLineDataSource(externalOutputPrefix, null, null),
-                r1 to ModelLineDataSource(outputPrefix, null, null),
-              ),
-            modelLineStorageClientFactory = { metadataStorage },
-          ),
-          mapOf(l1 to modelInfo, r1 to modelInfo, d1 to modelInfo.copy(localAlias = r1)),
-          kmsClient,
-          tempFolder.newFolder("comparison-requisitions"),
-          java.time.Clock.systemUTC(),
-          cutovers = listOf(cutover),
-          aliases = mapOf(d1 to r1),
-          onSelectedSource = { selectedSources += it },
-        ) { measurementSpec, _, frequencyVector ->
-          assertThat(frequencyVector.getTotalUncappedImpressions())
-            .isEqualTo(if (measurementSpec.modelLine == l1) 4L else 2L)
-          fulfilledModelLines += measurementSpec.modelLine
-        }
-      assertThat(groupCount).isEqualTo(2)
+          requisitionStubFactory = TestRequisitionStubFactory(observedChannel, emptyMap()),
+          kmsClients = mapOf(provider.name to kmsClient),
+          trusTeeConfigs = emptyMap(),
+          getImpressionsMetadataStorageConfig = { StorageConfig(rootDirectory = File("/")) },
+          getImpressionsStorageConfig = { StorageConfig(rootDirectory = File("/")) },
+          getRequisitionsStorageConfig = { StorageConfig(rootDirectory = File("/")) },
+          modelLineInfoMap =
+            listOf(cutover.externalModelLine, historical, replacement, dev).associateWith {
+              modelInfo
+            },
+          requisitionsThrottler = FakeThrottler(),
+          kingdomThrottler = FakeThrottler(),
+          metrics = ResultsFulfillerMetrics.create(),
+          logMeasurementValues = false,
+          dataProvidersWithTrusTeeV2ClippingMetric = emptySet(),
+          modelLineStorageClientFactory = { _, _ ->
+            object : StorageClient by metadataStorage {
+              override suspend fun listBlobs(prefix: String?) =
+                metadataStorage.listBlobs(prefix).also { markerPrefixes += checkNotNull(prefix) }
+            }
+          },
+        )
+      withTimeout(60_000L) { app.run() }
+      assertThat(subscriber.acknowledged).isTrue()
+      assertThat(fulfillmentItems.getWorkItem(getWorkItemRequest { name = saved.name }).state)
+        .isEqualTo(WorkItem.State.SUCCEEDED)
+      assertThat(lookups).containsExactlyElementsIn(expectedLookups)
+      assertThat(nativeReadSources).containsExactly(selected)
+      if (externalLine == cutover.externalModelLine) {
+        val prefix = if (selected == historical) externalOutputPrefix else outputPrefix
+        val modelDirectory = "model-line/${selected.substringAfterLast('/')}"
+        val markerRoot = SelectedStorageClient.parseBlobUri(prefix).key.trimEnd('/')
+        assertThat(markerPrefixes)
+          .containsExactly(
+            "$markerRoot/$modelDirectory/$reportStart/",
+            "$markerRoot/$modelDirectory/${reportStart.plusDays(1)}/",
+          )
+      } else {
+        assertThat(markerPrefixes).isEmpty()
+      }
     }
   }
 
+  private class SingleWorkItemSubscriber(private val workItem: WorkItem) : QueueSubscriber {
+    var acknowledged = false
+      private set
+
+    override fun <T : Message> subscribe(
+      subscriptionId: String,
+      parser: Parser<T>,
+    ): ReceiveChannel<QueueSubscriber.QueueMessage<T>> {
+      check(subscriptionId == FULFILLMENT_QUEUE)
+      val consumer =
+        object : MessageConsumer {
+          override fun ack() {
+            acknowledged = true
+          }
+
+          override fun nack() {
+            error("Fulfillment nacked ${workItem.name}")
+          }
+        }
+      return Channel<QueueSubscriber.QueueMessage<T>>(1).apply {
+        check(
+          trySend(
+              QueueSubscriber.QueueMessage(
+                parser.parseFrom(workItem.toByteString()),
+                workItem.name,
+                consumer,
+              )
+            )
+            .isSuccess
+        )
+        close()
+      }
+    }
+
+    override fun close() {}
+  }
+
   companion object {
+    private const val FULFILLMENT_QUEUE = "operator-comparison-fulfillment"
+
+    private fun LocalDate.atUtcMidnight() = atStartOfDay(ZoneOffset.UTC).toInstant()
+
+    private fun LocalDate.toDate() = date {
+      year = this@toDate.year
+      month = this@toDate.monthValue
+      day = this@toDate.dayOfMonth
+    }
+
     private val COMPARISON_POPULATION_SPEC = populationSpec {
       val demographics =
         listOf(
