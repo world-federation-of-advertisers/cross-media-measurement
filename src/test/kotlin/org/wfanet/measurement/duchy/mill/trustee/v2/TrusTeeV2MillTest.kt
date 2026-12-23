@@ -17,16 +17,27 @@
 package org.wfanet.measurement.duchy.mill.trustee.v2
 
 import com.google.common.truth.Truth.assertThat
+import com.google.crypto.tink.Aead
+import com.google.crypto.tink.BinaryKeysetWriter
+import com.google.crypto.tink.KeyTemplates
+import com.google.crypto.tink.KeysetHandle
+import com.google.crypto.tink.KmsClient
+import com.google.crypto.tink.StreamingAead
+import com.google.crypto.tink.aead.AeadConfig
+import com.google.crypto.tink.streamingaead.PredefinedStreamingAeadParameters
+import com.google.crypto.tink.streamingaead.StreamingAeadConfig
 import com.google.protobuf.Any as ProtoAny
 import com.google.protobuf.ByteString
 import com.google.protobuf.kotlin.toByteString
 import io.grpc.Status
 import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.time.Clock
 import java.time.Duration
 import kotlin.io.path.Path
 import kotlin.test.assertFailsWith
 import kotlinx.coroutines.runBlocking
+import org.junit.BeforeClass
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -34,7 +45,6 @@ import org.junit.runner.RunWith
 import org.junit.runners.JUnit4
 import org.mockito.kotlin.any
 import org.mockito.kotlin.argumentCaptor
-import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.stub
 import org.mockito.kotlin.times
@@ -44,16 +54,23 @@ import org.wfanet.measurement.api.v2alpha.CustomDirectMethodologyKt
 import org.wfanet.measurement.api.v2alpha.Measurement
 import org.wfanet.measurement.api.v2alpha.MeasurementKt
 import org.wfanet.measurement.api.v2alpha.ProtocolConfig
+import org.wfanet.measurement.api.v2alpha.TrusTeeV2FulfillmentSpec
 import org.wfanet.measurement.api.v2alpha.customDirectMethodology
 import org.wfanet.measurement.api.v2alpha.deterministicCount
 import org.wfanet.measurement.api.v2alpha.event_templates.testing.Person
 import org.wfanet.measurement.api.v2alpha.event_templates.testing.TestEvent
 import org.wfanet.measurement.api.v2alpha.event_templates.testing.person
 import org.wfanet.measurement.api.v2alpha.trusTeeV2FulfillmentSpec
+import org.wfanet.measurement.common.ProtoReflection
 import org.wfanet.measurement.common.crypto.SigningKeyHandle
 import org.wfanet.measurement.common.crypto.readCertificate
 import org.wfanet.measurement.common.crypto.readPrivateKey
 import org.wfanet.measurement.common.crypto.testing.TestData
+import org.wfanet.measurement.common.crypto.tink.ConfidentialSpaceToAwsWifCredentials
+import org.wfanet.measurement.common.crypto.tink.GCloudToAwsWifCredentials
+import org.wfanet.measurement.common.crypto.tink.GCloudWifCredentials
+import org.wfanet.measurement.common.crypto.tink.KmsClientFactory
+import org.wfanet.measurement.common.crypto.tink.testing.FakeKmsClient
 import org.wfanet.measurement.common.grpc.testing.GrpcTestServerRule
 import org.wfanet.measurement.common.grpc.testing.mockService
 import org.wfanet.measurement.common.identity.DuchyInfo
@@ -83,6 +100,7 @@ import org.wfanet.measurement.internal.duchy.RequisitionDetailsKt.RequisitionPro
 import org.wfanet.measurement.internal.duchy.RequisitionMetadata
 import org.wfanet.measurement.internal.duchy.computationDetails
 import org.wfanet.measurement.internal.duchy.config.RoleInComputation
+import org.wfanet.measurement.internal.duchy.encryptedMessage
 import org.wfanet.measurement.internal.duchy.externalRequisitionKey
 import org.wfanet.measurement.internal.duchy.populationSpec
 import org.wfanet.measurement.internal.duchy.protocol.TrusTeeV2.Stage
@@ -116,6 +134,8 @@ class TrusTeeV2MillTest {
   private val mockComputationStats: ComputationStatsCoroutineImplBase = mockService()
 
   private val fakeComputationDb = FakeComputationsDatabase()
+
+  private val fakeKmsClient: KmsClient = FakeKmsClient().also { it.setAead(KEK_URI, KEK_AEAD) }
 
   private lateinit var computationDataClients: ComputationDataClients
   private lateinit var requisitionStore: RequisitionStore
@@ -166,12 +186,22 @@ class TrusTeeV2MillTest {
       systemComputationLogEntriesClient = ComputationLogEntriesCoroutineStub(channel),
       computationStatsClient = ComputationStatsCoroutineStub(channel),
       workLockDuration = Duration.ofMinutes(5),
-      // Only plaintext vectors are read, so no KMS client is used.
       requisitionDecryptor =
         TrusTeeRequisitionDecryptor(
-          gcloudKmsClientFactory = mock(),
-          gcloudToAwsKmsClientFactory = mock(),
-          confidentialSpaceToAwsKmsClientFactory = mock(),
+          gcloudKmsClientFactory =
+            object : KmsClientFactory<GCloudWifCredentials> {
+              override fun getKmsClient(config: GCloudWifCredentials): KmsClient = fakeKmsClient
+            },
+          gcloudToAwsKmsClientFactory =
+            object : KmsClientFactory<GCloudToAwsWifCredentials> {
+              override fun getKmsClient(config: GCloudToAwsWifCredentials): KmsClient =
+                fakeKmsClient
+            },
+          confidentialSpaceToAwsKmsClientFactory =
+            object : KmsClientFactory<ConfidentialSpaceToAwsWifCredentials> {
+              override fun getKmsClient(config: ConfidentialSpaceToAwsWifCredentials): KmsClient =
+                fakeKmsClient
+            },
           attestationTokenPath = Path("attestation/token/path"),
         ),
       privacyParams = CellPrivacyParams(NoiseMechanism.NONE, resultMinimumThresholds = null),
@@ -336,6 +366,45 @@ class TrusTeeV2MillTest {
     assertThat(cell.impressionVariance).isEqualTo(0.0)
     assertThat(cell.reach).isEqualTo(EXPECTED_REACH)
   }
+
+  @Test
+  fun `computing decrypts fulfillment specs encrypted with their type URL`(): Unit = runBlocking {
+    addComputation(
+      Stage.COMPUTING,
+      VECTORS,
+      requisitions =
+        listOf(
+          encryptedSpecRequisition(0, exactCount(3L), FULFILLMENT_SPEC_TYPE_URL),
+          encryptedSpecRequisition(1, exactCount(5L), FULFILLMENT_SPEC_TYPE_URL),
+        ),
+    )
+
+    createMill().claimAndProcessWork()
+
+    val cell = capturedQueryResult().cellsList.single()
+    assertThat(cell.impressions).isEqualTo(8L)
+    assertThat(cell.reach).isEqualTo(EXPECTED_REACH)
+  }
+
+  @Test
+  fun `computing fails when a fulfillment spec is encrypted with empty associated data`(): Unit =
+    runBlocking {
+      addComputation(
+        Stage.COMPUTING,
+        VECTORS,
+        requisitions =
+          listOf(
+            // Encrypted the way the frequency vector is, with no associated data, and stored with
+            // an empty type URL.
+            encryptedSpecRequisition(0, exactCount(3L), associatedTypeUrl = ""),
+            requisition(1, vectorIndex = 1),
+          ),
+      )
+
+      createMill().claimAndProcessWork()
+
+      assertFailed()
+    }
 
   @Test
   fun `computing adds reported impression variances from different noise mechanisms`(): Unit =
@@ -590,6 +659,74 @@ class TrusTeeV2MillTest {
         noiseMechanism = ProtocolConfig.NoiseMechanism.NONE
         deterministicCount = deterministicCount {}
       }
+
+    private const val KEK_URI = FakeKmsClient.KEY_URI_PREFIX + "kek"
+    private lateinit var KEK_AEAD: Aead
+    private val FULFILLMENT_SPEC_TYPE_URL: String =
+      ProtoReflection.getTypeUrl(TrusTeeV2FulfillmentSpec.getDescriptor())
+
+    @JvmStatic
+    @BeforeClass
+    fun initTink() {
+      AeadConfig.register()
+      StreamingAeadConfig.register()
+      KEK_AEAD =
+        KeysetHandle.generateNew(KeyTemplates.get("AES128_GCM")).getPrimitive(Aead::class.java)
+    }
+
+    /**
+     * Returns a requisition of [DATA_PROVIDERS] entry [index], at vector index [index], with a
+     * plaintext vector and a fulfillment spec reporting [reportedImpressions]. The spec is
+     * encrypted under a new DEK with [associatedTypeUrl] as associated data, and is stored with
+     * that type URL.
+     */
+    private fun encryptedSpecRequisition(
+      index: Int,
+      reportedImpressions: Measurement.Result.Impression,
+      associatedTypeUrl: String,
+    ): RequisitionMetadata {
+      val dek: KeysetHandle =
+        KeysetHandle.generateNew(PredefinedStreamingAeadParameters.AES128_GCM_HKDF_4KB)
+      val spec = trusTeeV2FulfillmentSpec { impression = reportedImpressions }
+      val specCiphertext = ByteArrayOutputStream()
+      dek
+        .getPrimitive(StreamingAead::class.java)
+        .newEncryptingStream(specCiphertext, associatedTypeUrl.toByteArray(Charsets.UTF_8))
+        .use { it.write(spec.toByteArray()) }
+      val encryptedDek = ByteArrayOutputStream()
+      dek.write(BinaryKeysetWriter.withOutputStream(encryptedDek), KEK_AEAD)
+
+      val requisitionId = "requisition-$index"
+      return requisitionMetadata {
+        externalKey = externalRequisitionKey {
+          externalRequisitionId = requisitionId
+          requisitionFingerprint = ByteString.copyFromUtf8(requisitionId)
+        }
+        details = requisitionDetails {
+          vectorIndex = index
+          protocol =
+            RequisitionDetailsKt.requisitionProtocol {
+              trusTeeV2 =
+                RequisitionProtocolKt.trusTeeV2 {
+                  trusTee =
+                    RequisitionProtocolKt.trusTee {
+                      dataFormat = DataFormat.FREQUENCY_VECTOR
+                      encryptedDekCiphertext = encryptedDek.toByteArray().toByteString()
+                      kmsKekUri = KEK_URI
+                      workloadIdentityProvider = "workloadIdentityProvider"
+                      impersonatedServiceAccount = "serviceAccount"
+                    }
+                  dataProviderResourceId = DATA_PROVIDERS[index]
+                  encryptedFulfillmentSpec = encryptedMessage {
+                    ciphertext = specCiphertext.toByteArray().toByteString()
+                    typeUrl = associatedTypeUrl
+                  }
+                }
+            }
+        }
+        path = RequisitionBlobContext(GLOBAL_ID, requisitionId).blobKey
+      }
+    }
 
     /**
      * Returns a plaintext requisition of [DATA_PROVIDERS] entry [index], at [vectorIndex], with

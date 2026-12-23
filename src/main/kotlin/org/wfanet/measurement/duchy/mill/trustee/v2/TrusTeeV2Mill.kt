@@ -27,6 +27,7 @@ import org.wfanet.measurement.api.v2alpha.Measurement.Result.MultiMeasurementRes
 import org.wfanet.measurement.api.v2alpha.MeasurementKt
 import org.wfanet.measurement.api.v2alpha.ProtocolConfig
 import org.wfanet.measurement.api.v2alpha.TrusTeeV2FulfillmentSpec
+import org.wfanet.measurement.common.ProtoReflection
 import org.wfanet.measurement.common.crypto.SigningKeyHandle
 import org.wfanet.measurement.computation.DeterministicTruncatedLaplaceParams
 import org.wfanet.measurement.duchy.db.computation.ComputationDataClients
@@ -215,13 +216,14 @@ class TrusTeeV2Mill(
         RequisitionDetails.RequisitionProtocol.TrusTeeV2.SpecCase.FULFILLMENT_SPEC ->
           TrusTeeV2FulfillmentSpec.parseFrom(protocol.fulfillmentSpec)
         RequisitionDetails.RequisitionProtocol.TrusTeeV2.SpecCase.ENCRYPTED_FULFILLMENT_SPEC -> {
-          val encrypted = protocol.encryptedFulfillmentSpec
-          // The DataProvider binds the ciphertext to the message type as associated data.
+          // The DataProvider binds the ciphertext to the message type as associated data. The
+          // associated data comes from the expected type rather than the stored type URL, so that
+          // a ciphertext without it, such as the frequency vector, cannot pass as the spec.
           TrusTeeV2FulfillmentSpec.parseFrom(
             requisitionDecryptor.decrypt(
               protocol.trusTee,
-              encrypted.ciphertext,
-              associatedData = encrypted.typeUrl.toByteArray(Charsets.UTF_8),
+              protocol.encryptedFulfillmentSpec.ciphertext,
+              associatedData = FULFILLMENT_SPEC_ASSOCIATED_DATA,
             )
           )
         }
@@ -375,5 +377,11 @@ class TrusTeeV2Mill(
 
     /** Default VID budget of the hash rank order cache: one US-scale population, about 1.6 GB. */
     const val DEFAULT_HASH_RANK_ORDER_CACHE_MAX_VIDS = 400_000_000L
+
+    /** Associated data of an encrypted [TrusTeeV2FulfillmentSpec]: the type URL of that message. */
+    private val FULFILLMENT_SPEC_ASSOCIATED_DATA: ByteArray
+      get() =
+        ProtoReflection.getTypeUrl(TrusTeeV2FulfillmentSpec.getDescriptor())
+          .toByteArray(Charsets.UTF_8)
   }
 }
