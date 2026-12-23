@@ -106,9 +106,6 @@ object RequisitionFetcherConfigValidator {
         "Missing GCS 'bucket_name' for data provider: $dataProvider."
       }
     }
-    require(deprecatedStoragePathPrefix(dataProviderConfig).isEmpty()) {
-      "Deprecated top-level 'storage_path_prefix' must not be set for data provider: $dataProvider."
-    }
     require(dataProviderConfig.edpPrivateKeyPath.isNotBlank()) {
       "Missing 'edp_private_key_path' for data provider: $dataProvider."
     }
@@ -230,10 +227,4 @@ object RequisitionFetcherConfigValidator {
         throw IllegalArgumentException("Requisition storage is not configured")
     }
   }
-
-  private fun deprecatedStoragePathPrefix(config: DataProviderRequisitionConfig): String =
-    config.getField(DEPRECATED_STORAGE_PATH_PREFIX_FIELD) as String
-
-  private val DEPRECATED_STORAGE_PATH_PREFIX_FIELD =
-    checkNotNull(DataProviderRequisitionConfig.getDescriptor().findFieldByNumber(3))
 }

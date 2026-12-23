@@ -55,14 +55,14 @@ message RequisitionWorkItemDispatchConfig {
 
 // Individual config per EDP.
 message DataProviderRequisitionConfig {
+  reserved 3;
+  reserved "storage_path_prefix";
+
   // Data Provider Name
   string data_provider = 1
       [(google.api.resource_reference).type = "halo.wfanet.org/DataProvider"];
   // Requisition storage
   StorageParams requisition_storage = 2;
-  // Deprecated storage path prefix. Must not be set. Use
-  // `work_item_dispatch.storage_path_prefix`.
-  string storage_path_prefix = 3 [deprecated = true];
   // How the EDP connects to the CMMS Public API
   TransportLayerSecurityParams cmms_connection = 4;
   // The path to the EDP private key to group requisitions
