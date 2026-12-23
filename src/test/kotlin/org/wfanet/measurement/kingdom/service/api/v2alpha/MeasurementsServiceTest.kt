@@ -64,7 +64,7 @@ import org.wfanet.measurement.api.v2alpha.MeasurementKey
 import org.wfanet.measurement.api.v2alpha.MeasurementKt.DataProviderEntryKt.value
 import org.wfanet.measurement.api.v2alpha.MeasurementKt.dataProviderEntry
 import org.wfanet.measurement.api.v2alpha.MeasurementKt.failure
-import org.wfanet.measurement.api.v2alpha.MeasurementKt.multimeasurement
+import org.wfanet.measurement.api.v2alpha.MeasurementKt.multiMeasurement
 import org.wfanet.measurement.api.v2alpha.MeasurementKt.resultOutput
 import org.wfanet.measurement.api.v2alpha.MeasurementSpecKt.duration
 import org.wfanet.measurement.api.v2alpha.MeasurementSpecKt.impression
@@ -1229,7 +1229,7 @@ class MeasurementsServiceTest {
       }
       requests += createMeasurementRequest {
         parent = MEASUREMENT_CONSUMER_NAME
-        measurement = MEASUREMENT.copy { multimeasurement = multimeasurement {} }
+        measurement = MEASUREMENT.copy { multiMeasurement = multiMeasurement {} }
       }
     }
 

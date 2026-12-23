@@ -860,7 +860,7 @@ class MeasurementsService(
 // TODO(world-federation-of-advertisers/cross-media-measurement#4532): Validate and create a
 //   multimeasurement, fanning it out to one Requisition per vector, once its Kingdom support lands.
 private fun Measurement.requireNotMultimeasurement() {
-  if (hasUnsignedMeasurementSpec() || hasMultimeasurement()) {
+  if (hasUnsignedMeasurementSpec() || hasMultiMeasurement()) {
     failGrpc(Status.UNIMPLEMENTED) { "Multimeasurements are not supported" }
   }
 }

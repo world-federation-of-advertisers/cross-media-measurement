@@ -291,7 +291,7 @@ class DefaultFulfillerSelector(
         if (trusTeeV2ImpressionCountMode == TrusTeeV2Config.ImpressionCountMode.UNSPECIFIED) {
           null
         } else {
-          TrusTeeV2ImpressionCount.buildFulfillmentDetails(
+          TrusTeeV2ImpressionCount.buildFulfillmentSpec(
             trusTeeV2ImpressionCountMode,
             trusTeeV2MaxFrequencyPerUser,
             frequencyDataBytes,
