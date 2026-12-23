@@ -22,10 +22,10 @@ import kotlin.test.assertFailsWith
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.junit.runners.JUnit4
-import org.wfanet.measurement.api.v2alpha.Measurement.Result.MultimeasurementResult
-import org.wfanet.measurement.api.v2alpha.MeasurementKt.ResultKt.MultimeasurementResultKt
-import org.wfanet.measurement.api.v2alpha.MeasurementKt.ResultKt.MultimeasurementResultKt.QueryResultKt
-import org.wfanet.measurement.api.v2alpha.MeasurementKt.ResultKt.multimeasurementResult
+import org.wfanet.measurement.api.v2alpha.Measurement.Result.MultiMeasurementResult
+import org.wfanet.measurement.api.v2alpha.MeasurementKt.ResultKt.MultiMeasurementResultKt
+import org.wfanet.measurement.api.v2alpha.MeasurementKt.ResultKt.MultiMeasurementResultKt.QueryResultKt
+import org.wfanet.measurement.api.v2alpha.MeasurementKt.ResultKt.multiMeasurementResult
 import org.wfanet.measurement.api.v2alpha.ProtocolConfig
 import org.wfanet.measurement.api.v2alpha.TrusTeeV2Methodology
 import org.wfanet.measurement.api.v2alpha.copy
@@ -51,9 +51,9 @@ class MultimeasurementEvaluatorTest {
     // Even positions sum to 1, 4, 3; odd ones to 1, 2, 0.
     assertThat(result)
       .isEqualTo(
-        multimeasurementResult {
+        multiMeasurementResult {
           queryResults +=
-            MultimeasurementResultKt.queryResult {
+            MultiMeasurementResultKt.queryResult {
               queryId = QUERY_ID
               groupingPaths += AGE_GROUP_PATH
               maxFrequency = 3
@@ -528,7 +528,7 @@ class MultimeasurementEvaluatorTest {
       params: CellPrivacyParams,
       reportedImpressions: List<MultimeasurementEvaluator.ReportedImpressions?> =
         NO_REPORTED_IMPRESSIONS,
-    ): MultimeasurementResult =
+    ): MultiMeasurementResult =
       MultimeasurementEvaluator(
           listOf(query),
           DATA_PROVIDERS,
@@ -545,7 +545,7 @@ class MultimeasurementEvaluatorTest {
       params: CellPrivacyParams,
       vectorA: ByteArray,
       vectorB: ByteArray,
-    ): MultimeasurementResult =
+    ): MultiMeasurementResult =
       MultimeasurementEvaluator(
           listOf(
             query {
@@ -563,7 +563,7 @@ class MultimeasurementEvaluatorTest {
 
     private fun evaluateSingleCell(
       params: CellPrivacyParams
-    ): MultimeasurementResult.QueryResult.Cell {
+    ): MultiMeasurementResult.QueryResult.Cell {
       val result = evaluate(testQuery(groupingPaths = listOf()), params)
       return result.queryResultsList.single().cellsList.single()
     }
