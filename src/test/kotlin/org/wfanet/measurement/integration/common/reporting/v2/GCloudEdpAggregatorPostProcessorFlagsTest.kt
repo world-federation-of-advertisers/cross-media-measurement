@@ -216,8 +216,9 @@ class GCloudEdpAggregatorPostProcessorFlagsTest :
     val distribution = reachAndFrequency.frequency.relativeFrequencyDistributionMap
     assertThat(reachAndFrequency.reach.value).isGreaterThan(0L)
     assertThat(distribution).isNotEmpty()
-    val frequencyCounts =
-      distribution.toSortedMap().values.map { it * reachAndFrequency.reach.value }
+    // The report processor rounds each frequency bucket before k+ reach sums them.
+    val frequencyCounts: List<Long> =
+      distribution.toSortedMap().values.map { round(it * reachAndFrequency.reach.value).toLong() }
     val requestedKPlusReach =
       createdBasicReport.resultGroupSpecsList
         .single()
@@ -226,9 +227,7 @@ class GCloudEdpAggregatorPostProcessorFlagsTest :
         .cumulative
         .kPlusReach
     val expectedKPlusReach =
-      (0 until requestedKPlusReach).map { index ->
-        round(frequencyCounts.drop(index).sum()).toLong()
-      }
+      (0 until requestedKPlusReach).map { index -> frequencyCounts.drop(index).sum() }
     // The capped impression count is below the frequency histogram's weighted total.
     assertThat(expectedKPlusReach.sum()).isGreaterThan(impression.value)
 

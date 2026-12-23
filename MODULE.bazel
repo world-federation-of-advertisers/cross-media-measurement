@@ -42,6 +42,15 @@ bazel_dep(
     version = "0.164.0",
     repo_name = "wfa_common_jvm",
 )
+# DO_NOT_SUBMIT(world-federation-of-advertisers/cross-media-measurement#4532): Remove once a large
+# multimeasurement fits in the default gRPC message size.
+single_version_override(
+    module_name = "common-jvm",
+    patch_strip = 1,
+    patches = [
+        "//build/common_jvm/patches:max_inbound_message_size.patch",
+    ],
+)
 bazel_dep(
     name = "common-cpp",
     version = "0.14.0",

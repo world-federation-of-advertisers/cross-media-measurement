@@ -20,6 +20,10 @@ import com.google.protobuf.Timestamp
 import com.google.type.Date
 import com.google.type.DateTime
 import com.google.type.copy
+import java.time.DayOfWeek
+import java.time.LocalDate
+import java.time.temporal.TemporalAdjusters
+import org.wfanet.measurement.common.toLocalDate
 import org.wfanet.measurement.common.toTimestamp
 import org.wfanet.measurement.internal.reporting.v2.BasicReport
 import org.wfanet.measurement.internal.reporting.v2.EventFilter
@@ -54,16 +58,24 @@ object BasicReportProcessedResultsTransformation {
    *   represented by the CampaignGroup [ReportingSet]
    * @param compositeReportingSetIdBySetExpression Map that contains ExternalReportingSetIDs for
    *   each [ReportingSet.SetExpression] represented by the CampaignGroup [ReportingSet]
+   * @param groupings every [ReportingSetResult.Dimension.Grouping] the event template supports,
+   *   used to report the suppressed rows of multimeasurement results
+   * @param multimeasurement whether [reportingSetResults] are the results of multimeasurements. A
+   *   row of multimeasurement results has no [ReportingSetResult] when its cells were suppressed,
+   *   so it is reported with zero values, and the windows of a row are combined whether or not they
+   *   have a week start. The results of a `Report` have a row for each window.
    */
   fun buildResultGroups(
     basicReport: BasicReport,
     reportingSetResults: Iterable<ReportingSetResult>,
     primitiveInfoByDataProviderId: Map<String, PrimitiveInfo>,
     compositeReportingSetIdBySetExpression: Map<ReportingSet.SetExpression, String>,
+    groupings: Collection<ReportingSetResult.Dimension.Grouping> = emptyList(),
+    multimeasurement: Boolean = false,
   ): List<ResultGroup> {
     val reportingWindowResultValuesByResultGroupSpecKey:
       Map<ResultGroupSpecKey, Map<ReportingWindowResultKey, ReportingWindowResultValues>> =
-      buildReportingWindowResultValuesByResultGroupSpecKey(reportingSetResults)
+      buildReportingWindowResultValuesByResultGroupSpecKey(reportingSetResults, multimeasurement)
 
     // If there is no custom ReportingImpressionQualificationFilter, this will be unused so the
     // value
@@ -91,6 +103,12 @@ object BasicReportProcessedResultsTransformation {
 
     val reportStartTimestamp: Timestamp =
       basicReport.details.reportingInterval.effectiveReportStart.toTimestamp()
+
+    // The external IDs of the effective ReportingImpressionQualificationFilters, null for custom.
+    val impressionQualificationFilterIds: List<String?> =
+      basicReport.details.effectiveImpressionQualificationFiltersList.map {
+        it.externalImpressionQualificationFilterId.ifEmpty { null }
+      }
 
     return buildList {
       for (resultGroupSpec in basicReport.details.resultGroupSpecsList) {
@@ -186,6 +204,8 @@ object BasicReportProcessedResultsTransformation {
           results +=
             buildResults(
               reportStart = basicReport.details.reportingInterval.effectiveReportStart,
+              reportEndDate = basicReport.details.reportingInterval.reportEnd,
+              impressionQualificationFilterIds = impressionQualificationFilterIds,
               resultGroupSpec = resultGroupSpec,
               reportStartTimestamp = reportStartTimestamp,
               reportingUnitSummary = reportingUnitSummary,
@@ -201,6 +221,7 @@ object BasicReportProcessedResultsTransformation {
               componentReportingSetIdsByComponentId = componentReportingSetIdsByComponentId,
               incrementalReportingSetIds = incrementalReportingSetIds,
               reportingUnitReportingSetId = reportingUnitReportingSetId,
+              supportedGroupings = if (multimeasurement) groupings else emptyList(),
             )
         }
 
@@ -504,9 +525,16 @@ object BasicReportProcessedResultsTransformation {
    *   used.
    * @param reportingUnitReportingSetId String representing ExternalReportingSetID for the
    *   ReportingUnit. Is empty if it isn't used.
+   * @param supportedGroupings every [ReportingSetResult.Dimension.Grouping] the event template
+   *   supports
+   * @param reportEndDate [Date] for the end of the report
+   * @param impressionQualificationFilterIds external IDs of the effective
+   *   ReportingImpressionQualificationFilters, null for the custom one
    */
   private fun buildResults(
     reportStart: DateTime,
+    reportEndDate: Date,
+    impressionQualificationFilterIds: List<String?>,
     resultGroupSpec: ResultGroupSpec,
     reportStartTimestamp: Timestamp,
     reportingUnitSummary: ResultGroup.MetricMetadata.ReportingUnitSummary,
@@ -521,16 +549,48 @@ object BasicReportProcessedResultsTransformation {
     componentReportingSetIdsByComponentId: Map<String, ComponentReportingSetIds>,
     incrementalReportingSetIds: List<String>,
     reportingUnitReportingSetId: String,
+    supportedGroupings: Collection<ReportingSetResult.Dimension.Grouping>,
   ): List<ResultGroup.Result> {
-    val reportingWindowResultValuesMap: Map<ReportingWindowResultKey, ReportingWindowResultValues> =
-      reportingWindowResultValuesByResultGroupSpecKey.getValue(
-        ResultGroupSpecKey(
-          metricFrequencySpec = resultGroupSpec.metricFrequency,
-          groupingFields = resultGroupSpec.dimensionSpec.grouping.eventTemplateFieldsList.toSet(),
-          eventFilters =
-            Normalization.normalizeEventFilters(resultGroupSpec.dimensionSpec.filtersList).toSet(),
-        )
+    val resultGroupSpecKey =
+      ResultGroupSpecKey(
+        metricFrequencySpec = resultGroupSpec.metricFrequency,
+        groupingFields = resultGroupSpec.dimensionSpec.grouping.eventTemplateFieldsList.toSet(),
+        eventFilters =
+          Normalization.normalizeEventFilters(resultGroupSpec.dimensionSpec.filtersList).toSet(),
       )
+    // A requested row with no result had every cell suppressed, so it is reported with zeros.
+    val requestedReportingWindowResultValues:
+      Map<ReportingWindowResultKey, ReportingWindowResultValues> =
+      buildZeroReportingWindowResultValues(
+        resultGroupSpec,
+        resultGroupSpecKey,
+        LocalDate.of(reportStart.year, reportStart.month, reportStart.day),
+        reportEndDate.toLocalDate(),
+        impressionQualificationFilterIds,
+        supportedGroupings,
+        buildSet {
+          if (reportingUnitReportingSetId.isNotEmpty()) {
+            add(reportingUnitReportingSetId)
+          }
+          addAll(incrementalReportingSetIds)
+          for (componentIds in componentReportingSetIdsByComponentId.values) {
+            add(componentIds.componentReportingSetId)
+            componentIds.reportingUnitReportingSetId?.let { add(it) }
+            componentIds.reportingUnitWithoutComponentReportingSetId?.let { add(it) }
+          }
+        },
+      )
+    val reportedReportingWindowResultValues:
+      Map<ReportingWindowResultKey, ReportingWindowResultValues> =
+      reportingWindowResultValuesByResultGroupSpecKey.getOrDefault(resultGroupSpecKey, emptyMap())
+    // A reported row replaces its zero-valued row. Rows match by grouping, window end and filter
+    // only: a reported row has a week start when any ResultGroupSpec of the BasicReport asks for
+    // weekly non-cumulative values, but a zero-valued row has one only when this one does.
+    val reportedRows: Set<ReportingWindowResultKey> =
+      reportedReportingWindowResultValues.keys.map { it.withoutWindowStart() }.toSet()
+    val reportingWindowResultValuesMap: Map<ReportingWindowResultKey, ReportingWindowResultValues> =
+      reportedReportingWindowResultValues +
+        requestedReportingWindowResultValues.filterKeys { it.withoutWindowStart() !in reportedRows }
 
     return reportingWindowResultValuesMap.entries.map { reportingWindowResults ->
       ResultGroupKt.result {
@@ -634,8 +694,11 @@ object BasicReportProcessedResultsTransformation {
                     val componentIds =
                       componentReportingSetIdsByComponentId.getValue(dataProviderId)
                     if (
-                      !reportingWindowResults.value.reportResultValuesByExternalReportingSetId
-                        .containsKey(componentIds.componentReportingSetId)
+                      !hasComponentResults(
+                        resultGroupSpec.resultGroupMetricSpec.component,
+                        componentIds,
+                        reportingWindowResults.value.reportResultValuesByExternalReportingSetId,
+                      )
                     ) {
                       continue
                     }
@@ -657,8 +720,11 @@ object BasicReportProcessedResultsTransformation {
                     val componentIds =
                       componentReportingSetIdsByComponentId.getValue(reportingSetId)
                     if (
-                      !reportingWindowResults.value.reportResultValuesByExternalReportingSetId
-                        .containsKey(componentIds.componentReportingSetId)
+                      !hasComponentResults(
+                        resultGroupSpec.resultGroupMetricSpec.component,
+                        componentIds,
+                        reportingWindowResults.value.reportResultValuesByExternalReportingSetId,
+                      )
                     ) {
                       continue
                     }
@@ -683,66 +749,103 @@ object BasicReportProcessedResultsTransformation {
 
   /** Builds a Map for finding all results for each [ResultGroupSpec] in the [BasicReport] */
   private fun buildReportingWindowResultValuesByResultGroupSpecKey(
-    reportingSetResults: Iterable<ReportingSetResult>
+    reportingSetResults: Iterable<ReportingSetResult>,
+    multimeasurement: Boolean,
   ): Map<ResultGroupSpecKey, Map<ReportingWindowResultKey, ReportingWindowResultValues>> {
-    return buildMap<
-      ResultGroupSpecKey,
-      MutableMap<ReportingWindowResultKey, ReportingWindowResultValues>,
-    > {
-      for (reportingSetResult in reportingSetResults) {
-        for (reportingWindowEntry in reportingSetResult.reportingWindowResultsList) {
-          val externalImpressionQualificationFilterId: String? =
-            if (reportingSetResult.dimension.custom) {
-              null
-            } else {
-              reportingSetResult.dimension.externalImpressionQualificationFilterId
-            }
+    val reportingWindowResultValuesByResultGroupSpecKey =
+      buildMap<
+        ResultGroupSpecKey,
+        MutableMap<ReportingWindowResultKey, ReportingWindowResultValues>,
+      > {
+        for (reportingSetResult in reportingSetResults) {
+          for (reportingWindowEntry in reportingSetResult.reportingWindowResultsList) {
+            val externalImpressionQualificationFilterId: String? =
+              if (reportingSetResult.dimension.custom) {
+                null
+              } else {
+                reportingSetResult.dimension.externalImpressionQualificationFilterId
+              }
 
-          // This isn't unique to a ResultGroupSpec because it doesn't include the ReportingUnit,
-          // but it is unique enough to get the results for every ResultGroupSpec that matches this.
-          val resultGroupSpecKey =
-            ResultGroupSpecKey(
-              metricFrequencySpec = reportingSetResult.dimension.metricFrequencySpec,
-              groupingFields = reportingSetResult.dimension.grouping.valueByPathMap.keys,
-              eventFilters = reportingSetResult.dimension.eventFiltersList.toSet(),
-            )
+            // This isn't unique to a ResultGroupSpec because it doesn't include the ReportingUnit,
+            // but it is unique enough to get the results for every ResultGroupSpec that matches
+            // this.
+            val resultGroupSpecKey =
+              ResultGroupSpecKey(
+                metricFrequencySpec = reportingSetResult.dimension.metricFrequencySpec,
+                groupingFields = reportingSetResult.dimension.grouping.valueByPathMap.keys,
+                eventFilters = reportingSetResult.dimension.eventFiltersList.toSet(),
+              )
 
-          val reportingWindowResultMap:
-            MutableMap<ReportingWindowResultKey, ReportingWindowResultValues> =
-            getOrPut(resultGroupSpecKey) { mutableMapOf() }
+            val reportingWindowResultMap:
+              MutableMap<ReportingWindowResultKey, ReportingWindowResultValues> =
+              getOrPut(resultGroupSpecKey) { mutableMapOf() }
 
-          val key =
-            ReportingWindowResultKey(
-              grouping = reportingSetResult.dimension.grouping,
-              nonCumulativeWindowStartDate =
-                if (
-                  reportingSetResult.dimension.metricFrequencySpec.selectorCase ==
-                    MetricFrequencySpec.SelectorCase.WEEKLY &&
-                    reportingWindowEntry.key.hasNonCumulativeStart()
-                ) {
-                  reportingWindowEntry.key.nonCumulativeStart
-                } else {
-                  null
-                },
-              windowEndDate = reportingWindowEntry.key.end,
-              externalImpressionQualificationFilterId = externalImpressionQualificationFilterId,
-            )
+            val key =
+              ReportingWindowResultKey(
+                grouping = reportingSetResult.dimension.grouping,
+                nonCumulativeWindowStartDate =
+                  if (
+                    reportingSetResult.dimension.metricFrequencySpec.selectorCase ==
+                      MetricFrequencySpec.SelectorCase.WEEKLY &&
+                      reportingWindowEntry.key.hasNonCumulativeStart()
+                  ) {
+                    reportingWindowEntry.key.nonCumulativeStart
+                  } else {
+                    null
+                  },
+                windowEndDate = reportingWindowEntry.key.end,
+                externalImpressionQualificationFilterId = externalImpressionQualificationFilterId,
+              )
 
-          val value =
-            ReportingWindowResultValues(
-              populationSize = reportingSetResult.populationSize,
-              reportResultValuesByExternalReportingSetId = mutableMapOf(),
-            )
+            val value =
+              ReportingWindowResultValues(
+                populationSize = reportingSetResult.populationSize,
+                reportResultValuesByExternalReportingSetId = mutableMapOf(),
+              )
 
-          val reportingWindowResultValues: ReportingWindowResultValues =
-            reportingWindowResultMap.getOrPut(key) { value }
+            val reportingWindowResultValues: ReportingWindowResultValues =
+              reportingWindowResultMap.getOrPut(key) { value }
 
-          reportingWindowResultValues.reportResultValuesByExternalReportingSetId[
-              reportingSetResult.dimension.externalReportingSetId] =
-            reportingWindowEntry.value.processedReportResultValues
+            reportingWindowResultValues.reportResultValuesByExternalReportingSetId[
+                reportingSetResult.dimension.externalReportingSetId] =
+              reportingWindowEntry.value.processedReportResultValues
+          }
         }
       }
+    if (!multimeasurement) {
+      // A Report renders a whole-report cumulative window apart from the weekly windows.
+      return reportingWindowResultValuesByResultGroupSpecKey
     }
+    // A multimeasurement window of a ReportingSet without weekly non-cumulative values has no week
+    // start, so it has its own key. It is the same row as the windows with the same end that have
+    // a week start.
+    return reportingWindowResultValuesByResultGroupSpecKey.mapValues { combineRows(it.value) }
+  }
+
+  /**
+   * Combines the values of [reportingWindowResultValues] that are in the same row, which is the
+   * same grouping, window end and filter. The combined row keeps the week start of its windows.
+   */
+  private fun combineRows(
+    reportingWindowResultValues: Map<ReportingWindowResultKey, ReportingWindowResultValues>
+  ): Map<ReportingWindowResultKey, ReportingWindowResultValues> {
+    return reportingWindowResultValues.entries
+      .groupBy { it.key.withoutWindowStart() }
+      .entries
+      .associate { (rowKey, rowEntries) ->
+        val key: ReportingWindowResultKey =
+          rowEntries.firstOrNull { it.key.nonCumulativeWindowStartDate != null }?.key ?: rowKey
+        val values =
+          ReportingWindowResultValues(
+            populationSize = rowEntries.first().value.populationSize,
+            reportResultValuesByExternalReportingSetId =
+              rowEntries
+                .flatMap { it.value.reportResultValuesByExternalReportingSetId.entries }
+                .associate { it.key to it.value }
+                .toMutableMap(),
+          )
+        key to values
+      }
   }
 
   /**
@@ -788,12 +891,16 @@ object BasicReportProcessedResultsTransformation {
       }
 
       if (reportingUnitMetricSetSpec.stackedIncrementalReach) {
-        var prevReach = 0L
-        // Subtracts the previous reach to get the difference in reach.
+        // Subtracts the previous reach to get the difference in reach. A ReportingSet with no
+        // result in this window had its cell suppressed, so each entry that depends on its reach
+        // is 0.
+        var prevReach: Long? = 0L
         for (reportingSetId in incrementalReportingSetIds) {
-          val processedValues = reportResultValuesByExternalReportingSetId.getValue(reportingSetId)
-          stackedIncrementalReach += processedValues.cumulativeResults.reach - prevReach
-          prevReach = processedValues.cumulativeResults.reach
+          val reach: Long? =
+            reportResultValuesByExternalReportingSetId[reportingSetId]?.cumulativeResults?.reach
+          stackedIncrementalReach +=
+            if (reach != null && prevReach != null) reach - prevReach else 0L
+          prevReach = reach
         }
       }
     }
@@ -805,13 +912,13 @@ object BasicReportProcessedResultsTransformation {
     reportResultValuesByExternalReportingSetId:
       Map<String, ReportingSetResult.ReportingWindowResult.ReportResultValues>,
   ): ResultGroup.MetricSet.ComponentMetricSet {
-    val componentProcessedResultValues =
-      reportResultValuesByExternalReportingSetId.getValue(
-        componentReportingSetIds.componentReportingSetId
-      )
+    // Absent when only unique reach is requested, which needs no standalone reach.
+    val componentProcessedResultValues:
+      ReportingSetResult.ReportingWindowResult.ReportResultValues? =
+      reportResultValuesByExternalReportingSetId[componentReportingSetIds.componentReportingSetId]
 
     return ResultGroupKt.MetricSetKt.componentMetricSet {
-      if (componentMetricSetSpec.hasNonCumulative()) {
+      if (componentMetricSetSpec.hasNonCumulative() && componentProcessedResultValues != null) {
         nonCumulative =
           buildBasicMetricSet(
             componentMetricSetSpec.nonCumulative,
@@ -819,7 +926,7 @@ object BasicReportProcessedResultsTransformation {
           )
       }
 
-      if (componentMetricSetSpec.hasCumulative()) {
+      if (componentMetricSetSpec.hasCumulative() && componentProcessedResultValues != null) {
         cumulative =
           buildBasicMetricSet(
             componentMetricSetSpec.cumulative,
@@ -835,14 +942,14 @@ object BasicReportProcessedResultsTransformation {
         nonCumulativeUnique =
           ResultGroupKt.MetricSetKt.uniqueMetricSet {
             reach =
-              reportResultValuesByExternalReportingSetId
-                .getValue(componentReportingSetIds.reportingUnitReportingSetId)
-                .nonCumulativeResults
-                .reach -
-                reportResultValuesByExternalReportingSetId
-                  .getValue(componentReportingSetIds.reportingUnitWithoutComponentReportingSetId)
-                  .nonCumulativeResults
-                  .reach
+              uniqueReach(
+                reportResultValuesByExternalReportingSetId[
+                  componentReportingSetIds.reportingUnitReportingSetId],
+                reportResultValuesByExternalReportingSetId[
+                  componentReportingSetIds.reportingUnitWithoutComponentReportingSetId],
+              ) {
+                it.nonCumulativeResults.reach
+              }
           }
       }
 
@@ -854,17 +961,153 @@ object BasicReportProcessedResultsTransformation {
         cumulativeUnique =
           ResultGroupKt.MetricSetKt.uniqueMetricSet {
             reach =
-              reportResultValuesByExternalReportingSetId
-                .getValue(componentReportingSetIds.reportingUnitReportingSetId)
-                .cumulativeResults
-                .reach -
-                reportResultValuesByExternalReportingSetId
-                  .getValue(componentReportingSetIds.reportingUnitWithoutComponentReportingSetId)
-                  .cumulativeResults
-                  .reach
+              uniqueReach(
+                reportResultValuesByExternalReportingSetId[
+                  componentReportingSetIds.reportingUnitReportingSetId],
+                reportResultValuesByExternalReportingSetId[
+                  componentReportingSetIds.reportingUnitWithoutComponentReportingSetId],
+              ) {
+                it.cumulativeResults.reach
+              }
           }
       }
     }
+  }
+
+  /**
+   * Returns whether a window has the results that a component's metrics need: the component's own
+   * result or, when only unique reach is requested, the result of the ReportingUnit, whose unique
+   * reach is computed from union results without a standalone reach for the component.
+   */
+  private fun hasComponentResults(
+    componentMetricSetSpec: ResultGroupMetricSpec.ComponentMetricSetSpec,
+    componentReportingSetIds: ComponentReportingSetIds,
+    reportResultValuesByExternalReportingSetId:
+      Map<String, ReportingSetResult.ReportingWindowResult.ReportResultValues>,
+  ): Boolean {
+    if (
+      componentReportingSetIds.componentReportingSetId in reportResultValuesByExternalReportingSetId
+    ) {
+      return true
+    }
+    val onlyUnique: Boolean =
+      !componentMetricSetSpec.hasNonCumulative() && !componentMetricSetSpec.hasCumulative()
+    val reportingUnitReportingSetId: String? = componentReportingSetIds.reportingUnitReportingSetId
+    return onlyUnique &&
+      reportingUnitReportingSetId != null &&
+      reportingUnitReportingSetId in reportResultValuesByExternalReportingSetId
+  }
+
+  /**
+   * Builds a zero-valued result for each row that a breakdown requests. A row whose cells were all
+   * suppressed has no [ReportingSetResult], so it keeps this result.
+   *
+   * The breakdown requests a row for each of [groupings] over its fields, in each window that
+   * [resultGroupSpec] requests from [reportStart] to [reportEnd], and for each of
+   * [impressionQualificationFilterIds]. Every metric of a row is 0, so the metrics that depend on
+   * it are 0 as well.
+   */
+  private fun buildZeroReportingWindowResultValues(
+    resultGroupSpec: ResultGroupSpec,
+    resultGroupSpecKey: ResultGroupSpecKey,
+    reportStart: LocalDate,
+    reportEnd: LocalDate,
+    impressionQualificationFilterIds: List<String?>,
+    groupings: Collection<ReportingSetResult.Dimension.Grouping>,
+    externalReportingSetIds: Set<String>,
+  ): Map<ReportingWindowResultKey, ReportingWindowResultValues> {
+    val windowEnds: List<LocalDate> =
+      buildWindowEnds(resultGroupSpec.metricFrequency, reportStart, reportEnd)
+    val metricSpec: ResultGroupMetricSpec = resultGroupSpec.resultGroupMetricSpec
+    // Like the ReportingSetResults of the multimeasurement results, a window has a start date only
+    // when its weekly non-cumulative values are requested.
+    val hasNonCumulativeStart: Boolean =
+      resultGroupSpec.metricFrequency.selectorCase == MetricFrequencySpec.SelectorCase.WEEKLY &&
+        (metricSpec.reportingUnit.hasNonCumulative() ||
+          metricSpec.component.hasNonCumulative() ||
+          metricSpec.component.hasNonCumulativeUnique())
+    val windowStarts: List<LocalDate> = listOf(reportStart) + windowEnds.dropLast(1)
+    val breakdownGroupings: Set<ReportingSetResult.Dimension.Grouping> =
+      groupings.filter { it.valueByPathMap.keys == resultGroupSpecKey.groupingFields }.toSet()
+    val zero = ReportingSetResult.ReportingWindowResult.ReportResultValues.getDefaultInstance()
+    return buildMap {
+      for (grouping in breakdownGroupings) {
+        for (impressionQualificationFilterId in impressionQualificationFilterIds) {
+          for ((windowStart, windowEnd) in windowStarts.zip(windowEnds)) {
+            put(
+              ReportingWindowResultKey(
+                grouping = grouping,
+                nonCumulativeWindowStartDate =
+                  if (hasNonCumulativeStart) windowStart.toProtoDate() else null,
+                windowEndDate = windowEnd.toProtoDate(),
+                externalImpressionQualificationFilterId = impressionQualificationFilterId,
+              ),
+              ReportingWindowResultValues(
+                populationSize = 0L,
+                reportResultValuesByExternalReportingSetId =
+                  externalReportingSetIds.associateWith { zero }.toMutableMap(),
+              ),
+            )
+          }
+        }
+      }
+    }
+  }
+
+  /**
+   * Returns the window ends of [metricFrequency] over
+   * [reportStart, reportEnd), ascending, the last being [reportEnd].
+   *
+   * This follows `MultimeasurementCompiler`, which plans the windows of multimeasurement
+   * BasicReports: weekly windows end on the given day of the week, with partial first and last
+   * windows.
+   */
+  @Suppress("WHEN_ENUM_CAN_BE_NULL_IN_JAVA") // Protobuf case fields cannot be null.
+  private fun buildWindowEnds(
+    metricFrequency: MetricFrequencySpec,
+    reportStart: LocalDate,
+    reportEnd: LocalDate,
+  ): List<LocalDate> {
+    return when (metricFrequency.selectorCase) {
+      MetricFrequencySpec.SelectorCase.TOTAL -> listOf(reportEnd)
+      MetricFrequencySpec.SelectorCase.WEEKLY -> {
+        val dayOfWeek = DayOfWeek.valueOf(metricFrequency.weekly.name)
+        buildList {
+          var end: LocalDate = reportStart.with(TemporalAdjusters.nextOrSame(dayOfWeek))
+          if (end == reportStart) {
+            end = end.plusWeeks(1)
+          }
+          while (end < reportEnd) {
+            add(end)
+            end = end.plusWeeks(1)
+          }
+          add(reportEnd)
+        }
+      }
+      MetricFrequencySpec.SelectorCase.SELECTOR_NOT_SET -> emptyList()
+    }
+  }
+
+  private fun LocalDate.toProtoDate(): Date =
+    Date.newBuilder().setYear(year).setMonth(monthValue).setDay(dayOfMonth).build()
+
+  /**
+   * Returns the reach unique to a component: the reach of the ReportingUnit less that of the
+   * ReportingUnit without the component.
+   *
+   * Either is null when its ReportingSet has no result in the window, which means its cell was
+   * suppressed. The unique reach then depends on a suppressed reach and is 0.
+   */
+  private fun uniqueReach(
+    reportingUnitValues: ReportingSetResult.ReportingWindowResult.ReportResultValues?,
+    reportingUnitWithoutComponentValues:
+      ReportingSetResult.ReportingWindowResult.ReportResultValues?,
+    reach: (ReportingSetResult.ReportingWindowResult.ReportResultValues) -> Long,
+  ): Long {
+    if (reportingUnitValues == null || reportingUnitWithoutComponentValues == null) {
+      return 0L
+    }
+    return reach(reportingUnitValues) - reach(reportingUnitWithoutComponentValues)
   }
 
   /**
@@ -952,7 +1195,10 @@ object BasicReportProcessedResultsTransformation {
     val nonCumulativeWindowStartDate: Date?,
     val windowEndDate: Date,
     val externalImpressionQualificationFilterId: String? = null,
-  )
+  ) {
+    /** Returns this key without its week start, to identify its row. */
+    fun withoutWindowStart(): ReportingWindowResultKey = copy(nonCumulativeWindowStartDate = null)
+  }
 
   private data class ReportingWindowResultValues(
     val populationSize: Long,

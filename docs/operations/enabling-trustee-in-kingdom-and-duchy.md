@@ -47,6 +47,15 @@ available in the specified repository. It is signed by the
 build process. The signature is stored along with the images in the GitHub image
 repository.
 
+When `--trus-tee-v2-enabled` is set, each mill instance also processes TrusTEE
+v2 computations. An instance processes one computation at a time, alternating
+between the two protocols, so a long TrusTEE v2 computation delays the TrusTEE
+computations waiting on that instance. A TrusTEE v2 computation over a few
+hundred million VIDs can take more than 15 minutes. In an environment that runs
+both protocols, size the MIG so that TrusTEE computations still find a free
+instance. `--trus-tee-v2-work-lock-duration` sets how long an instance holds a
+TrusTEE v2 computation, and must exceed its longest computation.
+
 #### MIG Configuration
 
 The MIG is configured via the `trustee_config` variable in the Terraform module.
@@ -56,7 +65,12 @@ Key parameters include:
 *   `signed_image_repo`: The repository where the image signature is stored.
 *   `app_flags`: A list of command-line flags to pass to the mill application.
 *   `machine_type`: The machine type for the instances. `c4d-standard-2` is
-    recommended.
+    recommended for TrusTEE alone. With `--trus-tee-v2-enabled`, the TrusTEE v2
+    Mill's heap peaks at about 16 bytes per `PopulationSpec` VID, and the image
+    caps the heap at 60% of the machine's memory. For a 360M-VID
+    `PopulationSpec`, use a machine with about 16 GB of memory, such as
+    `c4d-standard-4` or `n2d-standard-4`. The 360M-VID tests ran on
+    `n2d-standard-4`.
 *   `replicas`: The number of instances. This can be the same or fewer than the
     number of Honest Majority Share Shuffle (HMSS) mills, as TrusTEE is more
     efficient.

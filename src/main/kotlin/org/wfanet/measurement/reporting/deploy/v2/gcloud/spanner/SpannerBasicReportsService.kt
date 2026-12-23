@@ -388,14 +388,18 @@ class SpannerBasicReportsService(
           if (existingBasicReportResult != null) {
             // TODO(world-federation-of-advertisers/cross-media-measurement#5115): Also reject a
             //  replay whose BasicReport differs, and return the original create response.
-            // A replay must carry the ReportComputations the original request created.
+            // A replay that carries ReportComputations must carry the ones the original request
+            // created. A replay planned on the other path, after a rollout change, carries none or
+            // the original created none, and it returns the existing BasicReport.
             val storedComputations: List<ReportComputation> =
               txn.readReportComputations(existingBasicReportResult).toList().map {
                 it.reportComputation.withoutStoredFields()
               }
             if (
-              storedComputations.groupingBy { it }.eachCount() !=
-                request.reportComputationsList.groupingBy { it.withoutStoredFields() }.eachCount()
+              storedComputations.isNotEmpty() &&
+                request.reportComputationsList.isNotEmpty() &&
+                storedComputations.groupingBy { it }.eachCount() !=
+                  request.reportComputationsList.groupingBy { it.withoutStoredFields() }.eachCount()
             ) {
               throw BasicReportAlreadyExistsException(
                 request.basicReport.cmmsMeasurementConsumerId,
@@ -1420,11 +1424,14 @@ class SpannerBasicReportsService(
       )
     }
 
+    // A BasicReport without a Report has the results of multimeasurements.
     return buildResultGroups(
       basicReport,
       reportingSetResults,
       primitiveInfoByDataProviderId,
       compositeReportingSetIdBySetExpression,
+      groupingDimensions.groupingByFingerprint.values,
+      multimeasurement = basicReport.externalReportId.isEmpty(),
     )
   }
 
