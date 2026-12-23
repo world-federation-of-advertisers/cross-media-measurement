@@ -490,6 +490,17 @@ http_file(
     url = "https://maven.pkg.github.com/world-federation-of-advertisers/edp-components/org/wfanet/measurement/edpcomponents/meta/meta-impression-query/0.4.0/meta-impression-query-0.4.0.jar",
 )
 
+# Fake Meta Graph API for the same test, published by edp-components next to the function JAR.
+http_file(
+    name = "meta_impression_query_testing_jar",
+    dev_dependency = True,
+    downloaded_file_path = "meta-impression-query-testing.jar",
+    # DO_NOT_SUBMIT: Pin the edp-components release that first publishes this artifact, and move
+    # the function JAR above to the same release.
+    sha256 = "cb7e680686c48aca0f00d761d76e673e489b8c446940f20983ee3c0f422507f7",
+    url = "https://maven.pkg.github.com/world-federation-of-advertisers/edp-components/org/wfanet/measurement/edpcomponents/meta/meta-impression-query-testing/0.0.0-1dba2eb999ac/meta-impression-query-testing-0.0.0-1dba2eb999ac.jar",
+)
+
 # Force use of newer version of boringssl.
 single_version_override(
     module_name = "boringssl",

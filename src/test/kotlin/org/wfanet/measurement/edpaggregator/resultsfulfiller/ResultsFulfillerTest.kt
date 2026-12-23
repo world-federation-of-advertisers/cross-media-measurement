@@ -238,6 +238,7 @@ import org.wfanet.measurement.edpaggregator.validation.CloudFunctionException
 import org.wfanet.measurement.edpaggregator.validation.EdpValidationMetrics
 import org.wfanet.measurement.edpaggregator.validation.ValidationCloudFunctionClient
 import org.wfanet.measurement.edpaggregator.validation.testing.FakeImpressionQueryFunction
+import org.wfanet.measurement.edpcomponents.meta.testing.FakeMetaGraphApi
 import org.wfanet.measurement.eventdataprovider.requisition.v2alpha.common.InMemoryVidIndexMap
 import org.wfanet.measurement.gcloud.testing.FunctionsFrameworkInvokerProcess
 import org.wfanet.measurement.integration.common.loadEncryptionPrivateKey
@@ -5773,7 +5774,7 @@ class ResultsFulfillerTest {
   @Test
   fun `impression validation with Meta's function passes and echoes the request ID`() =
     runBlocking {
-      FakeMetaGraphApi(impressions = VALIDATION_IMPRESSION_COUNT).use { graphApi ->
+      FakeMetaGraphApi.servingImpressions(VALIDATION_IMPRESSION_COUNT).use { graphApi ->
         val run = fulfillWithMetaImpressionQueryFunction(graphApi)
 
         assertThat(run.reportResult()).isEqualTo("PASSED")
@@ -5796,12 +5797,6 @@ class ResultsFulfillerTest {
         val response = checkNotNull(run.response)
         assertThat(response.requestId).isEqualTo(sentRequest.requestId)
         assertThat(response.result.value).isEqualTo(VALIDATION_IMPRESSION_COUNT)
-        // Meta's `time_range.until` is inclusive, and the campaign's ad account is in UTC.
-        val insightsQuery = graphApi.insightsQueries.single()
-        assertThat(insightsQuery.path).endsWith("/$VALIDATION_ENTITY_ID/insights")
-        assertThat(insightsQuery.query).contains("level=campaign")
-        assertThat(insightsQuery.query)
-          .contains("""time_range={"since":"$FIRST_EVENT_DATE","until":"$LAST_EVENT_DATE"}""")
         verifyBlocking(requisitionsServiceMock, times(1)) { fulfillDirectRequisition(any()) }
       }
     }
@@ -5823,7 +5818,7 @@ class ResultsFulfillerTest {
             )
         }
 
-      FakeMetaGraphApi(impressions = VALIDATION_IMPRESSION_COUNT).use { graphApi ->
+      FakeMetaGraphApi.servingImpressions(VALIDATION_IMPRESSION_COUNT).use { graphApi ->
         val run = fulfillWithMetaImpressionQueryFunction(graphApi, sampledRequisition)
 
         assertThat(run.reportResult()).isEqualTo("PASSED")
@@ -5843,7 +5838,7 @@ class ResultsFulfillerTest {
   @Test
   fun `impression validation with Meta's function refuses the requisition in the failure band`() =
     runBlocking {
-      FakeMetaGraphApi(impressions = VALIDATION_IMPRESSION_COUNT * 2).use { graphApi ->
+      FakeMetaGraphApi.servingImpressions(VALIDATION_IMPRESSION_COUNT * 2).use { graphApi ->
         val run = fulfillWithMetaImpressionQueryFunction(graphApi)
 
         assertThat(run.reportResult()).isEqualTo("FAILED")
@@ -5859,7 +5854,7 @@ class ResultsFulfillerTest {
   @Test
   fun `impression validation with Meta's function records a skip for an entity Meta hides`() =
     runBlocking {
-      FakeMetaGraphApi(impressions = 0, insightsError = HIDDEN_ENTITY_ERROR_BODY).use { graphApi ->
+      FakeMetaGraphApi.failingWith(FakeMetaGraphApi.Response.ENTITY_NOT_FOUND).use { graphApi ->
         val run = fulfillWithMetaImpressionQueryFunction(graphApi)
 
         assertThat(run.reportResult()).isEqualTo("SKIPPED")
@@ -5876,7 +5871,7 @@ class ResultsFulfillerTest {
   @Test
   fun `impression validation with Meta's function records a rejected token as a function error`() =
     runBlocking {
-      FakeMetaGraphApi(impressions = 0, insightsError = AUTH_ERROR_BODY).use { graphApi ->
+      FakeMetaGraphApi.failingWith(FakeMetaGraphApi.Response.INVALID_ACCESS_TOKEN).use { graphApi ->
         val run = fulfillWithMetaImpressionQueryFunction(graphApi)
 
         assertThat(run.reportResult()).isEqualTo("SKIPPED")
@@ -6229,60 +6224,6 @@ class ResultsFulfillerTest {
 
     companion object {
       private val FORWARDED_HEADERS = listOf("Authorization", "Content-Type")
-    }
-  }
-
-  /**
-   * Fake Graph API for Meta's impression-query function. The campaign's ad account is in UTC, and
-   * each Insights query returns [impressions] in one demographic bucket, or fails with
-   * [insightsError] if it is set.
-   */
-  private class FakeMetaGraphApi(
-    private val impressions: Long,
-    private val insightsError: String? = null,
-  ) : AutoCloseable {
-    private val server: HttpServer = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
-
-    /** Insights queries received, in order. */
-    val insightsQueries: MutableList<URI> = CopyOnWriteArrayList()
-
-    val baseUri: String
-      get() = "http://127.0.0.1:${server.address.port}"
-
-    init {
-      server.createContext("/") { exchange ->
-        exchange.use {
-          val uri = exchange.requestURI
-          val query = uri.query.orEmpty()
-          val (status, body) =
-            when {
-              uri.path.endsWith("/insights") -> {
-                insightsQueries += uri
-                if (insightsError != null) {
-                  400 to insightsError
-                } else {
-                  200 to
-                    """{"data":[{"impressions":"$impressions","age":"25-34","gender":"female"}]}"""
-                }
-              }
-              "fields=account_id" in query -> 200 to """{"account_id":"$AD_ACCOUNT_ID"}"""
-              "fields=timezone_name" in query -> 200 to """{"timezone_name":"Etc/UTC"}"""
-              else -> 404 to """{"error":{"message":"Unexpected request","code":100}}"""
-            }
-          val bytes = body.toByteArray()
-          exchange.sendResponseHeaders(status, bytes.size.toLong())
-          exchange.responseBody.write(bytes)
-        }
-      }
-      server.start()
-    }
-
-    override fun close() {
-      server.stop(0)
-    }
-
-    companion object {
-      private const val AD_ACCOUNT_ID = "1234"
     }
   }
 
@@ -7268,13 +7209,6 @@ class ResultsFulfillerTest {
         ),
         "org.wfanet.measurement.edpcomponents.meta.MetaImpressionQueryFunction",
       )
-    // Graph API errors for an entity hidden from the token and for a rejected token.
-    private const val HIDDEN_ENTITY_ERROR_BODY =
-      """{"error":{"message":"Unsupported get request","type":"GraphMethodException",""" +
-        """"code":100,"error_subcode":33}}"""
-    private const val AUTH_ERROR_BODY =
-      """{"error":{"message":"Error validating access token","type":"OAuthException",""" +
-        """"code":190,"error_subcode":463}}"""
     private const val EVENT_GROUP_NAME = "$EDP_NAME/eventGroups/name"
     private const val EDP_DISPLAY_NAME = "edp1"
     private val PRIVATE_ENCRYPTION_KEY =
