@@ -105,8 +105,8 @@ import org.wfanet.measurement.system.v1alpha.StageKey
 import org.wfanet.measurement.system.v1alpha.computationLogEntry
 import org.wfanet.measurement.system.v1alpha.createComputationLogEntryRequest
 import org.wfanet.measurement.system.v1alpha.failComputationParticipantRequest
-import org.wfanet.measurement.system.v1alpha.getComputationRequest
 import org.wfanet.measurement.system.v1alpha.getComputationParticipantRequest
+import org.wfanet.measurement.system.v1alpha.getComputationRequest
 import org.wfanet.measurement.system.v1alpha.getComputationStageRequest
 import org.wfanet.measurement.system.v1alpha.setComputationResultRequest
 import org.wfanet.measurement.system.v1alpha.setParticipantRequisitionParamsRequest
