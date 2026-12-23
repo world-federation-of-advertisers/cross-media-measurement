@@ -2676,6 +2676,130 @@ class BasicReportProcessedResultsTransformationTest {
   }
 
   @Test
+  fun `buildResultGroups reports one row per week when cumulative and weekly groups share ages`() {
+    // Both result groups read the same ReportingSetResults. Their rows have a week start because
+    // the weekly group asks for non-cumulative reach, which the cumulative group does not.
+    val weekly = metricFrequencySpec { weekly = DayOfWeek.MONDAY }
+    val singleComponentReportingUnit = reportingUnit {
+      dataProviderKeys =
+        ReportingUnitKt.dataProviderKeys {
+          dataProviderKeys += dataProviderKey { cmmsDataProviderId = DATA_PROVIDER_1_ID }
+        }
+    }
+    val byAge = dimensionSpec {
+      grouping = DimensionSpecKt.grouping { eventTemplateFields += AGE_GROUP_PATH }
+    }
+    val basicReport = basicReport {
+      cmmsMeasurementConsumerId = CMMS_MEASUREMENT_CONSUMER_ID
+      details = basicReportDetails {
+        impressionQualificationFilters += IMPRESSION_QUALIFICATION_FILTER_1
+        effectiveImpressionQualificationFilters += IMPRESSION_QUALIFICATION_FILTER_1
+        reportingInterval = REPORTING_INTERVAL
+        resultGroupSpecs += resultGroupSpec {
+          title = "cumulative-by-age"
+          reportingUnit = singleComponentReportingUnit
+          metricFrequency = weekly
+          dimensionSpec = byAge
+          resultGroupMetricSpec = resultGroupMetricSpec {
+            reportingUnit =
+              ResultGroupMetricSpecKt.reportingUnitMetricSetSpec {
+                cumulative = ResultGroupMetricSpecKt.basicMetricSetSpec { reach = true }
+              }
+          }
+        }
+        resultGroupSpecs += resultGroupSpec {
+          title = "weekly-by-age"
+          reportingUnit = singleComponentReportingUnit
+          metricFrequency = weekly
+          dimensionSpec = byAge
+          resultGroupMetricSpec = resultGroupMetricSpec {
+            reportingUnit =
+              ResultGroupMetricSpecKt.reportingUnitMetricSetSpec {
+                nonCumulative = ResultGroupMetricSpecKt.basicMetricSetSpec { reach = true }
+              }
+          }
+        }
+      }
+    }
+    val ageGroups = listOf("YEARS_18_TO_34", "YEARS_35_TO_54")
+    val ageGroupings =
+      ageGroups.map { ageGroup ->
+        ReportingSetResultKt.DimensionKt.grouping {
+          valueByPath[AGE_GROUP_PATH] = EventTemplateFieldKt.fieldValue { enumValue = ageGroup }
+        }
+      }
+    // The report runs from Wednesday 2025-01-01 to 2025-01-31, in weeks ending on Mondays.
+    val firstWeek =
+      ReportingSetResultKt.reportingWindow {
+        nonCumulativeStart = REPORTING_INTERVAL.reportEnd.copy { day = 1 }
+        end = REPORTING_INTERVAL.reportEnd.copy { day = 6 }
+      }
+    val reportingSetResults =
+      listOf(
+        buildReportingSetResult(
+          1,
+          PRIMITIVE_REPORTING_SET_1_ID,
+          weekly,
+          firstWeek,
+          reach = 30,
+          nonCumulativeReach = 12,
+          grouping = ageGroupings.first(),
+        )
+      )
+
+    val resultGroups =
+      buildResultGroups(
+        basicReport,
+        reportingSetResults,
+        mapOf(
+          DATA_PROVIDER_1_ID to
+            BasicReportProcessedResultsTransformation.PrimitiveInfo(
+              eventGroupKeys = PRIMITIVE_REPORTING_SET_1.primitive.eventGroupKeysList.toSet(),
+              externalReportingSetId = PRIMITIVE_REPORTING_SET_1_ID,
+            )
+        ),
+        emptyMap(),
+        ageGroupings + ReportingSetResultKt.DimensionKt.grouping {},
+      )
+
+    fun timestampOn(januaryDay: Int) =
+      REPORTING_INTERVAL.effectiveReportStart.copy { day = januaryDay }.toTimestamp()
+    val weekEndDays = listOf(6, 13, 20, 27, 31)
+    val expectedRows =
+      ageGroups.flatMap { ageGroup -> weekEndDays.map { ageGroup to timestampOn(it) } }
+    val firstRow = ageGroups.first() to timestampOn(6)
+    val resultGroupByTitle = resultGroups.associateBy { it.title }
+    // Each group has one row per age group and week, whatever the week start of its key.
+    for (title in listOf("cumulative-by-age", "weekly-by-age")) {
+      val results = resultGroupByTitle.getValue(title).resultsList
+      val rows =
+        results.map {
+          it.metadata.dimensionSpecSummary.groupingsList.single().value.enumValue to
+            it.metadata.metricEndTime
+        }
+      standardAssertThat(rows).containsExactlyElementsIn(expectedRows)
+    }
+    val cumulativeReachByRow =
+      resultGroupByTitle.getValue("cumulative-by-age").resultsList.associate {
+        val row =
+          it.metadata.dimensionSpecSummary.groupingsList.single().value.enumValue to
+            it.metadata.metricEndTime
+        row to it.metricSet.reportingUnit.cumulative.reach
+      }
+    standardAssertThat(cumulativeReachByRow)
+      .containsExactlyEntriesIn(expectedRows.associateWith { if (it == firstRow) 30L else 0L })
+    val weeklyReachByRow =
+      resultGroupByTitle.getValue("weekly-by-age").resultsList.associate {
+        val row =
+          it.metadata.dimensionSpecSummary.groupingsList.single().value.enumValue to
+            it.metadata.metricEndTime
+        row to it.metricSet.reportingUnit.nonCumulative.reach
+      }
+    standardAssertThat(weeklyReachByRow)
+      .containsExactlyEntriesIn(expectedRows.associateWith { if (it == firstRow) 12L else 0L })
+  }
+
+  @Test
   fun `buildResultGroups reports cumulative unique reach when a weekly cell is suppressed`() {
     // Primitive 1's weekly cell is suppressed but its cumulative cell passes. Its window keeps the
     // week's start date, so it lands in the same result as the union.
