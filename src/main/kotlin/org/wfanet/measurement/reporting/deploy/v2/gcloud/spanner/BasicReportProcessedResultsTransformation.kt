@@ -746,64 +746,95 @@ object BasicReportProcessedResultsTransformation {
   private fun buildReportingWindowResultValuesByResultGroupSpecKey(
     reportingSetResults: Iterable<ReportingSetResult>
   ): Map<ResultGroupSpecKey, Map<ReportingWindowResultKey, ReportingWindowResultValues>> {
-    return buildMap<
-      ResultGroupSpecKey,
-      MutableMap<ReportingWindowResultKey, ReportingWindowResultValues>,
-    > {
-      for (reportingSetResult in reportingSetResults) {
-        for (reportingWindowEntry in reportingSetResult.reportingWindowResultsList) {
-          val externalImpressionQualificationFilterId: String? =
-            if (reportingSetResult.dimension.custom) {
-              null
-            } else {
-              reportingSetResult.dimension.externalImpressionQualificationFilterId
-            }
+    val reportingWindowResultValuesByResultGroupSpecKey =
+      buildMap<
+        ResultGroupSpecKey,
+        MutableMap<ReportingWindowResultKey, ReportingWindowResultValues>,
+      > {
+        for (reportingSetResult in reportingSetResults) {
+          for (reportingWindowEntry in reportingSetResult.reportingWindowResultsList) {
+            val externalImpressionQualificationFilterId: String? =
+              if (reportingSetResult.dimension.custom) {
+                null
+              } else {
+                reportingSetResult.dimension.externalImpressionQualificationFilterId
+              }
 
-          // This isn't unique to a ResultGroupSpec because it doesn't include the ReportingUnit,
-          // but it is unique enough to get the results for every ResultGroupSpec that matches this.
-          val resultGroupSpecKey =
-            ResultGroupSpecKey(
-              metricFrequencySpec = reportingSetResult.dimension.metricFrequencySpec,
-              groupingFields = reportingSetResult.dimension.grouping.valueByPathMap.keys,
-              eventFilters = reportingSetResult.dimension.eventFiltersList.toSet(),
-            )
+            // This isn't unique to a ResultGroupSpec because it doesn't include the ReportingUnit,
+            // but it is unique enough to get the results for every ResultGroupSpec that matches
+            // this.
+            val resultGroupSpecKey =
+              ResultGroupSpecKey(
+                metricFrequencySpec = reportingSetResult.dimension.metricFrequencySpec,
+                groupingFields = reportingSetResult.dimension.grouping.valueByPathMap.keys,
+                eventFilters = reportingSetResult.dimension.eventFiltersList.toSet(),
+              )
 
-          val reportingWindowResultMap:
-            MutableMap<ReportingWindowResultKey, ReportingWindowResultValues> =
-            getOrPut(resultGroupSpecKey) { mutableMapOf() }
+            val reportingWindowResultMap:
+              MutableMap<ReportingWindowResultKey, ReportingWindowResultValues> =
+              getOrPut(resultGroupSpecKey) { mutableMapOf() }
 
-          val key =
-            ReportingWindowResultKey(
-              grouping = reportingSetResult.dimension.grouping,
-              nonCumulativeWindowStartDate =
-                if (
-                  reportingSetResult.dimension.metricFrequencySpec.selectorCase ==
-                    MetricFrequencySpec.SelectorCase.WEEKLY &&
-                    reportingWindowEntry.key.hasNonCumulativeStart()
-                ) {
-                  reportingWindowEntry.key.nonCumulativeStart
-                } else {
-                  null
-                },
-              windowEndDate = reportingWindowEntry.key.end,
-              externalImpressionQualificationFilterId = externalImpressionQualificationFilterId,
-            )
+            val key =
+              ReportingWindowResultKey(
+                grouping = reportingSetResult.dimension.grouping,
+                nonCumulativeWindowStartDate =
+                  if (
+                    reportingSetResult.dimension.metricFrequencySpec.selectorCase ==
+                      MetricFrequencySpec.SelectorCase.WEEKLY &&
+                      reportingWindowEntry.key.hasNonCumulativeStart()
+                  ) {
+                    reportingWindowEntry.key.nonCumulativeStart
+                  } else {
+                    null
+                  },
+                windowEndDate = reportingWindowEntry.key.end,
+                externalImpressionQualificationFilterId = externalImpressionQualificationFilterId,
+              )
 
-          val value =
-            ReportingWindowResultValues(
-              populationSize = reportingSetResult.populationSize,
-              reportResultValuesByExternalReportingSetId = mutableMapOf(),
-            )
+            val value =
+              ReportingWindowResultValues(
+                populationSize = reportingSetResult.populationSize,
+                reportResultValuesByExternalReportingSetId = mutableMapOf(),
+              )
 
-          val reportingWindowResultValues: ReportingWindowResultValues =
-            reportingWindowResultMap.getOrPut(key) { value }
+            val reportingWindowResultValues: ReportingWindowResultValues =
+              reportingWindowResultMap.getOrPut(key) { value }
 
-          reportingWindowResultValues.reportResultValuesByExternalReportingSetId[
-              reportingSetResult.dimension.externalReportingSetId] =
-            reportingWindowEntry.value.processedReportResultValues
+            reportingWindowResultValues.reportResultValuesByExternalReportingSetId[
+                reportingSetResult.dimension.externalReportingSetId] =
+              reportingWindowEntry.value.processedReportResultValues
+          }
         }
       }
-    }
+    // A window of a ReportingSet without weekly non-cumulative values has no week start, so it has
+    // its own key. It is the same row as the windows with the same end that have a week start.
+    return reportingWindowResultValuesByResultGroupSpecKey.mapValues { combineRows(it.value) }
+  }
+
+  /**
+   * Combines the values of [reportingWindowResultValues] that are in the same row, which is the
+   * same grouping, window end and filter. The combined row keeps the week start of its windows.
+   */
+  private fun combineRows(
+    reportingWindowResultValues: Map<ReportingWindowResultKey, ReportingWindowResultValues>
+  ): Map<ReportingWindowResultKey, ReportingWindowResultValues> {
+    return reportingWindowResultValues.entries
+      .groupBy { it.key.withoutWindowStart() }
+      .entries
+      .associate { (rowKey, rowEntries) ->
+        val key: ReportingWindowResultKey =
+          rowEntries.firstOrNull { it.key.nonCumulativeWindowStartDate != null }?.key ?: rowKey
+        val values =
+          ReportingWindowResultValues(
+            populationSize = rowEntries.first().value.populationSize,
+            reportResultValuesByExternalReportingSetId =
+              rowEntries
+                .flatMap { it.value.reportResultValuesByExternalReportingSetId.entries }
+                .associate { it.key to it.value }
+                .toMutableMap(),
+          )
+        key to values
+      }
   }
 
   /**
