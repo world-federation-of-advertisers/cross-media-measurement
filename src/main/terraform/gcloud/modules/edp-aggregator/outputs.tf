@@ -22,3 +22,14 @@ output "work_item_tee_mig_names" {
     ],
   )
 }
+
+output "paused_work_item_tee_mig_names" {
+  description = "Managed Instance Groups stopped by the WorkItem TEE consumer settings."
+  value = concat(
+    local.result_fulfiller_consuming ? [] : [module.result_fulfiller_tee_app.managed_instance_group_name],
+    [for worker in module.impression_scrub_tee : worker.managed_instance_group_name if !local.impression_scrub_consuming],
+    [for key in sort(keys(module.vid_labeling_tee_app)) :
+      module.vid_labeling_tee_app[key].managed_instance_group_name if !local.vid_labeling_workers_consuming[key]
+    ],
+  )
+}

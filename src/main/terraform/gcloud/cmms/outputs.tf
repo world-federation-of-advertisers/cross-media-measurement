@@ -17,6 +17,11 @@ output "work_item_tee_mig_names" {
   value       = module.edp_aggregator.work_item_tee_mig_names
 }
 
+output "paused_work_item_tee_mig_names" {
+  description = "Managed Instance Groups stopped by the WorkItem TEE consumer settings."
+  value       = module.edp_aggregator.paused_work_item_tee_mig_names
+}
+
 output "report_trace_operator_service_account_email" {
   description = "Email of the read-only report-trace operator service account."
   value       = module.reporting_v2.report_trace_operator_service_account_email
