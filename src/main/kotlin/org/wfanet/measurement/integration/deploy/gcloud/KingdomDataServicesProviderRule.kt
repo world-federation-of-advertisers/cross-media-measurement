@@ -15,6 +15,7 @@
 package org.wfanet.measurement.integration.deploy.gcloud
 
 import java.time.Clock
+import java.time.Duration
 import org.junit.runner.Description
 import org.junit.runners.model.Statement
 import org.wfanet.measurement.api.v2alpha.event_group_metadata.testing.SyntheticEventGroupSpec
@@ -48,6 +49,8 @@ class KingdomDataServicesProviderRule(emulatorDatabaseAdmin: SpannerDatabaseAdmi
               RandomIdGenerator(clock),
               spannerDatabase.databaseClient,
               KNOWN_EVENT_GROUP_METADATA_TYPES,
+              // Integration tests list EventGroups immediately after creating them.
+              maxEventGroupReadStaleness = Duration.ZERO,
             )
           base.evaluate()
         }

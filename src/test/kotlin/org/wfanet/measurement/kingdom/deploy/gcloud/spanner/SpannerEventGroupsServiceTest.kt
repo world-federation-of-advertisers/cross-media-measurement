@@ -16,19 +16,31 @@ package org.wfanet.measurement.kingdom.deploy.gcloud.spanner
 
 import com.google.cloud.spanner.Mutation
 import com.google.cloud.spanner.Statement
+import com.google.cloud.spanner.TimestampBound
 import com.google.cloud.spanner.Value
 import com.google.protobuf.Struct
 import java.time.Clock
+import java.time.Duration
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.flow.single
 import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.runBlocking
 import org.junit.ClassRule
 import org.junit.Rule
+import org.junit.Test
 import org.junit.runner.RunWith
 import org.junit.runners.JUnit4
+import org.mockito.kotlin.any
+import org.mockito.kotlin.mock
+import org.mockito.kotlin.verify
+import org.mockito.kotlin.verifyNoMoreInteractions
+import org.mockito.kotlin.whenever
 import org.wfanet.measurement.common.identity.IdGenerator
+import org.wfanet.measurement.gcloud.spanner.AsyncDatabaseClient
 import org.wfanet.measurement.gcloud.spanner.testing.SpannerEmulatorDatabaseRule
 import org.wfanet.measurement.gcloud.spanner.testing.SpannerEmulatorRule
 import org.wfanet.measurement.internal.kingdom.EventGroupHierarchyDetails
+import org.wfanet.measurement.internal.kingdom.streamEventGroupsRequest
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.testing.Schemata
 import org.wfanet.measurement.kingdom.service.internal.testing.EventGroupAndHelperServices
 import org.wfanet.measurement.kingdom.service.internal.testing.EventGroupsServiceTest
@@ -45,7 +57,13 @@ class SpannerEventGroupsServiceTest : EventGroupsServiceTest<SpannerEventGroupsS
     idGenerator: IdGenerator
   ): EventGroupAndHelperServices<SpannerEventGroupsService> {
     val spannerServices =
-      SpannerDataServices(clock, idGenerator, spannerDatabase.databaseClient).buildDataServices()
+      SpannerDataServices(
+          clock,
+          idGenerator,
+          spannerDatabase.databaseClient,
+          maxEventGroupReadStaleness = Duration.ZERO,
+        )
+        .buildDataServices()
 
     return EventGroupAndHelperServices(
       spannerServices.eventGroupsService as SpannerEventGroupsService,
@@ -54,6 +72,55 @@ class SpannerEventGroupsServiceTest : EventGroupsServiceTest<SpannerEventGroupsS
       spannerServices.accountsService,
       spannerServices.eventGroupActivitiesService,
     )
+  }
+
+  @Test
+  fun `streamEventGroups uses the configured staleness when requested`() {
+    assertStreamReadBound(
+      maxStaleness = Duration.ofMillis(1500),
+      allowStaleReads = true,
+      expected = TimestampBound.ofExactStaleness(1500, TimeUnit.MILLISECONDS),
+    )
+  }
+
+  @Test
+  fun `streamEventGroups uses a strong snapshot by default`() {
+    assertStreamReadBound(
+      maxStaleness = Duration.ofSeconds(2),
+      allowStaleReads = false,
+      expected = TimestampBound.strong(),
+    )
+  }
+
+  @Test
+  fun `streamEventGroups uses a strong snapshot when staleness is zero`() {
+    assertStreamReadBound(
+      maxStaleness = Duration.ZERO,
+      allowStaleReads = true,
+      expected = TimestampBound.strong(),
+    )
+  }
+
+  private fun assertStreamReadBound(
+    maxStaleness: Duration,
+    allowStaleReads: Boolean,
+    expected: TimestampBound,
+  ) = runBlocking {
+    val client = mock<AsyncDatabaseClient>()
+    whenever(client.readOnlyTransaction(any())).thenAnswer {
+      spannerDatabase.databaseClient.readOnlyTransaction()
+    }
+    val service =
+      SpannerDataServices(clock, idGenerator, client, maxEventGroupReadStaleness = maxStaleness)
+        .buildDataServices()
+        .eventGroupsService
+
+    service
+      .streamEventGroups(streamEventGroupsRequest { this.allowStaleReads = allowStaleReads })
+      .toList()
+
+    verify(client).readOnlyTransaction(expected)
+    verifyNoMoreInteractions(client)
   }
 
   override suspend fun setHierarchyDetails(

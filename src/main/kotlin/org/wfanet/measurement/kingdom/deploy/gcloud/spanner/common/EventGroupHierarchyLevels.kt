@@ -19,7 +19,7 @@ import org.wfanet.measurement.internal.kingdom.EventGroup
 import org.wfanet.measurement.internal.kingdom.EventGroupHierarchyDetails
 import org.wfanet.measurement.internal.kingdom.EventGroupHierarchyDetails.Level
 import org.wfanet.measurement.internal.kingdom.EventGroupKt.entityKey
-import org.wfanet.measurement.internal.kingdom.EventGroupOrBuilder
+import org.wfanet.measurement.kingdom.common.EntityPaths
 
 /** Active prefixes and pending entity types for one DataProvider at a single snapshot. */
 class EventGroupHierarchyLevels(
@@ -28,9 +28,7 @@ class EventGroupHierarchyLevels(
 ) {
   fun requireWritable(entityType: String) {
     if (entityType in pendingTypes) {
-      throw EventGroupHierarchyConflictException(
-        "The EventGroup hierarchy level is pending activation."
-      )
+      throw EventGroupHierarchyLevelStateIllegalException(entityType)
     }
   }
 
@@ -43,7 +41,7 @@ class EventGroupHierarchyLevels(
         val activePrefix = levels.takeWhile { it.state == Level.State.ACTIVE }
         for ((index, level) in levels.withIndex()) {
           val type = level.entityType
-          check(EntityPath.isUrlSafeId(type)) { "A hierarchy entity type must be URL-safe." }
+          check(EntityPaths.isUrlSafeId(type)) { "A hierarchy entity type must be URL-safe." }
           check(type !in activeByType && type !in pendingTypes) {
             "An entity type occurs more than once in the hierarchy configuration."
           }
@@ -56,30 +54,30 @@ class EventGroupHierarchyLevels(
       }
       return EventGroupHierarchyLevels(activeByType, pendingTypes)
     }
-  }
-}
 
-/** Uses a stored path when present or derives one from the configured legacy ID keys. */
-fun effectiveEventGroupPath(
-  eventGroup: EventGroupOrBuilder,
-  hierarchies: Map<String, List<Level>>,
-): List<EventGroup.EntityKey>? {
-  if (eventGroup.entityPathCount > 0) return eventGroup.entityPathList
-  val levels = hierarchies[eventGroup.entityKey.entityType] ?: return null
-  val metadata = eventGroup.entityMetadata.fieldsMap
-  val levelIndex = levels.indexOfFirst { it.entityType == eventGroup.entityKey.entityType }
-  val path =
-    levels.take(levelIndex + 1).map { level ->
-      val value = metadata[level.idEntityMetadataKey]
-      if (
-        value?.kindCase != Value.KindCase.STRING_VALUE || !EntityPath.isUrlSafeId(value.stringValue)
-      ) {
-        return null
-      }
-      entityKey {
-        entityType = level.entityType
-        entityId = value.stringValue
-      }
+    /** Derives a path from a keyed EventGroup's configured metadata fields. */
+    fun derivePath(
+      key: EventGroup.EntityKey,
+      metadata: Map<String, Value>,
+      hierarchies: Map<String, List<Level>>,
+    ): List<EventGroup.EntityKey>? {
+      val levels = hierarchies[key.entityType] ?: return null
+      val levelIndex = levels.indexOfFirst { it.entityType == key.entityType }
+      val path =
+        levels.take(levelIndex + 1).map { level ->
+          val value = metadata[level.idEntityMetadataKey]
+          if (
+            value?.kindCase != Value.KindCase.STRING_VALUE ||
+              !EntityPaths.isUrlSafeId(value.stringValue)
+          ) {
+            return null
+          }
+          entityKey {
+            entityType = level.entityType
+            entityId = value.stringValue
+          }
+        }
+      return path.takeIf { it.lastOrNull() == key }
     }
-  return path.takeIf { it.lastOrNull() == eventGroup.entityKey }
+  }
 }

@@ -36,7 +36,7 @@ import org.wfanet.measurement.internal.kingdom.EventGroup
 import org.wfanet.measurement.internal.kingdom.EventGroupHierarchyDetails.Level
 import org.wfanet.measurement.internal.kingdom.EventGroupKey
 import org.wfanet.measurement.internal.kingdom.StreamEventGroupsRequest
-import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.EntityPath
+import org.wfanet.measurement.kingdom.common.EntityPaths
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.readers.EventGroupHierarchyResolver
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.readers.EventGroupReader
 
@@ -121,7 +121,7 @@ class StreamEventGroups(
       parentRows.filter { row ->
         val parent = row.eventGroup
         parent.state == EventGroup.State.ACTIVE &&
-          parent.entityPathCount > 0 &&
+          parent.entityPath.isNotEmpty() &&
           filter.includesDataProvider(parent.externalDataProviderId) &&
           filter.includesMeasurementConsumer(parent.externalMeasurementConsumerId)
       }
@@ -129,7 +129,7 @@ class StreamEventGroups(
     return eligibleParents
       .mapNotNull { row ->
         val parent = row.eventGroup
-        val path = parent.entityPathList
+        val path = parent.entityPath
         val levels =
           hierarchy.levels(row.internalDataProviderId).activeByType[parent.entityKey.entityType]
         val childType = levels?.getOrNull(path.size)?.entityType ?: return@mapNotNull null
@@ -194,7 +194,7 @@ class StreamEventGroups(
     buildList {
       add("EventGroups.EntityPath IS NOT NULL")
       if (filter.pathPrefix.isNotEmpty()) {
-        bind(HIERARCHY_PREFIX).to(EntityPath.encode(filter.pathPrefix))
+        bind(HIERARCHY_PREFIX).to(EntityPaths.encode(filter.pathPrefix))
         add("STARTS_WITH(EventGroups.EntityPath, @$HIERARCHY_PREFIX)")
       }
       if (filter.parents.isEmpty()) {
@@ -239,7 +239,7 @@ class StreamEventGroups(
                 set("DataProviderId").to(parent.dataProviderId.value)
                 set("MeasurementConsumerId").to(parent.measurementConsumerId.value)
                 set("ChildType").to(parent.childType)
-                set("PathPrefix").to(EntityPath.encode(parent.path))
+                set("PathPrefix").to(EntityPaths.encode(parent.path))
               }
             },
           )

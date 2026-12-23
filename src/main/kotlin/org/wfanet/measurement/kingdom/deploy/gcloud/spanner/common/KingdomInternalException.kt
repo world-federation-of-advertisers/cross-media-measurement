@@ -670,11 +670,23 @@ class EventGroupNotFoundByMeasurementConsumerException(
       )
 }
 
+sealed class EventGroupWritePreconditionException(code: ErrorCode, message: String) :
+  KingdomInternalException(code, message)
+
+class EventGroupNotFoundByEntityPathException(val entityPath: String) :
+  EventGroupWritePreconditionException(
+    ErrorCode.EVENT_GROUP_NOT_FOUND,
+    "No active EventGroup exists at the supplied parent path.",
+  ) {
+  override val context
+    get() = mapOf("entity_path" to entityPath)
+}
+
 class EventGroupInvalidArgsException(
   val originalExternalMeasurementConsumerId: ExternalId,
   val providedExternalMeasurementConsumerId: ExternalId,
   provideDescription: () -> String = { "EventGroup invalid arguments" },
-) : KingdomInternalException(ErrorCode.EVENT_GROUP_INVALID_ARGS, provideDescription) {
+) : EventGroupWritePreconditionException(ErrorCode.EVENT_GROUP_INVALID_ARGS, provideDescription()) {
   override val context
     get() =
       mapOf(
@@ -700,9 +712,41 @@ class EventGroupStateIllegalException(
       )
 }
 
-class EventGroupHierarchyConflictException(message: String) :
-  KingdomInternalException(ErrorCode.EVENT_GROUP_HIERARCHY_CONFLICT, message) {
-  override val context: Map<String, String> = emptyMap()
+class EventGroupFieldConflictException(
+  val fieldName: String,
+  provideDescription: (String) -> String = { "$it conflicts with the stored EventGroup." },
+) :
+  EventGroupWritePreconditionException(
+    ErrorCode.EVENT_GROUP_INVALID_ARGS,
+    provideDescription(fieldName),
+  ) {
+  override val context
+    get() = mapOf("field_name" to fieldName)
+}
+
+class EventGroupHasActiveChildrenException(
+  val externalDataProviderId: ExternalId,
+  val externalEventGroupId: ExternalId,
+) :
+  EventGroupWritePreconditionException(
+    ErrorCode.EVENT_GROUP_HAS_ACTIVE_CHILDREN,
+    "EventGroup has active children and cannot be deleted.",
+  ) {
+  override val context
+    get() =
+      mapOf(
+        "external_data_provider_id" to externalDataProviderId.value.toString(),
+        "external_event_group_id" to externalEventGroupId.value.toString(),
+      )
+}
+
+class EventGroupHierarchyLevelStateIllegalException(val entityType: String) :
+  EventGroupWritePreconditionException(
+    ErrorCode.EVENT_GROUP_HIERARCHY_LEVEL_STATE_INVALID,
+    "The EventGroup hierarchy level is pending activation.",
+  ) {
+  override val context
+    get() = mapOf("entity_type" to entityType)
 }
 
 class EventGroupMetadataDescriptorNotFoundException(

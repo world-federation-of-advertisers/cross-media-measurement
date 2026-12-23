@@ -21,6 +21,8 @@ import com.google.cloud.spanner.Statement
 import com.google.cloud.spanner.Struct
 import com.google.cloud.spanner.Type
 import com.google.protobuf.Struct as ProtobufStruct
+import com.google.protobuf.Timestamp
+import com.google.type.Interval
 import com.google.type.interval
 import java.time.LocalDate
 import java.time.temporal.ChronoUnit
@@ -45,13 +47,16 @@ import org.wfanet.measurement.gcloud.spanner.to
 import org.wfanet.measurement.gcloud.spanner.toInt64
 import org.wfanet.measurement.internal.kingdom.EventGroup
 import org.wfanet.measurement.internal.kingdom.EventGroupDetails
+import org.wfanet.measurement.internal.kingdom.EventGroupHierarchyDetails.Level
 import org.wfanet.measurement.internal.kingdom.EventGroupKey
+import org.wfanet.measurement.internal.kingdom.EventGroupKt
 import org.wfanet.measurement.internal.kingdom.EventGroupKt.aggregatedActivity
 import org.wfanet.measurement.internal.kingdom.EventGroupKt.entityKey
-import org.wfanet.measurement.internal.kingdom.EventGroupOrBuilder
 import org.wfanet.measurement.internal.kingdom.MediaType
+import org.wfanet.measurement.internal.kingdom.copy
 import org.wfanet.measurement.internal.kingdom.dateInterval
-import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.EntityPath
+import org.wfanet.measurement.kingdom.common.EntityPaths
+import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.EventGroupHierarchyLevels
 
 class EventGroupReader
 private constructor(private val view: EventGroup.View, private val index: Index, pageSql: String?) :
@@ -71,17 +76,90 @@ private constructor(private val view: EventGroup.View, private val index: Index,
 
   /** Stored or buffered fields before resolving the hierarchy in this transaction. */
   data class Result(
-    internal val builder: EventGroup.Builder,
+    val eventGroup: Fields,
     val internalEventGroupId: InternalId,
     val internalDataProviderId: InternalId,
     val internalMeasurementConsumerId: InternalId,
     val createRequestId: String?,
     val isLeaf: Boolean,
-    val storedState: EventGroup.State = builder.state,
-    val hasStoredPath: Boolean = builder.entityPathCount > 0,
+    val hasStoredPath: Boolean = eventGroup.entityPath.isNotEmpty(),
+  )
+
+  /** Stored columns or buffered values, before adding the fields resolved from related rows. */
+  data class Fields(
+    val externalDataProviderId: Long,
+    val externalMeasurementConsumerId: Long,
+    val externalEventGroupId: Long,
+    val state: EventGroup.State,
+    val entityKey: EventGroup.EntityKey,
+    val entityPath: List<EventGroup.EntityKey>,
+    val entityMetadata: ProtobufStruct? = null,
+    val createTime: Timestamp? = null,
+    val updateTime: Timestamp? = null,
+    val mediaTypes: List<MediaType> = emptyList(),
+    val providedEventGroupId: String = "",
+    val dataAvailabilityInterval: Interval? = null,
+    val details: EventGroupDetails? = null,
+    val aggregatedActivities: List<EventGroup.AggregatedActivity> = emptyList(),
+    private val request: EventGroup? = null,
   ) {
-    val eventGroup: EventGroupOrBuilder
-      get() = builder
+    fun effectivePath(hierarchies: Map<String, List<Level>>): List<EventGroup.EntityKey>? {
+      if (entityPath.isNotEmpty()) return entityPath
+      val metadata = entityMetadata ?: return null
+      return EventGroupHierarchyLevels.derivePath(entityKey, metadata.fieldsMap, hierarchies)
+    }
+
+    internal fun build(block: EventGroupKt.Dsl.() -> Unit): EventGroup =
+      (request ?: EventGroup.getDefaultInstance()).copy {
+        if (request == null) {
+          externalDataProviderId = this@Fields.externalDataProviderId
+          externalMeasurementConsumerId = this@Fields.externalMeasurementConsumerId
+          this@Fields.entityMetadata?.let { entityMetadata = it }
+          this@Fields.updateTime?.let { updateTime = it }
+          mediaTypes += this@Fields.mediaTypes
+          providedEventGroupId = this@Fields.providedEventGroupId
+          this@Fields.dataAvailabilityInterval?.let { dataAvailabilityInterval = it }
+          this@Fields.details?.let { details = it }
+          aggregatedActivities += this@Fields.aggregatedActivities
+        } else {
+          clearEffectiveEntityMetadata()
+          clearExternalParentEventGroupId()
+          clearHasChildren()
+          clearCreateTime()
+          clearUpdateTime()
+          entityPath.clear()
+        }
+        externalEventGroupId = this@Fields.externalEventGroupId
+        state = this@Fields.state
+        entityKey = this@Fields.entityKey
+        entityPath += this@Fields.entityPath
+        this@Fields.createTime?.let { createTime = it }
+        block()
+      }
+
+    companion object {
+      fun fromRequest(
+        request: EventGroup,
+        externalEventGroupId: Long,
+        state: EventGroup.State,
+        path: List<EventGroup.EntityKey>,
+        createTime: Timestamp? = null,
+      ): Fields =
+        Fields(
+          externalDataProviderId = request.externalDataProviderId,
+          externalMeasurementConsumerId = request.externalMeasurementConsumerId,
+          externalEventGroupId = externalEventGroupId,
+          state = state,
+          entityKey =
+            if (request.hasEntityKey()) request.entityKey
+            else entityKey { entityType = EntityPaths.DEFAULT_ENTITY_TYPE },
+          entityPath = path,
+          entityMetadata = request.entityMetadata.takeIf { request.hasEntityMetadata() },
+          createTime = createTime,
+          mediaTypes = request.mediaTypesList,
+          request = request,
+        )
+    }
   }
 
   data class HierarchyKey(
@@ -193,8 +271,8 @@ private constructor(private val view: EventGroup.View, private val index: Index,
   }
 
   /**
-   * Reads ACTIVE rows at the child level which match a stored parent prefix or need legacy path
-   * derivation. The caller checks the exact parent of each candidate.
+   * Reads ACTIVE rows at the child level matching a stored parent prefix or needing a path derived
+   * from metadata. The caller checks the exact parent of each candidate.
    */
   suspend fun readHierarchyChildCandidates(
     readContext: AsyncDatabaseClient.ReadContext,
@@ -379,7 +457,7 @@ private constructor(private val view: EventGroup.View, private val index: Index,
 
   override suspend fun translate(struct: Struct): Result =
     Result(
-      eventGroupBuilder(struct),
+      readFields(struct),
       InternalId(struct.getLong("EventGroupId")),
       InternalId(struct.getLong("DataProviderId")),
       InternalId(struct.getLong("MeasurementConsumerId")),
@@ -387,54 +465,56 @@ private constructor(private val view: EventGroup.View, private val index: Index,
       struct.getBoolean("IsLeaf"),
     )
 
-  private fun eventGroupBuilder(struct: Struct): EventGroup.Builder {
+  private fun readFields(struct: Struct): Fields {
+    val state: EventGroup.State = struct.getProtoEnum("State", EventGroup.State::forNumber)
+    val deleted = state == EventGroup.State.DELETED
     val dataAvailabilityStartTime: CloudTimestamp? =
       struct.getNullableTimestamp("DataAvailabilityStartTime")
     val dataAvailabilityEndTime: CloudTimestamp? =
       struct.getNullableTimestamp("DataAvailabilityEndTime")
 
-    return EventGroup.newBuilder().apply {
-      externalEventGroupId = struct.getLong("ExternalEventGroupId")
-      externalDataProviderId = struct.getLong("ExternalDataProviderId")
-      externalMeasurementConsumerId = struct.getLong("ExternalMeasurementConsumerId")
-      createTime = struct.getTimestamp("CreateTime").toProto()
-      updateTime = struct.getTimestamp("UpdateTime").toProto()
-      state = struct.getProtoEnum("State", EventGroup.State::forNumber)
-      entityKey = entityKey {
-        entityType = struct.getString("EntityType")
-        if (!struct.isNull("EntityId")) {
-          entityId = struct.getString("EntityId")
-        }
-      }
-      if (!struct.isNull("EntityPath")) {
-        addAllEntityPath(EntityPath.decode(struct.getString("EntityPath")))
-      }
-      if (state == EventGroup.State.DELETED) return@apply
-
-      if (!struct.isNull("ProvidedEventGroupId")) {
-        providedEventGroupId = struct.getString("ProvidedEventGroupId")
-      }
-      addAllMediaTypes(struct.getProtoEnumList("MediaTypes", MediaType::forNumber))
-      if (dataAvailabilityStartTime != null) {
-        dataAvailabilityInterval = interval {
-          startTime = dataAvailabilityStartTime.toProto()
-          if (dataAvailabilityEndTime != null) {
-            endTime = dataAvailabilityEndTime.toProto()
+    return Fields(
+      externalEventGroupId = struct.getLong("ExternalEventGroupId"),
+      externalDataProviderId = struct.getLong("ExternalDataProviderId"),
+      externalMeasurementConsumerId = struct.getLong("ExternalMeasurementConsumerId"),
+      createTime = struct.getTimestamp("CreateTime").toProto(),
+      updateTime = struct.getTimestamp("UpdateTime").toProto(),
+      state = state,
+      entityKey =
+        entityKey {
+          entityType = struct.getString("EntityType")
+          if (!struct.isNull("EntityId")) {
+            entityId = struct.getString("EntityId")
           }
-        }
-      }
-      if (!struct.isNull("EventGroupDetails")) {
-        details =
-          struct.getProtoMessage("EventGroupDetails", EventGroupDetails.getDefaultInstance())
-      }
-      if (!struct.isNull("EntityMetadata")) {
-        entityMetadata =
-          struct.getProtoMessage("EntityMetadata", ProtobufStruct.getDefaultInstance())
-      }
-      if (view == EventGroup.View.WITH_ACTIVITY_SUMMARY) {
-        addAllAggregatedActivities(buildAggregatedActivities(struct))
-      }
-    }
+        },
+      entityPath =
+        if (struct.isNull("EntityPath")) emptyList()
+        else EntityPaths.decode(struct.getString("EntityPath")),
+      providedEventGroupId =
+        if (deleted || struct.isNull("ProvidedEventGroupId")) ""
+        else struct.getString("ProvidedEventGroupId"),
+      mediaTypes =
+        if (deleted) emptyList() else struct.getProtoEnumList("MediaTypes", MediaType::forNumber),
+      dataAvailabilityInterval =
+        if (deleted || dataAvailabilityStartTime == null) null
+        else
+          interval {
+            startTime = dataAvailabilityStartTime.toProto()
+            if (dataAvailabilityEndTime != null) {
+              endTime = dataAvailabilityEndTime.toProto()
+            }
+          },
+      details =
+        if (deleted || struct.isNull("EventGroupDetails")) null
+        else struct.getProtoMessage("EventGroupDetails", EventGroupDetails.getDefaultInstance()),
+      entityMetadata =
+        if (deleted || struct.isNull("EntityMetadata")) null
+        else struct.getProtoMessage("EntityMetadata", ProtobufStruct.getDefaultInstance()),
+      aggregatedActivities =
+        if (!deleted && view == EventGroup.View.WITH_ACTIVITY_SUMMARY)
+          buildAggregatedActivities(struct)
+        else emptyList(),
+    )
   }
 
   private fun buildAggregatedActivities(struct: Struct): List<EventGroup.AggregatedActivity> {

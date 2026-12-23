@@ -16,6 +16,7 @@ package org.wfanet.measurement.kingdom.deploy.gcloud.spanner.writers
 
 import com.google.cloud.spanner.Value as SpannerValue
 import com.google.protobuf.Value
+import org.wfanet.measurement.common.identity.ExternalId
 import org.wfanet.measurement.common.identity.InternalId
 import org.wfanet.measurement.gcloud.spanner.bufferUpdateMutation
 import org.wfanet.measurement.gcloud.spanner.set
@@ -23,10 +24,10 @@ import org.wfanet.measurement.gcloud.spanner.to
 import org.wfanet.measurement.internal.kingdom.CreateEventGroupRequest
 import org.wfanet.measurement.internal.kingdom.EventGroup
 import org.wfanet.measurement.internal.kingdom.EventGroupHierarchyDetails.Level
-import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.EntityPath
-import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.EventGroupHierarchyConflictException
-import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.InvalidFieldValueException
-import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.effectiveEventGroupPath
+import org.wfanet.measurement.kingdom.common.EntityPaths
+import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.EventGroupFieldConflictException
+import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.EventGroupHasActiveChildrenException
+import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.EventGroupNotFoundByEntityPathException
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.readers.EventGroupHierarchyResolver
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.readers.EventGroupReader
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.readers.EventGroupReader.HierarchyKey
@@ -70,17 +71,17 @@ internal class EventGroupHierarchyMutations(
     val activeHierarchies = levels.activeByType
     val members =
       creations.map { creation ->
-        val entityType = creation.request.eventGroup.storedEntityType
+        val entityType = creation.request.eventGroup.entityTypeOrDefault
         levels.requireWritable(entityType)
         validateCreatePath(creation, activeHierarchies[entityType])
       }
     val ancestors =
       readAncestors(members.filterNotNull().flatMap { it.ancestors() }.toSet(), activeHierarchies)
     val parents = members.mapNotNull { it?.parent }.toSet()
-    if (!ancestors.keys.containsAll(parents)) {
-      throw EventGroupHierarchyConflictException(
-        "No ACTIVE EventGroup exists at the supplied parent path for this DataProvider and MeasurementConsumer."
-      )
+    for (parent in parents) {
+      if (parent !in ancestors) {
+        throw EventGroupNotFoundByEntityPathException(EntityPaths.encode(parent.path))
+      }
     }
 
     val touchedMembers = members.filterNotNull().toSet() + ancestors.keys
@@ -95,7 +96,7 @@ internal class EventGroupHierarchyMutations(
         dataProviderId,
         creation.measurementConsumerId,
         creation.request,
-        entityPath = member?.path?.let(EntityPath::encode),
+        entityPath = member?.path?.let(EntityPaths::encode),
         isLeaf = member == null || member !in parentsWithChildren,
       )
     }
@@ -106,7 +107,7 @@ internal class EventGroupHierarchyMutations(
     val validated =
       updates.map { update ->
         val previous = precedingRequests.put(update.stored.internalEventGroupId, update.request)
-        update to update.validate(hierarchy, previous ?: update.stored.eventGroup)
+        update to update.validate(hierarchy, previous)
       }
     // Synchronize the media types once per row, even if a batch targets a row more than once.
     val finalUpdates = validated.associateBy { (update, _) -> update.stored.internalEventGroupId }
@@ -114,14 +115,14 @@ internal class EventGroupHierarchyMutations(
       transaction.transactionContext.syncMediaTypes(
         dataProviderId,
         update.stored.internalEventGroupId,
-        update.stored.eventGroup.mediaTypesList.toSet(),
+        update.stored.eventGroup.mediaTypes.toSet(),
         update.request.mediaTypesList.toSet(),
       )
     }
     val rows =
       validated.map { (update, path) ->
-        val builder = transaction.bufferEventGroupUpdate(update.request, update.stored, path)
-        update.stored.copy(builder = builder)
+        val fields = transaction.bufferEventGroupUpdate(update.request, update.stored, path)
+        update.stored.copy(eventGroup = fields)
       }
     return buildEventGroups(rows)
   }
@@ -135,15 +136,16 @@ internal class EventGroupHierarchyMutations(
     val entityKey = row.eventGroup.entityKey
     configuration.requireWritable(entityKey.entityType)
     val hierarchies = configuration.activeByType
-    val path = effectiveEventGroupPath(row.eventGroup, hierarchies) ?: return emptyList()
+    val path = row.eventGroup.effectivePath(hierarchies) ?: return emptyList()
     if (entityKey.entityType !in hierarchies) return path
 
     val member = Member(row.internalMeasurementConsumerId, path)
     val parent = member.parent
     val children = readChildren(setOfNotNull(member, parent), hierarchies)
     if (!children[member].isNullOrEmpty()) {
-      throw EventGroupHierarchyConflictException(
-        "EventGroup has ACTIVE children and cannot be deleted."
+      throw EventGroupHasActiveChildrenException(
+        ExternalId(row.eventGroup.externalDataProviderId),
+        ExternalId(row.eventGroup.externalEventGroupId),
       )
     }
 
@@ -183,7 +185,7 @@ internal class EventGroupHierarchyMutations(
         val row = rows[member.key] ?: continue
         if (
           row.eventGroup.state == EventGroup.State.ACTIVE &&
-            effectiveEventGroupPath(row.eventGroup, hierarchies) == member.path
+            row.eventGroup.effectivePath(hierarchies) == member.path
         ) {
           put(member, row)
         }
@@ -216,10 +218,10 @@ internal class EventGroupHierarchyMutations(
             dataProviderId,
             measurementConsumerId,
             entityType,
-            parents.map { EntityPath.encode(it.path) },
+            parents.map { EntityPaths.encode(it.path) },
           )
       for (row in candidates) {
-        val path = effectiveEventGroupPath(row.eventGroup, hierarchies) ?: continue
+        val path = row.eventGroup.effectivePath(hierarchies) ?: continue
         val parent = Member(measurementConsumerId, path).parent ?: continue
         if (parent in parentSet) {
           children.getOrPut(parent) { mutableListOf() }.add(row)
@@ -231,14 +233,13 @@ internal class EventGroupHierarchyMutations(
 
   private fun validateCreatePath(creation: Creation, levels: List<Level>?): Member? {
     val eventGroup = creation.request.eventGroup
-    eventGroup.validateEntityKey(creation.eventGroupFieldPath("entity_key"))
     // TODO(world-federation-of-advertisers/cross-media-measurement#5409): Update EDPA to send
     // entity_path on create before hierarchy activation.
     val suppliedPath = eventGroup.entityPathList
     val pathField = creation.eventGroupFieldPath("entity_path")
     if (levels == null) {
       if (suppliedPath.isNotEmpty()) {
-        throw InvalidFieldValueException(pathField) {
+        throw EventGroupFieldConflictException(pathField) {
           "$it requires an active hierarchy for the requested entity type."
         }
       }
@@ -246,14 +247,10 @@ internal class EventGroupHierarchyMutations(
     }
 
     val expectedLevels =
-      levels.take(levels.indexOfFirst { it.entityType == eventGroup.storedEntityType } + 1)
-    if (
-      suppliedPath.map { it.entityType } != expectedLevels.map { it.entityType } ||
-        suppliedPath.lastOrNull() != eventGroup.entityKey ||
-        suppliedPath.any { !EntityPath.isUrlSafeId(it.entityId) }
-    ) {
-      throw InvalidFieldValueException(pathField) {
-        "$it must follow the hierarchy from the root, end at the entity key, and contain URL-safe IDs."
+      levels.take(levels.indexOfFirst { it.entityType == eventGroup.entityTypeOrDefault } + 1)
+    if (suppliedPath.map { it.entityType } != expectedLevels.map { it.entityType }) {
+      throw EventGroupFieldConflictException(pathField) {
+        "$it must follow the configured hierarchy from the root."
       }
     }
 
@@ -261,29 +258,11 @@ internal class EventGroupHierarchyMutations(
     for ((level, key) in expectedLevels.zip(suppliedPath)) {
       val value = metadata[level.idEntityMetadataKey]
       if (value?.kindCase != Value.KindCase.STRING_VALUE || value.stringValue != key.entityId) {
-        throw InvalidFieldValueException(creation.eventGroupFieldPath("entity_metadata")) {
+        throw EventGroupFieldConflictException(creation.eventGroupFieldPath("entity_metadata")) {
           "$it must contain the path's ID at hierarchy ID key '${level.idEntityMetadataKey}'."
         }
       }
     }
-    val encodedPath = EntityPath.encode(suppliedPath)
-    if (!EntityPath.fitsIndexKey(eventGroup.entityKey.entityType, encodedPath)) {
-      throw InvalidFieldValueException(pathField) {
-        "$it exceeds the Spanner index key size limit."
-      }
-    }
     return Member(creation.measurementConsumerId, suppliedPath)
-  }
-}
-
-internal fun EventGroup.validateEntityKey(fieldPath: String) {
-  if (!EntityPath.isUrlSafeId(storedEntityType)) {
-    throw InvalidFieldValueException("$fieldPath.entity_type") { "$it must be URL-safe." }
-  }
-  if (entityKey.entityId.isEmpty() && storedEntityType == Table.DEFAULT_ENTITY_TYPE) return
-  if (!EntityPath.isUrlSafeId(entityKey.entityId)) {
-    throw InvalidFieldValueException("$fieldPath.entity_id") {
-      "$it must be URL-safe and may be omitted only for campaigns."
-    }
   }
 }

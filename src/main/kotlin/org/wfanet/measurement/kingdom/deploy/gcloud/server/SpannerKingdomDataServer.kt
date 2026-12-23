@@ -37,8 +37,8 @@ class SpannerKingdomDataServer : KingdomDataServer() {
 
   @CommandLine.Option(
     names = ["--max-event-group-read-staleness"],
-    description = ["Deprecated. EventGroup queries use a strong read-only transaction."],
-    hidden = true,
+    description =
+      ["Snapshot age for EventGroup requests that allow stale reads. Use 0s for strong reads."],
     required = false,
     defaultValue = "30s",
   )
@@ -49,7 +49,13 @@ class SpannerKingdomDataServer : KingdomDataServer() {
     SpannerServer().serve(spannerFlags, shutdownGracePeriod) { client ->
       val clock = Clock.systemUTC()
       run(
-        SpannerDataServices(clock, RandomIdGenerator(clock), client, knownEventGroupMetadataTypes)
+        SpannerDataServices(
+          clock,
+          RandomIdGenerator(clock),
+          client,
+          knownEventGroupMetadataTypes,
+          maxEventGroupReadStaleness,
+        )
       )
     }
   }

@@ -27,8 +27,9 @@ import org.wfanet.measurement.internal.kingdom.EventGroup
 import org.wfanet.measurement.internal.kingdom.EventGroupDetails
 import org.wfanet.measurement.internal.kingdom.copy
 import org.wfanet.measurement.internal.kingdom.eventGroup
-import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.EntityPath
-import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.EventGroupHierarchyConflictException
+import org.wfanet.measurement.kingdom.common.EntityPaths
+import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.EventGroupFieldConflictException
+import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.EventGroupHasActiveChildrenException
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.EventGroupNotFoundException
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.EventGroupStateIllegalException
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.KingdomInternalException
@@ -40,7 +41,7 @@ import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.readers.EventGroupRe
  * Throws one of the following [KingdomInternalException] types on [execute]:
  * * [EventGroupNotFoundException] EventGroup not found
  * * [EventGroupStateIllegalException] EventGroup state is DELETED
- * * [EventGroupHierarchyConflictException] EventGroup has ACTIVE children
+ * * [EventGroupHasActiveChildrenException] EventGroup has ACTIVE children
  */
 class DeleteEventGroup(private val request: DeleteEventGroupRequest) :
   SpannerWriter<EventGroup, EventGroup>() {
@@ -70,13 +71,13 @@ class DeleteEventGroup(private val request: DeleteEventGroupRequest) :
       set("DataAvailabilityStartTime").to(Value.timestamp(null))
       set("DataAvailabilityEndTime").to(Value.timestamp(null))
       set("EventGroupDetails").to(null, EventGroupDetails.getDescriptor())
-      if (result.eventGroup.entityPathCount == 0 && path.isNotEmpty()) {
-        // Preserve a legacy path before clearing the metadata that supplied its IDs.
-        val encoded = EntityPath.encode(path)
-        if (!EntityPath.fitsIndexKey(result.eventGroup.entityKey.entityType, encoded)) {
-          throw EventGroupHierarchyConflictException(
-            "The EventGroup's hierarchy path is too large to preserve on deletion."
-          )
+      if (result.eventGroup.entityPath.isEmpty() && path.isNotEmpty()) {
+        // Preserve the keyed EventGroup's derived path before clearing its metadata.
+        val encoded = EntityPaths.encode(path)
+        if (!EntityPaths.fitsIndexKey(result.eventGroup.entityKey.entityType, encoded)) {
+          throw EventGroupFieldConflictException("event_group.entity_path") {
+            "The derived path is too large to preserve on deletion."
+          }
         }
         set("EntityPath" to encoded)
       }
@@ -88,7 +89,7 @@ class DeleteEventGroup(private val request: DeleteEventGroupRequest) :
     transactionContext.syncMediaTypes(
       result.internalDataProviderId,
       result.internalEventGroupId,
-      existingMediaTypes = result.eventGroup.mediaTypesList.toSet(),
+      existingMediaTypes = result.eventGroup.mediaTypes.toSet(),
       replacementMediaTypes = emptySet(),
     )
 
@@ -96,7 +97,7 @@ class DeleteEventGroup(private val request: DeleteEventGroupRequest) :
       this.externalDataProviderId = result.eventGroup.externalDataProviderId
       externalMeasurementConsumerId = result.eventGroup.externalMeasurementConsumerId
       this.externalEventGroupId = result.eventGroup.externalEventGroupId
-      createTime = result.eventGroup.createTime
+      createTime = checkNotNull(result.eventGroup.createTime)
       entityKey = result.eventGroup.entityKey
       entityPath += path
       state = EventGroup.State.DELETED

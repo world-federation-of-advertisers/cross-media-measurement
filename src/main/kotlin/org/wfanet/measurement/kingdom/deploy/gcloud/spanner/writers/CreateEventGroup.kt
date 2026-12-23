@@ -25,7 +25,6 @@ import org.wfanet.measurement.gcloud.spanner.to
 import org.wfanet.measurement.gcloud.spanner.toInt64
 import org.wfanet.measurement.internal.kingdom.CreateEventGroupRequest
 import org.wfanet.measurement.internal.kingdom.EventGroup
-import org.wfanet.measurement.internal.kingdom.EventGroupKt
 import org.wfanet.measurement.internal.kingdom.MediaType
 import org.wfanet.measurement.internal.kingdom.copy
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.DataProviderNotFoundException
@@ -143,21 +142,12 @@ internal fun SpannerWriter.TransactionScope.createEventGroup(
   )
 
   val eventGroup =
-    request.eventGroup.toBuilder().apply {
-      this.externalEventGroupId = externalEventGroupId.value
-      this.state = EventGroup.State.ACTIVE
-      clearEffectiveEntityMetadata()
-      clearExternalParentEventGroupId()
-      clearHasChildren()
-      clearCreateTime()
-      clearUpdateTime()
-      // Mirror the EntityType column DEFAULT: when the caller doesn't supply entity_key, the row
-      // is stored with EntityType="campaign" and EntityId=NULL. Reflect that in the echoed
-      // response so it matches what a subsequent Get returns.
-      if (!request.eventGroup.hasEntityKey()) {
-        entityKey = EventGroupKt.entityKey { entityType = Table.DEFAULT_ENTITY_TYPE }
-      }
-    }
+    EventGroupReader.Fields.fromRequest(
+      request.eventGroup,
+      externalEventGroupId.value,
+      EventGroup.State.ACTIVE,
+      request.eventGroup.entityPathList,
+    )
   return EventGroupReader.Result(
     eventGroup,
     internalEventGroupId,

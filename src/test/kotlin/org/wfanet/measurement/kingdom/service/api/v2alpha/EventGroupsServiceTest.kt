@@ -124,12 +124,15 @@ import org.wfanet.measurement.internal.kingdom.getEventGroupRequest as internalG
 import org.wfanet.measurement.internal.kingdom.streamEventGroupsRequest
 import org.wfanet.measurement.internal.kingdom.updateEventGroupRequest as internalUpdateEventGroupRequest
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.DataProviderNotFoundException
-import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.EventGroupHierarchyConflictException
+import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.EventGroupFieldConflictException
+import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.EventGroupHasActiveChildrenException
+import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.EventGroupHierarchyLevelStateIllegalException
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.EventGroupInvalidArgsException
+import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.EventGroupNotFoundByEntityPathException
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.EventGroupNotFoundByMeasurementConsumerException
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.EventGroupNotFoundException
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.EventGroupStateIllegalException
-import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.InvalidFieldValueException
+import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.InvalidFieldValueException as InternalInvalidFieldValueException
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.MeasurementConsumerNotFoundException
 
 private val CREATE_TIME: Timestamp = Instant.ofEpochSecond(123).toProtoTime()
@@ -2257,6 +2260,7 @@ class EventGroupsServiceTest {
       listOf(
         filter { parentEventGroupIn += DATA_PROVIDER_NAME },
         filter { parentEventGroupIn += "$DATA_PROVIDER_NAME/eventGroups/123" },
+        filter { parentEventGroupIn += "$DATA_PROVIDER_NAME/eventGroups/AAAAAAAAAAA" },
         filter {
           entityPathStartsWith +=
             EventGroupKt.entityKey {
@@ -2280,6 +2284,11 @@ class EventGroupsServiceTest {
           }
         }
       assertThat(exception.status.code).isEqualTo(Status.Code.INVALID_ARGUMENT)
+      assertThat(exception.errorInfo?.reason).isEqualTo("INVALID_FIELD_VALUE")
+      val field =
+        if (invalidFilter.parentEventGroupInCount > 0) "parent_event_group_in"
+        else "entity_path_starts_with"
+      assertThat(exception.errorInfo?.metadataMap).containsEntry("fieldName", "filter.$field")
     }
     verify(internalEventGroupsMock, never()).streamEventGroups(any())
   }
@@ -2615,97 +2624,102 @@ class EventGroupsServiceTest {
   }
 
   @Test
-  fun `createEventGroup reports the public field path for invalid hierarchy metadata`() {
-    internalEventGroupsMock.stub {
-      onBlocking { createEventGroup(any()) }
-        .thenThrow(
-          InvalidFieldValueException("event_group.entity_metadata")
-            .asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
-        )
-    }
-    val request = createEventGroupRequest {
-      parent = DATA_PROVIDER_NAME
-      eventGroup = EVENT_GROUP
-    }
+  fun `createEventGroup rejects malformed entity keys and paths before calling the internal API`() {
+    val malformed =
+      listOf(
+        EVENT_GROUP.copy { entityKey = entityKey.copy { entityType = "ad/type" } } to
+          "entity_key.entity_type",
+        EVENT_GROUP.copy { entityKey = entityKey.copy { clearEntityId() } } to
+          "entity_key.entity_id",
+        EVENT_GROUP.copy { entityPath += entityKey.copy { entityId = "other" } } to "entity_path",
+        EVENT_GROUP.copy {
+          entityPath += entityKey.copy { entityId = "bad/id" }
+          entityPath += entityKey
+        } to "entity_path",
+      )
 
-    val exception =
-      assertFailsWith<StatusRuntimeException> {
-        withDataProviderPrincipal(DATA_PROVIDER_NAME) {
-          runBlocking { service.createEventGroup(request) }
-        }
+    for ((invalidGroup, field) in malformed) {
+      val request = createEventGroupRequest {
+        parent = DATA_PROVIDER_NAME
+        eventGroup = invalidGroup
       }
-
-    assertThat(exception.status.code).isEqualTo(Status.Code.INVALID_ARGUMENT)
-    val publicFieldPath = "event_group.event_group_metadata.entity_metadata"
-    assertThat(exception.errorInfo?.metadataMap).containsEntry("fieldName", publicFieldPath)
-    assertThat(exception.status.description).contains(publicFieldPath)
+      val exception =
+        assertFailsWith<StatusRuntimeException> {
+          withDataProviderPrincipal(DATA_PROVIDER_NAME) {
+            runBlocking { service.createEventGroup(request) }
+          }
+        }
+      assertThat(exception.status.code).isEqualTo(Status.Code.INVALID_ARGUMENT)
+      assertThat(exception.errorInfo?.reason).isEqualTo("INVALID_FIELD_VALUE")
+      assertThat(exception.errorInfo?.metadataMap).containsEntry("fieldName", "event_group.$field")
+    }
+    runBlocking { verify(internalEventGroupsMock, never()).createEventGroup(any()) }
   }
 
   @Test
-  fun `batchCreateEventGroups reports the public field path with the original batch index`() {
-    internalEventGroupsMock.stub {
-      onBlocking { batchCreateEventGroups(any()) }
-        .thenThrow(
-          InvalidFieldValueException("requests.1.event_group.entity_metadata")
-            .asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
-        )
-    }
-    val request = batchCreateEventGroupsRequest {
-      parent = DATA_PROVIDER_NAME
-      repeat(2) { requests += createEventGroupRequest { eventGroup = EVENT_GROUP } }
-    }
-
-    val exception =
-      assertFailsWith<StatusRuntimeException> {
-        withDataProviderPrincipal(DATA_PROVIDER_NAME) {
-          runBlocking { service.batchCreateEventGroups(request) }
-        }
-      }
-
-    assertThat(exception.status.code).isEqualTo(Status.Code.INVALID_ARGUMENT)
-    val publicFieldPath = "requests[1].event_group.event_group_metadata.entity_metadata"
-    assertThat(exception.errorInfo?.metadataMap).containsEntry("fieldName", publicFieldPath)
-    assertThat(exception.status.description).contains(publicFieldPath)
-  }
-
-  @Test
-  fun `batchCreateEventGroups reports a public hierarchy conflict for a missing parent`() {
-    internalEventGroupsMock.stub {
-      onBlocking { batchCreateEventGroups(any()) }
-        .thenThrow(
-          EventGroupHierarchyConflictException(
-              "No ACTIVE EventGroup exists at the supplied parent path."
-            )
-            .asStatusRuntimeException(Status.Code.FAILED_PRECONDITION)
-        )
-    }
-    val request = batchCreateEventGroupsRequest {
+  fun `batch writes identify the index of an invalid entity path before calling the internal API`() {
+    val invalid = EVENT_GROUP.copy { entityPath += entityKey.copy { entityId = "wrong" } }
+    val createRequest = batchCreateEventGroupsRequest {
       parent = DATA_PROVIDER_NAME
       requests += createEventGroupRequest { eventGroup = EVENT_GROUP }
+      requests += createEventGroupRequest { eventGroup = invalid }
+    }
+    val updateRequest = batchUpdateEventGroupsRequest {
+      parent = DATA_PROVIDER_NAME
+      requests += updateEventGroupRequest { eventGroup = EVENT_GROUP }
+      requests += updateEventGroupRequest { eventGroup = invalid }
     }
 
-    val exception =
-      assertFailsWith<StatusRuntimeException> {
-        withDataProviderPrincipal(DATA_PROVIDER_NAME) {
-          runBlocking { service.batchCreateEventGroups(request) }
+    withDataProviderPrincipal(DATA_PROVIDER_NAME) {
+      val createError =
+        assertFailsWith<StatusRuntimeException> {
+          runBlocking { service.batchCreateEventGroups(createRequest) }
         }
+      val updateError =
+        assertFailsWith<StatusRuntimeException> {
+          runBlocking { service.batchUpdateEventGroups(updateRequest) }
+        }
+      for (error in listOf(createError, updateError)) {
+        assertThat(error.status.code).isEqualTo(Status.Code.INVALID_ARGUMENT)
+        assertThat(error.errorInfo?.metadataMap)
+          .containsEntry("fieldName", "requests[1].event_group.entity_path")
       }
-
-    assertThat(exception.status.code).isEqualTo(Status.Code.FAILED_PRECONDITION)
-    assertThat(exception.errorInfo?.reason).isEqualTo("EVENT_GROUP_HIERARCHY_CONFLICT")
-    assertThat(exception.status.description).isEqualTo("EventGroup hierarchy conflict.")
+    }
+    runBlocking {
+      verify(internalEventGroupsMock, never()).batchCreateEventGroups(any())
+      verify(internalEventGroupsMock, never()).batchUpdateEventGroup(any())
+    }
   }
 
   @Test
-  fun `updateEventGroup throws INVALID_ARGUMENT with original and provided measurement consumer ids when event group argument invalid`() {
+  fun `updateEventGroup does not expose invalid fields from an internal request`() {
     internalEventGroupsMock.stub {
       onBlocking { updateEventGroup(any()) }
         .thenThrow(
-          EventGroupInvalidArgsException(
-              ExternalId(MEASUREMENT_CONSUMER_EXTERNAL_ID),
-              ExternalId(MEASUREMENT_CONSUMER_EXTERNAL_ID_2),
-            )
-            .asStatusRuntimeException(Status.Code.INVALID_ARGUMENT, "EventGroup invalid args.")
+          InternalInvalidFieldValueException("event_group.entity_metadata")
+            .asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
+        )
+    }
+
+    val exception =
+      assertFailsWith<StatusRuntimeException> {
+        withDataProviderPrincipal(DATA_PROVIDER_NAME) {
+          runBlocking {
+            service.updateEventGroup(updateEventGroupRequest { eventGroup = EVENT_GROUP })
+          }
+        }
+      }
+    assertThat(exception.status.code).isEqualTo(Status.Code.INTERNAL)
+    assertThat(exception.errorInfo).isNull()
+  }
+
+  @Test
+  fun `updateEventGroup reports a conflict with stored metadata without leaking internal fields`() {
+    internalEventGroupsMock.stub {
+      onBlocking { updateEventGroup(any()) }
+        .thenThrow(
+          EventGroupFieldConflictException("event_group.entity_metadata")
+            .asStatusRuntimeException(Status.Code.FAILED_PRECONDITION)
         )
     }
     val exception =
@@ -2716,7 +2730,108 @@ class EventGroupsServiceTest {
           }
         }
       }
-    assertThat(exception.status.code).isEqualTo(Status.Code.INVALID_ARGUMENT)
+    assertThat(exception.status.code).isEqualTo(Status.Code.FAILED_PRECONDITION)
+    assertThat(exception.errorInfo?.reason).isEqualTo("EVENT_GROUP_INVALID_ARGS")
+    assertThat(exception.errorInfo?.metadataMap).doesNotContainKey("fieldName")
+    assertThat(exception.status.description).doesNotContain("entity_metadata")
+  }
+
+  @Test
+  fun `batchCreateEventGroups reports the missing parent path`() {
+    val path = "campaign/campaign-abc-123/"
+    internalEventGroupsMock.stub {
+      onBlocking { batchCreateEventGroups(any()) }
+        .thenThrow(
+          EventGroupNotFoundByEntityPathException(path)
+            .asStatusRuntimeException(Status.Code.FAILED_PRECONDITION)
+        )
+    }
+    val request = batchCreateEventGroupsRequest {
+      parent = DATA_PROVIDER_NAME
+      requests += createEventGroupRequest { eventGroup = EVENT_GROUP_WITH_PATH }
+    }
+
+    val exception =
+      assertFailsWith<StatusRuntimeException> {
+        withDataProviderPrincipal(DATA_PROVIDER_NAME) {
+          runBlocking { service.batchCreateEventGroups(request) }
+        }
+      }
+    assertThat(exception.status.code).isEqualTo(Status.Code.FAILED_PRECONDITION)
+    assertThat(exception.errorInfo?.reason).isEqualTo("EVENT_GROUP_NOT_FOUND")
+    assertThat(exception.errorInfo?.metadataMap).containsEntry("entityPath", path)
+  }
+
+  @Test
+  fun `updateEventGroup identifies a pending hierarchy level`() {
+    internalEventGroupsMock.stub {
+      onBlocking { updateEventGroup(any()) }
+        .thenThrow(
+          EventGroupHierarchyLevelStateIllegalException("creative")
+            .asStatusRuntimeException(Status.Code.FAILED_PRECONDITION)
+        )
+    }
+
+    val exception =
+      assertFailsWith<StatusRuntimeException> {
+        withDataProviderPrincipal(DATA_PROVIDER_NAME) {
+          runBlocking {
+            service.updateEventGroup(updateEventGroupRequest { eventGroup = EVENT_GROUP })
+          }
+        }
+      }
+    assertThat(exception.status.code).isEqualTo(Status.Code.FAILED_PRECONDITION)
+    assertThat(exception.errorInfo?.reason).isEqualTo("EVENT_GROUP_HIERARCHY_LEVEL_STATE_INVALID")
+    assertThat(exception.errorInfo?.metadataMap).containsEntry("entityType", "creative")
+  }
+
+  @Test
+  fun `deleteEventGroup identifies the parent with active children`() {
+    internalEventGroupsMock.stub {
+      onBlocking { deleteEventGroup(any()) }
+        .thenThrow(
+          EventGroupHasActiveChildrenException(
+              ExternalId(DATA_PROVIDER_EXTERNAL_ID),
+              ExternalId(EVENT_GROUP_EXTERNAL_ID),
+            )
+            .asStatusRuntimeException(Status.Code.FAILED_PRECONDITION)
+        )
+    }
+
+    val exception =
+      assertFailsWith<StatusRuntimeException> {
+        withDataProviderPrincipal(DATA_PROVIDER_NAME) {
+          runBlocking {
+            service.deleteEventGroup(deleteEventGroupRequest { name = EVENT_GROUP_NAME })
+          }
+        }
+      }
+    assertThat(exception.status.code).isEqualTo(Status.Code.FAILED_PRECONDITION)
+    assertThat(exception.errorInfo?.reason).isEqualTo("EVENT_GROUP_HAS_ACTIVE_CHILDREN")
+    assertThat(exception.errorInfo?.metadataMap).containsEntry("eventGroup", EVENT_GROUP_NAME)
+  }
+
+  @Test
+  fun `updateEventGroup throws FAILED_PRECONDITION with original and provided measurement consumer ids when event group argument invalid`() {
+    internalEventGroupsMock.stub {
+      onBlocking { updateEventGroup(any()) }
+        .thenThrow(
+          EventGroupInvalidArgsException(
+              ExternalId(MEASUREMENT_CONSUMER_EXTERNAL_ID),
+              ExternalId(MEASUREMENT_CONSUMER_EXTERNAL_ID_2),
+            )
+            .asStatusRuntimeException(Status.Code.FAILED_PRECONDITION, "EventGroup invalid args.")
+        )
+    }
+    val exception =
+      assertFailsWith<StatusRuntimeException> {
+        withDataProviderPrincipal(DATA_PROVIDER_NAME) {
+          runBlocking {
+            service.updateEventGroup(updateEventGroupRequest { eventGroup = EVENT_GROUP })
+          }
+        }
+      }
+    assertThat(exception.status.code).isEqualTo(Status.Code.FAILED_PRECONDITION)
     assertThat(exception.errorInfo?.metadataMap)
       .containsEntry("originalMeasurementConsumer", MEASUREMENT_CONSUMER_NAME)
     assertThat(exception.errorInfo?.metadataMap)

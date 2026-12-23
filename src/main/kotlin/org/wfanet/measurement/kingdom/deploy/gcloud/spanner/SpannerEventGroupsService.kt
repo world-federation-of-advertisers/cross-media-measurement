@@ -16,10 +16,13 @@ package org.wfanet.measurement.kingdom.deploy.gcloud.spanner
 
 import com.google.cloud.spanner.ErrorCode
 import com.google.cloud.spanner.SpannerException
+import com.google.cloud.spanner.TimestampBound
 import com.google.protobuf.util.Timestamps
 import io.grpc.Status
 import java.time.DateTimeException
+import java.time.Duration
 import java.time.LocalDate
+import java.util.concurrent.TimeUnit
 import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.EmptyCoroutineContext
 import kotlinx.coroutines.flow.Flow
@@ -40,14 +43,13 @@ import org.wfanet.measurement.internal.kingdom.EventGroupsGrpcKt.EventGroupsCoro
 import org.wfanet.measurement.internal.kingdom.GetEventGroupRequest
 import org.wfanet.measurement.internal.kingdom.StreamEventGroupsRequest
 import org.wfanet.measurement.internal.kingdom.UpdateEventGroupRequest
+import org.wfanet.measurement.kingdom.common.EntityPaths
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.CertificateIsInvalidException
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.DataProviderNotFoundException
-import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.EntityPath
-import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.EventGroupHierarchyConflictException
-import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.EventGroupInvalidArgsException
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.EventGroupNotFoundByMeasurementConsumerException
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.EventGroupNotFoundException
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.EventGroupStateIllegalException
+import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.EventGroupWritePreconditionException
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.InvalidFieldValueException
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.KingdomInternalException
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.MeasurementConsumerCertificateNotFoundException
@@ -66,16 +68,28 @@ import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.writers.UpdateEventG
 class SpannerEventGroupsService(
   private val idGenerator: IdGenerator,
   private val client: AsyncDatabaseClient,
+  maxReadStaleness: Duration,
   coroutineContext: CoroutineContext = EmptyCoroutineContext,
 ) : EventGroupsCoroutineImplBase(coroutineContext) {
+  // Spanner only supports bounded staleness for single-use reads.
+  private val staleReadTimestampBound =
+    if (maxReadStaleness.isZero) TimestampBound.strong()
+    else TimestampBound.ofExactStaleness(maxReadStaleness.toNanos(), TimeUnit.NANOSECONDS)
+
+  private fun EventGroup.validateEntityFields(fieldPath: String) {
+    EntityPaths.validateEntityFields(this, fieldPath) { field, reason ->
+      throw InvalidFieldValueException(field) { "$it $reason" }
+        .asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
+    }
+  }
+
   override suspend fun createEventGroup(request: CreateEventGroupRequest): EventGroup {
+    request.eventGroup.validateEntityFields("event_group")
     try {
       return CreateEventGroup(request).execute(client, idGenerator)
     } catch (e: SpannerException) {
       throw e.asWriteException()
-    } catch (e: InvalidFieldValueException) {
-      throw e.asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
-    } catch (e: EventGroupHierarchyConflictException) {
+    } catch (e: EventGroupWritePreconditionException) {
       throw e.asStatusRuntimeException(Status.Code.FAILED_PRECONDITION)
     } catch (e: MeasurementConsumerNotFoundException) {
       throw e.asStatusRuntimeException(
@@ -135,15 +149,14 @@ class SpannerEventGroupsService(
         throw RequiredFieldNotSetException("requests.$index.event_group")
           .asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
       }
+      subRequest.eventGroup.validateEntityFields("requests.$index.event_group")
     }
 
     try {
       return BatchCreateEventGroups(request).execute(client, idGenerator)
     } catch (e: SpannerException) {
       throw e.asWriteException()
-    } catch (e: InvalidFieldValueException) {
-      throw e.asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
-    } catch (e: EventGroupHierarchyConflictException) {
+    } catch (e: EventGroupWritePreconditionException) {
       throw e.asStatusRuntimeException(Status.Code.FAILED_PRECONDITION)
     } catch (e: MeasurementConsumerNotFoundException) {
       throw e.asStatusRuntimeException(Status.Code.FAILED_PRECONDITION)
@@ -170,19 +183,13 @@ class SpannerEventGroupsService(
       "ExternalDataProviderId unspecified"
     }
     grpcRequire(request.eventGroup.externalEventGroupId > 0L) { "ExternalEventGroupId unspecified" }
+    request.eventGroup.validateEntityFields("event_group")
     try {
       return UpdateEventGroup(request.eventGroup).execute(client, idGenerator)
     } catch (e: SpannerException) {
       throw e.asWriteException()
-    } catch (e: InvalidFieldValueException) {
-      throw e.asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
-    } catch (e: EventGroupHierarchyConflictException) {
+    } catch (e: EventGroupWritePreconditionException) {
       throw e.asStatusRuntimeException(Status.Code.FAILED_PRECONDITION)
-    } catch (e: EventGroupInvalidArgsException) {
-      throw e.asStatusRuntimeException(
-        Status.Code.INVALID_ARGUMENT,
-        "EventGroup modification param is invalid.",
-      )
     } catch (e: CertificateIsInvalidException) {
       throw e.asStatusRuntimeException(
         Status.Code.FAILED_PRECONDITION,
@@ -239,18 +246,15 @@ class SpannerEventGroupsService(
         throw RequiredFieldNotSetException("requests.$index.event_group.external_event_group_id")
           .asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
       }
+      subRequest.eventGroup.validateEntityFields("requests.$index.event_group")
     }
 
     try {
       return BatchUpdateEventGroups(request).execute(client, idGenerator)
     } catch (e: SpannerException) {
       throw e.asWriteException()
-    } catch (e: InvalidFieldValueException) {
-      throw e.asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
-    } catch (e: EventGroupHierarchyConflictException) {
+    } catch (e: EventGroupWritePreconditionException) {
       throw e.asStatusRuntimeException(Status.Code.FAILED_PRECONDITION)
-    } catch (e: EventGroupInvalidArgsException) {
-      throw e.asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
     } catch (e: CertificateIsInvalidException) {
       throw e.asStatusRuntimeException(Status.Code.FAILED_PRECONDITION)
     } catch (e: MeasurementConsumerCertificateNotFoundException) {
@@ -313,7 +317,7 @@ class SpannerEventGroupsService(
 
     try {
       return DeleteEventGroup(request).execute(client, idGenerator)
-    } catch (e: EventGroupHierarchyConflictException) {
+    } catch (e: EventGroupWritePreconditionException) {
       throw e.asStatusRuntimeException(Status.Code.FAILED_PRECONDITION)
     } catch (e: EventGroupNotFoundException) {
       throw e.asStatusRuntimeException(Status.Code.NOT_FOUND)
@@ -415,22 +419,22 @@ class SpannerEventGroupsService(
     val filter = request.filter
     val hasHierarchyFilter =
       filter.parentEventGroupInCount > 0 || filter.entityPathStartsWithCount > 0
-    if (hasHierarchyFilter) {
-      grpcRequire(
-        filter.entityPathStartsWithList.all {
-          EntityPath.isUrlSafeId(it.entityType) && EntityPath.isUrlSafeId(it.entityId)
+    if (!EntityPaths.isValidPath(filter.entityPathStartsWithList)) {
+      throw InvalidFieldValueException("filter.entity_path_starts_with") {
+          "$it must contain URL-safe entity types and IDs."
         }
-      ) {
-        "filter.entity_path_starts_with must contain URL-safe entity types and IDs"
+        .asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
+    }
+    if (
+      filter.parentEventGroupInList.any {
+        it.externalEventGroupId == 0L ||
+          (it.externalDataProviderId == 0L && it.externalMeasurementConsumerId == 0L)
       }
-      grpcRequire(
-        filter.parentEventGroupInList.all {
-          it.externalEventGroupId != 0L &&
-            (it.externalDataProviderId != 0L || it.externalMeasurementConsumerId != 0L)
+    ) {
+      throw InvalidFieldValueException("filter.parent_event_group_in") {
+          "$it must specify an EventGroup ID and a parent ID."
         }
-      ) {
-        "filter.parent_event_group_in must specify an EventGroup ID and exactly one owner ID"
-      }
+        .asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
     }
 
     // The internal ID is the leading key of EventGroupsByExternalId.
@@ -441,8 +445,10 @@ class SpannerEventGroupsService(
         hasCompatibleDataProviderIndexFilters(request.filter) &&
         (afterDataProviderId == 0L || afterDataProviderId == request.filter.externalDataProviderId)
 
+    val timestampBound =
+      if (request.allowStaleReads) staleReadTimestampBound else TimestampBound.strong()
     return flow {
-      client.readOnlyTransaction().use { transaction ->
+      client.readOnlyTransaction(timestampBound).use { transaction ->
         val dataProviderId =
           if (filter.externalDataProviderId != 0L && (hasHierarchyFilter || useDataProviderIndex)) {
             DataProviderReader.readDataProviderId(
