@@ -66,7 +66,13 @@ class MultimeasurementEvaluator(
   private val sliceSuppression =
     SliceSuppression(privacyParams.resultMinimumThresholds, subpopulations.samplingWidth)
   private val releaser =
-    CellReleaser(privacyParams.resultMinimumThresholds, noise, subpopulations.samplingWidth)
+    CellReleaser(
+      privacyParams.resultMinimumThresholds,
+      noise,
+      subpopulations.samplingWidth,
+      populationSize =
+        (0 until subpopulations.subpopulationCount).sumOf { subpopulations.populationSize(it) },
+    )
 
   /**
    * A replayable source of the base vectors, read once per evaluation pass, so that the vectors
@@ -222,7 +228,8 @@ class MultimeasurementEvaluator(
     }
 
   /**
-   * An impression count a `DataProvider` reported with a base vector.
+   * An impression count a `DataProvider` reported with a base vector, over the whole population
+   * rather than the VID sampling interval.
    *
    * @property value the count, at least zero
    * @property variance the variance of [value], zero for an exact count
