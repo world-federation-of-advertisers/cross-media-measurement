@@ -397,6 +397,12 @@ class MetricsService(
         getDataProvider(name = key.name, apiAuthenticationKey = key.apiAuthenticationKey)
       }
 
+    private val measurementConsumerCache =
+      Caffeine.newBuilder()
+        .expireAfterWrite(Duration.ofMinutes(1))
+        .maximumSize(128)
+        .build<ResourceNameApiAuthenticationKey, MeasurementConsumer>()
+
     /** Creates CMM public [Measurement]s from a list of [InternalMetric]. */
     suspend fun createCmmsMeasurements(
       runningMetrics: Iterable<RunningMetric>,
@@ -1155,10 +1161,17 @@ class MetricsService(
       measurementConsumerCreds: MeasurementConsumerCredentials
     ): MeasurementConsumer {
       val measurementConsumerName = measurementConsumerCreds.resourceKey.toName()
+      val cacheKey =
+        ResourceNameApiAuthenticationKey(
+          measurementConsumerName,
+          measurementConsumerCreds.callCredentials.apiAuthenticationKey,
+        )
+      measurementConsumerCache.getIfPresent(cacheKey)?.let { return it }
       return try {
         measurementConsumersStub
           .withCallCredentials(measurementConsumerCreds.callCredentials)
           .getMeasurementConsumer(getMeasurementConsumerRequest { name = measurementConsumerName })
+          .also { measurementConsumerCache.put(cacheKey, it) }
       } catch (e: StatusException) {
         throw when (e.status.code) {
             Status.Code.NOT_FOUND ->
@@ -2578,18 +2591,36 @@ class MetricsService(
     }
   }
 
+  private data class ReportingSetsKey(
+    val cmmsMeasurementConsumerId: String,
+    val externalReportingSetIds: List<String>,
+  )
+
+  private val reportingSetsCache =
+    Caffeine.newBuilder()
+      .expireAfterWrite(Duration.ofMinutes(1))
+      .maximumWeight(8L * 1024L * 1024L)
+      .weigher { _: ReportingSetsKey, response: BatchGetReportingSetsResponse ->
+        maxOf(1, response.serializedSize)
+      }
+      .build<ReportingSetsKey, BatchGetReportingSetsResponse>()
+
   /** Batch get [InternalReportingSet]s based on external IDs. */
   private suspend fun batchGetInternalReportingSets(
     cmmsMeasurementConsumerId: String,
     externalReportingSetIds: List<String>,
   ): BatchGetReportingSetsResponse {
+    val cacheKey = ReportingSetsKey(cmmsMeasurementConsumerId, externalReportingSetIds.sorted())
+    reportingSetsCache.getIfPresent(cacheKey)?.let { return it }
     return try {
-      internalReportingSetsStub.batchGetReportingSets(
-        batchGetReportingSetsRequest {
-          this.cmmsMeasurementConsumerId = cmmsMeasurementConsumerId
-          this.externalReportingSetIds += externalReportingSetIds
-        }
-      )
+      internalReportingSetsStub
+        .batchGetReportingSets(
+          batchGetReportingSetsRequest {
+            this.cmmsMeasurementConsumerId = cmmsMeasurementConsumerId
+            this.externalReportingSetIds += externalReportingSetIds
+          }
+        )
+        .also { reportingSetsCache.put(cacheKey, it) }
     } catch (e: StatusException) {
       throw Exception("Unable to retrieve ReportingSets using the provided names.", e)
     }
