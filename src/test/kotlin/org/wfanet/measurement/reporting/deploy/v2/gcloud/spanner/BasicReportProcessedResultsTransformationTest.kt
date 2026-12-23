@@ -2558,6 +2558,124 @@ class BasicReportProcessedResultsTransformationTest {
   }
 
   @Test
+  fun `buildResultGroups reports zero reach for the suppressed rows of a breakdown with a passing row`() {
+    // Of two age groups over five weeks, only YEARS_18_TO_34 in the first week passes. The other
+    // nine rows have no ReportingSetResult.
+    val weekly = metricFrequencySpec { weekly = DayOfWeek.MONDAY }
+    val basicReport = basicReport {
+      cmmsMeasurementConsumerId = CMMS_MEASUREMENT_CONSUMER_ID
+      details = basicReportDetails {
+        impressionQualificationFilters += IMPRESSION_QUALIFICATION_FILTER_1
+        effectiveImpressionQualificationFilters += IMPRESSION_QUALIFICATION_FILTER_1
+        reportingInterval = REPORTING_INTERVAL
+        resultGroupSpecs += resultGroupSpec {
+          title = "weekly-by-age"
+          reportingUnit = reportingUnit {
+            dataProviderKeys =
+              ReportingUnitKt.dataProviderKeys {
+                dataProviderKeys += dataProviderKey { cmmsDataProviderId = DATA_PROVIDER_1_ID }
+                dataProviderKeys += dataProviderKey { cmmsDataProviderId = DATA_PROVIDER_2_ID }
+              }
+          }
+          metricFrequency = weekly
+          dimensionSpec = dimensionSpec {
+            grouping = DimensionSpecKt.grouping { eventTemplateFields += AGE_GROUP_PATH }
+          }
+          resultGroupMetricSpec = resultGroupMetricSpec {
+            component =
+              ResultGroupMetricSpecKt.componentMetricSetSpec {
+                nonCumulative = ResultGroupMetricSpecKt.basicMetricSetSpec { reach = true }
+                nonCumulativeUnique = ResultGroupMetricSpecKt.uniqueMetricSetSpec { reach = true }
+              }
+          }
+        }
+      }
+    }
+    val ageGroups = listOf("YEARS_18_TO_34", "YEARS_35_TO_54")
+    val ageGroupings =
+      ageGroups.map { ageGroup ->
+        ReportingSetResultKt.DimensionKt.grouping {
+          valueByPath[AGE_GROUP_PATH] = EventTemplateFieldKt.fieldValue { enumValue = ageGroup }
+        }
+      }
+    // The report runs from Wednesday 2025-01-01 to 2025-01-31, in weeks ending on Mondays.
+    val firstWeek =
+      ReportingSetResultKt.reportingWindow {
+        nonCumulativeStart = REPORTING_INTERVAL.reportEnd.copy { day = 1 }
+        end = REPORTING_INTERVAL.reportEnd.copy { day = 6 }
+      }
+    val firstWeekReachByExternalReportingSetId =
+      listOf(
+        PRIMITIVE_REPORTING_SET_1_ID to 30L,
+        PRIMITIVE_REPORTING_SET_2_ID to 25L,
+        COMPOSITE_REPORTING_SET_1_2_ID to 50L,
+      )
+    val reportingSetResults =
+      firstWeekReachByExternalReportingSetId.mapIndexed { index, (externalReportingSetId, reach) ->
+        buildReportingSetResult(
+          index + 1L,
+          externalReportingSetId,
+          weekly,
+          firstWeek,
+          reach = reach,
+          nonCumulativeReach = reach,
+          grouping = ageGroupings.first(),
+        )
+      }
+
+    val resultGroups =
+      buildResultGroups(
+        basicReport,
+        reportingSetResults,
+        threePrimitiveInfoByDataProviderId,
+        threeComponentCompositeReportingSetIdBySetExpression,
+        ageGroupings + ReportingSetResultKt.DimensionKt.grouping {},
+      )
+
+    fun timestampOn(januaryDay: Int) =
+      REPORTING_INTERVAL.effectiveReportStart.copy { day = januaryDay }.toTimestamp()
+    val weekStartDays = listOf(1, 6, 13, 20, 27)
+    val weekEndDays = listOf(6, 13, 20, 27, 31)
+    // Each row's non-cumulative and unique reach of data providers 1 and 2.
+    val actualReachByRow =
+      resultGroups.single().resultsList.associate { result ->
+        val componentByDpId = result.metricSet.componentsList.associate { it.key to it.value }
+        val dp1 = componentByDpId.getValue(DATA_PROVIDER_1_ID)
+        val dp2 = componentByDpId.getValue(DATA_PROVIDER_2_ID)
+        val row =
+          Triple(
+            result.metadata.dimensionSpecSummary.groupingsList.single().value.enumValue,
+            result.metadata.nonCumulativeMetricStartTime,
+            result.metadata.metricEndTime,
+          )
+        val reaches =
+          listOf(
+            dp1.nonCumulative.reach,
+            dp1.nonCumulativeUnique.reach,
+            dp2.nonCumulative.reach,
+            dp2.nonCumulativeUnique.reach,
+          )
+        row to reaches
+      }
+    val expectedReachByRow = buildMap {
+      for (ageGroup in ageGroups) {
+        for ((startDay, endDay) in weekStartDays.zip(weekEndDays)) {
+          put(Triple(ageGroup, timestampOn(startDay), timestampOn(endDay)), listOf(0L, 0L, 0L, 0L))
+        }
+      }
+      // The union is 50, so the reach unique to data provider 1 is 25 and to 2 is 20.
+      put(Triple(ageGroups.first(), timestampOn(1), timestampOn(6)), listOf(30L, 25L, 25L, 20L))
+    }
+    standardAssertThat(actualReachByRow).containsExactlyEntriesIn(expectedReachByRow)
+    for (result in resultGroups.single().resultsList) {
+      for (component in result.metricSet.componentsList) {
+        standardAssertThat(component.value.hasNonCumulative()).isTrue()
+        standardAssertThat(component.value.hasNonCumulativeUnique()).isTrue()
+      }
+    }
+  }
+
+  @Test
   fun `buildResultGroups reports cumulative unique reach when a weekly cell is suppressed`() {
     // Primitive 1's weekly cell is suppressed but its cumulative cell passes. Its window keeps the
     // week's start date, so it lands in the same result as the union.
@@ -3873,6 +3991,8 @@ class BasicReportProcessedResultsTransformationTest {
     window: ReportingSetResult.ReportingWindow,
     reach: Long,
     nonCumulativeReach: Long? = null,
+    grouping: ReportingSetResult.Dimension.Grouping =
+      ReportingSetResult.Dimension.Grouping.getDefaultInstance(),
   ): ReportingSetResult = reportingSetResult {
     cmmsMeasurementConsumerId = CMMS_MEASUREMENT_CONSUMER_ID
     externalReportResultId = EXTERNAL_REPORT_RESULT_ID
@@ -3883,7 +4003,7 @@ class BasicReportProcessedResultsTransformationTest {
         externalImpressionQualificationFilterId =
           IMPRESSION_QUALIFICATION_FILTER_1.externalImpressionQualificationFilterId
         metricFrequencySpec = metricFrequency
-        grouping = ReportingSetResultKt.DimensionKt.grouping {}
+        this.grouping = grouping
       }
     populationSize = 100
     reportingWindowResults +=
