@@ -78,6 +78,7 @@ import org.wfanet.measurement.loadtest.dataprovider.EntityKeyedLabeledEventDateS
 import org.wfanet.measurement.loadtest.dataprovider.EntityKeysWithLabeledEvents
 import org.wfanet.measurement.loadtest.dataprovider.LabeledEvent
 import org.wfanet.measurement.loadtest.edpaggregator.testing.ImpressionsWriter
+import org.wfanet.measurement.loadtest.edpaggregator.testing.OutputLogMode
 import org.wfanet.measurement.storage.SelectedStorageClient
 
 /**
@@ -310,6 +311,8 @@ class ImpressionValidationEnvironment : AutoCloseable {
     }
 
     suspend fun ensureWritten(kmsClient: KmsClient, kekUri: String) {
+      // TODO(#5408): Make force refresh rewrite the complete owned fixture and verify both GCS
+      // blobs before reusing registered metadata.
       val registered = metadataBlobUris(prefix)
       val missing = dates.filter { metadataBlobUri(it) !in registered }
       if (missing.isEmpty()) return
@@ -324,6 +327,7 @@ class ImpressionValidationEnvironment : AutoCloseable {
           schema = "gs://",
           outputKey = OUTPUT_KEY,
           includeEventGroupReferenceIdInImpressions = false,
+          outputLogMode = OutputLogMode.REDACTED,
         )
         .writeLabeledImpressionData(
           missing.asSequence().map { date ->

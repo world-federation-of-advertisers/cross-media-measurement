@@ -135,6 +135,7 @@ import org.wfanet.measurement.loadtest.dataprovider.EntityKeyedLabeledEventDateS
 import org.wfanet.measurement.loadtest.dataprovider.EntityKeysWithLabeledEvents
 import org.wfanet.measurement.loadtest.dataprovider.SyntheticDataGeneration
 import org.wfanet.measurement.loadtest.edpaggregator.testing.ImpressionsWriter
+import org.wfanet.measurement.loadtest.edpaggregator.testing.OutputLogMode
 import org.wfanet.measurement.loadtest.measurementconsumer.MeasurementConsumerData
 import org.wfanet.measurement.loadtest.resourcesetup.Resources.Resource
 import org.wfanet.measurement.securecomputation.controlplane.v1alpha.WorkItem
@@ -844,6 +845,7 @@ class InProcessEdpAggregatorComponents(
                 storagePath.toFile(),
                 "file:///",
                 includeEventGroupReferenceIdInImpressions = false,
+                outputLogMode = OutputLogMode.DETAILED,
               )
               .writeLabeledImpressionData(legacyEvents, modelLineName, null)
           }
@@ -858,6 +860,7 @@ class InProcessEdpAggregatorComponents(
               storagePath.toFile(),
               "file:///",
               includeEventGroupReferenceIdInImpressions = false,
+              outputLogMode = OutputLogMode.DETAILED,
             )
           val shardsByDate =
             mutableMapOf<LocalDate, MutableList<EntityKeysWithLabeledEvents<TestEvent>>>()
@@ -903,6 +906,7 @@ class InProcessEdpAggregatorComponents(
           storagePath.toFile(),
           "file:///",
           includeEventGroupReferenceIdInImpressions = false,
+          outputLogMode = OutputLogMode.DETAILED,
         )
       val entityKeyedEvents: Sequence<EntityKeyedLabeledEventDateShard<TestEvent>> =
         SyntheticDataGeneration.generateEvents(TestEvent.getDefaultInstance(), populationSpec, spec)

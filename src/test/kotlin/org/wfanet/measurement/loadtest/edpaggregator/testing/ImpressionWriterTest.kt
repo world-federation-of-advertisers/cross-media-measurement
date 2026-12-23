@@ -31,6 +31,10 @@ import java.io.File
 import java.security.GeneralSecurityException
 import java.time.LocalDate
 import java.time.ZoneId
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.logging.Handler
+import java.util.logging.LogRecord
+import java.util.logging.Logger
 import kotlin.test.assertFailsWith
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.cancelAndJoin
@@ -89,6 +93,7 @@ class ImpressionWriterTest {
         tempFolder.root,
         "file:///",
         includeEventGroupReferenceIdInImpressions = false,
+        outputLogMode = OutputLogMode.DETAILED,
       )
     val events: Sequence<EntityKeyedLabeledEventDateShard<TestEvent>> =
       sequenceOf(
@@ -218,6 +223,7 @@ class ImpressionWriterTest {
         tempFolder.root,
         "file:///",
         includeEventGroupReferenceIdInImpressions = false,
+        outputLogMode = OutputLogMode.DETAILED,
       )
     val events =
       sequenceOf(
@@ -269,6 +275,7 @@ class ImpressionWriterTest {
         tempFolder.root,
         "file:///",
         includeEventGroupReferenceIdInImpressions = false,
+        outputLogMode = OutputLogMode.DETAILED,
       )
     val events: Sequence<EntityKeyedLabeledEventDateShard<TestEvent>> =
       sequenceOf(
@@ -380,6 +387,7 @@ class ImpressionWriterTest {
         tempFolder.root,
         "file:///",
         includeEventGroupReferenceIdInImpressions = false,
+        outputLogMode = OutputLogMode.DETAILED,
       )
 
     val date = LocalDate.parse("2020-01-01")
@@ -646,6 +654,65 @@ class ImpressionWriterTest {
     assertNoImpressionsWritten()
   }
 
+  @Test
+  fun `writeLabeledImpressionData logs dates and URIs in DETAILED mode`() = runBlocking {
+    val messages: List<String> = captureLogMessages {
+      writeAndReadImpressions(
+        eventGroupReferenceId = "some-event-group-reference-id",
+        entityKeys = emptyList(),
+        includeEventGroupReferenceIdInImpressions = false,
+        outputLogMode = OutputLogMode.DETAILED,
+      )
+    }
+
+    assertThat(messages.joinToString("\n")).contains("2020-01-01")
+    assertThat(messages.joinToString("\n")).contains("identifier-impressions-bucket")
+  }
+
+  @Test
+  fun `writeLabeledImpressionData logs progress without dates or URIs in REDACTED mode`() =
+    runBlocking {
+      val messages: List<String> = captureLogMessages {
+        writeAndReadImpressions(
+          eventGroupReferenceId = "some-event-group-reference-id",
+          entityKeys = emptyList(),
+          includeEventGroupReferenceIdInImpressions = false,
+          outputLogMode = OutputLogMode.REDACTED,
+        )
+      }
+
+      assertThat(messages).contains("Wrote impressions and metadata for 1 day(s)")
+      for (message in messages) {
+        assertThat(message).doesNotContain("2020-01-01")
+        assertThat(message).doesNotContain("identifier-impressions-bucket")
+        assertThat(message).doesNotContain("identifier-metadata-bucket")
+        assertThat(message).doesNotContain("identifier-test")
+      }
+    }
+
+  /** Returns the messages that [ImpressionsWriter] logs while running [block]. */
+  private suspend fun captureLogMessages(block: suspend () -> Unit): List<String> {
+    val messages = CopyOnWriteArrayList<String>()
+    val handler =
+      object : Handler() {
+        override fun publish(record: LogRecord) {
+          messages += record.message
+        }
+
+        override fun flush() {}
+
+        override fun close() {}
+      }
+    val logger = Logger.getLogger(ImpressionsWriter::class.java.packageName)
+    logger.addHandler(handler)
+    try {
+      block()
+    } finally {
+      logger.removeHandler(handler)
+    }
+    return messages
+  }
+
   private fun assertNoImpressionsWritten() {
     assertThat(
         tempFolder.root
@@ -667,6 +734,7 @@ class ImpressionWriterTest {
     includeEventGroupReferenceIdInImpressions: Boolean,
     aead: Aead? = null,
     storageRoot: File = tempFolder.root,
+    outputLogMode: OutputLogMode = OutputLogMode.DETAILED,
   ): WrittenImpressions {
     val kekUri = FakeKmsClient.KEY_URI_PREFIX + "key1"
     val kmsClient =
@@ -692,6 +760,7 @@ class ImpressionWriterTest {
         storagePath = storageRoot,
         schema = "file:///",
         includeEventGroupReferenceIdInImpressions = includeEventGroupReferenceIdInImpressions,
+        outputLogMode = outputLogMode,
       )
     val date = LocalDate.parse("2020-01-01")
     val timestamp = date.atStartOfDay(ZoneId.of("UTC")).toInstant()
