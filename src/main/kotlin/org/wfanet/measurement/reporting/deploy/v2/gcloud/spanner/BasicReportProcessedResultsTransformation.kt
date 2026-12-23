@@ -62,8 +62,8 @@ object BasicReportProcessedResultsTransformation {
    *   used to report the suppressed rows of multimeasurement results
    * @param multimeasurement whether [reportingSetResults] are the results of multimeasurements. A
    *   row of multimeasurement results has no [ReportingSetResult] when its cells were suppressed,
-   *   so it is reported with zero values, and the windows of a row are combined whether or not
-   *   they have a week start. The results of a `Report` have a row for each window.
+   *   so it is reported with zero values, and the windows of a row are combined whether or not they
+   *   have a week start. The results of a `Report` have a row for each window.
    */
   fun buildResultGroups(
     basicReport: BasicReport,
