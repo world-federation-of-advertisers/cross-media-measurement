@@ -4488,6 +4488,45 @@ abstract class BasicReportsServiceTest<T : BasicReportsCoroutineImplBase> {
   }
 
   @Test
+  fun `createBasicReport returns the multimeasurement BasicReport when replayed without ReportComputations`():
+    Unit = runBlocking {
+    val createdBasicReport = createMultimeasurementBasicReport(requestId = "replayed-request")
+    val storedComputation: ReportComputation = listReportComputations(createdBasicReport).single()
+
+    val replayedBasicReport =
+      service.createBasicReport(
+        multimeasurementBasicReportRequest(AMI_IQF.externalImpressionQualificationFilterId).copy {
+          requestId = "replayed-request"
+          reportComputations.clear()
+        }
+      )
+
+    assertThat(replayedBasicReport.externalBasicReportId)
+      .isEqualTo(createdBasicReport.externalBasicReportId)
+    assertThat(replayedBasicReport.state).isEqualTo(BasicReport.State.CREATED_MULTIMEASUREMENT)
+    assertThat(listReportComputations(createdBasicReport)).containsExactly(storedComputation)
+  }
+
+  @Test
+  fun `createBasicReport returns the BasicReport when replayed with ReportComputations it lacks`():
+    Unit = runBlocking {
+    createCampaignGroup()
+    val request: CreateBasicReportRequest =
+      multimeasurementBasicReportRequest(AMI_IQF.externalImpressionQualificationFilterId).copy {
+        requestId = "replayed-request"
+      }
+    val createdBasicReport: BasicReport =
+      service.createBasicReport(request.copy { reportComputations.clear() })
+
+    val replayedBasicReport: BasicReport = service.createBasicReport(request)
+
+    assertThat(replayedBasicReport.externalBasicReportId)
+      .isEqualTo(createdBasicReport.externalBasicReportId)
+    assertThat(replayedBasicReport.state).isEqualTo(BasicReport.State.CREATED)
+    assertThat(listReportComputations(createdBasicReport)).isEmpty()
+  }
+
+  @Test
   fun `createBasicReport stores ReportComputations that share an impression qualification filter`():
     Unit = runBlocking {
     val createdBasicReport =
