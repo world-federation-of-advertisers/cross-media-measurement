@@ -85,7 +85,7 @@ KINGDOM_INTERNAL_ENTITY_PROTOS = [
     "//src/main/proto/wfa/measurement/internal/kingdom:population_kt_jvm_proto",
     "//src/main/proto/wfa/measurement/internal/kingdom:unlinked_client_account_kt_jvm_proto",
     "//src/main/proto/wfa/measurement/internal/kingdom:multi_measurement_result_kt_jvm_proto",
-    "//src/main/proto/wfa/measurement/internal/kingdom:result_details_kt_jvm_proto",
+    "//src/main/proto/wfa/measurement/internal/kingdom:plaintext_result_details_kt_jvm_proto",
     "//src/main/proto/wfa/measurement/internal/kingdom:base_vector_spec_kt_jvm_proto",
     "//src/main/proto/wfa/measurement/internal/kingdom:query_kt_jvm_proto",
 ]

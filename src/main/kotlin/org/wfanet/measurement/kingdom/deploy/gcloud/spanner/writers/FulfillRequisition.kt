@@ -33,11 +33,10 @@ import org.wfanet.measurement.internal.kingdom.measurementLogEntryDetails
 import org.wfanet.measurement.kingdom.deploy.common.DuchyIds
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.DuchyNotFoundException
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.ETags
-import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.InvalidFieldValueException
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.KingdomInternalException
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.MeasurementStateIllegalException
-import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.RequiredFieldNotSetException
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.RequisitionEtagMismatchException
+import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.RequisitionNonceIllegalException
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.RequisitionNotFoundByComputationException
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.RequisitionNotFoundByDataProviderException
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.RequisitionStateIllegalException
@@ -60,8 +59,7 @@ private object Params {
  * @throws [RequisitionNotFoundByComputationException] Requisition not found
  * @throws [RequisitionNotFoundByDataProviderException] Requisition not found
  * @throws [DuchyNotFoundException] Duchy not found
- * @throws [RequiredFieldNotSetException] nonce not set for a Requisition that has one
- * @throws [InvalidFieldValueException] nonce set for a base vector Requisition
+ * @throws [RequisitionNonceIllegalException] presence of nonce is illegal for the Requisition
  */
 class FulfillRequisition(private val request: FulfillRequisitionRequest) :
   SpannerWriter<Requisition, Requisition>() {
@@ -70,14 +68,14 @@ class FulfillRequisition(private val request: FulfillRequisitionRequest) :
     val (measurementConsumerId, measurementId, requisitionId, requisition) = readResult
 
     // A Requisition for a base vector has no nonce.
-    if (requisition.hasVectorIndex()) {
-      if (request.nonce != 0L) {
-        throw InvalidFieldValueException("nonce") {
+    if (requisition.hasVectorIndex() == (request.nonce != 0L)) {
+      throw RequisitionNonceIllegalException(ExternalId(requisition.externalRequisitionId)) {
+        if (requisition.hasVectorIndex()) {
           "nonce specified for a base vector Requisition"
+        } else {
+          "nonce not specified for a Requisition that is not for a base vector"
         }
       }
-    } else if (request.nonce == 0L) {
-      throw RequiredFieldNotSetException("nonce")
     }
 
     if (request.etag.isNotEmpty()) {

@@ -23,12 +23,13 @@ START BATCH DDL;
 -- type MULTI.
 ALTER TABLE Requisitions ADD COLUMN VectorIndex INT64;
 
--- Not NULL_FILTERED, so that NULL VectorIndex values collide and a Measurement of any other type
--- still has at most one Requisition per DataProvider.
+-- Enforces that a Measurement has at most one Requisition per (DataProvider, base vector) if it is
+-- of type MULTI, or at most one Requisition per DataProvider otherwise. Hence the index is not
+-- NULL_FILTERED.
 CREATE UNIQUE INDEX RequisitionsByDataProviderIdAndVectorIndex
   ON Requisitions(MeasurementConsumerId, MeasurementId, DataProviderId, VectorIndex);
 
--- ModelLine of a Measurement of type MULTI, or NULL for any other type.
+-- ModelLine of a Measurement that does not use consent signaling (type MULTI), or NULL otherwise.
 ALTER TABLE Measurements ADD COLUMN ModelProviderId INT64;
 ALTER TABLE Measurements ADD COLUMN ModelSuiteId INT64;
 ALTER TABLE Measurements ADD COLUMN ModelLineId INT64;
@@ -37,8 +38,7 @@ ALTER TABLE Measurements
   FOREIGN KEY (ModelProviderId, ModelSuiteId, ModelLineId)
   REFERENCES ModelLines(ModelProviderId, ModelSuiteId, ModelLineId);
 
--- Population of the latest ModelRollout of the ModelLine when the Measurement was created, or NULL
--- if the Measurement is not of type MULTI.
+-- Population associated with the Measurement. Set if and only if the ModelLine is set.
 ALTER TABLE Measurements ADD COLUMN PopulationDataProviderId INT64;
 ALTER TABLE Measurements ADD COLUMN PopulationId INT64;
 ALTER TABLE Measurements
@@ -46,11 +46,9 @@ ALTER TABLE Measurements
   FOREIGN KEY (PopulationDataProviderId, PopulationId)
   REFERENCES Populations(DataProviderId, PopulationId);
 
--- Result of a succeeded Measurement of type MULTI, or NULL for any other Measurement. The result has
--- no aggregator certificate, so it cannot be in DuchyMeasurementResults. It is not in
--- MeasurementDetails because every Measurement state change rewrites that column.
+-- Details of the result of a succeeded Measurement whose result is plaintext, or NULL otherwise.
 ALTER TABLE Measurements
-  ADD COLUMN PlaintextResult `wfa.measurement.internal.kingdom.ResultDetails`;
+  ADD COLUMN PlaintextResultDetails `wfa.measurement.internal.kingdom.PlaintextResultDetails`;
 
 DROP INDEX RequisitionsByDataProviderId;
 

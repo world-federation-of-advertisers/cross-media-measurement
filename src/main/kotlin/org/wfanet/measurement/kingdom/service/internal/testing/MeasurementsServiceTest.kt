@@ -990,7 +990,7 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
   }
 
   @Test
-  fun `fulfillRequisition throws INVALID_ARGUMENT for a TrusTEE v2 vector with a nonce`(): Unit =
+  fun `fulfillRequisition throws FAILED_PRECONDITION for a TrusTEE v2 vector with a nonce`(): Unit =
     runBlocking {
       val measurementConsumer =
         population.createMeasurementConsumer(measurementConsumersService, accountsService)
@@ -1047,7 +1047,7 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
           )
         }
 
-      assertThat(exception.status.code).isEqualTo(Status.Code.INVALID_ARGUMENT)
+      assertThat(exception.status.code).isEqualTo(Status.Code.FAILED_PRECONDITION)
     }
 
   @Test
@@ -1858,7 +1858,6 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
         externalComputationId = measurement.externalComputationId
         externalAggregatorDuchyId = aggregatorDuchyId
         multiMeasurementResult = MULTI_MEASUREMENT_RESULT
-        publicApiVersion = Version.V2_ALPHA.string
       }
 
       val response = measurementsService.setMeasurementResult(request)
@@ -1872,7 +1871,6 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
             results += resultInfo {
               externalAggregatorDuchyId = aggregatorDuchyId
               multiMeasurementResult = request.multiMeasurementResult
-              apiVersion = request.publicApiVersion
             }
           }
         )
@@ -1909,60 +1907,15 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
         externalComputationId = measurement.externalComputationId
         externalAggregatorDuchyId = Population.AGGREGATOR_DUCHY.externalDuchyId
         multiMeasurementResult = MULTI_MEASUREMENT_RESULT
-        publicApiVersion = Version.V2_ALPHA.string
       }
       measurementsService.setMeasurementResult(request)
 
       val exception =
         assertFailsWith<StatusRuntimeException> {
-          measurementsService.setMeasurementResult(
-            request.copy {
-              multiMeasurementResult = MULTI_MEASUREMENT_RESULT.copy { queryResults.clear() }
-            }
-          )
+          measurementsService.setMeasurementResult(request)
         }
 
       assertThat(exception.status.code).isEqualTo(Status.Code.FAILED_PRECONDITION)
-    }
-
-  @Test
-  fun `setMeasurementResult returns the stored TrusTEE v2 result when retried with the same result`() =
-    runBlocking {
-      val measurementConsumer =
-        population.createMeasurementConsumer(measurementConsumersService, accountsService)
-      val dataProvider = population.createDataProvider(dataProvidersService)
-      val measurement =
-        measurementsService.createMeasurement(
-          createMeasurementRequest {
-            measurement =
-              trusTeeV2Measurement().copy {
-                externalMeasurementConsumerId = measurementConsumer.externalMeasurementConsumerId
-                externalMeasurementConsumerCertificateId =
-                  measurementConsumer.certificate.externalCertificateId
-                baseVectors += testBaseVector(dataProvider.externalDataProviderId, vectorIndex = 0)
-              }
-          }
-        )
-      fulfillRequisitions(measurement)
-      val request = setMeasurementResultRequest {
-        externalComputationId = measurement.externalComputationId
-        externalAggregatorDuchyId = Population.AGGREGATOR_DUCHY.externalDuchyId
-        multiMeasurementResult = MULTI_MEASUREMENT_RESULT
-        publicApiVersion = Version.V2_ALPHA.string
-      }
-      val firstResponse = measurementsService.setMeasurementResult(request)
-
-      val retryResponse = measurementsService.setMeasurementResult(request)
-
-      assertThat(retryResponse).ignoringRepeatedFieldOrder().isEqualTo(firstResponse)
-      val storedMeasurement =
-        measurementsService.getMeasurement(
-          getMeasurementRequest {
-            externalMeasurementConsumerId = measurement.externalMeasurementConsumerId
-            externalMeasurementId = measurement.externalMeasurementId
-          }
-        )
-      assertThat(storedMeasurement).ignoringRepeatedFieldOrder().isEqualTo(firstResponse)
     }
 
   @Test
@@ -1992,7 +1945,6 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
               externalComputationId = measurement.externalComputationId
               externalAggregatorDuchyId = Population.WORKER1_DUCHY.externalDuchyId
               multiMeasurementResult = MULTI_MEASUREMENT_RESULT
-              publicApiVersion = Version.V2_ALPHA.string
             }
           )
         }
@@ -2034,7 +1986,6 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
               externalComputationId = measurement.externalComputationId
               externalAggregatorDuchyId = Population.AGGREGATOR_DUCHY.externalDuchyId
               multiMeasurementResult = MULTI_MEASUREMENT_RESULT
-              publicApiVersion = Version.V2_ALPHA.string
             }
           )
         }
@@ -2091,7 +2042,7 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
   }
 
   @Test
-  fun `setMeasurementResult throws INVALID_ARGUMENT when TrusTEE v2 sets encrypted_result`() =
+  fun `setMeasurementResult throws FAILED_PRECONDITION when TrusTEE v2 sets encrypted_result`() =
     runBlocking {
       val measurementConsumer =
         population.createMeasurementConsumer(measurementConsumersService, accountsService)
@@ -2125,11 +2076,11 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
           measurementsService.setMeasurementResult(request)
         }
 
-      assertThat(exception.status.code).isEqualTo(Status.Code.INVALID_ARGUMENT)
+      assertThat(exception.status.code).isEqualTo(Status.Code.FAILED_PRECONDITION)
     }
 
   @Test
-  fun `setMeasurementResult throws INVALID_ARGUMENT when non-TrusTEE v2 sets result`() =
+  fun `setMeasurementResult throws FAILED_PRECONDITION when non-TrusTEE v2 sets result`() =
     runBlocking {
       val measurementConsumer =
         population.createMeasurementConsumer(measurementConsumersService, accountsService)
@@ -2148,7 +2099,6 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
         externalComputationId = measurement.externalComputationId
         externalAggregatorDuchyId = Population.AGGREGATOR_DUCHY.externalDuchyId
         multiMeasurementResult = MULTI_MEASUREMENT_RESULT
-        publicApiVersion = Version.V2_ALPHA.string
       }
 
       val exception =
@@ -2156,7 +2106,7 @@ abstract class MeasurementsServiceTest<T : MeasurementsCoroutineImplBase> {
           measurementsService.setMeasurementResult(request)
         }
 
-      assertThat(exception.status.code).isEqualTo(Status.Code.INVALID_ARGUMENT)
+      assertThat(exception.status.code).isEqualTo(Status.Code.FAILED_PRECONDITION)
     }
 
   @Test

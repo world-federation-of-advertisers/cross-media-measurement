@@ -76,7 +76,7 @@ DETAILS_LIBS = [
     "measurement_consumer",
     "measurement_log_entry",
     "measurement",
-    "result",
+    "plaintext_result",
 ]
 
 SERVICES = [
@@ -964,8 +964,8 @@ proto_library(
 )
 
 proto_library(
-    name = "result_details_proto",
-    srcs = ["result_details.proto"],
+    name = "plaintext_result_details_proto",
+    srcs = ["plaintext_result_details.proto"],
     strip_import_prefix = IMPORT_PREFIX,
     deps = [
         ":multi_measurement_result_proto",

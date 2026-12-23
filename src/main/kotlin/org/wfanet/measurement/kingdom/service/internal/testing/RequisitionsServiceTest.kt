@@ -1267,7 +1267,7 @@ abstract class RequisitionsServiceTest<T : RequisitionsCoroutineService> {
     }
 
   @Test
-  fun `fulfillRequisition throws INVALID_ARGUMENT when nonce not specified`() = runBlocking {
+  fun `fulfillRequisition throws FAILED_PRECONDITION when nonce not specified`() = runBlocking {
     val measurement =
       population.createLlv2Measurement(
         dataServices.measurementsService,
@@ -1314,7 +1314,7 @@ abstract class RequisitionsServiceTest<T : RequisitionsCoroutineService> {
         )
       }
 
-    assertThat(exception.status.code).isEqualTo(Status.Code.INVALID_ARGUMENT)
+    assertThat(exception.status.code).isEqualTo(Status.Code.FAILED_PRECONDITION)
   }
 
   @Test

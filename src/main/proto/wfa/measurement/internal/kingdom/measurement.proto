@@ -159,6 +159,8 @@ message Measurement {
     }
 
     // Version of the public API for serialized message definitions.
+    //
+    // Not set when `multi_measurement_result` is set.
     string api_version = 5;
   }
   repeated ResultInfo results = 11;

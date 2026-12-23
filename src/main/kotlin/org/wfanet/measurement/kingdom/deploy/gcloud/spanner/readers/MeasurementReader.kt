@@ -39,9 +39,9 @@ import org.wfanet.measurement.internal.kingdom.MeasurementKt.dataProviderValue
 import org.wfanet.measurement.internal.kingdom.MeasurementKt.resultInfo
 import org.wfanet.measurement.internal.kingdom.MeasurementLogEntryDetails
 import org.wfanet.measurement.internal.kingdom.ModelLineKey
+import org.wfanet.measurement.internal.kingdom.PlaintextResultDetails
 import org.wfanet.measurement.internal.kingdom.PopulationKey
 import org.wfanet.measurement.internal.kingdom.RequisitionDetails
-import org.wfanet.measurement.internal.kingdom.ResultDetails
 import org.wfanet.measurement.internal.kingdom.duchyMeasurementLogEntry
 import org.wfanet.measurement.internal.kingdom.measurement
 import org.wfanet.measurement.internal.kingdom.measurementLogEntry
@@ -415,7 +415,7 @@ class MeasurementReader(
         Measurements.ProvidedMeasurementId,
         Measurements.CreateRequestId,
         Measurements.MeasurementDetails,
-        Measurements.PlaintextResult,
+        Measurements.PlaintextResultDetails,
         $MODEL_LINE_KEY_COLUMN
         $POPULATION_KEY_COLUMN
         Measurements.CreateTime,
@@ -471,7 +471,7 @@ class MeasurementReader(
         Measurements.ProvidedMeasurementId,
         Measurements.CreateRequestId,
         Measurements.MeasurementDetails,
-        Measurements.PlaintextResult,
+        Measurements.PlaintextResultDetails,
         $MODEL_LINE_KEY_COLUMN
         $POPULATION_KEY_COLUMN
         Measurements.CreateTime,
@@ -571,7 +571,7 @@ class MeasurementReader(
         Measurements.ProvidedMeasurementId,
         Measurements.CreateRequestId,
         Measurements.MeasurementDetails,
-        Measurements.PlaintextResult,
+        Measurements.PlaintextResultDetails,
         $MODEL_LINE_KEY_COLUMN
         $POPULATION_KEY_COLUMN
         Measurements.CreateTime,
@@ -669,13 +669,15 @@ private fun MeasurementKt.Dsl.fillMeasurementCommon(struct: Struct) {
         apiVersion = duchyResultStruct.getString("PublicApiVersion")
       }
     }
-    if (!struct.isNull("PlaintextResult")) {
-      val resultDetails: ResultDetails =
-        struct.getProtoMessage("PlaintextResult", ResultDetails.getDefaultInstance())
+    if (!struct.isNull("PlaintextResultDetails")) {
+      val resultDetails: PlaintextResultDetails =
+        struct.getProtoMessage(
+          "PlaintextResultDetails",
+          PlaintextResultDetails.getDefaultInstance(),
+        )
       results += resultInfo {
         externalAggregatorDuchyId = resultDetails.externalAggregatorDuchyId
         multiMeasurementResult = resultDetails.multiMeasurementResult
-        apiVersion = resultDetails.apiVersion
       }
     }
   }

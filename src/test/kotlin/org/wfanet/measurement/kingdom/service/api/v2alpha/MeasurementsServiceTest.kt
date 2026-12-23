@@ -1537,7 +1537,6 @@ class MeasurementsServiceTest {
             results += resultInfo {
               externalAggregatorDuchyId = "aggregator"
               multiMeasurementResult = internalResult
-              apiVersion = API_VERSION.string
             }
           }
         )

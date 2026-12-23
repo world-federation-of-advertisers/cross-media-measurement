@@ -225,7 +225,6 @@ class ComputationsService(
         } catch (e: IllegalArgumentException) {
           throw Status.INVALID_ARGUMENT.withCause(e).withDescription(e.message).asRuntimeException()
         }
-      publicApiVersion = request.publicApiVersion
     }
   }
 

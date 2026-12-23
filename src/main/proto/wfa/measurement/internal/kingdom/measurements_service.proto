@@ -153,6 +153,8 @@ message SetMeasurementResultRequest {
   }
 
   // Version of the public API for serialized message definitions.
+  //
+  // Not set when `multi_measurement_result` is set.
   string public_api_version = 6;
 }
 

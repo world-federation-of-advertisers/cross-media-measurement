@@ -1101,7 +1101,6 @@ class ComputationsServiceTest {
             externalComputationId = EXTERNAL_COMPUTATION_ID
             externalAggregatorDuchyId = DUCHY_ID
             multiMeasurementResult = INTERNAL_MULTI_MEASUREMENT_RESULT
-            publicApiVersion = PUBLIC_API_VERSION
           }
         )
     }
@@ -1185,10 +1184,10 @@ class ComputationsServiceTest {
     }
 
   @Test
-  fun `setComputationResult throws INVALID_ARGUMENT when TrusTEE v2 sets encrypted_result`() =
+  fun `setComputationResult throws FAILED_PRECONDITION when TrusTEE v2 sets encrypted_result`() =
     runBlocking {
       whenever(internalMeasurementsServiceMock.setMeasurementResult(any()))
-        .thenThrow(Status.INVALID_ARGUMENT.asRuntimeException())
+        .thenThrow(Status.FAILED_PRECONDITION.asRuntimeException())
       val request =
         SetComputationResultRequest.newBuilder()
           .apply {
@@ -1203,14 +1202,14 @@ class ComputationsServiceTest {
       val exception =
         assertFailsWith<StatusRuntimeException> { service.setComputationResult(request) }
 
-      assertThat(exception.status.code).isEqualTo(Status.Code.INVALID_ARGUMENT)
+      assertThat(exception.status.code).isEqualTo(Status.Code.FAILED_PRECONDITION)
     }
 
   @Test
-  fun `setComputationResult throws INVALID_ARGUMENT when non-TrusTEE v2 sets result`() =
+  fun `setComputationResult throws FAILED_PRECONDITION when non-TrusTEE v2 sets result`() =
     runBlocking {
       whenever(internalMeasurementsServiceMock.setMeasurementResult(any()))
-        .thenThrow(Status.INVALID_ARGUMENT.asRuntimeException())
+        .thenThrow(Status.FAILED_PRECONDITION.asRuntimeException())
       val request =
         SetComputationResultRequest.newBuilder()
           .apply {
@@ -1224,6 +1223,6 @@ class ComputationsServiceTest {
       val exception =
         assertFailsWith<StatusRuntimeException> { service.setComputationResult(request) }
 
-      assertThat(exception.status.code).isEqualTo(Status.Code.INVALID_ARGUMENT)
+      assertThat(exception.status.code).isEqualTo(Status.Code.FAILED_PRECONDITION)
     }
 }

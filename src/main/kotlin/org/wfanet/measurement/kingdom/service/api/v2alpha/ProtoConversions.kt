@@ -1080,7 +1080,6 @@ fun InternalMeasurement.toMeasurement(): Measurement {
     state = source.state.toState()
     results +=
       source.resultsList.map {
-        val resultApiVersion = Version.fromString(it.apiVersion)
         if (it.hasMultiMeasurementResult()) {
           // This `Result` is neither signed nor encrypted, so it has no certificate.
           return@map resultOutput {
@@ -1090,6 +1089,7 @@ fun InternalMeasurement.toMeasurement(): Measurement {
               }
           }
         }
+        val resultApiVersion = Version.fromString(it.apiVersion)
         val certificateApiId = externalIdToApiId(it.externalCertificateId)
         resultOutput {
           @Suppress("WHEN_ENUM_CAN_BE_NULL_IN_JAVA") // Protobuf oneof case fields cannot be null.
