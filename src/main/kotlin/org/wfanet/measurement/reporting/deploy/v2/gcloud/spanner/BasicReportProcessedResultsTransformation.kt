@@ -59,7 +59,11 @@ object BasicReportProcessedResultsTransformation {
    * @param compositeReportingSetIdBySetExpression Map that contains ExternalReportingSetIDs for
    *   each [ReportingSet.SetExpression] represented by the CampaignGroup [ReportingSet]
    * @param groupings every [ReportingSetResult.Dimension.Grouping] the event template supports,
-   *   used to report a breakdown whose cells were all suppressed
+   *   used to report the suppressed rows of multimeasurement results
+   * @param multimeasurement whether [reportingSetResults] are the results of multimeasurements. A
+   *   row of multimeasurement results has no [ReportingSetResult] when its cells were suppressed,
+   *   so it is reported with zero values, and the windows of a row are combined whether or not
+   *   they have a week start. The results of a `Report` have a row for each window.
    */
   fun buildResultGroups(
     basicReport: BasicReport,
@@ -67,10 +71,11 @@ object BasicReportProcessedResultsTransformation {
     primitiveInfoByDataProviderId: Map<String, PrimitiveInfo>,
     compositeReportingSetIdBySetExpression: Map<ReportingSet.SetExpression, String>,
     groupings: Collection<ReportingSetResult.Dimension.Grouping> = emptyList(),
+    multimeasurement: Boolean = false,
   ): List<ResultGroup> {
     val reportingWindowResultValuesByResultGroupSpecKey:
       Map<ResultGroupSpecKey, Map<ReportingWindowResultKey, ReportingWindowResultValues>> =
-      buildReportingWindowResultValuesByResultGroupSpecKey(reportingSetResults)
+      buildReportingWindowResultValuesByResultGroupSpecKey(reportingSetResults, multimeasurement)
 
     // If there is no custom ReportingImpressionQualificationFilter, this will be unused so the
     // value
@@ -216,7 +221,7 @@ object BasicReportProcessedResultsTransformation {
               componentReportingSetIdsByComponentId = componentReportingSetIdsByComponentId,
               incrementalReportingSetIds = incrementalReportingSetIds,
               reportingUnitReportingSetId = reportingUnitReportingSetId,
-              supportedGroupings = groupings,
+              supportedGroupings = if (multimeasurement) groupings else emptyList(),
             )
         }
 
@@ -744,7 +749,8 @@ object BasicReportProcessedResultsTransformation {
 
   /** Builds a Map for finding all results for each [ResultGroupSpec] in the [BasicReport] */
   private fun buildReportingWindowResultValuesByResultGroupSpecKey(
-    reportingSetResults: Iterable<ReportingSetResult>
+    reportingSetResults: Iterable<ReportingSetResult>,
+    multimeasurement: Boolean,
   ): Map<ResultGroupSpecKey, Map<ReportingWindowResultKey, ReportingWindowResultValues>> {
     val reportingWindowResultValuesByResultGroupSpecKey =
       buildMap<
@@ -806,8 +812,13 @@ object BasicReportProcessedResultsTransformation {
           }
         }
       }
-    // A window of a ReportingSet without weekly non-cumulative values has no week start, so it has
-    // its own key. It is the same row as the windows with the same end that have a week start.
+    if (!multimeasurement) {
+      // A Report renders a whole-report cumulative window apart from the weekly windows.
+      return reportingWindowResultValuesByResultGroupSpecKey
+    }
+    // A multimeasurement window of a ReportingSet without weekly non-cumulative values has no week
+    // start, so it has its own key. It is the same row as the windows with the same end that have
+    // a week start.
     return reportingWindowResultValuesByResultGroupSpecKey.mapValues { combineRows(it.value) }
   }
 

@@ -1424,20 +1424,14 @@ class SpannerBasicReportsService(
       )
     }
 
-    // A multimeasurement BasicReport, which has no Report, has no result for a suppressed row, so
-    // the requested rows are filled in. A Report has a result for every row.
-    val supportedGroupings: Collection<ReportingSetResult.Dimension.Grouping> =
-      if (basicReport.externalReportId.isEmpty()) {
-        groupingDimensions.groupingByFingerprint.values
-      } else {
-        emptyList()
-      }
+    // A BasicReport without a Report has the results of multimeasurements.
     return buildResultGroups(
       basicReport,
       reportingSetResults,
       primitiveInfoByDataProviderId,
       compositeReportingSetIdBySetExpression,
-      supportedGroupings,
+      groupingDimensions.groupingByFingerprint.values,
+      multimeasurement = basicReport.externalReportId.isEmpty(),
     )
   }
 
