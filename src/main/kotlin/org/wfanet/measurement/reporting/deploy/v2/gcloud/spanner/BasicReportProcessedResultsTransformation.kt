@@ -553,27 +553,32 @@ object BasicReportProcessedResultsTransformation {
         eventFilters =
           Normalization.normalizeEventFilters(resultGroupSpec.dimensionSpec.filtersList).toSet(),
       )
+    // A requested row with no result had every cell suppressed, so it is reported with zeros.
+    val requestedReportingWindowResultValues:
+      Map<ReportingWindowResultKey, ReportingWindowResultValues> =
+      buildZeroReportingWindowResultValues(
+        resultGroupSpec,
+        resultGroupSpecKey,
+        LocalDate.of(reportStart.year, reportStart.month, reportStart.day),
+        reportEndDate.toLocalDate(),
+        impressionQualificationFilterIds,
+        supportedGroupings,
+        buildSet {
+          if (reportingUnitReportingSetId.isNotEmpty()) {
+            add(reportingUnitReportingSetId)
+          }
+          addAll(incrementalReportingSetIds)
+          for (componentIds in componentReportingSetIdsByComponentId.values) {
+            add(componentIds.componentReportingSetId)
+            componentIds.reportingUnitReportingSetId?.let { add(it) }
+            componentIds.reportingUnitWithoutComponentReportingSetId?.let { add(it) }
+          }
+        },
+      )
+    // A reported row replaces its zero-valued row.
     val reportingWindowResultValuesMap: Map<ReportingWindowResultKey, ReportingWindowResultValues> =
-      reportingWindowResultValuesByResultGroupSpecKey[resultGroupSpecKey]
-        ?: buildSuppressedReportingWindowResultValues(
-          resultGroupSpec,
-          resultGroupSpecKey,
-          LocalDate.of(reportStart.year, reportStart.month, reportStart.day),
-          reportEndDate.toLocalDate(),
-          impressionQualificationFilterIds,
-          supportedGroupings,
-          buildSet {
-            if (reportingUnitReportingSetId.isNotEmpty()) {
-              add(reportingUnitReportingSetId)
-            }
-            addAll(incrementalReportingSetIds)
-            for (componentIds in componentReportingSetIdsByComponentId.values) {
-              add(componentIds.componentReportingSetId)
-              componentIds.reportingUnitReportingSetId?.let { add(it) }
-              componentIds.reportingUnitWithoutComponentReportingSetId?.let { add(it) }
-            }
-          },
-        )
+      requestedReportingWindowResultValues +
+        reportingWindowResultValuesByResultGroupSpecKey.getOrDefault(resultGroupSpecKey, emptyMap())
 
     return reportingWindowResultValuesMap.entries.map { reportingWindowResults ->
       ResultGroupKt.result {
@@ -945,14 +950,15 @@ object BasicReportProcessedResultsTransformation {
   }
 
   /**
-   * Builds zero-valued results for a breakdown whose cells were all suppressed, so that it has no
-   * [ReportingSetResult].
+   * Builds a zero-valued result for each row that a breakdown requests. A row whose cells were all
+   * suppressed has no [ReportingSetResult], so it keeps this result.
    *
-   * The breakdown has a result for each of [groupings] over its fields, in each window that
-   * [resultGroupSpec] requests over
-   * [reportStart, reportEnd) and for each of [impressionQualificationFilterIds]. Every metric is 0.
+   * The breakdown requests a row for each of [groupings] over its fields, in each window that
+   * [resultGroupSpec] requests from [reportStart] to [reportEnd], and for each of
+   * [impressionQualificationFilterIds]. Every metric of a row is 0, so the metrics that depend on
+   * it are 0 as well.
    */
-  private fun buildSuppressedReportingWindowResultValues(
+  private fun buildZeroReportingWindowResultValues(
     resultGroupSpec: ResultGroupSpec,
     resultGroupSpecKey: ResultGroupSpecKey,
     reportStart: LocalDate,
