@@ -17,6 +17,8 @@ import com.google.api.expr.v1alpha1.Expr
 import com.google.protobuf.Descriptors
 import com.google.protobuf.Message
 import org.projectnessie.cel.Ast
+import org.projectnessie.cel.CEL.astToParsedExpr
+import org.projectnessie.cel.CEL.parsedExprToAst
 import org.projectnessie.cel.Env
 import org.projectnessie.cel.EnvOption
 import org.projectnessie.cel.Program
@@ -32,7 +34,22 @@ import org.wfanet.measurement.eventdataprovider.eventfiltration.EventFilters.mat
 import org.wfanet.measurement.eventdataprovider.eventfiltration.validation.EventFilterValidationException
 import org.wfanet.measurement.eventdataprovider.eventfiltration.validation.EventFilterValidator
 
+/**
+ * Compiles and evaluates event filters.
+ *
+ * Each event template is a CEL variable. A template comparison with `null`, such as `video != null`
+ * or `video == null`, tests whether the event sets that template. Every other read of a template,
+ * such as `video.viewed_fraction > 0.5`, sees the template's default message when the event does
+ * not set it.
+ */
 object EventFilters {
+  /**
+   * Hidden variable holding the whole event, used to evaluate template presence checks.
+   *
+   * Filters cannot reference it.
+   */
+  private const val EVENT_VARIABLE = "__halo_event__"
+
   /**
    * Compiles a [Program] that should be fed into [matches] function to indicate if an event should
    * be filtered or not, based on the filtering [celExpr].
@@ -56,7 +73,7 @@ object EventFilters {
     operativeFields: Set<String> = emptySet(),
   ): Program {
     val env = createEnv(eventMessageDescriptor)
-    val ast = compile(env, celExpr, operativeFields)
+    val ast = compile(env, eventMessageDescriptor, celExpr, operativeFields)
     return env.program(ast)
   }
 
@@ -79,12 +96,13 @@ object EventFilters {
   ): Program {
     val supportedFields = getSupportedPopulationFields(eventMessageDescriptor, eventTemplateVersion)
     val env = createEnv(eventMessageDescriptor)
-    val ast = compile(env, celExpr)
+    // Check the expression as written, where a template presence check names the template.
+    val writtenAst = compile(env, eventMessageDescriptor, celExpr, rewritePresenceChecks = false)
     requireSupportedPopulationFields(
-      ast.expr,
+      writtenAst.expr,
       getUnsupportedPopulationFields(eventMessageDescriptor, supportedFields),
     )
-    return env.program(ast)
+    return env.program(compile(env, eventMessageDescriptor, celExpr))
   }
 
   /** Compiles a population filter while rejecting population fields outside the model's version. */
@@ -95,12 +113,12 @@ object EventFilters {
   ): Program {
     val operativeFields = getSupportedPopulationFields(eventMessageDescriptor, eventTemplateVersion)
     val env = createEnv(eventMessageDescriptor)
-    val ast = compile(env, celExpr)
+    val ast = compile(env, eventMessageDescriptor, celExpr, rewritePresenceChecks = false)
     requireSupportedPopulationFields(
       ast.expr,
       getUnsupportedPopulationFields(eventMessageDescriptor, operativeFields),
     )
-    return env.program(compile(env, celExpr, operativeFields))
+    return env.program(compile(env, eventMessageDescriptor, celExpr, operativeFields))
   }
 
   /** Returns the CEL path of a template field, e.g. `person.age_group`. */
@@ -167,10 +185,151 @@ object EventFilters {
   /**
    * Compiles [celExpr] to an [Ast].
    *
+   * Without [operativeFields], template comparisons with `null` become presence checks on
+   * [EVENT_VARIABLE] if [rewritePresenceChecks] is true. With them, normalization replaces those
+   * comparisons with `true`, as for other non-operative conditions.
+   *
    * @throws [EventFilterValidationException] if [celExpr] is not valid.
    */
-  private fun compile(env: Env, celExpr: String, operativeFields: Set<String> = emptySet()): Ast =
-    EventFilterValidator.compile(env, celExpr, operativeFields)
+  private fun compile(
+    env: Env,
+    eventMessageDescriptor: Descriptors.Descriptor,
+    celExpr: String,
+    operativeFields: Set<String> = emptySet(),
+    rewritePresenceChecks: Boolean = true,
+  ): Ast {
+    // Check the expression as written, before normalization can replace the reference.
+    val parsed: Ast? = parse(env, celExpr)
+    if (parsed != null && references(parsed.expr, EVENT_VARIABLE)) {
+      throw EventFilterValidationException(
+        EventFilterValidationException.Code.INVALID_CEL_EXPRESSION,
+        "$EVENT_VARIABLE is reserved",
+      )
+    }
+    val ast = EventFilterValidator.compile(env, celExpr, operativeFields)
+    if (operativeFields.isNotEmpty() || !rewritePresenceChecks || parsed == null) {
+      return ast
+    }
+    return withTemplatePresenceChecks(env, parsed, getTemplateNames(eventMessageDescriptor)) ?: ast
+  }
+
+  /** Parses [celExpr], or returns `null` if it is blank or does not parse. */
+  private fun parse(env: Env, celExpr: String): Ast? {
+    if (celExpr.isBlank()) {
+      return null
+    }
+    val parsed = env.parse(celExpr)
+    return if (parsed.hasIssues()) null else parsed.ast
+  }
+
+  /** Returns the names of the event template fields of [eventMessageDescriptor]. */
+  private fun getTemplateNames(eventMessageDescriptor: Descriptors.Descriptor): Set<String> =
+    eventMessageDescriptor.fields
+      .filter { it.messageType.options.hasExtension(EventAnnotationsProto.eventTemplate) }
+      .map { it.name }
+      .toSet()
+
+  /**
+   * Returns [parsed] checked with each comparison of a template in [templateNames] with `null`
+   * replaced by a presence check on [EVENT_VARIABLE], or `null` if it has no such comparison.
+   *
+   * `video != null` becomes `has(__halo_event__.video)` and `video == null` becomes
+   * `!has(__halo_event__.video)`. A template variable is the template's default message when the
+   * event does not set it, so comparing it with `null` would always find it present.
+   *
+   * [parsed] has already been validated, so it has no comprehensions and its comparisons are leaves
+   * of Boolean operators.
+   */
+  private fun withTemplatePresenceChecks(env: Env, parsed: Ast, templateNames: Set<String>): Ast? {
+    val expr: Expr = parsed.expr
+    if (descendants(expr).none { templatePresenceCheck(it, templateNames) != null }) {
+      return null
+    }
+    var nextId = descendants(expr).maxOf { it.id } + 1
+    fun rewrite(node: Expr): Expr {
+      val template = templatePresenceCheck(node, templateNames)
+      if (template != null) {
+        val presence =
+          Expr.newBuilder()
+            .setId(nextId++)
+            .apply {
+              selectExprBuilder
+                .setOperand(
+                  Expr.newBuilder().setId(nextId++).apply { identExprBuilder.name = EVENT_VARIABLE }
+                )
+                .setField(template)
+                .setTestOnly(true)
+            }
+            .build()
+        return if (node.callExpr.function == EventFilterValidator.EQUALS_OPERATOR) {
+          Expr.newBuilder()
+            .setId(node.id)
+            .apply {
+              callExprBuilder.setFunction(EventFilterValidator.NOT_OPERATOR).addArgs(presence)
+            }
+            .build()
+        } else {
+          presence.toBuilder().setId(node.id).build()
+        }
+      }
+      if (!node.hasCallExpr()) {
+        return node
+      }
+      val builder = node.toBuilder()
+      builder.callExprBuilder.clearArgs()
+      node.callExpr.argsList.forEach { builder.callExprBuilder.addArgs(rewrite(it)) }
+      return builder.build()
+    }
+    val rewritten = astToParsedExpr(parsed).toBuilder().setExpr(rewrite(expr)).build()
+    val checked = env.check(parsedExprToAst(rewritten))
+    if (checked.hasIssues()) {
+      throw EventFilterValidationException(
+        EventFilterValidationException.Code.INVALID_CEL_EXPRESSION,
+        checked.issues.toString(),
+      )
+    }
+    return checked.ast
+  }
+
+  /**
+   * Returns the template name if [expr] compares a template in [templateNames] with `null`, or
+   * `null` otherwise.
+   */
+  private fun templatePresenceCheck(expr: Expr, templateNames: Set<String>): String? =
+    EventFilterValidator.nullComparisonVariable(expr)?.takeIf { it in templateNames }
+
+  /** Returns whether [expr] references the variable [name]. */
+  private fun references(expr: Expr, name: String): Boolean =
+    descendants(expr).any {
+      (it.hasIdentExpr() && it.identExpr.name == name) ||
+        (it.hasComprehensionExpr() &&
+          (it.comprehensionExpr.iterVar == name || it.comprehensionExpr.accuVar == name))
+    }
+
+  /** Returns [expr] and every expression nested in it. */
+  private fun descendants(expr: Expr): Sequence<Expr> = sequence {
+    yield(expr)
+    val children: List<Expr> =
+      when (expr.exprKindCase) {
+        Expr.ExprKindCase.SELECT_EXPR -> listOf(expr.selectExpr.operand)
+        Expr.ExprKindCase.CALL_EXPR ->
+          listOfNotNull(expr.callExpr.target.takeIf { expr.callExpr.hasTarget() }) +
+            expr.callExpr.argsList
+        Expr.ExprKindCase.LIST_EXPR -> expr.listExpr.elementsList
+        Expr.ExprKindCase.STRUCT_EXPR ->
+          expr.structExpr.entriesList.flatMap {
+            listOfNotNull(it.mapKey.takeIf { _ -> it.hasMapKey() }, it.value)
+          }
+        Expr.ExprKindCase.COMPREHENSION_EXPR ->
+          with(expr.comprehensionExpr) {
+            listOf(iterRange, accuInit, loopCondition, loopStep, result)
+          }
+        else -> emptyList()
+      }
+    for (child in children) {
+      yieldAll(descendants(child))
+    }
+  }
 
   /** Creates an [Env] from [eventMessageDescriptor]. */
   private fun createEnv(eventMessageDescriptor: Descriptors.Descriptor): Env {
@@ -192,7 +351,7 @@ object EventFilters {
               "Type not found for field ${field.fullName}"
             }
           Decls.newVar(field.name, fieldType.type)
-        }
+        } + Decls.newVar(EVENT_VARIABLE, Decls.newObjectType(eventMessageDescriptor.fullName))
     return Env.newEnv(
       EnvOption.container(eventMessageDescriptor.fullName),
       EnvOption.customTypeAdapter(celTypeRegistry),
@@ -206,15 +365,20 @@ object EventFilters {
    * [compileProgram] function.
    *
    * @param event is a protobuf Message that contains each type of event template as fields. See
-   *   `event_annotations.proto`.
+   *   `event_annotations.proto`. An unset template is its default message, except in comparisons
+   *   with `null`, which test whether [event] sets it.
    *
    * Throws a [EventFilterException] with the following codes:
    * * [EventFilterException.Code.EVALUATION_ERROR]
    * * [EventFilterException.Code.INVALID_RESULT]
    */
   fun matches(event: Message, program: Program): Boolean {
-    val variables: Map<String, Any> =
-      event.descriptorForType.fields.associateBy({ it.name }, { event.getField(it) })
+    val variables: Map<String, Any> = buildMap {
+      for (field in event.descriptorForType.fields) {
+        put(field.name, event.getField(field))
+      }
+      put(EVENT_VARIABLE, event)
+    }
     val result: Program.EvalResult = program.eval(variables)
     val value: Val = result.`val`
     if (value is Err) {

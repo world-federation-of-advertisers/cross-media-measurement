@@ -30,9 +30,13 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.junit.runners.JUnit4
+import org.wfanet.measurement.api.v2alpha.event_templates.testing.Banner
 import org.wfanet.measurement.api.v2alpha.event_templates.testing.Person
 import org.wfanet.measurement.api.v2alpha.event_templates.testing.TestEvent
 import org.wfanet.measurement.api.v2alpha.event_templates.testing.VersionedEvent
+import org.wfanet.measurement.api.v2alpha.event_templates.testing.person
+import org.wfanet.measurement.api.v2alpha.event_templates.testing.testEvent
+import org.wfanet.measurement.api.v2alpha.event_templates.testing.video
 import org.wfanet.measurement.edpaggregator.v1alpha.EntityKeyGroup
 import org.wfanet.measurement.edpaggregator.v1alpha.LabeledImpression
 import org.wfanet.measurement.edpaggregator.v1alpha.LabeledImpressionKt.entityKey
@@ -1485,5 +1489,43 @@ class FilterProcessorTest {
       )
 
     assertThat(result.events.map { it.vid }).containsExactly(1L)
+  }
+
+  @Test
+  fun `processBatch keeps only events that set a template checked for presence`() {
+    val bannerOnly = testEvent { bannerAd = Banner.getDefaultInstance() }
+    val videoOnly = testEvent { videoAd = video { viewedFraction = 0.5 } }
+    val personOnly = testEvent { person = person { ageGroup = Person.AgeGroup.YEARS_18_TO_34 } }
+    val batch =
+      createEventBatch(
+        listOf(bannerOnly, videoOnly, personOnly).mapIndexed { index, message ->
+          LabeledEvent<Message>(
+            timestamp = Instant.now(),
+            vid = index + 1L,
+            message = message,
+            entityKeys = emptyList(),
+          )
+        },
+        EventGroupIdentifier(
+          eventGroupReferenceId = "test-group",
+          entityKeys = emptySet(),
+          wholeBlobEntityKeyGroups = emptySet(),
+        ),
+      )
+
+    fun vids(celExpression: String): List<Long> = runBlocking {
+      FilterProcessor<Message>(
+          createTestFilterSpec(celExpression = celExpression),
+          testEventDescriptor,
+          eventTemplateVersion = null,
+        )
+        .processBatch(batch)
+        .events
+        .map { it.vid }
+    }
+
+    assertThat(vids("video_ad != null")).containsExactly(2L)
+    assertThat(vids("(banner_ad != null) || (testing_only != null) || (video_ad != null)"))
+      .containsExactly(1L, 2L)
   }
 }

@@ -26,11 +26,19 @@ import org.projectnessie.cel.Issues
 
 private const val TAUTOLOGY = "true == true"
 
-private const val NOT_OPERATOR = "!_"
+private const val NOT_OPERATOR = EventFilterValidator.NOT_OPERATOR
 private const val AND_OPERATOR = "_&&_"
 private const val OR_OPERATOR = "_||_"
 
-private val LEAF_ONLY_OPERATORS = listOf("_>_", "_<_", "_!=_", "_==_", "_<=_", "@in")
+private val LEAF_ONLY_OPERATORS =
+  listOf(
+    "_>_",
+    "_<_",
+    EventFilterValidator.NOT_EQUALS_OPERATOR,
+    EventFilterValidator.EQUALS_OPERATOR,
+    "_<=_",
+    "@in",
+  )
 private val BOOLEAN_OPERATORS = listOf(NOT_OPERATOR, AND_OPERATOR, OR_OPERATOR)
 private val ALLOWED_OPERATORS = LEAF_ONLY_OPERATORS + BOOLEAN_OPERATORS
 
@@ -49,6 +57,40 @@ private val TRUE_EXPRESSION =
  * * [EventFilterValidationException.Code.FIELD_COMPARISON_OUTSIDE_LEAF]
  */
 object EventFilterValidator {
+  /** CEL equality operator. */
+  const val EQUALS_OPERATOR = "_==_"
+
+  /** CEL inequality operator. */
+  const val NOT_EQUALS_OPERATOR = "_!=_"
+
+  /** CEL logical negation operator. */
+  const val NOT_OPERATOR = "!_"
+
+  /**
+   * Returns the variable name if [expr] compares a variable with `null`, such as `video != null` or
+   * `null == video`, or `null` otherwise.
+   *
+   * In an event filter, the only variables are event templates, so such a comparison tests template
+   * presence.
+   */
+  fun nullComparisonVariable(expr: Expr): String? {
+    if (!expr.hasCallExpr()) {
+      return null
+    }
+    val call = expr.callExpr
+    if (call.function != EQUALS_OPERATOR && call.function != NOT_EQUALS_OPERATOR) {
+      return null
+    }
+    if (
+      call.argsCount != 2 ||
+        call.argsList.none {
+          it.hasConstExpr() && it.constExpr.constantKindCase == Constant.ConstantKindCase.NULL_VALUE
+        }
+    ) {
+      return null
+    }
+    return call.argsList.singleOrNull { it.hasIdentExpr() }?.identExpr?.name
+  }
 
   private val hasIdent = { args: List<Expr> -> args.any { it.hasIdentExpr() } }
   private val hasCallExpr = { args: List<Expr> -> args.any { it.hasCallExpr() } }
@@ -98,6 +140,15 @@ object EventFilterValidator {
     }
   }
 
+  private fun failOnComprehension(expr: Expr) {
+    if (expr.hasComprehensionExpr()) {
+      throw EventFilterValidationException(
+        EventFilterValidationException.Code.INVALID_CEL_EXPRESSION,
+        "Comprehension macros such as exists() and all() are not allowed",
+      )
+    }
+  }
+
   private fun failOnSingleToplevelValue(expr: Expr) {
     if (!expr.presenceTestNode()) {
       throw EventFilterValidationException(
@@ -138,6 +189,7 @@ object EventFilterValidator {
   private fun validateExpressionInternal(expr: Expr) {
     // Leaf Node
     if (!expr.hasCallExpr()) {
+      failOnComprehension(expr)
       failOnListOutsideInOperator(expr)
       return
     }
@@ -157,6 +209,7 @@ object EventFilterValidator {
 
   private fun validateExpression(expression: Expr): Expr {
     if (!expression.hasCallExpr()) {
+      failOnComprehension(expression)
       failOnSingleToplevelValue(expression)
     }
     validateExpressionInternal(expression)
@@ -284,6 +337,12 @@ private fun Expr.nonOperativePresenceNode(operativeFields: Set<String>) =
 
 private fun Expr.nonOperativeComparisonNode(operativeFields: Set<String>): Boolean {
   if (hasCallExpr()) {
+    // An event template compared with null, such as `video != null`, tests template presence. No
+    // operative field is a whole template, so the test is non-operative.
+    val presenceTemplate: String? = EventFilterValidator.nullComparisonVariable(this)
+    if (presenceTemplate != null) {
+      return !operativeFields.contains(presenceTemplate)
+    }
     if (LEAF_ONLY_OPERATORS.contains(callExpr.function)) {
       val selectExpr =
         listOf(callExpr.argsList[0], callExpr.argsList[1])
