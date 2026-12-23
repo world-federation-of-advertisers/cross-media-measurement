@@ -20,6 +20,7 @@ import com.google.protobuf.Descriptors
 import java.io.InputStream
 import java.time.Clock
 import java.time.Duration
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.logging.Logger
 import org.wfanet.measurement.api.v2alpha.CustomDirectMethodology
 import org.wfanet.measurement.api.v2alpha.Measurement.Result.Impression
@@ -147,22 +148,27 @@ class TrusTeeV2Mill(
         details.vidSamplingInterval.start,
         details.vidSamplingInterval.width,
       )
+    val logPrefix = "${token.globalComputationId}@$millId"
+    logger.info {
+      "$logPrefix: Evaluating ${details.queriesCount} queries over ${vectorsByIndex.size} " +
+        "vectors of ${subpopulations.vectorSize} positions"
+    }
     // TODO(world-federation-of-advertisers/cross-media-measurement#4532): Remove the slices of a
     //  DataProvider whose reported impression count, from the fulfillment spec the Duchy
     //  records, is below min_users before the first pass. The slice test removes them regardless,
     //  so this only saves work.
     val multiMeasurementResult: MultiMeasurementResult =
-      StreamingVectorSource(vectorsByIndex.map { it.source }, subpopulations.vectorSize).use {
-        vectorSource ->
-        MultimeasurementEvaluator(
-            queries = details.queriesList,
-            dataProviders = vectorsByIndex.map { it.dataProvider },
-            reportedImpressions = vectorsByIndex.map { it.reportedImpressions },
-            subpopulations = subpopulations,
-            privacyParams = privacyParams,
-          )
-          .evaluate(vectorSource)
-      }
+      StreamingVectorSource(vectorsByIndex.map { it.source }, subpopulations.vectorSize, logPrefix)
+        .use { vectorSource ->
+          MultimeasurementEvaluator(
+              queries = details.queriesList,
+              dataProviders = vectorsByIndex.map { it.dataProvider },
+              reportedImpressions = vectorsByIndex.map { it.reportedImpressions },
+              subpopulations = subpopulations,
+              privacyParams = privacyParams,
+            )
+            .evaluate(vectorSource)
+        }
 
     val completedReason: ComputationDetails.CompletedReason =
       sendUnencryptedResultToKingdom(
@@ -310,30 +316,53 @@ class TrusTeeV2Mill(
    *
    * @param sources the source of each base vector, indexed by vector index
    * @param vectorSize the number of positions every vector must hold
+   * @param logPrefix identifies the computation in progress logs
    */
   internal class StreamingVectorSource(
     private val sources: List<TrusTeeRequisitionDecryptor.FrequencyVectorSource>,
     private val vectorSize: Int,
+    private val logPrefix: String,
   ) : MultimeasurementEvaluator.VectorSource, AutoCloseable {
     /** The streams opened and not yet closed. */
     private val openStreams: MutableSet<InputStream> = mutableSetOf()
 
+    /** The number of passes started. */
+    private var passCount = 0
+
     /** @throws IllegalArgumentException if a vector does not hold exactly [vectorSize] positions */
     override fun chunks(): Sequence<QueryEvaluator.VectorChunk> = sequence {
+      val pass: Int = ++passCount
+      var nextPercent = PROGRESS_LOG_PERCENT
+      logger.info { "$logPrefix: Pass $pass started" }
       val streams: List<InputStream> = sources.map { source -> open(source) }
       try {
         var start = 0
         while (start < vectorSize) {
           val length: Int = minOf(CHUNK_SIZE, vectorSize - start)
-          val counts: List<ByteArray> =
-            streams.mapIndexed { vector, stream ->
-              val chunk = ByteArray(length)
-              val read: Int = stream.readNBytes(chunk, 0, length)
+          val counts: List<ByteArray> = List(streams.size) { ByteArray(length) }
+          // Each stream decrypts as it is read. A failed read is held until every other read of
+          // the chunk has stopped, so no stream is closed while another thread reads it.
+          val failures = ConcurrentLinkedQueue<Throwable>()
+          streams.indices.toList().parallelStream().forEach { vector ->
+            try {
+              val read: Int = streams[vector].readNBytes(counts[vector], 0, length)
               require(read == length) { wrongSizeMessage(vector) }
-              chunk
+            } catch (e: Throwable) {
+              failures.add(e)
             }
+          }
+          val failure: Throwable? = failures.poll()
+          if (failure != null) {
+            failures.forEach(failure::addSuppressed)
+            throw failure
+          }
           yield(QueryEvaluator.VectorChunk(start, counts))
           start += length
+          val percent: Int = (start * 100L / vectorSize).toInt()
+          if (percent >= nextPercent) {
+            logger.info { "$logPrefix: Pass $pass is $percent% done" }
+            nextPercent = percent - percent % PROGRESS_LOG_PERCENT + PROGRESS_LOG_PERCENT
+          }
         }
         for ((vector, stream) in streams.withIndex()) {
           require(stream.read() == -1) { wrongSizeMessage(vector) }
@@ -367,6 +396,9 @@ class TrusTeeV2Mill(
     companion object {
       /** Number of positions read from each vector at a time. */
       private const val CHUNK_SIZE = 64 * 1024
+
+      /** How much of a pass to complete between progress logs. */
+      private const val PROGRESS_LOG_PERCENT = 5
     }
   }
 
