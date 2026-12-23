@@ -16,16 +16,16 @@
 
 package org.wfanet.measurement.duchy.mill.trustee.v2
 
-import org.wfanet.measurement.api.v2alpha.Measurement.Result.MultimeasurementResult
-import org.wfanet.measurement.api.v2alpha.Measurement.Result.MultimeasurementResult.QueryResult
-import org.wfanet.measurement.api.v2alpha.MeasurementKt.ResultKt.MultimeasurementResultKt
-import org.wfanet.measurement.api.v2alpha.MeasurementKt.ResultKt.multimeasurementResult
+import org.wfanet.measurement.api.v2alpha.Measurement.Result.MultiMeasurementResult
+import org.wfanet.measurement.api.v2alpha.Measurement.Result.MultiMeasurementResult.QueryResult
+import org.wfanet.measurement.api.v2alpha.MeasurementKt.ResultKt.MultiMeasurementResultKt
+import org.wfanet.measurement.api.v2alpha.MeasurementKt.ResultKt.multiMeasurementResult
 import org.wfanet.measurement.api.v2alpha.TrusTeeV2Methodology
 import org.wfanet.measurement.internal.duchy.Query
 
 /**
  * Evaluates every [Query] of a TrusTEE v2 multimeasurement over its base vectors and returns the
- * released [MultimeasurementResult].
+ * released [MultiMeasurementResult].
  *
  * The first pass evaluates every cell. Each cell's `DataProvider` slices then take the slice test
  * of [SliceSuppression]; the cells that lost some slices are rebuilt in one corrective pass without
@@ -93,7 +93,7 @@ class MultimeasurementEvaluator(
    * @throws IllegalArgumentException if [vectors] does not hold one vector per `DataProvider`
    *   entry, each of the vector size of [subpopulations]
    */
-  fun evaluate(vectors: List<ByteArray>): MultimeasurementResult {
+  fun evaluate(vectors: List<ByteArray>): MultiMeasurementResult {
     require(vectors.size == dataProviders.size) {
       "Expected ${dataProviders.size} vectors, got ${vectors.size}"
     }
@@ -110,7 +110,7 @@ class MultimeasurementEvaluator(
    * @throws IllegalArgumentException if a chunk does not hold one aligned array per base vector, or
    *   the chunks do not cover the positions of [subpopulations] in order
    */
-  fun evaluate(vectors: VectorSource): MultimeasurementResult {
+  fun evaluate(vectors: VectorSource): MultiMeasurementResult {
     // TODO(world-federation-of-advertisers/cross-media-measurement#4532): Before the first pass,
     //  remove the slices of a DataProvider whose reported impression count is below min_users, as
     //  docs/trustee/v2-mill-evaluation.md describes. The slice test reaches the same verdicts, so
@@ -139,12 +139,12 @@ class MultimeasurementEvaluator(
     }
 
     val cellKeysByQuery: Map<String, List<QueryEvaluator.CellKey>> = cellKeys.groupBy { it.queryId }
-    return multimeasurementResult {
+    return multiMeasurementResult {
       for (query in queries) {
         val released: List<QueryResult.Cell> =
           cellKeysByQuery[query.id].orEmpty().map { releasedCells.getValue(it) }
         queryResults +=
-          MultimeasurementResultKt.queryResult {
+          MultiMeasurementResultKt.queryResult {
             queryId = query.id
             groupingPaths += query.groupingPathsList
             maxFrequency = query.maxFrequency

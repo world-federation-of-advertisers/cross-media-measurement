@@ -34,6 +34,7 @@ import org.wfanet.measurement.api.v2alpha.FulfillRequisitionRequestKt.HeaderKt.t
 import org.wfanet.measurement.api.v2alpha.FulfillRequisitionRequestKt.bodyChunk
 import org.wfanet.measurement.api.v2alpha.FulfillRequisitionRequestKt.header
 import org.wfanet.measurement.api.v2alpha.Requisition
+import org.wfanet.measurement.api.v2alpha.TrusTeeV2FulfillmentSpec
 import org.wfanet.measurement.api.v2alpha.encryptedMessage
 import org.wfanet.measurement.api.v2alpha.encryptionKey
 import org.wfanet.measurement.api.v2alpha.fulfillRequisitionRequest
@@ -50,7 +51,7 @@ import org.wfanet.measurement.consent.client.dataprovider.computeRequisitionFing
  * @param frequencyVector The payload for the fulfillment
  * @param encryptionParams The parameters for encryption. If null, the payload will not be
  *   encrypted.
- * @param fulfillmentDetails Values to send alongside the frequency vector. Only valid for a
+ * @param fulfillmentSpec Values to send alongside the frequency vector. Only valid for a
  *   `TrusTeeV2` requisition. Encrypted with the payload's Data Encryption Key when the payload is
  *   encrypted, and sent in plaintext when it is not.
  *
@@ -66,21 +67,20 @@ class FulfillRequisitionRequestBuilder(
   private val requisitionNonce: Long,
   private val frequencyVector: ByteArray,
   private val encryptionParams: EncryptionParams?,
-  private val fulfillmentDetails: FulfillRequisitionRequest.Header.TrusTeeV2.FulfillmentDetails? =
-    null,
+  private val fulfillmentSpec: TrusTeeV2FulfillmentSpec? = null,
 ) {
   constructor(
     requisition: Requisition,
     requisitionNonce: Long,
     frequencyVector: FrequencyVector,
     encryptionParams: EncryptionParams?,
-    fulfillmentDetails: FulfillRequisitionRequest.Header.TrusTeeV2.FulfillmentDetails? = null,
+    fulfillmentSpec: TrusTeeV2FulfillmentSpec? = null,
   ) : this(
     requisition,
     requisitionNonce,
     frequencyVectorBytes(frequencyVector),
     encryptionParams,
-    fulfillmentDetails,
+    fulfillmentSpec,
   )
 
   /**
@@ -116,8 +116,8 @@ class FulfillRequisitionRequestBuilder(
     }
     isTrusTeeV2 = trusTeeV2ProtocolCount == 1
 
-    require(fulfillmentDetails == null || isTrusTeeV2) {
-      "fulfillmentDetails may only be set for a TrusTeeV2 Requisition"
+    require(fulfillmentSpec == null || isTrusTeeV2) {
+      "fulfillmentSpec may only be set for a TrusTeeV2 Requisition"
     }
 
     require(frequencyVector.isNotEmpty()) { "FrequencyVector must have size > 0" }
@@ -142,7 +142,7 @@ class FulfillRequisitionRequestBuilder(
       val dekHandle = KeysetHandle.generateNew(KeyTemplates.get(KEY_TEMPLATE))
       val encryptedDek = encryptDek(dekHandle)
       val encryptedDetails: EncryptedMessage? =
-        fulfillmentDetails?.let { encryptFulfillmentDetails(dekHandle, it) }
+        fulfillmentSpec?.let { encryptFulfillmentSpec(dekHandle, it) }
       val headerRequest = buildEncryptedHeader(encryptedDek, encryptedDetails)
       yield(headerRequest)
 
@@ -170,7 +170,7 @@ class FulfillRequisitionRequestBuilder(
     val trusTeeParams = trusTee {
       dataFormat = FulfillRequisitionRequest.Header.TrusTee.DataFormat.FREQUENCY_VECTOR
     }
-    val details = fulfillmentDetails
+    val details = fulfillmentSpec
     return fulfillRequisitionRequest {
       header = header {
         name = requisition.name
@@ -184,7 +184,7 @@ class FulfillRequisitionRequestBuilder(
           trusTeeV2 = trusTeeV2 {
             trusTee = trusTeeParams
             if (details != null) {
-              fulfillmentDetails = details
+              fulfillmentSpec = details
             }
           }
         } else {
@@ -202,9 +202,9 @@ class FulfillRequisitionRequestBuilder(
    * vector is encrypted under the same key with no associated data, so the two ciphertexts cannot
    * be substituted for one another.
    */
-  private fun encryptFulfillmentDetails(
+  private fun encryptFulfillmentSpec(
     dekHandle: KeysetHandle,
-    details: FulfillRequisitionRequest.Header.TrusTeeV2.FulfillmentDetails,
+    details: TrusTeeV2FulfillmentSpec,
   ): EncryptedMessage {
     val messageTypeUrl: String = ProtoReflection.getTypeUrl(details.descriptorForType)
     val ciphertextChunks: Sequence<ByteString> =
@@ -255,7 +255,7 @@ class FulfillRequisitionRequestBuilder(
           trusTeeV2 = trusTeeV2 {
             trusTee = trusTeeParams
             if (encryptedDetails != null) {
-              encryptedFulfillmentDetails = encryptedDetails
+              encryptedFulfillmentSpec = encryptedDetails
             }
           }
         } else {
@@ -290,14 +290,14 @@ class FulfillRequisitionRequestBuilder(
       requisitionNonce: Long,
       frequencyVector: FrequencyVector,
       encryptionParams: EncryptionParams,
-      fulfillmentDetails: FulfillRequisitionRequest.Header.TrusTeeV2.FulfillmentDetails? = null,
+      fulfillmentSpec: TrusTeeV2FulfillmentSpec? = null,
     ): Sequence<FulfillRequisitionRequest> =
       buildEncrypted(
         requisition,
         requisitionNonce,
         frequencyVectorBytes(frequencyVector),
         encryptionParams,
-        fulfillmentDetails,
+        fulfillmentSpec,
       )
 
     fun buildEncrypted(
@@ -305,14 +305,14 @@ class FulfillRequisitionRequestBuilder(
       requisitionNonce: Long,
       frequencyVector: ByteArray,
       encryptionParams: EncryptionParams,
-      fulfillmentDetails: FulfillRequisitionRequest.Header.TrusTeeV2.FulfillmentDetails? = null,
+      fulfillmentSpec: TrusTeeV2FulfillmentSpec? = null,
     ): Sequence<FulfillRequisitionRequest> {
       return FulfillRequisitionRequestBuilder(
           requisition,
           requisitionNonce,
           frequencyVector,
           encryptionParams,
-          fulfillmentDetails,
+          fulfillmentSpec,
         )
         .build()
     }
@@ -322,27 +322,27 @@ class FulfillRequisitionRequestBuilder(
       requisition: Requisition,
       requisitionNonce: Long,
       frequencyVector: FrequencyVector,
-      fulfillmentDetails: FulfillRequisitionRequest.Header.TrusTeeV2.FulfillmentDetails? = null,
+      fulfillmentSpec: TrusTeeV2FulfillmentSpec? = null,
     ): Sequence<FulfillRequisitionRequest> =
       buildUnencrypted(
         requisition,
         requisitionNonce,
         frequencyVectorBytes(frequencyVector),
-        fulfillmentDetails,
+        fulfillmentSpec,
       )
 
     fun buildUnencrypted(
       requisition: Requisition,
       requisitionNonce: Long,
       frequencyVector: ByteArray,
-      fulfillmentDetails: FulfillRequisitionRequest.Header.TrusTeeV2.FulfillmentDetails? = null,
+      fulfillmentSpec: TrusTeeV2FulfillmentSpec? = null,
     ): Sequence<FulfillRequisitionRequest> =
       FulfillRequisitionRequestBuilder(
           requisition,
           requisitionNonce,
           frequencyVector,
           null,
-          fulfillmentDetails,
+          fulfillmentSpec,
         )
         .build()
   }
