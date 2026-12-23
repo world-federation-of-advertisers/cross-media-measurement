@@ -575,10 +575,17 @@ object BasicReportProcessedResultsTransformation {
           }
         },
       )
-    // A reported row replaces its zero-valued row.
+    val reportedReportingWindowResultValues:
+      Map<ReportingWindowResultKey, ReportingWindowResultValues> =
+      reportingWindowResultValuesByResultGroupSpecKey.getOrDefault(resultGroupSpecKey, emptyMap())
+    // A reported row replaces its zero-valued row. Rows match by grouping, window end and filter
+    // only: a reported row has a week start when any ResultGroupSpec of the BasicReport asks for
+    // weekly non-cumulative values, but a zero-valued row has one only when this one does.
+    val reportedRows: Set<ReportingWindowResultKey> =
+      reportedReportingWindowResultValues.keys.map { it.withoutWindowStart() }.toSet()
     val reportingWindowResultValuesMap: Map<ReportingWindowResultKey, ReportingWindowResultValues> =
-      requestedReportingWindowResultValues +
-        reportingWindowResultValuesByResultGroupSpecKey.getOrDefault(resultGroupSpecKey, emptyMap())
+      reportedReportingWindowResultValues +
+        requestedReportingWindowResultValues.filterKeys { it.withoutWindowStart() !in reportedRows }
 
     return reportingWindowResultValuesMap.entries.map { reportingWindowResults ->
       ResultGroupKt.result {
@@ -1146,7 +1153,10 @@ object BasicReportProcessedResultsTransformation {
     val nonCumulativeWindowStartDate: Date?,
     val windowEndDate: Date,
     val externalImpressionQualificationFilterId: String? = null,
-  )
+  ) {
+    /** Returns this key without its week start, to identify its row. */
+    fun withoutWindowStart(): ReportingWindowResultKey = copy(nonCumulativeWindowStartDate = null)
+  }
 
   private data class ReportingWindowResultValues(
     val populationSize: Long,
