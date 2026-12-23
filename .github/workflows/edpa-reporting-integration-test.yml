@@ -58,14 +58,70 @@ concurrency:
   queue: max
 
 jobs:
-  # Bounds the impression validation check to metrics exported since the reporting suites started.
+  # The parallel reporting suites use one snapshot captured before any report is created.
   record-start:
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+    environment: ${{ inputs.environment }}
     outputs:
       at: ${{ steps.start.outputs.at }}
+      baseline: ${{ steps.start.outputs.baseline }}
+      validation: ${{ steps.mode.outputs.validation }}
     steps:
+      # A reusable workflow receives the caller's GitHub event. Only Update CMMS defines
+      # an apply input; its preview can run existing report suites, but cannot deploy the
+      # new prerequisites for the exact validation checks.
+      - name: Select impression validation mode
+        id: mode
+        env:
+          UPDATE_CMMS_DISPATCH: ${{ github.event_name == 'workflow_dispatch'
+            && contains(github.workflow_ref, '/.github/workflows/update-cmms.yml@')
+            && (inputs.test-suite == 'all' || inputs.test-suite == 'high-overlap'
+                || inputs.test-suite == 'impression-validation') }}
+        run: |
+          set -euo pipefail
+          apply=true
+          if [[ "$UPDATE_CMMS_DISPATCH" == "true" ]]; then
+            apply=$(jq -r '.inputs.apply // "false"' "$GITHUB_EVENT_PATH")
+          fi
+          if [[ "$apply" != "true" ]]; then
+            echo "validation=false" >> "$GITHUB_OUTPUT"
+            echo "Impression validation checks skipped: Update CMMS ran without applying the deployment." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "validation=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - if: steps.mode.outputs.validation == 'true' && (inputs.test-suite == 'all' || inputs.test-suite == 'high-overlap')
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+
+      - if: steps.mode.outputs.validation == 'true' && (inputs.test-suite == 'all' || inputs.test-suite == 'high-overlap')
+        id: cmms-config
+        uses: ./.github/actions/load-cmms-environment
+        with:
+          environment: ${{ inputs.environment }}
+
+      - if: steps.mode.outputs.validation == 'true' && (inputs.test-suite == 'all' || inputs.test-suite == 'high-overlap')
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          workload_identity_provider: ${{ fromJSON(steps.cmms-config.outputs.config).WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ fromJSON(steps.cmms-config.outputs.config).TF_SERVICE_ACCOUNT }}
+
       - id: start
-        run: echo "at=$(date +%s)" >> "$GITHUB_OUTPUT"
+        if: steps.mode.outputs.validation == 'true' && (inputs.test-suite == 'all' || inputs.test-suite == 'high-overlap')
+        env:
+          ENVIRONMENT: ${{ inputs.environment }}
+          GCLOUD_PROJECT: ${{ fromJSON(steps.cmms-config.outputs.config || '{}').GCLOUD_PROJECT }}
+        run: |
+          set -euo pipefail
+          config="src/main/terraform/gcloud/cmms/envs/${ENVIRONMENT}/dashboard-config.json"
+          data_provider="dataProviders/$(jq -er '.edps[] | select(.name == "meta") | .resource_id' "$config")"
+          start=$(date +%s)
+          baseline=$(python3 .github/workflows/scripts/check_impression_validation_metrics.py \
+            --project="$GCLOUD_PROJECT" --data-provider="$data_provider" --start="$start" \
+            --capture-baseline)
+          printf 'at=%s\nbaseline=%s\n' "$start" "$baseline" >> "$GITHUB_OUTPUT"
 
   prepare-fixture:
     needs: record-start
@@ -167,6 +223,7 @@ jobs:
     if: >-
       ${{ !cancelled()
       && inputs.test-suite != 'impression-validation'
+      && needs.record-start.result == 'success'
       && (needs.prepare-fixture.result == 'success' || needs.prepare-fixture.result == 'skipped') }}
     name: ${{ matrix.suite }}
     strategy:
@@ -311,6 +368,8 @@ jobs:
     if: >-
       ${{ !cancelled()
       && (inputs.test-suite == 'all' || inputs.test-suite == 'high-overlap')
+      && needs.record-start.result == 'success'
+      && needs.record-start.outputs.validation == 'true'
       && (needs.run-tests.result == 'success' || needs.run-tests.result == 'failure') }}
     runs-on: ubuntu-24.04
     permissions:
@@ -337,14 +396,18 @@ jobs:
           ENVIRONMENT: ${{ inputs.environment }}
           GCLOUD_PROJECT: ${{ fromJSON(steps.cmms-config.outputs.config).GCLOUD_PROJECT }}
           TESTS_STARTED_AT: ${{ needs.record-start.outputs.at }}
+          IMPRESSION_VALIDATION_BASELINE: ${{ needs.record-start.outputs.baseline }}
         run: |
           set -euo pipefail
+          baseline=$(mktemp)
+          printf '%s\n' "$IMPRESSION_VALIDATION_BASELINE" > "$baseline"
           config="src/main/terraform/gcloud/cmms/envs/${ENVIRONMENT}/dashboard-config.json"
           data_provider="dataProviders/$(jq -er '.edps[] | select(.name == "meta") | .resource_id' "$config")"
           python3 .github/workflows/scripts/check_impression_validation_metrics.py \
             --project="$GCLOUD_PROJECT" \
             --data-provider="$data_provider" \
             --start="$TESTS_STARTED_AT" \
+            --baseline="$baseline" \
             --expect-result=SKIPPED \
             --expect-skip-reason=FILTER_NOT_SUPPORTED \
             --allow-skip-reason=ENTITY_NOT_FOUND
@@ -354,9 +417,11 @@ jobs:
   # FAIL for the AMI requisitions and skipped the MRC requisitions with FILTER_NOT_SUPPORTED. It runs
   # after check-impression-validation so neither check sees the other's validations.
   impression-validation:
-    needs: [check-impression-validation]
+    needs: [record-start, check-impression-validation]
     if: >-
       ${{ !cancelled()
+      && needs.record-start.result == 'success'
+      && needs.record-start.outputs.validation == 'true'
       && (inputs.test-suite == 'all' || inputs.test-suite == 'impression-validation') }}
     runs-on: ubuntu-24.04
     permissions:
@@ -446,6 +511,7 @@ jobs:
           # Names a real campaign and its impression count. It is written only to a file under
           # RUNNER_TEMP, never to GITHUB_ENV or a --test_env value, which BuildBuddy records.
           CONFIG_CONTENT: ${{ secrets.META_IMPRESSION_QUERY_CONFIG_CONTENT }}
+          GCLOUD_PROJECT: ${{ fromJSON(steps.cmms-config.outputs.config).GCLOUD_PROJECT }}
         run: |
           set -euo pipefail
           [[ -n "$CONFIG_CONTENT" ]] || { echo "::error::secrets.META_IMPRESSION_QUERY_CONFIG_CONTENT is empty"; exit 1; }
@@ -464,9 +530,19 @@ jobs:
           config="src/main/terraform/gcloud/cmms/envs/${ENVIRONMENT}"
           export IMPRESSION_VALIDATION_DATA_PROVIDER="dataProviders/$(jq -er '.edps[] | select(.name == "meta") | .resource_id' "$config/dashboard-config.json")"
           export REQUISITION_FETCHER_CONFIG_FILE="$GITHUB_WORKSPACE/$config/requisition-fetcher-config.textproto"
-          echo "started_at=$(date +%s)" >> "$GITHUB_OUTPUT"
-          echo "data_provider=$IMPRESSION_VALIDATION_DATA_PROVIDER" >> "$GITHUB_OUTPUT"
+          expectations_dir=$(mktemp -d "$RUNNER_TEMP/impression-validation.XXXXXX")
+          export IMPRESSION_VALIDATION_EXPECTATIONS_FILE="$expectations_dir/expected-outcomes.json"
+          baseline="$expectations_dir/baseline.json"
+          start=$(date +%s)
+          python3 .github/workflows/scripts/check_impression_validation_metrics.py \
+            --project="$GCLOUD_PROJECT" --data-provider="$IMPRESSION_VALIDATION_DATA_PROVIDER" \
+            --start="$start" --capture-baseline > "$baseline"
+          printf 'started_at=%s\ndata_provider=%s\nbaseline=%s\nexpected_outcomes=%s\n' \
+            "$start" "$IMPRESSION_VALIDATION_DATA_PROVIDER" "$baseline" \
+            "$IMPRESSION_VALIDATION_EXPECTATIONS_FILE" >> "$GITHUB_OUTPUT"
           tools/bazel-with-results bazel test \
+            --sandbox_writable_path="$expectations_dir" \
+            --test_env=IMPRESSION_VALIDATION_EXPECTATIONS_FILE \
             --test_env=GOOGLE_APPLICATION_CREDENTIALS \
             --test_env=GOOGLE_CLOUD_PROJECT \
             --test_env=EDPA_PUBLIC_API_TARGET \
@@ -479,9 +555,7 @@ jobs:
             --test_env=REQUISITION_FETCHER_CONFIG_FILE \
             //src/test/kotlin/org/wfanet/measurement/integration/k8s:ImpressionValidationCloudTest
 
-      # The test checks each Report's state. This checks that the states came from validation
-      # verdicts, with no skip or failed call to the function, and that the PASS count matched
-      # exactly.
+      # Check the verdict for each test requisition and confirm the four metrics were exported.
       - name: Check impression validation metrics
         # Skip when the test step failed before recording its start, such as on a missing secret field.
         if: ${{ !cancelled() && steps.run-tests.outputs.started_at != '' && (steps.run-tests.outcome == 'success' || steps.run-tests.outcome == 'failure') }}
@@ -489,18 +563,21 @@ jobs:
           GCLOUD_PROJECT: ${{ fromJSON(steps.cmms-config.outputs.config).GCLOUD_PROJECT }}
           DATA_PROVIDER: ${{ steps.run-tests.outputs.data_provider }}
           STARTED_AT: ${{ steps.run-tests.outputs.started_at }}
+          BASELINE: ${{ steps.run-tests.outputs.baseline }}
+          EXPECTED_OUTCOMES: ${{ steps.run-tests.outputs.expected_outcomes }}
         run: |
           python3 .github/workflows/scripts/check_impression_validation_metrics.py \
             --project="$GCLOUD_PROJECT" \
             --data-provider="$DATA_PROVIDER" \
             --start="$STARTED_AT" \
+            --baseline="$BASELINE" \
+            --expected-outcomes="$EXPECTED_OUTCOMES" \
             --expect-result=PASSED \
             --expect-result=FAILED \
             --expect-result=SKIPPED \
             --expect-verdict=PASS \
             --expect-verdict=WARNING \
             --expect-verdict=FAIL \
-            --expect-zero-deviation=PASS \
             --expect-skip-reason=FILTER_NOT_SUPPORTED
 
       - name: Locate Bazel testlogs

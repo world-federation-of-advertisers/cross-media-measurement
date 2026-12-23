@@ -106,6 +106,7 @@ import org.wfanet.measurement.edpaggregator.validation.EdpValidationPostProcesso
  * @param privateEncryptionKey Private key used to decrypt `RequisitionSpec`s.
  * @param groupedRequisitions The grouped requisitions to fulfill.
  * @param modelLineInfoMap Map of model line to [ModelLineInfo] providing descriptors and indexes.
+ * @param modelLineMap External-to-storage aliases saved in this WorkItem's fulfillment parameters.
  * @param pipelineConfiguration Configuration for the event processing pipeline.
  * @param impressionDataSourceProvider Service to resolve impression metadata and sources.
  * @param kmsClient KMS client for accessing encrypted resources in storage.
@@ -148,6 +149,7 @@ class ResultsFulfiller(
   private val listRetryBackoff: ExponentialBackoff = ExponentialBackoff(),
   private val metrics: ResultsFulfillerMetrics,
   private val impressionValidator: RequisitionImpressionValidator? = null,
+  private val modelLineMap: Map<String, String>,
 ) {
 
   private val providerMetricAttributes =
@@ -157,16 +159,16 @@ class ResultsFulfiller(
   private val requisitionFailureAttributesByProvider =
     ResultsFulfillerMetrics.statusFailure.toBuilder().putAll(providerMetricAttributes).build()
 
-  private val selectedModelLine =
-    groupedRequisitions.selectedModelLine.takeIf(String::isNotEmpty)?.takeUnless { selected ->
-      // Legacy routing can persist the configured storage alias in selected_model_line.
-      // Only a recognized storage alias for a non-cutover group uses the visible Kingdom line.
-      !groupedRequisitions.requireModelLineFinalization &&
-        modelLineInfoMap[groupedRequisitions.modelLine]?.localAlias == selected
-    }
+  private val selectedModelLine = groupedRequisitions.selectedModelLine.takeIf(String::isNotEmpty)
+  private val usesLegacyStorageAlias =
+    !groupedRequisitions.requireModelLineFinalization &&
+      selectedModelLine != null &&
+      modelLineInfoMap[groupedRequisitions.modelLine]?.localAlias == selectedModelLine
 
   init {
-    require(selectedModelLine == null || selectedModelLine in modelLineInfoMap) {
+    require(
+      selectedModelLine == null || selectedModelLine in modelLineInfoMap || usesLegacyStorageAlias
+    ) {
       "Selected model line $selectedModelLine has no fulfillment configuration"
     }
     if (groupedRequisitions.requireModelLineFinalization) {
@@ -389,13 +391,21 @@ class ResultsFulfiller(
     val modelInfo = modelLineInfoMap.getValue(modelLineKey)
     val modelLine = selectedModelLine ?: modelInfo.localAlias ?: modelLineKey
     val eventDescriptor = modelInfo.eventDescriptor
-    // A selected model line controls both impression lookup and version resolution.
-    val versionModelLine = selectedModelLine ?: modelLineKey
-    val eventTemplateVersion = resolveEventTemplateVersion(versionModelLine)
-    if (groupedRequisitions.requireModelLineFinalization && versionModelLine != modelLineKey) {
+    // The WorkItem map identifies an explicitly configured historical storage alias. Look up the
+    // selected line's own CMMS ModelLine record when it differs from that alias (e.g. a
+    // replacement).
+    val usesCutoverStorageAlias =
+      groupedRequisitions.requireModelLineFinalization &&
+        selectedModelLine != null &&
+        modelLineMap[modelLineKey] == selectedModelLine
+    val cmmsModelLine =
+      if (usesLegacyStorageAlias || usesCutoverStorageAlias) modelLineKey
+      else selectedModelLine ?: modelLineKey
+    val eventTemplateVersion = resolveEventTemplateVersion(cmmsModelLine)
+    if (groupedRequisitions.requireModelLineFinalization && cmmsModelLine != modelLineKey) {
       val visibleVersion = resolveEventTemplateVersion(modelLineKey)
       require(eventTemplateVersion == visibleVersion) {
-        "Selected model line $versionModelLine resolves to event template version " +
+        "Selected model line $cmmsModelLine resolves to event template version " +
           "$eventTemplateVersion, but $modelLineKey resolves to version $visibleVersion"
       }
     }
@@ -801,6 +811,7 @@ class ResultsFulfiller(
       try {
         withContext(Dispatchers.IO) {
           validator.validate(
+            requisitionName = requisition.name,
             dataProvider = dataProvider,
             measurementSpec = measurementSpec,
             requisitionSpec = requisitionSpec,

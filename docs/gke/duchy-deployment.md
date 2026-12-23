@@ -73,6 +73,14 @@ For a Duchy named `worker1`, the cluster will be populated with the following:
 
 ## Before you start
 
+The Halo-managed GKE configuration runs two internal API replicas with a matching
+PodDisruptionBudget that retains one available replica during voluntary node
+drains. It prefers placing the replicas on different nodes. Reserve capacity for
+both replicas and rollout surge, and verify that both replicas are ready and the
+budget permits one disruption before draining a node. In-flight requests can
+still be interrupted. We recommend the same protection for operator-managed
+deployments.
+
 See [Machine Setup](machine-setup.md).
 
 ## Register your Duchy with the Kingdom (offline)

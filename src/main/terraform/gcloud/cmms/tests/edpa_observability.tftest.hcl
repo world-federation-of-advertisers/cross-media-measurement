@@ -359,3 +359,67 @@ run "impression_validation_alerts_off_without_route" {
     edpa_impression_validation_metric_policies_enabled = true
   }
 }
+
+run "impression_validation_outcome_logs" {
+  command = plan
+  plan_options {
+    target = [
+      google_logging_project_sink.impression_validation_outcomes,
+      google_project_iam_member.impression_validation_test_log_reader,
+    ]
+  }
+
+  override_resource {
+    target          = google_logging_project_bucket_config.impression_validation_outcomes
+    override_during = plan
+    values = {
+      id = "projects/halo-cmm-dev/locations/global/buckets/impression-validation-outcomes"
+    }
+  }
+
+  override_resource {
+    target          = google_logging_log_view.impression_validation_test
+    override_during = plan
+    values = {
+      id = "projects/halo-cmm-dev/locations/global/buckets/impression-validation-outcomes/views/impression-validation-test"
+    }
+  }
+
+  assert {
+    condition = (
+      google_logging_project_bucket_config.impression_validation_outcomes.bucket_id == "impression-validation-outcomes" &&
+      google_logging_project_sink.impression_validation_outcomes.destination == "logging.googleapis.com/projects/halo-cmm-dev/locations/global/buckets/impression-validation-outcomes" &&
+      strcontains(google_logging_project_sink.impression_validation_outcomes.filter, "AND LOG_ID(\"edpa.results_fulfiller\")") &&
+      strcontains(google_logging_project_sink.impression_validation_outcomes.filter, "AND textPayload =~ \"${local.impression_validation_outcome_pattern}\"")
+    )
+    error_message = "Only marked Results Fulfiller outcome events must be routed into the outcome bucket."
+  }
+
+  assert {
+    condition = (
+      can(regex(local.impression_validation_outcome_pattern, <<-EOT
+        Dec 21, 2026 5:53:10 PM org.wfanet.measurement.edpaggregator.resultsfulfiller.RequisitionImpressionValidator logOutcome
+        INFO: EDPA_IMPRESSION_VALIDATION_OUTCOME {"requisition":"dataProviders/meta/requisitions/this-test","data_provider":"dataProviders/meta","verdict":"PASS"}
+      EOT
+      )) &&
+      can(regex(local.impression_validation_outcome_pattern, "EDPA_IMPRESSION_VALIDATION_OUTCOME {}")) &&
+      !can(regex(local.impression_validation_outcome_pattern, <<-EOT
+        Dec 21, 2026 5:53:10 PM org.wfanet.measurement.edpaggregator.validation.EdpValidationPostProcessor validateDataProvider
+        WARNING: Validation warning for entity EDPA_IMPRESSION_VALIDATION_OUTCOME
+        INFO: EDPA_IMPRESSION_VALIDATION_OUTCOME {}
+      EOT
+      ))
+    )
+    error_message = "Accept the outcome payload even with its JUL header and exclude diagnostic entries that mention the marker."
+  }
+
+  assert {
+    condition = (
+      google_logging_log_view.impression_validation_test.bucket == "impression-validation-outcomes" &&
+      google_project_iam_member.impression_validation_test_log_reader.role == "roles/logging.viewAccessor" &&
+      google_project_iam_member.impression_validation_test_log_reader.member == "serviceAccount:terraform@halo-cmm-dev.iam.gserviceaccount.com" &&
+      google_project_iam_member.impression_validation_test_log_reader.condition[0].expression == "resource.name == \"projects/halo-cmm-dev/locations/global/buckets/impression-validation-outcomes/views/impression-validation-test\""
+    )
+    error_message = "The CI account must only be granted access to the outcome bucket view."
+  }
+}
