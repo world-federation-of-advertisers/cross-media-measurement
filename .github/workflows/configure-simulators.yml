@@ -187,7 +187,8 @@ jobs:
       if: ${{ inputs.apply }}
       run: |
         for deployment in $(kubectl get deployments -l app.kubernetes.io/component=simulator -o name); do
-          kubectl rollout status "$deployment" --timeout=5m
+          # Allow the Spot node pool to scale up within the Deployment's progress deadline.
+          kubectl rollout status "$deployment" --timeout=10m
         done
 
     - name: Wait for stable simulator pods
