@@ -1174,6 +1174,21 @@ locals {
     length(var.data_provider_resource_ids) > 0
   )
   dashboard_compliance_function_name = "dashboard-compliance-check"
+  dashboard_compliance_native = (
+    local.deploy_dashboard_compliance_scheduler && var.dashboard_compliance_function_source_bucket != null
+  )
+  dashboard_compliance_function_env = [
+    { name = "GOOGLE_CLOUD_PROJECT", value = data.google_client_config.default.project },
+    { name = "BIGQUERY_REGION", value = data.google_client_config.default.region },
+    { name = "DASHBOARD_DATASET", value = google_bigquery_dataset.dashboard.dataset_id },
+    { name = "IMPERSONATE_SERVICE_ACCOUNT", value = google_service_account.dashboard_compliance.email },
+    { name = "DASHBOARD_EDPS", value = local.dashboard_edps_env },
+    { name = "OTEL_SERVICE_NAME", value = "edpa.dashboard_compliance" },
+    { name = "OTEL_METRICS_EXPORTER", value = "google_cloud_monitoring" },
+    { name = "OTEL_TRACES_EXPORTER", value = "google_cloud_trace" },
+    { name = "OTEL_LOGS_EXPORTER", value = "logging" },
+    { name = "OTEL_METRIC_EXPORT_INTERVAL", value = "60000" },
+  ]
 
   # Derived from data_provider_resource_ids so it can never drift from the SAs /
   # row access policies. Semicolon-separated so it can travel in the Cloud
@@ -1185,8 +1200,9 @@ locals {
 }
 
 module "dashboard_compliance_cloud_function" {
-  count  = local.deploy_dashboard_compliance_scheduler ? 1 : 0
-  source = "../modules/http-cloud-function"
+  count              = local.deploy_dashboard_compliance_scheduler ? 1 : 0
+  source             = "../modules/http-cloud-function"
+  deployment_enabled = !local.dashboard_compliance_native
 
   http_cloud_function_service_account_name = "dashboard-compliance-fn"
   terraform_service_account                = var.terraform_service_account
@@ -1199,18 +1215,7 @@ module "dashboard_compliance_cloud_function" {
   # from overlapping the daily run (matches the RequisitionFetcher function).
   timeout_seconds = 600
   max_instances   = 1
-  extra_env_vars = join(",", [
-    "GOOGLE_CLOUD_PROJECT=${data.google_client_config.default.project}",
-    "BIGQUERY_REGION=${data.google_client_config.default.region}",
-    "DASHBOARD_DATASET=${google_bigquery_dataset.dashboard.dataset_id}",
-    "IMPERSONATE_SERVICE_ACCOUNT=${google_service_account.dashboard_compliance.email}",
-    "DASHBOARD_EDPS=${local.dashboard_edps_env}",
-    "OTEL_SERVICE_NAME=edpa.dashboard_compliance",
-    "OTEL_METRICS_EXPORTER=google_cloud_monitoring",
-    "OTEL_TRACES_EXPORTER=google_cloud_trace",
-    "OTEL_LOGS_EXPORTER=logging",
-    "OTEL_METRIC_EXPORT_INTERVAL=60000",
-  ])
+  extra_env_vars  = join(",", [for env in local.dashboard_compliance_function_env : "${env.name}=${env.value}"])
 }
 
 # The function runs as its own SA and impersonates the least-privilege
@@ -1244,7 +1249,7 @@ module "dashboard_compliance_cloud_scheduler" {
     scheduler_job_description = "Daily DashboardComplianceCheck run to detect drift between deploys"
     scheduler_job_name        = local.dashboard_compliance_function_name
   }
-  depends_on = [module.dashboard_compliance_cloud_function]
+  depends_on = [module.dashboard_compliance_cloud_function, google_cloudfunctions2_function.dashboard_compliance]
 }
 
 # The terraform SA pre-creates the metric descriptors below, which needs
