@@ -19,8 +19,6 @@ package org.wfanet.measurement.edpaggregator.validation.testing
 import com.google.cloud.functions.HttpFunction
 import com.google.cloud.functions.HttpRequest
 import com.google.cloud.functions.HttpResponse
-import java.nio.file.Files
-import java.nio.file.Paths
 import org.wfanet.measurement.api.v2alpha.DataProviderImpressionQueryRequest
 import org.wfanet.measurement.api.v2alpha.DataProviderImpressionQueryResponse
 import org.wfanet.measurement.api.v2alpha.DataProviderImpressionQueryResponseKt.impressionCount
@@ -34,17 +32,10 @@ import org.wfanet.measurement.api.v2alpha.dataProviderImpressionQueryResponse
  * * `FAKE_HTTP_STATUS`: if set, responds with this HTTP status and no body.
  * * `FAKE_SKIP_REASON`: otherwise, if set, skips with this `SkipReason` name.
  * * `FAKE_IMPRESSION_COUNT`: otherwise, returns this impression count.
- *
- * If `FAKE_REQUEST_FILE` is set, it writes each request it receives to that path, so a test can
- * check what the caller sent.
  */
 class FakeImpressionQueryFunction : HttpFunction {
   override fun service(request: HttpRequest, response: HttpResponse) {
     val requestBytes = request.inputStream.use { it.readBytes() }
-    val requestFile: String? = System.getenv(REQUEST_FILE_ENV)
-    if (requestFile != null) {
-      Files.write(Paths.get(requestFile), requestBytes)
-    }
 
     val httpStatus = System.getenv(HTTP_STATUS_ENV)
     if (httpStatus != null) {
@@ -74,7 +65,6 @@ class FakeImpressionQueryFunction : HttpFunction {
     const val HTTP_STATUS_ENV = "FAKE_HTTP_STATUS"
     const val SKIP_REASON_ENV = "FAKE_SKIP_REASON"
     const val IMPRESSION_COUNT_ENV = "FAKE_IMPRESSION_COUNT"
-    const val REQUEST_FILE_ENV = "FAKE_REQUEST_FILE"
     private const val CONTENT_TYPE_PROTOBUF = "application/x-protobuf"
   }
 }

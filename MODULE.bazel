@@ -475,6 +475,32 @@ http_archive(
     url = "https://github.com/world-federation-of-advertisers/uk-pilot-event-templates/archive/refs/tags/v0.2.0.tar.gz",
 )
 
+# Meta's impression-query Cloud Function uber JAR, the artifact Terraform deploys, for a local
+# end-to-end test of impression validation. GitHub Packages needs credentials even for public
+# packages, so fetching it needs a ~/.netrc entry for maven.pkg.github.com with a token that has
+# read:packages. Keep the version in sync with META_IMPRESSION_QUERY_ARTIFACT_VERSION in
+# .github/env-configs/<env>/cmms.json.
+http_file = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_file")
+
+http_file(
+    name = "meta_impression_query_jar",
+    dev_dependency = True,
+    downloaded_file_path = "meta-impression-query.jar",
+    sha256 = "64f0de566aaea96197a33c0d84ddfe826004a9a22da4dcf3568cf62b233f8ece",
+    url = "https://maven.pkg.github.com/world-federation-of-advertisers/edp-components/org/wfanet/measurement/edpcomponents/meta/meta-impression-query/0.4.0/meta-impression-query-0.4.0.jar",
+)
+
+# Fake Meta Graph API for the same test, published by edp-components next to the function JAR.
+http_file(
+    name = "meta_impression_query_testing_jar",
+    dev_dependency = True,
+    downloaded_file_path = "meta-impression-query-testing.jar",
+    # DO_NOT_SUBMIT: Pin the edp-components release that first publishes this artifact, and move
+    # the function JAR above to the same release.
+    sha256 = "cb7e680686c48aca0f00d761d76e673e489b8c446940f20983ee3c0f422507f7",
+    url = "https://maven.pkg.github.com/world-federation-of-advertisers/edp-components/org/wfanet/measurement/edpcomponents/meta/meta-impression-query-testing/0.0.0-1dba2eb999ac/meta-impression-query-testing-0.0.0-1dba2eb999ac.jar",
+)
+
 # Force use of newer version of boringssl.
 single_version_override(
     module_name = "boringssl",

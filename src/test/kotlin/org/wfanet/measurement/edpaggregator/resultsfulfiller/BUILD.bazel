@@ -1,3 +1,5 @@
+load("@rules_java//java:java_binary.bzl", "java_binary")
+load("@rules_java//java:java_import.bzl", "java_import")
 load("@wfa_rules_kotlin_jvm//kotlin:defs.bzl", "kt_jvm_test")
 
 package(
@@ -9,6 +11,7 @@ kt_jvm_test(
     name = "ResultsFulfillerTest",
     srcs = ["ResultsFulfillerTest.kt"],
     data = [
+        ":InvokeMetaImpressionQueryFunction",
         "//src/main/k8s/testing/secretfiles:all_configs",
         "//src/main/k8s/testing/secretfiles:all_der_files",
         "//src/main/k8s/testing/secretfiles:all_tink_keysets",
@@ -17,6 +20,7 @@ kt_jvm_test(
     ],
     test_class = "org.wfanet.measurement.edpaggregator.resultsfulfiller.ResultsFulfillerTest",
     deps = [
+        ":meta_impression_query_testing_jar",
         "//imports/java/com/google/auth:oauth_http2",
         "//src/main/kotlin/org/wfanet/measurement/api/v2alpha/testing",
         "//src/main/kotlin/org/wfanet/measurement/common/telemetry:report_tracing",
@@ -645,6 +649,27 @@ kt_jvm_test(
         "@wfa_common_jvm//imports/java/com/google/protobuf",
         "@wfa_common_jvm//imports/java/org/junit",
         "@wfa_common_jvm//imports/kotlin/kotlin/test",
+    ],
+)
+
+# Meta's impression-query function as deployed: its published uber JAR from edp-components.
+java_import(
+    name = "meta_impression_query_jar",
+    jars = ["@meta_impression_query_jar//file"],
+)
+
+# Fake Meta Graph API that Meta's function is tested against, published by edp-components.
+java_import(
+    name = "meta_impression_query_testing_jar",
+    jars = ["@meta_impression_query_testing_jar//file"],
+)
+
+java_binary(
+    name = "InvokeMetaImpressionQueryFunction",
+    main_class = "com.google.cloud.functions.invoker.runner.Invoker",
+    runtime_deps = [
+        ":meta_impression_query_jar",
+        "@wfa_common_jvm//imports/java/com/google/cloud/functions/invoker:java_function_invoker",
     ],
 )
 

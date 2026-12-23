@@ -32,6 +32,8 @@ on:
 
 permissions:
   contents: read
+  # Fetches Meta's impression-query function JAR from edp-components' GitHub Packages.
+  packages: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -69,6 +71,7 @@ jobs:
       - uses: ./.github/actions/setup-ci
         with:
           buildbuddy-api-key: ${{ secrets.BUILDBUDDY_API_KEY }}
+          packages-token: ${{ github.token }}
 
       - name: Check lockfile
         run: bazel mod deps
@@ -115,6 +118,7 @@ jobs:
       - uses: ./.github/actions/setup-ci
         with:
           buildbuddy-api-key: ${{ secrets.BUILDBUDDY_API_KEY }}
+          packages-token: ${{ github.token }}
           free-disk-space: 'false'
 
       - name: Download test groups
@@ -155,6 +159,7 @@ jobs:
       - uses: ./.github/actions/setup-ci
         with:
           buildbuddy-api-key: ${{ secrets.BUILDBUDDY_API_KEY }}
+          packages-token: ${{ github.token }}
           free-disk-space: 'false'
 
       - name: Materialize local Kubernetes configurations
