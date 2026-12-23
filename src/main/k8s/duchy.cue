@@ -123,6 +123,14 @@ import ("strings")
 		}
 	}
 
+	deploymentPodDisruptionBudgets: [Name=string]: #PodDisruptionBudget & {
+		metadata: {
+			_component: "duchy"
+			name:       _object_prefix + Name
+		}
+		spec: selector: deployments[Name].spec.selector
+	}
+
 	deployments: {
 		"herald-daemon-deployment": {
 			_container: args: [

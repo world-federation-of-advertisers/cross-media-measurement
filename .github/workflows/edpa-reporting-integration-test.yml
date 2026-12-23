@@ -112,7 +112,7 @@ jobs:
         if: steps.mode.outputs.validation == 'true' && (inputs.test-suite == 'all' || inputs.test-suite == 'high-overlap')
         env:
           ENVIRONMENT: ${{ inputs.environment }}
-          GCLOUD_PROJECT: ${{ fromJSON(steps.cmms-config.outputs.config).GCLOUD_PROJECT }}
+          GCLOUD_PROJECT: ${{ fromJSON(steps.cmms-config.outputs.config || '{}').GCLOUD_PROJECT }}
         run: |
           set -euo pipefail
           config="src/main/terraform/gcloud/cmms/envs/${ENVIRONMENT}/dashboard-config.json"
