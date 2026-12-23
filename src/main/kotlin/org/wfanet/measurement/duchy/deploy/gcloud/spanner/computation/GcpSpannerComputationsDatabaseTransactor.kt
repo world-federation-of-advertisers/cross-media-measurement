@@ -24,6 +24,7 @@ import com.google.protobuf.AbstractMessage
 import java.time.Clock
 import java.time.Duration
 import java.time.Instant
+import java.util.Optional
 import java.util.logging.Logger
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.firstOrNull
@@ -36,6 +37,7 @@ import org.wfanet.measurement.duchy.db.computation.ComputationEditToken
 import org.wfanet.measurement.duchy.db.computation.ComputationStatMetric
 import org.wfanet.measurement.duchy.db.computation.ComputationsDatabaseTransactor
 import org.wfanet.measurement.duchy.db.computation.EndComputationReason
+import org.wfanet.measurement.duchy.db.computation.TargetedClaim
 import org.wfanet.measurement.duchy.service.internal.ComputationNotFoundException
 import org.wfanet.measurement.duchy.service.internal.ComputationTokenVersionMismatchException
 import org.wfanet.measurement.gcloud.common.gcloudTimestamp
@@ -165,23 +167,6 @@ class GcpSpannerComputationsDatabaseTransactor<
     lockDuration: Duration,
     prioritizedStages: List<StageT>,
   ): String? {
-    /**
-     * Claim a specific task represented by the results of running the above sql.
-     *
-     * TODO(@renjiez): throw ABORT if fail to claim.
-     */
-    suspend fun claimSpecificTask(result: UnclaimedTaskQueryResult<StageT>): Boolean =
-      databaseClient.readWriteTransaction().run { txn ->
-        claim(
-          txn,
-          result.computationId,
-          result.computationStage,
-          result.nextAttempt,
-          result.updateTime,
-          ownerId,
-          lockDuration,
-        )
-      }
     return UnclaimedTasksQuery(
         computationMutations.protocolEnumToLong(protocol),
         prioritizedStages,
@@ -194,11 +179,64 @@ class GcpSpannerComputationsDatabaseTransactor<
       // item in the list we try to claim the lock in a transaction which will only succeed if the
       // lock is still available. This pattern means only the item which is being updated
       // would need to be locked and not every possible computation that can be worked on.
-      .filter { claimSpecificTask(it) }
+      .filter { claimSpecificTask(it, ownerId, lockDuration) }
       // If the value is null, no tasks were claimed.
       .firstOrNull()
       ?.globalId
   }
+
+  override suspend fun claimTask(
+    globalId: String,
+    protocol: ProtocolT,
+    stage: StageT,
+    ownerId: String,
+    lockDuration: Duration,
+  ): TargetedClaim? {
+    val result =
+      databaseClient.readWriteTransaction().run { txn ->
+        val now = clock.instant()
+        val candidate =
+          UnclaimedTasksQuery(
+              computationMutations.protocolEnumToLong(protocol),
+              emptyList(),
+              computationMutations::longValuesToComputationStageEnum,
+              computationMutations::computationStageEnumToLongValues,
+              now.toGcloudTimestamp(),
+              target = UnclaimedTasksQuery.Target(globalId, stage),
+            )
+            .execute(txn)
+            .firstOrNull() ?: return@run Optional.empty<TargetedClaim>()
+        writeClaim(
+          txn,
+          candidate.computationId,
+          candidate.computationStage,
+          candidate.nextAttempt,
+          candidate.hadOwner,
+          ownerId,
+          now,
+          lockDuration,
+        )
+        Optional.of(TargetedClaim(candidate.computationId, candidate.nextAttempt))
+      }
+    return result.orElse(null)
+  }
+
+  private suspend fun claimSpecificTask(
+    candidate: UnclaimedTaskQueryResult<StageT>,
+    ownerId: String,
+    lockDuration: Duration,
+  ): Boolean =
+    databaseClient.readWriteTransaction().run { txn ->
+      claim(
+        txn,
+        candidate.computationId,
+        candidate.computationStage,
+        candidate.nextAttempt,
+        candidate.updateTime,
+        ownerId,
+        lockDuration,
+      )
+    }
 
   /**
    * Tries to claim a specific computation for an owner, returning the result of the attempt. If a
@@ -233,6 +271,30 @@ class GcpSpannerComputationsDatabaseTransactor<
       return false
     }
 
+    writeClaim(
+      txn,
+      computationId,
+      stage,
+      nextAttempt,
+      !currentLockInfo.isNull("LockOwner"),
+      ownerId,
+      writeTime,
+      lockDuration,
+    )
+    return true
+  }
+
+  private suspend fun writeClaim(
+    txn: AsyncDatabaseClient.TransactionContext,
+    computationId: Long,
+    stage: StageT,
+    nextAttempt: Long,
+    hadOwner: Boolean,
+    ownerId: String,
+    writeTime: Instant,
+    lockDuration: Duration,
+  ) {
+    val writeTimestamp = writeTime.toGcloudTimestamp()
     txn.buffer(setLockMutation(computationId, ownerId, writeTime, lockDuration))
     // Create a new attempt of the stage for the nextAttempt.
     txn.buffer(
@@ -253,7 +315,7 @@ class GcpSpannerComputationsDatabaseTransactor<
       )
     )
 
-    if (currentLockInfo.getNullableString("LockOwner") != null) {
+    if (hadOwner) {
       // The current attempt is the one before the nextAttempt
       val currentAttempt = nextAttempt - 1
       val details =
@@ -278,8 +340,6 @@ class GcpSpannerComputationsDatabaseTransactor<
         )
       )
     }
-    // The lock was acquired.
-    return true
   }
 
   private fun setLockMutation(

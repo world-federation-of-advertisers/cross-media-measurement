@@ -28,24 +28,29 @@ class UnclaimedTasksQuery<StageT>(
   val longValuesToComputationStageEnum: (ComputationStageLongValues) -> StageT,
   computationStageEnumToLongValues: (StageT) -> ComputationStageLongValues,
   timestamp: Timestamp,
+  target: Target<StageT>? = null,
 ) : SqlBasedQuery<UnclaimedTaskQueryResult<StageT>> {
+  data class Target<StageT>(val globalId: String, val stage: StageT)
+
   companion object {
     // The column CreationTime is nullable due to later change to the schema. The timestamp of null
     // is regarded as the oldest one (the smallest value).
-    private const val parameterizedQueryString =
+    private const val TARGET_PREDICATE =
+      "AND GlobalComputationId = @global_id AND ComputationStage = @stage"
+    private const val QUERY_TEMPLATE =
       """
       SELECT
         ComputationId,
         GlobalComputationId,
         Protocol,
         ComputationStage,
+        LockOwner,
         UpdateTime,
-        Computations.CreationTime,
         NextAttempt,
         CASE WHEN ComputationStage IN UNNEST(@prioritized_stages) THEN 0 ELSE 1 END AS Priority
       FROM
         Computations@{
-          spanner_emulator.disable_query_null_filtered_index_check=true
+          spanner_emulator.disable_query_null_filtered_index_check=true%s
         }
         JOIN ComputationStages USING(ComputationId, ComputationStage)
       WHERE
@@ -53,9 +58,10 @@ class UnclaimedTasksQuery<StageT>(
           AND LockExpirationTime IS NOT NULL
           AND UpdateTime IS NOT NULL
           AND LockExpirationTime <= @current_time
+          %s
       ORDER BY
         Priority,
-        CreationTime,
+        Computations.CreationTime,
         LockExpirationTime,
         UpdateTime
       LIMIT 1
@@ -63,9 +69,18 @@ class UnclaimedTasksQuery<StageT>(
   }
 
   override val sql: Statement =
-    statement(parameterizedQueryString) {
+    statement(
+      QUERY_TEMPLATE.format(
+        if (target == null) "" else ", FORCE_INDEX=ComputationsByGlobalId",
+        if (target == null) "" else TARGET_PREDICATE,
+      )
+    ) {
       bind("current_time").to(timestamp)
       bind("protocol").to(protocol)
+      if (target != null) {
+        bind("global_id").to(target.globalId)
+        bind("stage").to(computationStageEnumToLongValues(target.stage).stage)
+      }
 
       val prioritizedStageLongValues =
         prioritizedStages.map(computationStageEnumToLongValues).map { it.stage }
@@ -80,9 +95,9 @@ class UnclaimedTasksQuery<StageT>(
         longValuesToComputationStageEnum(
           ComputationStageLongValues(struct.getLong("Protocol"), struct.getLong("ComputationStage"))
         ),
-      creationTime = struct.getTimestamp("CreationTime"),
       updateTime = struct.getTimestamp("UpdateTime"),
       nextAttempt = struct.getLong("NextAttempt"),
+      hadOwner = !struct.isNull("LockOwner"),
     )
 }
 
@@ -91,7 +106,7 @@ data class UnclaimedTaskQueryResult<StageT>(
   val computationId: Long,
   val globalId: String,
   val computationStage: StageT,
-  val creationTime: Timestamp,
   val updateTime: Timestamp,
   val nextAttempt: Long,
+  val hadOwner: Boolean,
 )

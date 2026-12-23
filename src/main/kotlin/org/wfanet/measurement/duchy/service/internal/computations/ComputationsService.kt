@@ -15,6 +15,7 @@
 package org.wfanet.measurement.duchy.service.internal.computations
 
 import com.google.protobuf.Empty
+import com.google.protobuf.util.Durations
 import io.grpc.Status
 import io.grpc.StatusException
 import java.time.Clock
@@ -41,10 +42,13 @@ import org.wfanet.measurement.duchy.storage.ComputationStore
 import org.wfanet.measurement.duchy.storage.RequisitionStore
 import org.wfanet.measurement.internal.duchy.AdvanceComputationStageRequest
 import org.wfanet.measurement.internal.duchy.AdvanceComputationStageResponse
+import org.wfanet.measurement.internal.duchy.ClaimTrusTeeStageRequest
 import org.wfanet.measurement.internal.duchy.ClaimWorkRequest
 import org.wfanet.measurement.internal.duchy.ClaimWorkResponse
 import org.wfanet.measurement.internal.duchy.ComputationDetails
 import org.wfanet.measurement.internal.duchy.ComputationStage
+import org.wfanet.measurement.internal.duchy.ComputationToken
+import org.wfanet.measurement.internal.duchy.ComputationTypeEnum.ComputationType
 import org.wfanet.measurement.internal.duchy.ComputationsGrpcKt.ComputationsCoroutineImplBase
 import org.wfanet.measurement.internal.duchy.CreateComputationRequest
 import org.wfanet.measurement.internal.duchy.CreateComputationResponse
@@ -66,6 +70,7 @@ import org.wfanet.measurement.internal.duchy.RecordRequisitionFulfillmentRequest
 import org.wfanet.measurement.internal.duchy.RecordRequisitionFulfillmentResponse
 import org.wfanet.measurement.internal.duchy.UpdateComputationDetailsRequest
 import org.wfanet.measurement.internal.duchy.UpdateComputationDetailsResponse
+import org.wfanet.measurement.internal.duchy.protocol.TrusTee
 import org.wfanet.measurement.internal.duchy.purgeComputationsResponse
 import org.wfanet.measurement.system.v1alpha.ComputationLogEntriesGrpcKt.ComputationLogEntriesCoroutineStub
 import org.wfanet.measurement.system.v1alpha.ComputationParticipantKey
@@ -98,19 +103,62 @@ class ComputationsService(
         request.prioritizedStagesList,
       )
     return if (claimed != null) {
-      val token = computationsDatabase.readComputationToken(claimed)!!
-      sendStatusUpdateToKingdom(
-        newCreateComputationLogEntryRequest(
-          token.globalComputationId,
-          token.computationStage,
-          attempt = token.attempt,
-          callerInstanceId = request.owner,
-        )
-      )
-      token.toClaimWorkResponse()
+      claimResponse(computationsDatabase.readComputationToken(claimed)!!, request.owner)
     } else {
       ClaimWorkResponse.getDefaultInstance()
     }
+  }
+
+  override suspend fun claimTrusTeeStage(request: ClaimTrusTeeStageRequest): ClaimWorkResponse {
+    grpcRequire(request.globalComputationId.isNotBlank()) { "global_computation_id is required" }
+    grpcRequire(request.owner.isNotBlank()) { "owner is required" }
+    grpcRequire(
+      request.stage.trusTee == TrusTee.Stage.INITIALIZED ||
+        request.stage.trusTee == TrusTee.Stage.COMPUTING
+    ) {
+      "stage must be TrusTEE INITIALIZED or COMPUTING"
+    }
+    grpcRequire(request.hasLockDuration() && Durations.isValid(request.lockDuration)) {
+      "lock_duration must be present and valid"
+    }
+    val lockDuration = request.lockDuration.toDuration()
+    grpcRequire(
+      !lockDuration.isNegative && !lockDuration.isZero && lockDuration <= MAX_TARGETED_LOCK_DURATION
+    ) {
+      "lock_duration must be positive and no greater than one hour"
+    }
+
+    val claim =
+      computationsDatabase.claimTask(
+        request.globalComputationId,
+        ComputationType.TRUS_TEE,
+        request.stage,
+        request.owner,
+        lockDuration,
+      ) ?: return ClaimWorkResponse.getDefaultInstance()
+    val token = computationsDatabase.readComputationToken(request.globalComputationId)
+    if (
+      token == null ||
+        token.localComputationId != claim.localComputationId ||
+        token.computationStage != request.stage ||
+        token.lockOwner != request.owner ||
+        token.attempt.toLong() != claim.attempt
+    ) {
+      return ClaimWorkResponse.getDefaultInstance()
+    }
+    return claimResponse(token, request.owner)
+  }
+
+  private suspend fun claimResponse(token: ComputationToken, owner: String): ClaimWorkResponse {
+    sendStatusUpdateToKingdom(
+      newCreateComputationLogEntryRequest(
+        token.globalComputationId,
+        token.computationStage,
+        attempt = token.attempt,
+        callerInstanceId = owner,
+      )
+    )
+    return token.toClaimWorkResponse()
   }
 
   override suspend fun createComputation(
@@ -415,6 +463,7 @@ class ComputationsService(
   }
 
   companion object {
+    private val MAX_TARGETED_LOCK_DURATION = Duration.ofHours(1)
     private val logger: Logger = Logger.getLogger(this::class.java.name)
   }
 }
