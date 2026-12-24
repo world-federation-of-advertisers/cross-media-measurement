@@ -375,11 +375,23 @@ private constructor(private val view: EventGroup.View, private val index: Index,
     }
   }
 
-  /** Reads EventGroups matching exact MeasurementConsumer and EventGroup ID pairs. */
-  suspend fun batchReadByMeasurementConsumer(
+  /** Reads parent EventGroups by DataProvider or MeasurementConsumer key. */
+  suspend fun batchReadByParentKeys(
     readContext: AsyncDatabaseClient.ReadContext,
-    keys: Collection<EventGroupKey>,
-  ): List<Result> =
+    keys: Set<EventGroupKey>,
+  ): List<Result> = buildList {
+    val (consumerKeys, providerKeys) = keys.partition { it.hasExternalMeasurementConsumerId() }
+    require(providerKeys.all { it.hasExternalDataProviderId() }) { "Missing EventGroup parent ID." }
+    for ((providerId, group) in providerKeys.groupBy { it.externalDataProviderId }) {
+      val eventGroupIds = group.map { ExternalId(it.externalEventGroupId) }
+      addAll(
+        EventGroupReader(view)
+          .batchReadByExternalIds(readContext, ExternalId(providerId), eventGroupIds)
+          .values
+      )
+    }
+    if (consumerKeys.isEmpty()) return@buildList
+
     fillStatementBuilder {
         appendClause(
           """
@@ -393,7 +405,7 @@ private constructor(private val view: EventGroup.View, private val index: Index,
         bind("parentKeys")
           .toStructArray(
             MEASUREMENT_CONSUMER_EVENT_GROUP_KEY_STRUCT,
-            keys.map { key ->
+            consumerKeys.map { key ->
               struct {
                 set("ExternalMeasurementConsumerId").to(key.externalMeasurementConsumerId)
                 set("ExternalEventGroupId").to(key.externalEventGroupId)
@@ -402,7 +414,8 @@ private constructor(private val view: EventGroup.View, private val index: Index,
           )
       }
       .execute(readContext)
-      .toList()
+      .toList(this)
+  }
 
   suspend fun readByMeasurementConsumer(
     readContext: AsyncDatabaseClient.ReadContext,

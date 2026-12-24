@@ -21,7 +21,6 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.chunked
 import kotlinx.coroutines.flow.flow
-import org.wfanet.measurement.common.identity.ExternalId
 import org.wfanet.measurement.common.identity.InternalId
 import org.wfanet.measurement.gcloud.common.toCloudDate
 import org.wfanet.measurement.gcloud.common.toGcloudTimestamp
@@ -99,30 +98,14 @@ class StreamEventGroups(
     hierarchy: EventGroupHierarchyResolver,
   ): List<ParentPath> {
     if (filter.parentEventGroupInCount == 0) return emptyList()
-    val (consumerKeys, providerKeys) =
-      filter.parentEventGroupInList.partition { it.externalMeasurementConsumerId != 0L }
-    val parentRows = buildList {
-      val scopedConsumerKeys =
-        consumerKeys.filter { filter.includesMeasurementConsumer(it.externalMeasurementConsumerId) }
-      if (scopedConsumerKeys.isNotEmpty()) {
-        addAll(
-          EventGroupReader()
-            .batchReadByMeasurementConsumer(transaction, scopedConsumerKeys.distinct())
-        )
+    val parentKeys =
+      filter.parentEventGroupInList.filterTo(mutableSetOf()) { key ->
+        (key.hasExternalDataProviderId() &&
+          filter.includesDataProvider(key.externalDataProviderId)) ||
+          (key.hasExternalMeasurementConsumerId() &&
+            filter.includesMeasurementConsumer(key.externalMeasurementConsumerId))
       }
-      for ((providerId, keys) in providerKeys.groupBy { it.externalDataProviderId }) {
-        if (!filter.includesDataProvider(providerId)) continue
-        addAll(
-          EventGroupReader()
-            .batchReadByExternalIds(
-              transaction,
-              ExternalId(providerId),
-              keys.map { ExternalId(it.externalEventGroupId) }.distinct(),
-            )
-            .values
-        )
-      }
-    }
+    val parentRows = EventGroupReader().batchReadByParentKeys(transaction, parentKeys)
     val eligibleParents =
       parentRows.filter { row ->
         val parent = row.eventGroup

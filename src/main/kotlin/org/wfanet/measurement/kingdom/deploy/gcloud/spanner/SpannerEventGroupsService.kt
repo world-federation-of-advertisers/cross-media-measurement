@@ -497,7 +497,7 @@ class SpannerEventGroupsService(
     }
 
     // The internal ID is the leading key of EventGroupsByExternalId.
-    val afterDataProviderId = getAfterDataProviderId(request)
+    val afterDataProviderId = getAfterDataProviderId(filter)
     val useDataProviderIndex =
       request.filter.externalDataProviderId != 0L &&
         request.orderBy.field == StreamEventGroupsRequest.OrderBy.Field.FIELD_NOT_SPECIFIED &&
@@ -549,13 +549,18 @@ class SpannerEventGroupsService(
   }
 
   @Suppress("DEPRECATION") // The deprecated pagination field is still part of the internal API.
-  private fun getAfterDataProviderId(request: StreamEventGroupsRequest): Long =
-    when {
-      request.filter.hasAfter() -> request.filter.after.eventGroupKey.externalDataProviderId
-      request.filter.hasEventGroupKeyAfter() ->
-        request.filter.eventGroupKeyAfter.externalDataProviderId
-      else -> 0L
+  private fun getAfterDataProviderId(filter: StreamEventGroupsRequest.Filter): Long {
+    val key = if (filter.hasAfter()) filter.after.eventGroupKey else filter.eventGroupKeyAfter
+    if (key.hasExternalMeasurementConsumerId()) {
+      val field =
+        if (filter.hasAfter()) "filter.after.event_group_key" else "filter.event_group_key_after"
+      throw InvalidFieldValueException(field) {
+          "$it must identify the EventGroup by DataProvider."
+        }
+        .asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
     }
+    return key.externalDataProviderId
+  }
 
   private fun hasCompatibleDataProviderIndexFilters(
     filter: StreamEventGroupsRequest.Filter

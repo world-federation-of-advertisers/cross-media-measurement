@@ -1694,6 +1694,32 @@ abstract class EventGroupsServiceTest<T : EventGroupsCoroutineImplBase> {
   }
 
   @Test
+  @Suppress("DEPRECATION") // The legacy cursor is still accepted by the internal API.
+  fun `streamEventGroups rejects MeasurementConsumer keys in pagination cursors`() = runBlocking {
+    val key = eventGroupKey {
+      externalMeasurementConsumerId = 1L
+      externalEventGroupId = 2L
+    }
+    val filters =
+      listOf(
+        filter { after = StreamEventGroupsRequestKt.FilterKt.after { eventGroupKey = key } } to
+          "filter.after.event_group_key",
+        filter { eventGroupKeyAfter = key } to "filter.event_group_key_after",
+      )
+    for ((cursor, fieldName) in filters) {
+      val error =
+        assertFailsWith<StatusRuntimeException> {
+          eventGroupsService
+            .streamEventGroups(streamEventGroupsRequest { filter = cursor })
+            .toList()
+        }
+      assertThat(error.status.code).isEqualTo(Status.Code.INVALID_ARGUMENT)
+      assertThat(error.errorInfo?.reason).isEqualTo("INVALID_FIELD_VALUE")
+      assertThat(error.errorInfo?.metadataMap).containsEntry("field_name", fieldName)
+    }
+  }
+
+  @Test
   fun `streamEventGroups continues DataProvider page from legacy token cursor`(): Unit =
     runBlocking {
       val externalDataProviderId =
@@ -4426,6 +4452,29 @@ abstract class EventGroupsServiceTest<T : EventGroupsCoroutineImplBase> {
       }
       assertThat(readUpdateTimePages(request).map { it.externalEventGroupId })
         .containsExactly(root.externalEventGroupId, child.externalEventGroupId)
+    }
+
+  @Test
+  fun `streamEventGroups resolves DataProvider and MeasurementConsumer parent keys together`() =
+    runBlocking<Unit> {
+      val (firstParent, firstChild) = createHierarchyParents(newHierarchicalCreateRequest())
+      val (secondParent, secondChild) = createHierarchyParents(newHierarchicalCreateRequest())
+      val request = streamEventGroupsRequest {
+        filter = filter {
+          parentEventGroupIn += eventGroupKey {
+            externalDataProviderId = firstParent.externalDataProviderId
+            externalEventGroupId = firstParent.externalEventGroupId
+          }
+          parentEventGroupIn += eventGroupKey {
+            externalMeasurementConsumerId = secondParent.externalMeasurementConsumerId
+            externalEventGroupId = secondParent.externalEventGroupId
+          }
+        }
+      }
+
+      val children = eventGroupsService.streamEventGroups(request).toList()
+      assertThat(children.map { it.externalEventGroupId })
+        .containsExactly(firstChild.externalEventGroupId, secondChild.externalEventGroupId)
     }
 
   @Test
