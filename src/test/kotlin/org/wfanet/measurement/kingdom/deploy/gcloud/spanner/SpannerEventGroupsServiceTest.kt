@@ -18,11 +18,12 @@ import com.google.cloud.spanner.Mutation
 import com.google.cloud.spanner.Statement
 import com.google.cloud.spanner.TimestampBound
 import com.google.cloud.spanner.Value
+import com.google.common.truth.Truth.assertThat
+import com.google.common.truth.extensions.proto.ProtoTruth.assertThat
 import com.google.protobuf.Struct
 import java.time.Clock
 import java.time.Duration
 import java.util.concurrent.TimeUnit
-import kotlinx.coroutines.flow.single
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import org.junit.ClassRule
@@ -35,15 +36,23 @@ import org.mockito.kotlin.mock
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.verifyNoMoreInteractions
 import org.mockito.kotlin.whenever
+import org.wfanet.measurement.common.identity.ExternalId
 import org.wfanet.measurement.common.identity.IdGenerator
+import org.wfanet.measurement.common.identity.InternalId
 import org.wfanet.measurement.gcloud.spanner.AsyncDatabaseClient
 import org.wfanet.measurement.gcloud.spanner.testing.SpannerEmulatorDatabaseRule
 import org.wfanet.measurement.gcloud.spanner.testing.SpannerEmulatorRule
 import org.wfanet.measurement.internal.kingdom.EventGroupHierarchyDetails
+import org.wfanet.measurement.internal.kingdom.EventGroupHierarchyDetailsKt.level
+import org.wfanet.measurement.internal.kingdom.eventGroupHierarchy
+import org.wfanet.measurement.internal.kingdom.eventGroupHierarchyDetails
 import org.wfanet.measurement.internal.kingdom.streamEventGroupsRequest
+import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.readers.DataProviderReader
+import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.readers.EventGroupHierarchyReader
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.testing.Schemata
 import org.wfanet.measurement.kingdom.service.internal.testing.EventGroupAndHelperServices
 import org.wfanet.measurement.kingdom.service.internal.testing.EventGroupsServiceTest
+import org.wfanet.measurement.kingdom.service.internal.testing.Population
 
 @RunWith(JUnit4::class)
 class SpannerEventGroupsServiceTest : EventGroupsServiceTest<SpannerEventGroupsService>() {
@@ -128,27 +137,74 @@ class SpannerEventGroupsServiceTest : EventGroupsServiceTest<SpannerEventGroupsS
     verifyNoMoreInteractions(client)
   }
 
+  @Test
+  fun `readByDataProviderIds returns hierarchy identity, details and timestamps`() = runBlocking {
+    val provider = Population(clock, idGenerator).createDataProvider(dataProvidersService)
+    val providerId = readDataProviderId(provider.externalDataProviderId)
+    val hierarchyDetails = eventGroupHierarchyDetails {
+      levels += level {
+        entityType = "campaign"
+        idEntityMetadataKey = "campaign_id"
+        state = EventGroupHierarchyDetails.Level.State.ACTIVE
+      }
+    }
+    setHierarchyDetails(provider.externalDataProviderId, hierarchyDetails)
+    val databaseClient = spannerDatabase.databaseClient
+
+    suspend fun readHierarchy() =
+      databaseClient.singleUse().use { context ->
+        EventGroupHierarchyReader().readByDataProviderIds(context, setOf(providerId)).single()
+      }
+
+    val created = readHierarchy()
+    assertThat(created.internalDataProviderId).isEqualTo(providerId)
+    assertThat(created.internalEventGroupHierarchyId).isEqualTo(InternalId(1L))
+    assertThat(created.eventGroupHierarchy.hasCreateTime()).isTrue()
+    assertThat(created.eventGroupHierarchy.hasUpdateTime()).isFalse()
+
+    val update =
+      Mutation.newUpdateBuilder("EventGroupHierarchies")
+        .set("DataProviderId")
+        .to(providerId.value)
+        .set("EventGroupHierarchyId")
+        .to(1L)
+        .set("UpdateTime")
+        .to(Value.COMMIT_TIMESTAMP)
+        .build()
+    val updatedAt =
+      databaseClient.readWriteTransaction().use { runner ->
+        runner.run { it.buffer(update) }
+        runner.getCommitTimestamp()
+      }
+    assertThat(readHierarchy().eventGroupHierarchy)
+      .isEqualTo(
+        eventGroupHierarchy {
+          externalDataProviderId = provider.externalDataProviderId
+          externalEventGroupHierarchyId = "test-hierarchy"
+          details = hierarchyDetails
+          createTime = created.eventGroupHierarchy.createTime
+          updateTime = updatedAt.toProto()
+        }
+      )
+  }
+
+  private suspend fun readDataProviderId(externalDataProviderId: Long): InternalId =
+    spannerDatabase.databaseClient.singleUse().use { context ->
+      checkNotNull(
+        DataProviderReader.readDataProviderId(context, ExternalId(externalDataProviderId))
+      )
+    }
+
   override suspend fun setHierarchyDetails(
     externalDataProviderId: Long,
     details: EventGroupHierarchyDetails,
   ) {
     val databaseClient = spannerDatabase.databaseClient
-    val statement =
-      Statement.newBuilder(
-          "SELECT DataProviderId FROM DataProviders WHERE ExternalDataProviderId = @externalId"
-        )
-        .bind("externalId")
-        .to(externalDataProviderId)
-        .build()
-    val dataProviderId =
-      databaseClient.singleUse().use { context ->
-        context.executeQuery(statement).single().getLong("DataProviderId")
-      }
-
+    val dataProviderId = readDataProviderId(externalDataProviderId)
     val hierarchy =
       Mutation.newInsertOrUpdateBuilder("EventGroupHierarchies")
         .set("DataProviderId")
-        .to(dataProviderId)
+        .to(dataProviderId.value)
         .set("EventGroupHierarchyId")
         .to(1L)
         .set("ExternalEventGroupHierarchyId")

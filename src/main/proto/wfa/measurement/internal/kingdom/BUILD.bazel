@@ -27,6 +27,7 @@ LIBS = [
     "duchy_protocol_config",
     "error_code",
     "event_group_activity",
+    "event_group_hierarchy",
     "event_group_metadata_descriptor",
     "event_group",
     "event_template",
@@ -375,6 +376,16 @@ proto_library(
     name = "event_group_hierarchy_details_proto",
     srcs = ["event_group_hierarchy_details.proto"],
     strip_import_prefix = IMPORT_PREFIX,
+)
+
+proto_library(
+    name = "event_group_hierarchy_proto",
+    srcs = ["event_group_hierarchy.proto"],
+    strip_import_prefix = IMPORT_PREFIX,
+    deps = [
+        ":event_group_hierarchy_details_proto",
+        "@com_google_protobuf//:timestamp_proto",
+    ],
 )
 
 proto_library(
