@@ -88,6 +88,10 @@ enum ErrorCode {
   EXCHANGE_STEP_NOT_FOUND = 25;
   /** EventGroup state is in an illegal state for the operation. */
   EVENT_GROUP_STATE_ILLEGAL = 26;
+  // The EventGroup has active children and cannot be deleted.
+  EVENT_GROUP_HAS_ACTIVE_CHILDREN = 57;
+  // The hierarchy level does not allow writes in its current state.
+  EVENT_GROUP_HIERARCHY_LEVEL_STATE_INVALID = 58;
   /** Required duchies are inactive */
   DUCHY_NOT_ACTIVE = 27;
   /** Measurement etag requested does not match actual Measurement etag. */

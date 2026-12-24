@@ -113,6 +113,8 @@ message StreamEventGroupsRequest {
     // How this is interpreted depends on the value of
     // [StreamEventGroupsRequest.order_by][].
     message After {
+      // Key of the last `EventGroup` on the previous page. Must specify
+      // `external_data_provider_id`, even when listing by `MeasurementConsumer`.
       EventGroupKey event_group_key = 1;
       google.protobuf.Timestamp data_availability_start_time = 2;
       google.protobuf.Timestamp update_time = 3;
@@ -120,6 +122,7 @@ message StreamEventGroupsRequest {
     After after = 13;
 
     // Where results should start. Deprecated in favor of [after][].
+    // The key must specify `external_data_provider_id`.
     //
     // TODO(@SanjayVas): Delete this field once the replacement has been
     // available for at least one release.
@@ -135,9 +138,22 @@ message StreamEventGroupsRequest {
     // [EventGroup.entity_key][] must be in.
     repeated string entity_type_in = 17;
 
-    // Exclusive bounds on the latest update time, including deletion.
+    // Exclusive lower bound on the latest update time, including deletion.
+    //
+    // An ancestor update can change descendants' `effective_entity_metadata`
+    // without advancing their `update_time`. Refetch the ancestor's subtree
+    // with `entity_path_starts_with` and all affected `entity_type_in` values,
+    // without update-time bounds.
     google.protobuf.Timestamp updated_after = 18;
+
+    // Exclusive upper bound on the latest update time, including deletion.
     google.protobuf.Timestamp updated_before = 19;
+
+    // Set of parent EventGroup keys to which direct children must belong.
+    repeated EventGroupKey parent_event_group_in = 20;
+
+    // Prefix which [EventGroup.entity_path][] must start with.
+    repeated EventGroup.EntityKey entity_path_starts_with = 21;
   }
   Filter filter = 1;
 
@@ -170,6 +186,10 @@ message StreamEventGroupsRequest {
 }
 
 message EventGroupKey {
-  fixed64 external_data_provider_id = 1;
+  // External ID of the parent.
+  oneof external_parent_id {
+    fixed64 external_data_provider_id = 1;
+    fixed64 external_measurement_consumer_id = 3;
+  }
   fixed64 external_event_group_id = 2;
 }

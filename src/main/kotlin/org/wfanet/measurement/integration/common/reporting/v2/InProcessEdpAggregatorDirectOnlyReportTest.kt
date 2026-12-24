@@ -496,15 +496,23 @@ abstract class InProcessEdpAggregatorDirectOnlyReportTest(
       assertMixedHistoryBlobContents()
       val unmappedCmmsEventGroups = listCmmsEventGroups("edp2", listOf("campaign")).take(2)
       assertThat(unmappedCmmsEventGroups).hasSize(2)
+      val referenceFixture = unmappedCmmsEventGroups.first()
+      val referenceOnlySource =
+        readEventGroups(exportEventGroups(setOf("edp2")).getValue("edp2"))
+          .single { it.eventGroupReferenceId == referenceFixture.eventGroupReferenceId }
+          .copy { clearEntityKey() }
+      // Reuse the reference ID of the uploaded data for a fresh reference-only EventGroup.
+      updateCmmsEventGroup(referenceFixture.copy { eventGroupReferenceId = "" })
       val unmappedReferenceOnly =
-        updateCmmsEventGroup(unmappedCmmsEventGroups.first().copy { clearEntityKey() })
+        syncEventGroups("edp2", listOf(referenceOnlySource), listOf("campaign")).single()
+      assertThat(unmappedReferenceOnly.eventGroupResource).isNotEqualTo(referenceFixture.name)
       val unmappedEntityOnly =
         updateCmmsEventGroup(unmappedCmmsEventGroups.last().copy { eventGroupReferenceId = "" })
       assertThat(unmappedReferenceOnly.entityKey.entityId).isEmpty()
       assertThat(unmappedReferenceOnly.eventGroupReferenceId).isNotEmpty()
       assertThat(unmappedEntityOnly.entityKey.entityId).isNotEmpty()
       assertThat(unmappedEntityOnly.eventGroupReferenceId).isEmpty()
-      val unmappedNames = setOf(unmappedReferenceOnly.name, unmappedEntityOnly.name)
+      val unmappedNames = setOf(unmappedReferenceOnly.eventGroupResource, unmappedEntityOnly.name)
       val unmappedReportingEventGroups =
         listReportingEventGroups().filter { it.cmmsEventGroup in unmappedNames }
       assertThat(unmappedReportingEventGroups).hasSize(2)

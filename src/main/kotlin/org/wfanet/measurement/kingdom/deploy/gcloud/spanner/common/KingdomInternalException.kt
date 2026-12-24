@@ -670,6 +670,15 @@ class EventGroupNotFoundByMeasurementConsumerException(
       )
 }
 
+class EventGroupNotFoundByEntityPathException(val entityPath: String) :
+  KingdomInternalException(
+    ErrorCode.EVENT_GROUP_NOT_FOUND,
+    "No active EventGroup exists at the supplied parent path.",
+  ) {
+  override val context
+    get() = mapOf("entity_path" to entityPath)
+}
+
 class EventGroupInvalidArgsException(
   val originalExternalMeasurementConsumerId: ExternalId,
   val providedExternalMeasurementConsumerId: ExternalId,
@@ -698,6 +707,39 @@ class EventGroupStateIllegalException(
         "external_event_group_id" to externalEventGroupId.value.toString(),
         "event_group_state" to state.toString(),
       )
+}
+
+class EventGroupFieldConflictException(
+  val fieldName: String,
+  provideDescription: (String) -> String = { "$it conflicts with the stored EventGroup." },
+) : KingdomInternalException(ErrorCode.EVENT_GROUP_INVALID_ARGS, provideDescription(fieldName)) {
+  override val context
+    get() = mapOf("field_name" to fieldName)
+}
+
+class EventGroupHasActiveChildrenException(
+  val externalDataProviderId: ExternalId,
+  val externalEventGroupId: ExternalId,
+) :
+  KingdomInternalException(
+    ErrorCode.EVENT_GROUP_HAS_ACTIVE_CHILDREN,
+    "EventGroup has active children and cannot be deleted.",
+  ) {
+  override val context
+    get() =
+      mapOf(
+        "external_data_provider_id" to externalDataProviderId.value.toString(),
+        "external_event_group_id" to externalEventGroupId.value.toString(),
+      )
+}
+
+class EventGroupHierarchyLevelStateIllegalException(val entityType: String) :
+  KingdomInternalException(
+    ErrorCode.EVENT_GROUP_HIERARCHY_LEVEL_STATE_INVALID,
+    "The EventGroup hierarchy level is pending activation.",
+  ) {
+  override val context
+    get() = mapOf("entity_type" to entityType)
 }
 
 class EventGroupMetadataDescriptorNotFoundException(

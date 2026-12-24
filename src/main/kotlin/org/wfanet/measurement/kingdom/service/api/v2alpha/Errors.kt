@@ -66,6 +66,7 @@ object Errors {
   val INTERNAL_DOMAIN: String = ErrorCode.getDescriptor().fullName
 
   enum class Metadata(val key: String) {
+    FIELD_NAME("fieldName"),
     MODEL_LINE("modelLine"),
     MODEL_LINE_TYPE("modelLineType"),
   }
@@ -121,6 +122,14 @@ sealed class ServiceException(
     }
   }
 }
+
+class InvalidFieldValueException(fieldName: String, reason: String) :
+  ServiceException(
+    ErrorCode.INVALID_FIELD_VALUE,
+    "$fieldName $reason",
+    mapOf(Errors.Metadata.FIELD_NAME to fieldName),
+    null,
+  )
 
 class ModelLineNotFoundException(modelLine: String, cause: Throwable) :
   ServiceException(
@@ -471,8 +480,29 @@ fun Status.toExternalStatusRuntimeException(
       ErrorCode.EVENT_GROUP_ACTIVITY_NOT_FOUND -> {
         // TODO(@roaminggypsy): Implement when EventGroupActivityKey is added.
       }
+      ErrorCode.EVENT_GROUP_HIERARCHY_LEVEL_STATE_INVALID -> {
+        val entityType = errorInfo.metadataMap.getValue("entity_type")
+        put("entityType", entityType)
+        errorMessage = "The EventGroup hierarchy level for $entityType is not active."
+      }
+      ErrorCode.EVENT_GROUP_HAS_ACTIVE_CHILDREN -> {
+        val eventGroupName =
+          EventGroupKey(
+              externalIdToApiId(
+                errorInfo.metadataMap.getValue("external_data_provider_id").toLong()
+              ),
+              externalIdToApiId(errorInfo.metadataMap.getValue("external_event_group_id").toLong()),
+            )
+            .toName()
+        put("eventGroup", eventGroupName)
+        errorMessage = "EventGroup $eventGroupName has active children."
+      }
       ErrorCode.EVENT_GROUP_NOT_FOUND -> {
-        if (errorInfo.metadataMap.containsKey("external_data_provider_id")) {
+        val path = errorInfo.metadataMap["entity_path"]
+        if (path != null) {
+          put("entityPath", path)
+          errorMessage = "No active parent EventGroup exists at path $path."
+        } else if (errorInfo.metadataMap.containsKey("external_data_provider_id")) {
           val eventGroupName =
             EventGroupKey(
                 externalIdToApiId(
@@ -503,6 +533,10 @@ fun Status.toExternalStatusRuntimeException(
         }
       }
       ErrorCode.EVENT_GROUP_INVALID_ARGS -> {
+        if ("field_name" in errorInfo.metadataMap) {
+          errorMessage = "The supplied EventGroup conflicts with its stored identity or hierarchy."
+          return@buildMap
+        }
         val originalMeasurementConsumerName =
           MeasurementConsumerKey(
               externalIdToApiId(

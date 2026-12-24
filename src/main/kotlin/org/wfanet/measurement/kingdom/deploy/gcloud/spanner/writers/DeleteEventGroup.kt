@@ -17,6 +17,7 @@
 package org.wfanet.measurement.kingdom.deploy.gcloud.spanner.writers
 
 import com.google.cloud.spanner.Value
+import com.google.protobuf.Struct
 import org.wfanet.measurement.common.identity.ExternalId
 import org.wfanet.measurement.gcloud.spanner.bufferUpdateMutation
 import org.wfanet.measurement.gcloud.spanner.set
@@ -25,6 +26,10 @@ import org.wfanet.measurement.internal.kingdom.DeleteEventGroupRequest
 import org.wfanet.measurement.internal.kingdom.EventGroup
 import org.wfanet.measurement.internal.kingdom.EventGroupDetails
 import org.wfanet.measurement.internal.kingdom.copy
+import org.wfanet.measurement.internal.kingdom.eventGroup
+import org.wfanet.measurement.kingdom.common.EntityPaths
+import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.EventGroupFieldConflictException
+import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.EventGroupHasActiveChildrenException
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.EventGroupNotFoundException
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.EventGroupStateIllegalException
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.KingdomInternalException
@@ -36,6 +41,7 @@ import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.readers.EventGroupRe
  * Throws one of the following [KingdomInternalException] types on [execute]:
  * * [EventGroupNotFoundException] EventGroup not found
  * * [EventGroupStateIllegalException] EventGroup state is DELETED
+ * * [EventGroupHasActiveChildrenException] EventGroup has ACTIVE children
  */
 class DeleteEventGroup(private val request: DeleteEventGroupRequest) :
   SpannerWriter<EventGroup, EventGroup>() {
@@ -45,7 +51,7 @@ class DeleteEventGroup(private val request: DeleteEventGroupRequest) :
     val externalDataProviderId = ExternalId(request.externalDataProviderId)
     val result: EventGroupReader.Result =
       EventGroupReader()
-        .readByDataProvider(transactionContext, externalDataProviderId, externalEventGroupId)
+        .readRowByDataProvider(transactionContext, externalDataProviderId, externalEventGroupId)
         ?: throw EventGroupNotFoundException(externalDataProviderId, externalEventGroupId)
     if (result.eventGroup.state == EventGroup.State.DELETED) {
       throw EventGroupStateIllegalException(
@@ -54,21 +60,47 @@ class DeleteEventGroup(private val request: DeleteEventGroupRequest) :
         result.eventGroup.state,
       )
     }
+    val path =
+      EventGroupHierarchyMutations(this, result.internalDataProviderId).prepareDeletion(result)
+
     transactionContext.bufferUpdateMutation("EventGroups") {
       set("DataProviderId" to result.internalDataProviderId.value)
       set("EventGroupId" to result.internalEventGroupId.value)
       set("MeasurementConsumerCertificateId" to null as Long?)
-      set("UpdateTime" to Value.COMMIT_TIMESTAMP)
+      set("ProvidedEventGroupId" to null as String?)
+      set("DataAvailabilityStartTime").to(Value.timestamp(null))
+      set("DataAvailabilityEndTime").to(Value.timestamp(null))
       set("EventGroupDetails").to(null, EventGroupDetails.getDescriptor())
+      if (result.eventGroup.entityPath.isEmpty() && path.isNotEmpty()) {
+        // Preserve the keyed EventGroup's derived path before clearing its metadata.
+        val encoded = EntityPaths.encode(path)
+        if (!EntityPaths.fitsIndexKey(result.eventGroup.entityKey.entityType, encoded)) {
+          throw EventGroupFieldConflictException("event_group.entity_path") {
+            "The derived path is too large to preserve on deletion."
+          }
+        }
+        set("EntityPath" to encoded)
+      }
+      set("EntityMetadata").to(null, Struct.getDescriptor())
+      set("IsLeaf" to true)
+      set("UpdateTime" to Value.COMMIT_TIMESTAMP)
       set("State").toInt64(EventGroup.State.DELETED)
-      // Drop the row from EventGroupsByEntityKey (UNIQUE NULL_FILTERED): nulling EntityId frees
-      // the entity_key slot for reuse since DELETED is terminal.
-      set("EntityId" to null as String?)
     }
+    transactionContext.syncMediaTypes(
+      result.internalDataProviderId,
+      result.internalEventGroupId,
+      existingMediaTypes = result.eventGroup.mediaTypes.toSet(),
+      replacementMediaTypes = emptySet(),
+    )
 
-    return result.eventGroup.copy {
-      this.state = EventGroup.State.DELETED
-      clearDetails()
+    return eventGroup {
+      this.externalDataProviderId = result.eventGroup.externalDataProviderId
+      externalMeasurementConsumerId = result.eventGroup.externalMeasurementConsumerId
+      this.externalEventGroupId = result.eventGroup.externalEventGroupId
+      createTime = checkNotNull(result.eventGroup.createTime)
+      entityKey = result.eventGroup.entityKey
+      entityPath += path
+      state = EventGroup.State.DELETED
     }
   }
 
