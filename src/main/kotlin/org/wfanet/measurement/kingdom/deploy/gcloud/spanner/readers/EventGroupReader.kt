@@ -43,7 +43,6 @@ import org.wfanet.measurement.gcloud.spanner.to
 import org.wfanet.measurement.gcloud.spanner.toInt64
 import org.wfanet.measurement.internal.kingdom.EventGroup
 import org.wfanet.measurement.internal.kingdom.EventGroupDetails
-import org.wfanet.measurement.internal.kingdom.EventGroupHierarchyDetails.Level
 import org.wfanet.measurement.internal.kingdom.EventGroupKey
 import org.wfanet.measurement.internal.kingdom.EventGroupKt
 import org.wfanet.measurement.internal.kingdom.EventGroupKt.aggregatedActivity
@@ -52,7 +51,7 @@ import org.wfanet.measurement.internal.kingdom.MediaType
 import org.wfanet.measurement.internal.kingdom.copy
 import org.wfanet.measurement.internal.kingdom.dateInterval
 import org.wfanet.measurement.kingdom.common.EntityPaths
-import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.EventGroupHierarchyLevels
+import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.EventGroupHierarchies
 
 class EventGroupReader
 private constructor(private val view: EventGroup.View, private val index: Index, pageSql: String?) :
@@ -99,10 +98,10 @@ private constructor(private val view: EventGroup.View, private val index: Index,
     val aggregatedActivities: List<EventGroup.AggregatedActivity> = emptyList(),
     private val request: EventGroup? = null,
   ) {
-    fun effectivePath(hierarchies: Map<String, List<Level>>): List<EventGroup.EntityKey>? {
+    fun effectivePath(hierarchies: EventGroupHierarchies): List<EventGroup.EntityKey>? {
       if (entityPath.isNotEmpty()) return entityPath
       val metadata = entityMetadata ?: return null
-      return EventGroupHierarchyLevels.derivePath(entityKey, metadata.fieldsMap, hierarchies)
+      return hierarchies.derivePath(entityKey, metadata.fieldsMap)
     }
 
     internal fun build(block: EventGroupKt.Dsl.() -> Unit): EventGroup =

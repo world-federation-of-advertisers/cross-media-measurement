@@ -131,14 +131,13 @@ class StreamEventGroups(
           filter.includesDataProvider(parent.externalDataProviderId) &&
           filter.includesMeasurementConsumer(parent.externalMeasurementConsumerId)
       }
-    hierarchy.loadLevels(eligibleParents.mapTo(mutableSetOf()) { it.internalDataProviderId })
+    hierarchy.loadHierarchies(eligibleParents.mapTo(mutableSetOf()) { it.internalDataProviderId })
     return eligibleParents
       .mapNotNull { row ->
-        val parent = row.eventGroup
-        val path = parent.entityPath
-        val levels =
-          hierarchy.levels(row.internalDataProviderId).activeByType[parent.entityKey.entityType]
-        val childType = levels?.getOrNull(path.size)?.entityType ?: return@mapNotNull null
+        val path = row.eventGroup.entityPath
+        val childType =
+          hierarchy.hierarchiesFor(row.internalDataProviderId).childType(path)
+            ?: return@mapNotNull null
         ParentPath(row.internalDataProviderId, row.internalMeasurementConsumerId, path, childType)
       }
       .distinct()

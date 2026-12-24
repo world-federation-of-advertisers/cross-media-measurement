@@ -35,7 +35,6 @@ import org.wfanet.measurement.internal.kingdom.copy
 import org.wfanet.measurement.kingdom.common.EntityPaths
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.EventGroupFieldConflictException
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.EventGroupHierarchyLevelStateIllegalException
-import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.EventGroupHierarchyLevels
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.EventGroupInvalidArgsException
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.EventGroupNotFoundException
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.EventGroupStateIllegalException
@@ -103,13 +102,12 @@ internal data class EventGroupUpdate(
     val eventGroupField =
       if (batchIndex == null) "event_group" else "requests.$batchIndex.event_group"
     val existing = stored.eventGroup
-    val configuration = hierarchy.levels(stored.internalDataProviderId)
+    val hierarchies = hierarchy.hierarchiesFor(stored.internalDataProviderId)
     val existingType = existing.entityKey.entityType
     val requestedType = request.entityTypeOrDefault
-    configuration.requireWritable(existingType)
-    configuration.requireWritable(requestedType)
-    val activeHierarchies = configuration.activeByType
-    val existingPath = existing.effectivePath(activeHierarchies).orEmpty()
+    hierarchies.requireWritable(existingType)
+    hierarchies.requireWritable(requestedType)
+    val existingPath = existing.effectivePath(hierarchies).orEmpty()
 
     if (request.entityPathCount > 0 && request.entityPathList != existingPath) {
       throw EventGroupFieldConflictException("$eventGroupField.entity_path") {
@@ -123,8 +121,8 @@ internal data class EventGroupUpdate(
     val keyIsFixed =
       previousKey.entityId.isNotEmpty() ||
         existingPath.isNotEmpty() ||
-        existingType in activeHierarchies ||
-        requestedType in activeHierarchies
+        hierarchies.isActive(existingType) ||
+        hierarchies.isActive(requestedType)
     if (
       keyIsFixed &&
         (previousType != requestedType || previousKey.entityId != request.entityKey.entityId)
@@ -135,13 +133,7 @@ internal data class EventGroupUpdate(
     }
 
     if (existingPath.isEmpty()) {
-      if (
-        EventGroupHierarchyLevels.derivePath(
-          request.entityKey,
-          request.entityMetadata.fieldsMap,
-          activeHierarchies,
-        ) != null
-      ) {
+      if (hierarchies.derivePath(request.entityKey, request.entityMetadata.fieldsMap) != null) {
         throw EventGroupFieldConflictException("$eventGroupField.entity_metadata") {
           "$it cannot introduce a hierarchy path on update."
         }
@@ -149,7 +141,7 @@ internal data class EventGroupUpdate(
       return existingPath
     }
 
-    val levels = activeHierarchies[existing.entityKey.entityType].orEmpty()
+    val levels = hierarchies.activeLevelsFor(existingType).orEmpty()
     for ((level, key) in levels.zip(existingPath)) {
       val idKey = level.idEntityMetadataKey
       if (request.entityMetadata.fieldsMap[idKey]?.stringValue != key.entityId) {

@@ -20,26 +20,31 @@ import org.wfanet.measurement.gcloud.spanner.AsyncDatabaseClient
 import org.wfanet.measurement.internal.kingdom.EventGroup
 import org.wfanet.measurement.internal.kingdom.EventGroupHierarchyDetails.Level
 import org.wfanet.measurement.kingdom.common.EntityPaths
-import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.EventGroupHierarchyLevels
+import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.EventGroupHierarchies
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.readers.EventGroupReader.HierarchyKey
 
 /** Transaction-scoped resolution of EventGroup paths, relationships, and inherited metadata. */
 class EventGroupHierarchyResolver(private val readContext: AsyncDatabaseClient.ReadContext) {
-  private val levelsByProvider = mutableMapOf<InternalId, EventGroupHierarchyLevels>()
+  private val hierarchiesByProvider = mutableMapOf<InternalId, EventGroupHierarchies>()
 
-  suspend fun loadLevels(dataProviderIds: Set<InternalId>) {
-    val missing = dataProviderIds - levelsByProvider.keys
-    if (missing.isNotEmpty()) {
-      levelsByProvider.putAll(EventGroupHierarchyReader().readLevels(readContext, missing))
+  suspend fun loadHierarchies(dataProviderIds: Set<InternalId>) {
+    val missing = dataProviderIds - hierarchiesByProvider.keys
+    if (missing.isEmpty()) return
+    val rows =
+      EventGroupHierarchyReader()
+        .readByDataProviderIds(readContext, missing)
+        .groupBy({ it.internalDataProviderId }, { it.eventGroupHierarchy })
+    for (providerId in missing) {
+      hierarchiesByProvider[providerId] = EventGroupHierarchies(rows[providerId].orEmpty())
     }
   }
 
-  suspend fun levels(dataProviderId: InternalId): EventGroupHierarchyLevels {
-    levelsByProvider[dataProviderId]?.let {
+  suspend fun hierarchiesFor(dataProviderId: InternalId): EventGroupHierarchies {
+    hierarchiesByProvider[dataProviderId]?.let {
       return it
     }
-    loadLevels(setOf(dataProviderId))
-    return levelsByProvider.getValue(dataProviderId)
+    loadHierarchies(setOf(dataProviderId))
+    return hierarchiesByProvider.getValue(dataProviderId)
   }
 
   private fun resolvePath(row: EventGroupReader.Result): EventGroupReader.Result {
@@ -47,10 +52,10 @@ class EventGroupHierarchyResolver(private val readContext: AsyncDatabaseClient.R
     if (group.state == EventGroup.State.DELETED) return row
     if (group.entityPath.isEmpty() && group.entityKey.entityId.isEmpty()) return row
 
-    val levels = levelsByProvider.getValue(row.internalDataProviderId)
+    val hierarchies = hierarchiesByProvider.getValue(row.internalDataProviderId)
     val path =
-      if (group.entityKey.entityType in levels.pendingTypes) emptyList()
-      else group.effectivePath(levels.activeByType).orEmpty()
+      if (hierarchies.isPending(group.entityKey.entityType)) emptyList()
+      else group.effectivePath(hierarchies).orEmpty()
     if (path == group.entityPath) return row
     return row.copy(eventGroup = group.copy(entityPath = path))
   }
@@ -60,7 +65,7 @@ class EventGroupHierarchyResolver(private val readContext: AsyncDatabaseClient.R
     rows: List<EventGroupReader.Result>,
     pendingLeafUpdates: Map<InternalId, Boolean> = emptyMap(),
   ): List<EventGroup> {
-    loadLevels(
+    loadHierarchies(
       rows
         .filter {
           it.eventGroup.state != EventGroup.State.DELETED &&
@@ -77,7 +82,7 @@ class EventGroupHierarchyResolver(private val readContext: AsyncDatabaseClient.R
         val pendingIsLeaf = pendingLeafUpdates[row.internalEventGroupId]
         // IsLeaf may still hold its default when the path is derived from metadata.
         val isLeaf = pendingIsLeaf ?: row.isLeaf.takeIf { row.hasStoredPath }
-        val projection = Projection(row, hierarchyLevels(row), isLeaf)
+        val projection = Projection(row, activeLevel(row), isLeaf)
         val ancestors = projection.ancestorLevels
         for ((index, level) in ancestors.withIndex()) {
           if (level.entityMetadataKeysCount > 0 || index == ancestors.lastIndex) {
@@ -118,7 +123,7 @@ class EventGroupHierarchyResolver(private val readContext: AsyncDatabaseClient.R
       val ancestors = ancestorsByProvider[projection.dataProviderId].orEmpty()
       projection.group.build {
         if (projection.row.internalEventGroupId in pendingLeafUpdates) clearUpdateTime()
-        if (projection.hierarchyLevels == null) {
+        if (projection.activeLevel == null) {
           if (hasEntityMetadata()) effectiveEntityMetadata = entityMetadata
           return@build
         }
@@ -165,7 +170,7 @@ class EventGroupHierarchyResolver(private val readContext: AsyncDatabaseClient.R
       pathsByScope.getOrPut(scope) { mutableSetOf() }.add(projection.group.entityPath)
     }
     return pathsByScope.mapValues { (scope, paths) ->
-      val activeLevels = levelsByProvider.getValue(scope.dataProviderId).activeByType
+      val hierarchies = hierarchiesByProvider.getValue(scope.dataProviderId)
       val found =
         activeRows
           .filter {
@@ -187,30 +192,21 @@ class EventGroupHierarchyResolver(private val readContext: AsyncDatabaseClient.R
             missing.map(EntityPaths::encode),
           )
           .mapNotNullTo(found) { child ->
-            child.eventGroup.effectivePath(activeLevels)?.dropLast(1)?.takeIf(missing::contains)
+            child.eventGroup.effectivePath(hierarchies)?.dropLast(1)?.takeIf(missing::contains)
           }
       }
       found
     }
   }
 
-  private fun hierarchyLevels(row: EventGroupReader.Result): List<Level>? {
+  private fun activeLevel(row: EventGroupReader.Result): EventGroupHierarchies.ActiveLevel? {
     val group = row.eventGroup
-    val path = group.entityPath
-    if (row.eventGroup.state != EventGroup.State.ACTIVE || path.lastOrNull() != group.entityKey)
-      return null
-
-    val hierarchy =
-      levelsByProvider.getValue(row.internalDataProviderId).activeByType[group.entityKey.entityType]
-        ?: return null
-    val prefix = hierarchy.take(path.size)
     if (
-      prefix.map { it.entityType } != path.map { it.entityType } ||
-        path.any { !EntityPaths.isUrlSafeId(it.entityId) }
-    )
+      group.state != EventGroup.State.ACTIVE || group.entityPath.lastOrNull() != group.entityKey
+    ) {
       return null
-
-    return hierarchy
+    }
+    return hierarchiesByProvider.getValue(row.internalDataProviderId).levelForPath(group.entityPath)
   }
 
   private data class ChildScope(
@@ -221,7 +217,7 @@ class EventGroupHierarchyResolver(private val readContext: AsyncDatabaseClient.R
 
   private data class Projection(
     val row: EventGroupReader.Result,
-    val hierarchyLevels: List<Level>?,
+    val activeLevel: EventGroupHierarchies.ActiveLevel?,
     val isLeaf: Boolean?,
   ) {
     val group: EventGroupReader.Fields
@@ -234,12 +230,12 @@ class EventGroupHierarchyResolver(private val readContext: AsyncDatabaseClient.R
       get() = row.internalMeasurementConsumerId
 
     val ancestorLevels: List<Level>
-      get() = hierarchyLevels?.take(group.entityPath.size - 1).orEmpty()
+      get() = activeLevel?.levels?.dropLast(1).orEmpty()
 
     val childScope: ChildScope?
       get() =
-        hierarchyLevels?.getOrNull(group.entityPath.size)?.let { child ->
-          ChildScope(dataProviderId, measurementConsumerId, child.entityType)
+        activeLevel?.childType?.let { childType ->
+          ChildScope(dataProviderId, measurementConsumerId, childType)
         }
 
     fun ancestorKey(levelIndex: Int): HierarchyKey =

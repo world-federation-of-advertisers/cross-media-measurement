@@ -4542,6 +4542,29 @@ abstract class EventGroupsServiceTest<T : EventGroupsCoroutineImplBase> {
     }
 
   @Test
+  fun `streamEventGroups resolves the same entity type independently for each DataProvider`() =
+    runBlocking<Unit> {
+      val request = newHierarchicalCreateRequest(hierarchyActive = false)
+      val active = createPathlessEventGroup(request)
+      val pending = createPathlessEventGroup(newHierarchicalCreateRequest(hierarchyActive = false))
+      configureHierarchy(active.externalDataProviderId)
+      configureHierarchy(
+        pending.externalDataProviderId,
+        creativeState = EventGroupHierarchyDetails.Level.State.PENDING,
+      )
+
+      val groups =
+        eventGroupsService.streamEventGroups(streamEventGroupsRequest {}).toList().associateBy {
+          it.externalDataProviderId
+        }
+
+      assertThat(groups.getValue(active.externalDataProviderId).entityPathList)
+        .containsExactlyElementsIn(request.eventGroup.entityPathList)
+        .inOrder()
+      assertThat(groups.getValue(pending.externalDataProviderId).entityPathList).isEmpty()
+    }
+
+  @Test
   fun `get and list derive only valid paths from metadata in an active hierarchy`() =
     runBlocking<Unit> {
       val request = newHierarchicalCreateRequest(hierarchyActive = false)

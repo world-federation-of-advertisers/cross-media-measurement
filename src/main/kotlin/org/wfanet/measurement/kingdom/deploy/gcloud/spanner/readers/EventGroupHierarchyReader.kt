@@ -23,7 +23,6 @@ import org.wfanet.measurement.gcloud.spanner.getInternalId
 import org.wfanet.measurement.internal.kingdom.EventGroupHierarchy
 import org.wfanet.measurement.internal.kingdom.EventGroupHierarchyDetails
 import org.wfanet.measurement.internal.kingdom.eventGroupHierarchy
-import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.EventGroupHierarchyLevels
 
 /** Spanner reader for [EventGroupHierarchy] by DataProvider. */
 class EventGroupHierarchyReader : BaseSpannerReader<EventGroupHierarchyReader.Result>() {
@@ -58,18 +57,6 @@ class EventGroupHierarchyReader : BaseSpannerReader<EventGroupHierarchyReader.Re
     if (dataProviderIds.isEmpty()) return emptyList()
     builder.bind("dataProviderIds").toInt64Array(dataProviderIds.map(InternalId::value))
     return execute(readContext).toList()
-  }
-
-  suspend fun readLevels(
-    readContext: AsyncDatabaseClient.ReadContext,
-    dataProviderIds: Set<InternalId>,
-  ): Map<InternalId, EventGroupHierarchyLevels> {
-    val hierarchies =
-      readByDataProviderIds(readContext, dataProviderIds)
-        .groupBy({ it.internalDataProviderId }, { it.eventGroupHierarchy.details })
-    return dataProviderIds.associateWith {
-      EventGroupHierarchyLevels.from(hierarchies[it].orEmpty())
-    }
   }
 
   override suspend fun translate(struct: Struct): Result =

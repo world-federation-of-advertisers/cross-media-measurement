@@ -27,6 +27,7 @@ import org.wfanet.measurement.internal.kingdom.EventGroupHierarchyDetails.Level
 import org.wfanet.measurement.kingdom.common.EntityPaths
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.EventGroupFieldConflictException
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.EventGroupHasActiveChildrenException
+import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.EventGroupHierarchies
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.EventGroupNotFoundByEntityPathException
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.readers.EventGroupHierarchyResolver
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.readers.EventGroupReader
@@ -67,16 +68,15 @@ internal class EventGroupHierarchyMutations(
 
   suspend fun create(creations: List<Creation>): List<EventGroupReader.Result> {
     if (creations.isEmpty()) return emptyList()
-    val levels = hierarchy.levels(dataProviderId)
-    val activeHierarchies = levels.activeByType
+    val hierarchies = hierarchy.hierarchiesFor(dataProviderId)
     val members =
       creations.map { creation ->
         val entityType = creation.request.eventGroup.entityTypeOrDefault
-        levels.requireWritable(entityType)
-        validateCreatePath(creation, activeHierarchies[entityType])
+        hierarchies.requireWritable(entityType)
+        validateCreatePath(creation, hierarchies.activeLevelsFor(entityType))
       }
     val ancestors =
-      readAncestors(members.filterNotNull().flatMap { it.ancestors() }.toSet(), activeHierarchies)
+      readAncestors(members.filterNotNull().flatMap { it.ancestors() }.toSet(), hierarchies)
     val parents = members.mapNotNull { it?.parent }.toSet()
     for (parent in parents) {
       if (parent !in ancestors) {
@@ -85,7 +85,7 @@ internal class EventGroupHierarchyMutations(
     }
 
     val touchedMembers = members.filterNotNull().toSet() + ancestors.keys
-    val parentsWithChildren = parents + readChildren(touchedMembers, activeHierarchies).keys
+    val parentsWithChildren = parents + readChildren(touchedMembers, hierarchies).keys
     for ((member, row) in ancestors) {
       if (member in parentsWithChildren) updateLeaf(row, isLeaf = false)
     }
@@ -132,12 +132,11 @@ internal class EventGroupHierarchyMutations(
     hierarchy.buildEventGroups(rows, pendingLeafUpdates)
 
   suspend fun prepareDeletion(row: EventGroupReader.Result): List<EventGroup.EntityKey> {
-    val configuration = hierarchy.levels(dataProviderId)
+    val hierarchies = hierarchy.hierarchiesFor(dataProviderId)
     val entityKey = row.eventGroup.entityKey
-    configuration.requireWritable(entityKey.entityType)
-    val hierarchies = configuration.activeByType
+    hierarchies.requireWritable(entityKey.entityType)
     val path = row.eventGroup.effectivePath(hierarchies) ?: return emptyList()
-    if (entityKey.entityType !in hierarchies) return path
+    if (!hierarchies.isActive(entityKey.entityType)) return path
 
     val member = Member(row.internalMeasurementConsumerId, path)
     val parent = member.parent
@@ -171,7 +170,7 @@ internal class EventGroupHierarchyMutations(
 
   private suspend fun readAncestors(
     paths: Set<Member>,
-    hierarchies: Map<String, List<Level>>,
+    hierarchies: EventGroupHierarchies,
   ): Map<Member, EventGroupReader.Result> {
     val rows =
       EventGroupReader()
@@ -195,15 +194,13 @@ internal class EventGroupHierarchyMutations(
 
   private suspend fun readChildren(
     members: Set<Member>,
-    hierarchies: Map<String, List<Level>>,
+    hierarchies: EventGroupHierarchies,
   ): Map<Member, List<EventGroupReader.Result>> {
     val parentsByScope =
       members
         .mapNotNull { member ->
-          val childLevel =
-            hierarchies[member.key.entityKey.entityType]?.getOrNull(member.path.size)
-              ?: return@mapNotNull null
-          (member.measurementConsumerId to childLevel.entityType) to member
+          val childType = hierarchies.childType(member.path) ?: return@mapNotNull null
+          (member.measurementConsumerId to childType) to member
         }
         .groupBy({ it.first }, { it.second })
 
@@ -231,13 +228,13 @@ internal class EventGroupHierarchyMutations(
     return children
   }
 
-  private fun validateCreatePath(creation: Creation, levels: List<Level>?): Member? {
+  private fun validateCreatePath(creation: Creation, expectedLevels: List<Level>?): Member? {
     val eventGroup = creation.request.eventGroup
     // TODO(world-federation-of-advertisers/cross-media-measurement#5409): Update EDPA to send
     // entity_path on create before hierarchy activation.
     val suppliedPath = eventGroup.entityPathList
     val pathField = creation.eventGroupFieldPath("entity_path")
-    if (levels == null) {
+    if (expectedLevels == null) {
       if (suppliedPath.isNotEmpty()) {
         throw EventGroupFieldConflictException(pathField) {
           "$it requires an active hierarchy for the requested entity type."
@@ -246,8 +243,6 @@ internal class EventGroupHierarchyMutations(
       return null
     }
 
-    val expectedLevels =
-      levels.take(levels.indexOfFirst { it.entityType == eventGroup.entityTypeOrDefault } + 1)
     if (suppliedPath.map { it.entityType } != expectedLevels.map { it.entityType }) {
       throw EventGroupFieldConflictException(pathField) {
         "$it must follow the configured hierarchy from the root."
