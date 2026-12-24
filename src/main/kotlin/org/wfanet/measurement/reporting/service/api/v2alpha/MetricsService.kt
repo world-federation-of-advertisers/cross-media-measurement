@@ -167,6 +167,7 @@ import org.wfanet.measurement.internal.reporting.v2.StreamMetricsRequest
 import org.wfanet.measurement.internal.reporting.v2.batchCreateMetricsRequest as internalBatchCreateMetricsRequest
 import org.wfanet.measurement.internal.reporting.v2.batchGetMetricsRequest
 import org.wfanet.measurement.internal.reporting.v2.batchGetReportingSetsRequest
+import org.wfanet.measurement.internal.reporting.v2.batchGetReportingSetsResponse
 import org.wfanet.measurement.internal.reporting.v2.batchSetCmmsMeasurementIdsRequest
 import org.wfanet.measurement.internal.reporting.v2.batchSetMeasurementFailuresRequest
 import org.wfanet.measurement.internal.reporting.v2.batchSetMeasurementResultsRequest
@@ -2593,18 +2594,45 @@ class MetricsService(
     }
   }
 
+  private val reportingSetsCache =
+    Caffeine.newBuilder()
+      .expireAfterWrite(Duration.ofMinutes(1))
+      .maximumWeight(8L * 1024L * 1024L)
+      .weigher { _: ReportingSetKey, reportingSet: InternalReportingSet ->
+        maxOf(1, reportingSet.serializedSize)
+      }
+      .build<ReportingSetKey, InternalReportingSet>()
+
   /** Batch get [InternalReportingSet]s based on external IDs. */
   private suspend fun batchGetInternalReportingSets(
     cmmsMeasurementConsumerId: String,
     externalReportingSetIds: List<String>,
   ): BatchGetReportingSetsResponse {
+    val keys = externalReportingSetIds.map { ReportingSetKey(cmmsMeasurementConsumerId, it) }
+    val cached = reportingSetsCache.getAllPresent(keys)
+    val missing = keys.filterNot { it in cached }
+    if (missing.isEmpty()) {
+      return batchGetReportingSetsResponse { reportingSets += cached.values }
+    }
+
     return try {
-      internalReportingSetsStub.batchGetReportingSets(
-        batchGetReportingSetsRequest {
-          this.cmmsMeasurementConsumerId = cmmsMeasurementConsumerId
-          this.externalReportingSetIds += externalReportingSetIds
-        }
-      )
+      val response =
+        internalReportingSetsStub.batchGetReportingSets(
+          batchGetReportingSetsRequest {
+            this.cmmsMeasurementConsumerId = cmmsMeasurementConsumerId
+            this.externalReportingSetIds += missing.map { it.reportingSetId }
+          }
+        )
+      for (reportingSet in response.reportingSetsList) {
+        reportingSetsCache.put(
+          ReportingSetKey(cmmsMeasurementConsumerId, reportingSet.externalReportingSetId),
+          reportingSet,
+        )
+      }
+      batchGetReportingSetsResponse {
+        reportingSets += cached.values
+        reportingSets += response.reportingSetsList
+      }
     } catch (e: StatusException) {
       throw Exception("Unable to retrieve ReportingSets using the provided names.", e)
     }
