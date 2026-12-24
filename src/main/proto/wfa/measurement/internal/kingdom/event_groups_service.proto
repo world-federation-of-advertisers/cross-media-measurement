@@ -113,6 +113,8 @@ message StreamEventGroupsRequest {
     // How this is interpreted depends on the value of
     // [StreamEventGroupsRequest.order_by][].
     message After {
+      // Key of the last `EventGroup` on the previous page. Must specify
+      // `external_data_provider_id`, even when listing by `MeasurementConsumer`.
       EventGroupKey event_group_key = 1;
       google.protobuf.Timestamp data_availability_start_time = 2;
       google.protobuf.Timestamp update_time = 3;
@@ -120,6 +122,7 @@ message StreamEventGroupsRequest {
     After after = 13;
 
     // Where results should start. Deprecated in favor of [after][].
+    // The key must specify `external_data_provider_id`.
     //
     // TODO(@SanjayVas): Delete this field once the replacement has been
     // available for at least one release.
