@@ -452,16 +452,24 @@ class SpannerEventGroupsService(
         }
         .asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
     }
-    if (
-      filter.parentEventGroupInList.any {
-        it.externalEventGroupId == 0L ||
-          (it.externalDataProviderId == 0L && it.externalMeasurementConsumerId == 0L)
+    filter.parentEventGroupInList.forEachIndexed { index, parent ->
+      val field = "filter.parent_event_group_in[$index]"
+      if (parent.externalEventGroupId == 0L) {
+        throw RequiredFieldNotSetException("$field.external_event_group_id")
+          .asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
       }
-    ) {
-      throw InvalidFieldValueException("filter.parent_event_group_in") {
-          "$it must specify an EventGroup ID and a parent ID."
-        }
-        .asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
+      if (!parent.hasExternalDataProviderId() && !parent.hasExternalMeasurementConsumerId()) {
+        throw RequiredFieldNotSetException("$field.external_parent_id")
+          .asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
+      }
+      if (parent.hasExternalDataProviderId() && parent.externalDataProviderId == 0L) {
+        throw InvalidFieldValueException("$field.external_data_provider_id")
+          .asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
+      }
+      if (parent.hasExternalMeasurementConsumerId() && parent.externalMeasurementConsumerId == 0L) {
+        throw InvalidFieldValueException("$field.external_measurement_consumer_id")
+          .asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
+      }
     }
 
     // The internal ID is the leading key of EventGroupsByExternalId.

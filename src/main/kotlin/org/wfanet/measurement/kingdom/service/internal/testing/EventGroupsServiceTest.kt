@@ -3331,6 +3331,7 @@ abstract class EventGroupsServiceTest<T : EventGroupsCoroutineImplBase> {
 
   @Test
   fun `streamEventGroups rejects malformed hierarchy filters with field details`() = runBlocking {
+    val parent = eventGroupKey { externalEventGroupId = 123L }
     val filters =
       listOf(
         filter {
@@ -3339,8 +3340,10 @@ abstract class EventGroupsServiceTest<T : EventGroupsCoroutineImplBase> {
             entityId = "bad/id"
           }
         } to "filter.entity_path_starts_with",
-        filter { parentEventGroupIn += eventGroupKey { externalEventGroupId = 123L } } to
-          "filter.parent_event_group_in",
+        filter { parentEventGroupIn += parent.copy { externalDataProviderId = 0L } } to
+          "filter.parent_event_group_in[0].external_data_provider_id",
+        filter { parentEventGroupIn += parent.copy { externalMeasurementConsumerId = 0L } } to
+          "filter.parent_event_group_in[0].external_measurement_consumer_id",
       )
     for ((invalidFilter, fieldName) in filters) {
       val error =
@@ -3352,6 +3355,38 @@ abstract class EventGroupsServiceTest<T : EventGroupsCoroutineImplBase> {
       assertThat(error.status.code).isEqualTo(Status.Code.INVALID_ARGUMENT)
       assertThat(error.errorInfo?.reason).isEqualTo("INVALID_FIELD_VALUE")
       assertThat(error.errorInfo?.metadataMap).containsEntry("field_name", fieldName)
+    }
+  }
+
+  @Test
+  fun `streamEventGroups identifies missing fields in indexed parent keys`() = runBlocking {
+    val incompleteKeys =
+      listOf(
+        eventGroupKey { externalEventGroupId = 123L } to "external_parent_id",
+        eventGroupKey { externalDataProviderId = 456L } to "external_event_group_id",
+      )
+    for ((key, fieldName) in incompleteKeys) {
+      val request = streamEventGroupsRequest {
+        filter = filter {
+          parentEventGroupIn += eventGroupKey {
+            externalDataProviderId = 1L
+            externalEventGroupId = 2L
+          }
+          parentEventGroupIn += eventGroupKey {
+            externalMeasurementConsumerId = 3L
+            externalEventGroupId = 4L
+          }
+          parentEventGroupIn += key
+        }
+      }
+      val error =
+        assertFailsWith<StatusRuntimeException> {
+          eventGroupsService.streamEventGroups(request).toList()
+        }
+      assertThat(error.status.code).isEqualTo(Status.Code.INVALID_ARGUMENT)
+      assertThat(error.errorInfo?.reason).isEqualTo("REQUIRED_FIELD_NOT_SET")
+      assertThat(error.errorInfo?.metadataMap)
+        .containsEntry("field_name", "filter.parent_event_group_in[2].$fieldName")
     }
   }
 
