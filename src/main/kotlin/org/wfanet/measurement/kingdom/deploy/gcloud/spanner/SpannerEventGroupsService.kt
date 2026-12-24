@@ -471,8 +471,8 @@ class SpannerEventGroupsService(
     val hasHierarchyFilter =
       filter.parentEventGroupInCount > 0 || filter.entityPathStartsWithCount > 0
     if (!isValidEntityPath(filter.entityPathStartsWithList)) {
-      throw InvalidFieldValueException("filter.entity_path_starts_with") {
-          "$it must contain URL-safe entity types and IDs."
+      throw InvalidFieldValueException("filter.entity_path_starts_with") { fieldPath ->
+          "$fieldPath must contain URL-safe entity types and IDs."
         }
         .asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
     }
@@ -554,8 +554,8 @@ class SpannerEventGroupsService(
     if (key.hasExternalMeasurementConsumerId()) {
       val field =
         if (filter.hasAfter()) "filter.after.event_group_key" else "filter.event_group_key_after"
-      throw InvalidFieldValueException(field) {
-          "$it must identify the EventGroup by DataProvider."
+      throw InvalidFieldValueException(field) { fieldPath ->
+          "$fieldPath must identify the EventGroup by DataProvider."
         }
         .asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
     }

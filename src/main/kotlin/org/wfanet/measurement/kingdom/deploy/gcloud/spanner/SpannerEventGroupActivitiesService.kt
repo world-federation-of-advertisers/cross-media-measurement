@@ -311,7 +311,7 @@ class SpannerEventGroupActivitiesService(
             if (request.externalEventGroupId != 0L) {
               val eventGroupResult =
                 EventGroupReader()
-                  .readStoredByDataProvider(
+                  .readRowByDataProvider(
                     txn,
                     ExternalId(request.externalDataProviderId),
                     ExternalId(request.externalEventGroupId),
@@ -345,7 +345,7 @@ class SpannerEventGroupActivitiesService(
             if (request.externalEventGroupId != 0L) {
               val eventGroupResult =
                 EventGroupReader()
-                  .readStoredByMeasurementConsumer(
+                  .readRowByMeasurementConsumer(
                     txn,
                     ExternalId(request.externalMeasurementConsumerId),
                     ExternalId(request.externalEventGroupId),

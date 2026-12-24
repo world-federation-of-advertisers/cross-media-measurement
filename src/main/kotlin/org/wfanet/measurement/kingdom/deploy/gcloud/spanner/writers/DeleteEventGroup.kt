@@ -51,7 +51,7 @@ class DeleteEventGroup(private val request: DeleteEventGroupRequest) :
     val externalDataProviderId = ExternalId(request.externalDataProviderId)
     val result: EventGroupReader.Result =
       EventGroupReader()
-        .readStoredByDataProvider(transactionContext, externalDataProviderId, externalEventGroupId)
+        .readRowByDataProvider(transactionContext, externalDataProviderId, externalEventGroupId)
         ?: throw EventGroupNotFoundException(externalDataProviderId, externalEventGroupId)
     if (result.eventGroup.state == EventGroup.State.DELETED) {
       throw EventGroupStateIllegalException(

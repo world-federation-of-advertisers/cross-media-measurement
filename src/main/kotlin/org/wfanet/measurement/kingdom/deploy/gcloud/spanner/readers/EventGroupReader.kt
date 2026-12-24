@@ -326,12 +326,12 @@ private constructor(private val view: EventGroup.View, private val index: Index,
     externalEventGroupId: ExternalId,
   ): EventGroup? {
     val row =
-      readStoredByDataProvider(readContext, externalDataProviderId, externalEventGroupId)
+      readRowByDataProvider(readContext, externalDataProviderId, externalEventGroupId)
         ?: return null
     return EventGroupHierarchyResolver(readContext).buildEventGroups(listOf(row)).single()
   }
 
-  suspend fun readStoredByDataProvider(
+  suspend fun readRowByDataProvider(
     readContext: AsyncDatabaseClient.ReadContext,
     externalDataProviderId: ExternalId,
     externalEventGroupId: ExternalId,
@@ -423,15 +423,12 @@ private constructor(private val view: EventGroup.View, private val index: Index,
     externalEventGroupId: ExternalId,
   ): EventGroup? {
     val row =
-      readStoredByMeasurementConsumer(
-        readContext,
-        externalMeasurementConsumerId,
-        externalEventGroupId,
-      ) ?: return null
+      readRowByMeasurementConsumer(readContext, externalMeasurementConsumerId, externalEventGroupId)
+        ?: return null
     return EventGroupHierarchyResolver(readContext).buildEventGroups(listOf(row)).single()
   }
 
-  suspend fun readStoredByMeasurementConsumer(
+  suspend fun readRowByMeasurementConsumer(
     readContext: AsyncDatabaseClient.ReadContext,
     externalMeasurementConsumerId: ExternalId,
     externalEventGroupId: ExternalId,

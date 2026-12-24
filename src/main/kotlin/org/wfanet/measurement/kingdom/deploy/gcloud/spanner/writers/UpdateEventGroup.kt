@@ -60,7 +60,7 @@ class UpdateEventGroup(private val request: EventGroup) : SpannerWriter<EventGro
 
     val result: EventGroupReader.Result =
       EventGroupReader()
-        .readStoredByDataProvider(transactionContext, externalDataProviderId, externalEventGroupId)
+        .readRowByDataProvider(transactionContext, externalDataProviderId, externalEventGroupId)
         ?: throw EventGroupNotFoundException(externalDataProviderId, externalEventGroupId)
 
     return EventGroupHierarchyMutations(this, result.internalDataProviderId)
