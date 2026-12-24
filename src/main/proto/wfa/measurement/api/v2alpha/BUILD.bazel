@@ -62,6 +62,7 @@ MESSAGE_LIBS = [
     ":recurring_exchange_proto",
     ":requisition_proto",
     ":requisition_spec_proto",
+    ":trus_tee_v2_fulfillment_spec_proto",
     ":unlinked_client_account_proto",
 ]
 
