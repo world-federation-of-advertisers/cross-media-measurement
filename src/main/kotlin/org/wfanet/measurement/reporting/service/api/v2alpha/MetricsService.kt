@@ -118,6 +118,7 @@ import org.wfanet.measurement.api.v2alpha.unpack
 import org.wfanet.measurement.api.withAuthenticationKey
 import org.wfanet.measurement.common.LoadingCache
 import org.wfanet.measurement.common.api.ResourceIds
+import org.wfanet.measurement.common.api.grpc.BatchSizeErrors
 import org.wfanet.measurement.common.api.grpc.batchResourcesWithAdaptiveBatchSize
 import org.wfanet.measurement.common.base64UrlDecode
 import org.wfanet.measurement.common.base64UrlEncode
@@ -700,15 +701,14 @@ class MetricsService(
           // Reuse the original requests: Kingdom may have committed before the response failed.
           val measurements =
             try {
-              kingdomRpcSemaphore.withPermit {
-                batchCreateMeasurements(
-                    batchCreateMeasurementsRequest {
-                      parent = measurementConsumerCreds.resourceKey.toName()
-                      requests += items.map { it.request }
-                    }
-                  )
-                  .measurementsList
+              val request = batchCreateMeasurementsRequest {
+                parent = measurementConsumerCreds.resourceKey.toName()
+                requests += items.map { it.request }
               }
+              // An oversized request can close the connection and interrupt unrelated creates.
+              // Let the existing adaptive retry split the batch before any RPC uses that stream.
+              BatchSizeErrors.checkMessageSize(request)
+              kingdomRpcSemaphore.withPermit { batchCreateMeasurements(request).measurementsList }
             } catch (e: StatusException) {
               if (e.status.code == Status.Code.INVALID_ARGUMENT) {
                 throw translateInvalidArgument(e, items)
