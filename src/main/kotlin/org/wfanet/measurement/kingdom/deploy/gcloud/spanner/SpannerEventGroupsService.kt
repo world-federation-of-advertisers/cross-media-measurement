@@ -46,6 +46,7 @@ import org.wfanet.measurement.internal.kingdom.GetEventGroupRequest
 import org.wfanet.measurement.internal.kingdom.StreamEventGroupsRequest
 import org.wfanet.measurement.internal.kingdom.UpdateEventGroupRequest
 import org.wfanet.measurement.kingdom.common.EntityPaths
+import org.wfanet.measurement.kingdom.common.EntityPaths.DEFAULT_ENTITY_TYPE
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.CertificateIsInvalidException
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.DataProviderNotFoundException
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.EventGroupNotFoundByMeasurementConsumerException
@@ -78,11 +79,36 @@ class SpannerEventGroupsService(
     else TimestampBound.ofMaxStaleness(maxReadStaleness.toNanos(), TimeUnit.NANOSECONDS)
 
   private fun EventGroup.validateEntityFields(fieldPath: String) {
-    EntityPaths.validateEntityFields(this, fieldPath) { field, reason ->
-      throw InvalidFieldValueException(field) { "$it $reason" }
+    fun invalid(field: String, reason: String): Nothing {
+      throw InvalidFieldValueException("$fieldPath.$field") { name -> "$name $reason" }
         .asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
     }
+
+    val key = entityKey
+    val path = entityPathList
+    if (hasEntityKey()) {
+      if (!EntityPaths.isUrlSafeId(key.entityType)) {
+        invalid("entity_key.entity_type", "must be URL-safe.")
+      }
+      if (key.entityType == DEFAULT_ENTITY_TYPE && key.entityId.isEmpty() && path.isEmpty()) return
+      if (!EntityPaths.isUrlSafeId(key.entityId)) {
+        invalid(
+          "entity_key.entity_id",
+          "must be URL-safe and may be omitted only for standalone campaigns.",
+        )
+      }
+    }
+    if (path.isEmpty()) return
+    if (path.last() != key || !isValidEntityPath(path)) {
+      invalid("entity_path", "must contain URL-safe types and IDs and end at the entity key.")
+    }
+    if (!EntityPaths.fitsIndexKey(key.entityType, EntityPaths.encode(path))) {
+      invalid("entity_path", "exceeds the Spanner index key size limit.")
+    }
   }
+
+  private fun isValidEntityPath(path: List<EventGroup.EntityKey>): Boolean =
+    path.all { EntityPaths.isUrlSafeId(it.entityType) && EntityPaths.isUrlSafeId(it.entityId) }
 
   override suspend fun createEventGroup(request: CreateEventGroupRequest): EventGroup {
     request.eventGroup.validateEntityFields("event_group")
@@ -420,7 +446,7 @@ class SpannerEventGroupsService(
     val filter = request.filter
     val hasHierarchyFilter =
       filter.parentEventGroupInCount > 0 || filter.entityPathStartsWithCount > 0
-    if (!EntityPaths.isValidPath(filter.entityPathStartsWithList)) {
+    if (!isValidEntityPath(filter.entityPathStartsWithList)) {
       throw InvalidFieldValueException("filter.entity_path_starts_with") {
           "$it must contain URL-safe entity types and IDs."
         }

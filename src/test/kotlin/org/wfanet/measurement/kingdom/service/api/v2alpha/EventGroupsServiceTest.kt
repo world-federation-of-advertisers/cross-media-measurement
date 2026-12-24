@@ -2631,6 +2631,14 @@ class EventGroupsServiceTest {
           "entity_key.entity_type",
         EVENT_GROUP.copy { entityKey = entityKey.copy { clearEntityId() } } to
           "entity_key.entity_id",
+        EVENT_GROUP.copy {
+          clearMeasurementConsumer()
+          entityKey = entityKey.copy { entityId = "bad/id" }
+        } to "entity_key.entity_id",
+        EVENT_GROUP.copy {
+          entityKey = entityKey.copy { entityId = "a".repeat(8192) }
+          entityPath += entityKey
+        } to "entity_path",
         EVENT_GROUP.copy { entityPath += entityKey.copy { entityId = "other" } } to "entity_path",
         EVENT_GROUP.copy {
           entityPath += entityKey.copy { entityId = "bad/id" }

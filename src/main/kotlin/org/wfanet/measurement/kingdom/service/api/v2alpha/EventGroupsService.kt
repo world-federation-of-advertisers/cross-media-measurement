@@ -250,7 +250,7 @@ class EventGroupsService(
     }
 
     val requestIdSet = mutableSetOf<String>()
-    request.requestsList.forEach { subRequest ->
+    request.requestsList.forEachIndexed { index, subRequest ->
       if (subRequest.parent.isNotEmpty() && subRequest.parent != request.parent) {
         throw Status.INVALID_ARGUMENT.withDescription("Parent and child DataProvider is different")
           .asRuntimeException()
@@ -271,20 +271,16 @@ class EventGroupsService(
           .asRuntimeException()
       }
 
-      validateRequestEventGroup(subRequest.eventGroup)
+      validateRequestEventGroup(subRequest.eventGroup, "requests[$index].event_group")
     }
 
     val internalRequest: InternalBatchCreateEventGroupsRequest =
       internalBatchCreateEventGroupsRequest {
         externalDataProviderId = apiIdToExternalId(parentKey.dataProviderId)
         requests +=
-          request.requestsList.mapIndexed { index, child ->
+          request.requestsList.map { child ->
             internalCreateEventGroupRequest {
-              eventGroup =
-                child.eventGroup.toInternal(
-                  parentKey.dataProviderId,
-                  fieldPath = "requests[$index].event_group",
-                )
+              eventGroup = child.eventGroup.toInternal(parentKey.dataProviderId)
               requestId = child.requestId
             }
           }
@@ -366,14 +362,13 @@ class EventGroupsService(
         throw Permission.UPDATE.deniedStatus(childRequest.eventGroup.name).asRuntimeException()
       }
 
-      validateRequestEventGroup(childRequest.eventGroup)
+      validateRequestEventGroup(childRequest.eventGroup, "requests[$index].event_group")
 
       internalRequests += internalUpdateEventGroupRequest {
         eventGroup =
           childRequest.eventGroup.toInternal(
             eventGroupKey.dataProviderId,
             eventGroupKey.eventGroupId,
-            fieldPath = "requests[$index].event_group",
           )
       }
     }
@@ -405,7 +400,10 @@ class EventGroupsService(
    *
    * @throws io.grpc.StatusRuntimeException
    */
-  private fun validateRequestEventGroup(requestEventGroup: EventGroup) {
+  private fun validateRequestEventGroup(
+    requestEventGroup: EventGroup,
+    fieldPath: String = "event_group",
+  ) {
     if (requestEventGroup.hasEncryptedMetadata()) {
       grpcRequire(
         requestEventGroup.hasMeasurementConsumerPublicKey() ||
@@ -445,7 +443,42 @@ class EventGroupsService(
         }
       }
     }
+    requestEventGroup.validateEntityFields(fieldPath)
   }
+
+  private fun EventGroup.validateEntityFields(fieldPath: String) {
+    fun invalid(field: String, reason: String): Nothing {
+      throw InvalidFieldValueException("$fieldPath.$field", reason)
+        .asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
+    }
+
+    val key = entityKey
+    val path = entityPathList
+    if (hasEntityKey()) {
+      if (!EntityPaths.isUrlSafeId(key.entityType)) {
+        invalid("entity_key.entity_type", "must be URL-safe.")
+      }
+      if (key.entityType == DEFAULT_ENTITY_TYPE && key.entityId.isEmpty() && path.isEmpty()) return
+      if (!EntityPaths.isUrlSafeId(key.entityId)) {
+        invalid(
+          "entity_key.entity_id",
+          "must be URL-safe and may be omitted only for standalone campaigns.",
+        )
+      }
+    }
+    if (path.isEmpty()) return
+    if (path.last() != key || !isValidEntityPath(path)) {
+      invalid("entity_path", "must contain URL-safe types and IDs and end at the entity key.")
+    }
+    val encodedPath =
+      path.joinToString("") { EntityPaths.encodeSegment(it.entityType, it.entityId) }
+    if (!EntityPaths.fitsIndexKey(key.entityType, encodedPath)) {
+      invalid("entity_path", "is too long.")
+    }
+  }
+
+  private fun isValidEntityPath(path: List<EventGroup.EntityKey>): Boolean =
+    path.all { EntityPaths.isUrlSafeId(it.entityType) && EntityPaths.isUrlSafeId(it.entityId) }
 
   private fun Status.toEventGroupException(cause: StatusException): StatusRuntimeException {
     if (cause.status.code == Status.Code.INVALID_ARGUMENT) {
@@ -644,8 +677,7 @@ class EventGroupsService(
     pageToken: ListEventGroupsPageToken?,
     view: EventGroup.View,
   ): StreamEventGroupsRequest? {
-    val pathPrefix = filter.entityPathStartsWithList.map { it.toInternal() }
-    if (!EntityPaths.isValidPath(pathPrefix)) {
+    if (!isValidEntityPath(filter.entityPathStartsWithList)) {
       throw InvalidFieldValueException(
           "filter.entity_path_starts_with",
           "must contain URL-safe entity types and IDs.",
@@ -712,7 +744,7 @@ class EventGroupsService(
             } else {
               listOf(DEFAULT_ENTITY_TYPE)
             }
-          entityPathStartsWith += pathPrefix
+          entityPathStartsWith += filter.entityPathStartsWithList.map { it.toInternal() }
           if (filter.hasUpdatedAfter()) updatedAfter = filter.updatedAfter
           if (filter.hasUpdatedBefore()) updatedBefore = filter.updatedBefore
           metadataSearchQuery = filter.metadataSearchQuery
@@ -1018,7 +1050,6 @@ private fun InternalMediaType.toMediaType(): MediaType {
 private fun EventGroup.toInternal(
   dataProviderId: String,
   eventGroupId: String = "",
-  fieldPath: String = "event_group",
 ): InternalEventGroup {
   val measurementConsumerKey =
     grpcRequireNotNull(MeasurementConsumerKey.fromName(measurementConsumer)) {
@@ -1026,7 +1057,7 @@ private fun EventGroup.toInternal(
     }
 
   val source = this
-  val result = internalEventGroup {
+  return internalEventGroup {
     externalDataProviderId = apiIdToExternalId(dataProviderId)
     if (eventGroupId.isNotEmpty()) {
       externalEventGroupId = apiIdToExternalId(eventGroupId)
@@ -1080,11 +1111,6 @@ private fun EventGroup.toInternal(
       entityMetadata = source.eventGroupMetadata.entityMetadata
     }
   }
-  EntityPaths.validateEntityFields(result, fieldPath) { field, reason ->
-    throw InvalidFieldValueException(field, reason)
-      .asStatusRuntimeException(Status.Code.INVALID_ARGUMENT)
-  }
-  return result
 }
 
 private fun InternalEventGroup.EntityKey.toEntityKey(): EventGroup.EntityKey {
