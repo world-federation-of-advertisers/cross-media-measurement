@@ -145,8 +145,13 @@ class RequisitionFulfillmentService(
             }
             val requisitionMetadata =
               if (isTrusTeeV2) {
-                // The plaintext RequisitionSpec of a multimeasurement has no nonce.
-                grpcRequire(header.nonce == 0L) { "nonce specified for a TrusTEE v2 fulfillment" }
+                // The plaintext RequisitionSpec of a multimeasurement has no nonce, so any nonce
+                // here does not match it.
+                if (header.nonce != 0L) {
+                  failGrpc(Status.FAILED_PRECONDITION) {
+                    "nonce specified for a TrusTEE v2 fulfillment"
+                  }
+                }
                 val metadata: RequisitionMetadata =
                   token.requisitionsList.find { it.externalKey == externalRequisitionKey }
                     ?: failGrpc(Status.NOT_FOUND) { "Requisition not found" }

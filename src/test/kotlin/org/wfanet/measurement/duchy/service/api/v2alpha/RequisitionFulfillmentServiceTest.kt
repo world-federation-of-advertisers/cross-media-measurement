@@ -762,7 +762,7 @@ class RequisitionFulfillmentServiceTest {
         }
       }
 
-    assertThat(e.status.code).isEqualTo(Status.Code.INVALID_ARGUMENT)
+    assertThat(e.status.code).isEqualTo(Status.Code.FAILED_PRECONDITION)
     assertThat(e.message).contains("nonce")
   }
 
