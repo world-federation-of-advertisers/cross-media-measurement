@@ -49,10 +49,14 @@ import org.wfanet.measurement.kingdom.common.EntityPaths
 import org.wfanet.measurement.kingdom.common.EntityPaths.DEFAULT_ENTITY_TYPE
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.CertificateIsInvalidException
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.DataProviderNotFoundException
+import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.EventGroupFieldConflictException
+import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.EventGroupHasActiveChildrenException
+import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.EventGroupHierarchyLevelStateIllegalException
+import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.EventGroupInvalidArgsException
+import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.EventGroupNotFoundByEntityPathException
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.EventGroupNotFoundByMeasurementConsumerException
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.EventGroupNotFoundException
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.EventGroupStateIllegalException
-import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.EventGroupWritePreconditionException
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.InvalidFieldValueException
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.KingdomInternalException
 import org.wfanet.measurement.kingdom.deploy.gcloud.spanner.common.MeasurementConsumerCertificateNotFoundException
@@ -116,7 +120,11 @@ class SpannerEventGroupsService(
       return CreateEventGroup(request).execute(client, idGenerator)
     } catch (e: SpannerException) {
       throw e.asWriteException()
-    } catch (e: EventGroupWritePreconditionException) {
+    } catch (e: EventGroupFieldConflictException) {
+      throw e.asStatusRuntimeException(Status.Code.FAILED_PRECONDITION)
+    } catch (e: EventGroupHierarchyLevelStateIllegalException) {
+      throw e.asStatusRuntimeException(Status.Code.FAILED_PRECONDITION)
+    } catch (e: EventGroupNotFoundByEntityPathException) {
       throw e.asStatusRuntimeException(Status.Code.FAILED_PRECONDITION)
     } catch (e: MeasurementConsumerNotFoundException) {
       throw e.asStatusRuntimeException(
@@ -183,7 +191,11 @@ class SpannerEventGroupsService(
       return BatchCreateEventGroups(request).execute(client, idGenerator)
     } catch (e: SpannerException) {
       throw e.asWriteException()
-    } catch (e: EventGroupWritePreconditionException) {
+    } catch (e: EventGroupFieldConflictException) {
+      throw e.asStatusRuntimeException(Status.Code.FAILED_PRECONDITION)
+    } catch (e: EventGroupHierarchyLevelStateIllegalException) {
+      throw e.asStatusRuntimeException(Status.Code.FAILED_PRECONDITION)
+    } catch (e: EventGroupNotFoundByEntityPathException) {
       throw e.asStatusRuntimeException(Status.Code.FAILED_PRECONDITION)
     } catch (e: MeasurementConsumerNotFoundException) {
       throw e.asStatusRuntimeException(Status.Code.FAILED_PRECONDITION)
@@ -215,7 +227,11 @@ class SpannerEventGroupsService(
       return UpdateEventGroup(request.eventGroup).execute(client, idGenerator)
     } catch (e: SpannerException) {
       throw e.asWriteException()
-    } catch (e: EventGroupWritePreconditionException) {
+    } catch (e: EventGroupFieldConflictException) {
+      throw e.asStatusRuntimeException(Status.Code.FAILED_PRECONDITION)
+    } catch (e: EventGroupHierarchyLevelStateIllegalException) {
+      throw e.asStatusRuntimeException(Status.Code.FAILED_PRECONDITION)
+    } catch (e: EventGroupInvalidArgsException) {
       throw e.asStatusRuntimeException(Status.Code.FAILED_PRECONDITION)
     } catch (e: CertificateIsInvalidException) {
       throw e.asStatusRuntimeException(
@@ -280,7 +296,11 @@ class SpannerEventGroupsService(
       return BatchUpdateEventGroups(request).execute(client, idGenerator)
     } catch (e: SpannerException) {
       throw e.asWriteException()
-    } catch (e: EventGroupWritePreconditionException) {
+    } catch (e: EventGroupFieldConflictException) {
+      throw e.asStatusRuntimeException(Status.Code.FAILED_PRECONDITION)
+    } catch (e: EventGroupHierarchyLevelStateIllegalException) {
+      throw e.asStatusRuntimeException(Status.Code.FAILED_PRECONDITION)
+    } catch (e: EventGroupInvalidArgsException) {
       throw e.asStatusRuntimeException(Status.Code.FAILED_PRECONDITION)
     } catch (e: CertificateIsInvalidException) {
       throw e.asStatusRuntimeException(Status.Code.FAILED_PRECONDITION)
@@ -344,7 +364,11 @@ class SpannerEventGroupsService(
 
     try {
       return DeleteEventGroup(request).execute(client, idGenerator)
-    } catch (e: EventGroupWritePreconditionException) {
+    } catch (e: EventGroupFieldConflictException) {
+      throw e.asStatusRuntimeException(Status.Code.FAILED_PRECONDITION)
+    } catch (e: EventGroupHierarchyLevelStateIllegalException) {
+      throw e.asStatusRuntimeException(Status.Code.FAILED_PRECONDITION)
+    } catch (e: EventGroupHasActiveChildrenException) {
       throw e.asStatusRuntimeException(Status.Code.FAILED_PRECONDITION)
     } catch (e: EventGroupNotFoundException) {
       throw e.asStatusRuntimeException(Status.Code.NOT_FOUND)

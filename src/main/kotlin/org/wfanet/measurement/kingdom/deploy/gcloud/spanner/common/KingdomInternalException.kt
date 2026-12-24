@@ -670,11 +670,8 @@ class EventGroupNotFoundByMeasurementConsumerException(
       )
 }
 
-sealed class EventGroupWritePreconditionException(code: ErrorCode, message: String) :
-  KingdomInternalException(code, message)
-
 class EventGroupNotFoundByEntityPathException(val entityPath: String) :
-  EventGroupWritePreconditionException(
+  KingdomInternalException(
     ErrorCode.EVENT_GROUP_NOT_FOUND,
     "No active EventGroup exists at the supplied parent path.",
   ) {
@@ -686,7 +683,7 @@ class EventGroupInvalidArgsException(
   val originalExternalMeasurementConsumerId: ExternalId,
   val providedExternalMeasurementConsumerId: ExternalId,
   provideDescription: () -> String = { "EventGroup invalid arguments" },
-) : EventGroupWritePreconditionException(ErrorCode.EVENT_GROUP_INVALID_ARGS, provideDescription()) {
+) : KingdomInternalException(ErrorCode.EVENT_GROUP_INVALID_ARGS, provideDescription) {
   override val context
     get() =
       mapOf(
@@ -715,11 +712,7 @@ class EventGroupStateIllegalException(
 class EventGroupFieldConflictException(
   val fieldName: String,
   provideDescription: (String) -> String = { "$it conflicts with the stored EventGroup." },
-) :
-  EventGroupWritePreconditionException(
-    ErrorCode.EVENT_GROUP_INVALID_ARGS,
-    provideDescription(fieldName),
-  ) {
+) : KingdomInternalException(ErrorCode.EVENT_GROUP_INVALID_ARGS, provideDescription(fieldName)) {
   override val context
     get() = mapOf("field_name" to fieldName)
 }
@@ -728,7 +721,7 @@ class EventGroupHasActiveChildrenException(
   val externalDataProviderId: ExternalId,
   val externalEventGroupId: ExternalId,
 ) :
-  EventGroupWritePreconditionException(
+  KingdomInternalException(
     ErrorCode.EVENT_GROUP_HAS_ACTIVE_CHILDREN,
     "EventGroup has active children and cannot be deleted.",
   ) {
@@ -741,7 +734,7 @@ class EventGroupHasActiveChildrenException(
 }
 
 class EventGroupHierarchyLevelStateIllegalException(val entityType: String) :
-  EventGroupWritePreconditionException(
+  KingdomInternalException(
     ErrorCode.EVENT_GROUP_HIERARCHY_LEVEL_STATE_INVALID,
     "The EventGroup hierarchy level is pending activation.",
   ) {

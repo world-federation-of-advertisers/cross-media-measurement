@@ -1535,6 +1535,14 @@ abstract class EventGroupsServiceTest<T : EventGroupsCoroutineImplBase> {
 
       assertThat(exception.status.code).isEqualTo(Status.Code.FAILED_PRECONDITION)
       assertThat(exception).hasMessageThat().contains("invalid arguments")
+      assertThat(exception.errorInfo?.reason).isEqualTo("EVENT_GROUP_INVALID_ARGS")
+      assertThat(exception.errorInfo?.metadataMap)
+        .containsExactly(
+          "original_external_measurement_consumer_id",
+          externalMeasurementConsumerId.toString(),
+          "provided_external_measurement_consumer_id",
+          externalMeasurementConsumerId2.toString(),
+        )
     }
 
   @Test
@@ -4277,6 +4285,9 @@ abstract class EventGroupsServiceTest<T : EventGroupsCoroutineImplBase> {
         }
 
       assertThat(exception.status.code).isEqualTo(Status.Code.FAILED_PRECONDITION)
+      assertThat(exception.errorInfo?.reason).isEqualTo("EVENT_GROUP_NOT_FOUND")
+      assertThat(exception.errorInfo?.metadataMap)
+        .containsEntry("entity_path", "campaign/X/line-item/missing/")
       assertThat(readStoredEntityPaths(request.externalDataProviderId))
         .containsExactlyEntriesIn(storedPaths)
       assertThat(fetchEventGroup(root)).isEqualTo(rootBefore)
@@ -5394,6 +5405,9 @@ abstract class EventGroupsServiceTest<T : EventGroupsCoroutineImplBase> {
         }
 
       assertThat(exception.status.code).isEqualTo(Status.Code.FAILED_PRECONDITION)
+      assertThat(exception.errorInfo?.reason).isEqualTo("EVENT_GROUP_INVALID_ARGS")
+      assertThat(exception.errorInfo?.metadataMap)
+        .containsEntry("field_name", "event_group.entity_path")
       val persisted = fetchEventGroup(original)
       assertThat(persisted.state).isEqualTo(EventGroup.State.ACTIVE)
       assertThat(persisted.entityMetadata).isEqualTo(request.eventGroup.entityMetadata)
