@@ -42,6 +42,7 @@ import org.wfanet.measurement.loadtest.dataprovider.EntityKeysWithLabeledEvents
 import org.wfanet.measurement.loadtest.dataprovider.LabeledEventDateShard
 import org.wfanet.measurement.loadtest.dataprovider.SyntheticDataGeneration
 import org.wfanet.measurement.loadtest.edpaggregator.testing.ImpressionsWriter
+import org.wfanet.measurement.loadtest.edpaggregator.testing.OutputLogMode
 
 /**
  * JUnit [TestRule] that makes the pre-staged out-of-band impressions available under the
@@ -175,6 +176,7 @@ class WriteReusedLabeledImpressionsRule(
         schema = GCS_SCHEME,
         outputKey = eventGroup.outputKey,
         includeEventGroupReferenceIdInImpressions = false,
+        outputLogMode = OutputLogMode.DETAILED,
       )
     val vidLabeler = vidLabelerProvider()
     val writtenDates = mutableSetOf<LocalDate>()

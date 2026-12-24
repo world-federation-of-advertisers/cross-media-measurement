@@ -53,6 +53,7 @@ import org.wfanet.measurement.loadtest.dataprovider.LabeledEventDateShard
 import org.wfanet.measurement.loadtest.dataprovider.SyntheticDataGeneration
 import org.wfanet.measurement.loadtest.edpaggregator.testing.FixtureStorageClient
 import org.wfanet.measurement.loadtest.edpaggregator.testing.ImpressionsWriter
+import org.wfanet.measurement.loadtest.edpaggregator.testing.OutputLogMode
 import org.wfanet.measurement.storage.SelectedStorageClient
 import picocli.CommandLine.ArgGroup
 import picocli.CommandLine.Command
@@ -314,6 +315,7 @@ class GenerateSyntheticData : Runnable {
             scheme,
             spec.outputKey,
             includeEventGroupReferenceIdInImpressions = false,
+            outputLogMode = OutputLogMode.DETAILED,
           )
         impressionWriter.writeLabeledImpressionData(
           trackingShards,

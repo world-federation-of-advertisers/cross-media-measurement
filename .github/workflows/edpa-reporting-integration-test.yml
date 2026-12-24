@@ -23,7 +23,7 @@ on:
         type: string
         required: true
       test-suite:
-        description: "Cloud report suite to run; all runs the four default suites in parallel, then impression validation; HMSS is opt-in"
+        description: "Cloud report suite to run; all runs the four default suites and impression validation in parallel; HMSS is opt-in"
         type: string
         default: all
   workflow_dispatch:
@@ -218,6 +218,22 @@ jobs:
           name: bazel-testlogs-shared-fixture-${{ inputs.test-suite }}
           path: ${{ steps.testlogs.outputs.path }}
 
+  # Seeds the impression validation fixtures when their manifest does not match the campaign, its
+  # count, the bands or the fixture format, so no environment needs seeding by hand.
+  prepare-impression-validation-fixtures:
+    needs: record-start
+    if: >-
+      ${{ needs.record-start.outputs.validation == 'true'
+      && (inputs.test-suite == 'all' || inputs.test-suite == 'impression-validation') }}
+    uses: ./.github/workflows/prepare-impression-validation-fixtures.yml
+    secrets: inherit
+    permissions:
+      contents: read
+      id-token: write
+    with:
+      environment: ${{ inputs.environment }}
+      only-if-needed: true
+
   run-tests:
     needs: [record-start, prepare-fixture]
     if: >-
@@ -362,9 +378,12 @@ jobs:
   #
   # The suites run in parallel and report_results has no DataProvider label, so this checks every
   # validation since the suites started rather than one suite's. The concurrency group keeps other
-  # reporting runs in the environment from adding to it.
+  # reporting runs in the environment from adding to it. The impression-validation suite, which
+  # runs alongside, checks its own requisitions, so this waits for their names and ignores their
+  # outcome logs; their Monitoring points then only corroborate exports. A requisition that suite
+  # created without recording, such as after a timeout, still fails this check.
   check-impression-validation:
-    needs: [record-start, run-tests]
+    needs: [record-start, run-tests, impression-validation]
     if: >-
       ${{ !cancelled()
       && (inputs.test-suite == 'all' || inputs.test-suite == 'high-overlap')
@@ -397,12 +416,19 @@ jobs:
           GCLOUD_PROJECT: ${{ fromJSON(steps.cmms-config.outputs.config).GCLOUD_PROJECT }}
           TESTS_STARTED_AT: ${{ needs.record-start.outputs.at }}
           IMPRESSION_VALIDATION_BASELINE: ${{ needs.record-start.outputs.baseline }}
+          IMPRESSION_VALIDATION_REQUISITIONS: ${{ needs.impression-validation.outputs.requisitions }}
         run: |
           set -euo pipefail
           baseline=$(mktemp)
           printf '%s\n' "$IMPRESSION_VALIDATION_BASELINE" > "$baseline"
           config="src/main/terraform/gcloud/cmms/envs/${ENVIRONMENT}/dashboard-config.json"
           data_provider="dataProviders/$(jq -er '.edps[] | select(.name == "meta") | .resource_id' "$config")"
+          exclude_args=()
+          if [[ -n "$IMPRESSION_VALIDATION_REQUISITIONS" ]]; then
+            excluded=$(mktemp)
+            printf '%s\n' "$IMPRESSION_VALIDATION_REQUISITIONS" > "$excluded"
+            exclude_args=(--exclude-requisitions="$excluded")
+          fi
           python3 .github/workflows/scripts/check_impression_validation_metrics.py \
             --project="$GCLOUD_PROJECT" \
             --data-provider="$data_provider" \
@@ -410,20 +436,26 @@ jobs:
             --baseline="$baseline" \
             --expect-result=SKIPPED \
             --expect-skip-reason=FILTER_NOT_SUPPORTED \
-            --allow-skip-reason=ENTITY_NOT_FOUND
+            --allow-skip-reason=ENTITY_NOT_FOUND \
+            "${exclude_args[@]}"
 
   # Runs one ungrouped BasicReport per impression validation verdict for a real Meta campaign whose
-  # count the deployed function knows, and checks that Results Fulfiller recorded PASS, WARNING and
-  # FAIL for the AMI requisitions and skipped the MRC requisitions with FILTER_NOT_SUPPORTED. It runs
-  # after check-impression-validation so neither check sees the other's validations.
+  # count the deployed function knows, over fixtures prepare-impression-validation-fixtures
+  # prepared, and checks that Results Fulfiller recorded PASS, WARNING and FAIL for the AMI
+  # requisitions and skipped the MRC requisitions with FILTER_NOT_SUPPORTED. Its campaign's data is
+  # separate, so it runs alongside the other suites; its check reads only its own requisitions'
+  # outcome logs, and check-impression-validation ignores them.
   impression-validation:
-    needs: [record-start, check-impression-validation]
+    needs: [record-start, prepare-impression-validation-fixtures]
     if: >-
       ${{ !cancelled()
       && needs.record-start.result == 'success'
       && needs.record-start.outputs.validation == 'true'
+      && needs.prepare-impression-validation-fixtures.result == 'success'
       && (inputs.test-suite == 'all' || inputs.test-suite == 'impression-validation') }}
     runs-on: ubuntu-24.04
+    outputs:
+      requisitions: ${{ steps.requisitions.outputs.requisitions }}
     permissions:
       contents: read
       id-token: write
@@ -486,49 +518,26 @@ jobs:
       - name: Set TCP keepalive
         run: sudo sysctl -w net.ipv4.tcp_keepalive_time=60
 
-      # Meta's fixtures are encrypted with its AWS KMS key, which trusts a Google ID token for the CI
-      # service account. The test uses it only while writing a missing fixture, at its start.
-      - name: Mint Google web-identity token for AWS
-        id: aws-auth
-        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
-        with:
-          workload_identity_provider: ${{ fromJSON(steps.cmms-config.outputs.config).WORKLOAD_IDENTITY_PROVIDER }}
-          service_account: ${{ fromJSON(steps.cmms-config.outputs.config).TF_SERVICE_ACCOUNT }}
-          token_format: 'id_token'
-          id_token_audience: ${{ fromJSON(steps.cmms-config.outputs.config).EDPA_META_AWS_AUDIENCE }}
-          create_credentials_file: false
-          export_environment_variables: false
-
       - name: Run tests
         id: run-tests
         env:
           ENVIRONMENT: ${{ inputs.environment }}
-          AWS_WEB_IDENTITY_ID_TOKEN: ${{ steps.aws-auth.outputs.id_token }}
           EDPA_PUBLIC_API_TARGET: ${{ fromJSON(steps.cmms-config.outputs.config).METADATA_STORAGE_PUBLIC_API_TARGET }}
-          EDPA_META_KEK_URI: ${{ fromJSON(steps.cmms-config.outputs.config).EDPA_META_KEK_URI }}
-          EDPA_META_AWS_ROLE_ARN: ${{ fromJSON(steps.cmms-config.outputs.config).EDPA_META_AWS_ROLE_ARN }}
-          EDPA_META_AWS_REGION: ${{ fromJSON(steps.cmms-config.outputs.config).EDPA_META_AWS_REGION }}
-          # Names a real campaign and its impression count. It is written only to a file under
-          # RUNNER_TEMP, never to GITHUB_ENV or a --test_env value, which BuildBuddy records.
+          # Names a real campaign. The test reads only its entity ID, from a file under RUNNER_TEMP,
+          # never from GITHUB_ENV or a --test_env value, which BuildBuddy records.
           CONFIG_CONTENT: ${{ secrets.META_IMPRESSION_QUERY_CONFIG_CONTENT }}
           GCLOUD_PROJECT: ${{ fromJSON(steps.cmms-config.outputs.config).GCLOUD_PROJECT }}
         run: |
           set -euo pipefail
           [[ -n "$CONFIG_CONTENT" ]] || { echo "::error::secrets.META_IMPRESSION_QUERY_CONFIG_CONTENT is empty"; exit 1; }
-          for field in entity_type entity_id expected_impressions start_epoch_seconds end_epoch_seconds; do
-            jq -e --arg f "$field" '.test[$f] // empty' <<<"$CONFIG_CONTENT" > /dev/null \
-              || { echo "::error::META_IMPRESSION_QUERY_CONFIG_CONTENT.test.$field is missing"; exit 1; }
-          done
+          jq -e '.test.entity_id // empty' <<<"$CONFIG_CONTENT" > /dev/null \
+            || { echo "::error::META_IMPRESSION_QUERY_CONFIG_CONTENT.test.entity_id is missing"; exit 1; }
           echo "::add-mask::$(jq -r '.test.entity_id' <<<"$CONFIG_CONTENT")"
-          echo "::add-mask::$(jq -r '.test.expected_impressions' <<<"$CONFIG_CONTENT")"
           export IMPRESSION_VALIDATION_TARGET_FILE="$RUNNER_TEMP/impression-validation-target.properties"
-          (umask 077 && jq -r '.test | to_entries[]
-            | select(.key | IN("entity_type", "entity_id", "expected_impressions", "start_epoch_seconds", "end_epoch_seconds"))
-            | "\(.key)=\(.value)"' <<<"$CONFIG_CONTENT" > "$IMPRESSION_VALIDATION_TARGET_FILE")
-          export AWS_WEB_IDENTITY_TOKEN_FILE="$RUNNER_TEMP/aws-web-identity-token"
-          (umask 077 && printf '%s' "$AWS_WEB_IDENTITY_ID_TOKEN" > "$AWS_WEB_IDENTITY_TOKEN_FILE")
+          (umask 077 && jq -r '"entity_id=\(.test.entity_id)"' <<<"$CONFIG_CONTENT" > "$IMPRESSION_VALIDATION_TARGET_FILE")
           config="src/main/terraform/gcloud/cmms/envs/${ENVIRONMENT}"
           export IMPRESSION_VALIDATION_DATA_PROVIDER="dataProviders/$(jq -er '.edps[] | select(.name == "meta") | .resource_id' "$config/dashboard-config.json")"
+          # The test fails if these bands differ from those the fixtures were seeded for.
           export REQUISITION_FETCHER_CONFIG_FILE="$GITHUB_WORKSPACE/$config/requisition-fetcher-config.textproto"
           expectations_dir=$(mktemp -d "$RUNNER_TEMP/impression-validation.XXXXXX")
           export IMPRESSION_VALIDATION_EXPECTATIONS_FILE="$expectations_dir/expected-outcomes.json"
@@ -546,14 +555,25 @@ jobs:
             --test_env=GOOGLE_APPLICATION_CREDENTIALS \
             --test_env=GOOGLE_CLOUD_PROJECT \
             --test_env=EDPA_PUBLIC_API_TARGET \
-            --test_env=EDPA_META_KEK_URI \
-            --test_env=EDPA_META_AWS_ROLE_ARN \
-            --test_env=EDPA_META_AWS_REGION \
-            --test_env=AWS_WEB_IDENTITY_TOKEN_FILE \
             --test_env=IMPRESSION_VALIDATION_DATA_PROVIDER \
             --test_env=IMPRESSION_VALIDATION_TARGET_FILE \
             --test_env=REQUISITION_FETCHER_CONFIG_FILE \
             //src/test/kotlin/org/wfanet/measurement/integration/k8s:ImpressionValidationCloudTest
+
+      # The requisitions this suite recorded, even if it failed later, for
+      # check-impression-validation to ignore.
+      - name: Record test requisitions
+        id: requisitions
+        if: ${{ !cancelled() && steps.run-tests.outputs.expected_outcomes != '' }}
+        env:
+          EXPECTED_OUTCOMES: ${{ steps.run-tests.outputs.expected_outcomes }}
+        run: |
+          set -euo pipefail
+          if [[ -s "$EXPECTED_OUTCOMES" ]]; then
+            printf 'requisitions=%s\n' \
+              "$(jq -c '{outcomes: [.outcomes[] | {requisition}]}' "$EXPECTED_OUTCOMES")" \
+              >> "$GITHUB_OUTPUT"
+          fi
 
       # Check the verdict for each test requisition and confirm the four metrics were exported.
       - name: Check impression validation metrics

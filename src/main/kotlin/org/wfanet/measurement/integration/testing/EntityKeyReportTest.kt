@@ -113,6 +113,7 @@ import org.wfanet.measurement.loadtest.dataprovider.EntityKeyedLabeledEventDateS
 import org.wfanet.measurement.loadtest.dataprovider.EntityKeysWithLabeledEvents
 import org.wfanet.measurement.loadtest.dataprovider.LabeledEvent
 import org.wfanet.measurement.loadtest.edpaggregator.testing.ImpressionsWriter
+import org.wfanet.measurement.loadtest.edpaggregator.testing.OutputLogMode
 import org.wfanet.measurement.loadtest.reporting.ReportingUserSimulator
 import org.wfanet.measurement.reporting.v2alpha.BasicReport
 import org.wfanet.measurement.reporting.v2alpha.DimensionSpecKt
@@ -711,6 +712,7 @@ class EntityKeyReportTest(
                       schema = "gs://",
                       outputKey = campaignSuffix(campaign),
                       includeEventGroupReferenceIdInImpressions = false,
+                      outputLogMode = OutputLogMode.DETAILED,
                     )
                     .writeLabeledImpressionData(
                       shards,
