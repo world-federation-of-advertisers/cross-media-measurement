@@ -15,4 +15,6 @@ Secret mapping values committed in tfvars name Secret Manager resources and file
 
 Set Spanner capacity with `spanner_processing_units` in the selected tfvars file. Terraform reapplies that value during deployment, so commit sustained capacity increases there to preserve them across deployments.
 
+For performance testing or deployments that need more Kingdom Spanner throughput, start with `spanner_processing_units = 4000` (four nodes). Let the capacity change settle and check Spanner CPU utilization before measuring latency. After a temporary test, restore the environment's usual capacity.
+
 `REQUISITION_FETCHER_SCHEDULER_JOB_NAME` in `cmms.json` selects the scheduler paused by Update CMMS. The workflow also passes this value to Terraform as `requisition_fetcher_scheduler_job_name`, so both operations address the same job.
