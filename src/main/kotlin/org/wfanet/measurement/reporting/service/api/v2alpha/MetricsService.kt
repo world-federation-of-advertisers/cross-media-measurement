@@ -53,6 +53,7 @@ import kotlin.math.sqrt
 import kotlin.random.Random
 import kotlin.text.isNullOrBlank
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
@@ -62,6 +63,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.asFlow
@@ -72,7 +74,9 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.flow.transform
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -259,6 +263,7 @@ private const val BATCH_KINGDOM_MEASUREMENTS_LIMIT = 50
 private const val KINGDOM_CREATE_BATCH_TARGET_BYTES = 3 * 1024 * 1024
 private const val BATCH_GET_REPORTING_SETS_LIMIT = 1000
 private const val BATCH_SET_CMMS_MEASUREMENT_IDS_LIMIT = 1000
+private const val ACKNOWLEDGED_ID_BATCH_WINDOW_MILLIS = 5L
 private val ACKNOWLEDGED_MEASUREMENT_LINK_TIMEOUT = Duration.ofSeconds(30)
 private const val BATCH_SET_MEASUREMENT_RESULTS_LIMIT = 1000
 private const val BATCH_SET_MEASUREMENT_FAILURES_LIMIT = 1000
@@ -539,6 +544,26 @@ class MetricsService(
         }
       }
 
+      val writeIds: suspend (List<MeasurementIds>) -> Unit = { ids ->
+      ReportTracing.traceSuspending("reporting.measurement.linkage_batch") {
+        val started = System.nanoTime()
+        linkageSemaphore.withPermit {
+          Span.current()
+            .setAttribute("xmm.queue_wait_ms", (System.nanoTime() - started) / 1e6)
+            .setAttribute("xmm.batch_count", ids.size.toLong())
+          for (batch in ids.chunked(BATCH_SET_CMMS_MEASUREMENT_IDS_LIMIT)) {
+            callBatchSetCmmsMeasurementIdsRpc(batch)
+          }
+        }
+      }
+      }
+      val linker =
+        if (pendingMeasurements.size > kingdomMeasurementCreateBatchSize) {
+          AcknowledgedIdBatcher(writeIds)
+        } else {
+          null
+        }
+
       val batchSize = AtomicInteger(kingdomMeasurementCreateBatchSize)
       val linkAcknowledgedMeasurements: suspend (List<Measurement>) -> Unit = { measurements ->
         // Save before Flow's emission cancellation check can discard an acknowledged response.
@@ -557,17 +582,7 @@ class MetricsService(
         val linked =
           withContext(NonCancellable + GrpcContextElement(Context.current().fork())) {
             withTimeoutOrNull(ACKNOWLEDGED_MEASUREMENT_LINK_TIMEOUT.toMillis()) {
-              ReportTracing.traceSuspending("reporting.measurement.linkage_batch") {
-                val started = System.nanoTime()
-                linkageSemaphore.withPermit {
-                  Span.current()
-                    .setAttribute("xmm.queue_wait_ms", (System.nanoTime() - started) / 1e6)
-                    .setAttribute("xmm.batch_count", ids.size.toLong())
-                  for (batch in ids.chunked(BATCH_SET_CMMS_MEASUREMENT_IDS_LIMIT)) {
-                    callBatchSetCmmsMeasurementIdsRpc(batch)
-                  }
-                }
-              }
+              if (linker == null) writeIds(ids) else linker.save(ids)
             }
           }
         // Restore caller/sibling cancellation before another create, retaining its failure.
@@ -665,6 +680,79 @@ class MetricsService(
       val timeInterval: Interval,
       val bases: List<InternalReportingSet.PrimitiveReportingSetBasis>,
     )
+
+    /** Groups IDs from independently acknowledged Kingdom calls within one Metrics RPC. */
+    private class AcknowledgedIdBatcher(
+      private val write: suspend (List<MeasurementIds>) -> Unit
+    ) {
+      private class Save(val ids: List<MeasurementIds>) {
+        val done = CompletableDeferred<Unit>()
+      }
+
+      private class Batch(val saves: MutableList<Save>)
+
+      private val mutex = Mutex()
+      private var pending: Batch? = null
+
+      suspend fun save(ids: List<MeasurementIds>) {
+        val save = Save(ids)
+        val owner = mutex.withLock {
+          val active = pending
+          if (active == null) {
+            Batch(mutableListOf(save)).also { pending = it }
+          } else {
+            active.saves.add(save)
+            null
+          }
+        }
+        if (owner != null) {
+          flush(owner)
+        }
+        save.done.await()
+      }
+
+      private suspend fun flush(batch: Batch) {
+        try {
+          delay(ACKNOWLEDGED_ID_BATCH_WINDOW_MILLIS)
+          mutex.withLock { pending = null }
+          if (batch.saves.size > 1) {
+            try {
+              write(batch.saves.flatMap { it.ids }.distinct())
+              batch.saves.forEach { it.done.complete(Unit) }
+              return
+            } catch (e: CancellationException) {
+              throw e
+            } catch (_: Exception) {
+              // A failed combined write must not prevent each original acknowledgement from saving
+              // its IDs. Replaying the same IDs is idempotent.
+            }
+          }
+          for (save in batch.saves) {
+            try {
+              write(save.ids)
+              save.done.complete(Unit)
+            } catch (e: CancellationException) {
+              throw e
+            } catch (e: Exception) {
+              save.done.completeExceptionally(e)
+            }
+          }
+        } catch (e: CancellationException) {
+          // The caller's protected linkage timeout can expire before or after the batch detaches.
+          // Report the failure to its waiters and free the slot for later acknowledgements.
+          withContext(NonCancellable) {
+            mutex.withLock {
+              if (pending === batch) pending = null
+            }
+            val failure = Status.DEADLINE_EXCEEDED.withDescription("Timed out linking created measurements.")
+              .withCause(e)
+              .asRuntimeException()
+            batch.saves.forEach { it.done.completeExceptionally(failure) }
+          }
+          throw e
+        }
+      }
+    }
 
     private fun measurementCreationTraceAttributes(
       internalMeasurement: InternalMeasurement,

@@ -6344,7 +6344,7 @@ class MetricsServiceTest {
     assertThat(batches.flatMap { it.requestsList }.map { it.requestId })
       .containsExactlyElementsIn((0 until count).map { "$it" })
     val links = argumentCaptor<BatchSetCmmsMeasurementIdsRequest>()
-    verifyBlocking(internalMeasurementsMock, times(4)) {
+    verifyBlocking(internalMeasurementsMock, times(2)) {
       batchSetCmmsMeasurementIds(links.capture())
     }
     assertThat(
