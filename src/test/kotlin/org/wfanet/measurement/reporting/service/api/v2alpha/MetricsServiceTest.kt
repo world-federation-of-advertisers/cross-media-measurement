@@ -6503,6 +6503,82 @@ class MetricsServiceTest {
   }
 
   @Test
+  fun `createMetric splits a Kingdom batch above the target size`(): Unit = runBlocking {
+    verifyKingdomRequestSplit(850_000)
+  }
+
+  @Test
+  fun `createMetric sends a single request above the target and within the receive limit`(): Unit =
+    runBlocking {
+      verifyKingdomRequestSplit(1_600_000)
+    }
+
+  private suspend fun verifyKingdomRequestSplit(requestIdByteCount: Int) {
+    service =
+      createService(
+        variancesMock,
+        logMeasurementValues = false,
+        kingdomMeasurementCreateBatchSize = 2,
+        kingdomMeasurementBatchConcurrency = 1,
+      )
+    wheneverBlocking {
+      permissionsServiceMock.checkPermissions(hasPrincipal(PRINCIPAL.name))
+    } doReturn checkPermissionsResponse { permissions += PermissionName.CREATE }
+    // Each prepared CreateMeasurementRequest includes this ID in two fields.
+    val suffix = "x".repeat(requestIdByteCount)
+    val requestIds = listOf("1$suffix", "2$suffix")
+    whenever(internalMetricsMock.createMetric(any()))
+      .thenReturn(
+        INTERNAL_PENDING_INITIAL_INCREMENTAL_REACH_METRIC.copy {
+          weightedMeasurements.clear()
+          weightedMeasurements +=
+            requestIds.map { id ->
+              weightedMeasurement {
+                weight = 1
+                binaryRepresentation = 1
+                measurement =
+                  INTERNAL_PENDING_UNION_ALL_REACH_MEASUREMENT.copy {
+                    cmmsCreateMeasurementRequestId = id
+                    clearCmmsMeasurementId()
+                  }
+              }
+            }
+        }
+      )
+    whenever(measurementsMock.batchCreateMeasurements(any())).thenAnswer {
+      val batch = it.arguments[0] as BatchCreateMeasurementsRequest
+      val id = batch.requestsList.single().requestId
+      batchCreateMeasurementsResponse {
+        measurements +=
+          PENDING_UNION_ALL_REACH_MEASUREMENT.copy {
+            name =
+              MeasurementKey(
+                  MEASUREMENT_CONSUMERS.keys.first().measurementConsumerId,
+                  externalIdToApiId(100L + id.first().digitToInt()),
+                )
+                .toName()
+            measurementReferenceId = id
+          }
+      }
+    }
+
+    withPrincipalAndScopes(PRINCIPAL, SCOPES) {
+      service.createMetric(
+        createMetricRequest {
+          parent = MEASUREMENT_CONSUMERS.values.first().name
+          metric = REQUESTING_INCREMENTAL_REACH_METRIC
+          metricId = METRIC_ID
+        }
+      )
+    }
+
+    val batches = argumentCaptor<BatchCreateMeasurementsRequest>()
+    verifyBlocking(measurementsMock, times(2)) { batchCreateMeasurements(batches.capture()) }
+    val sentIds = batches.allValues.map { it.requestsList.single().requestId }
+    assertThat(sentIds == requestIds).isTrue()
+  }
+
+  @Test
   fun `createMetric carries reduced batch size across outer chunks`(): Unit = runBlocking {
     service =
       createService(

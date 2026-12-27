@@ -118,6 +118,7 @@ import org.wfanet.measurement.api.v2alpha.unpack
 import org.wfanet.measurement.api.withAuthenticationKey
 import org.wfanet.measurement.common.LoadingCache
 import org.wfanet.measurement.common.api.ResourceIds
+import org.wfanet.measurement.common.api.grpc.BatchSizeErrors
 import org.wfanet.measurement.common.api.grpc.batchResourcesWithAdaptiveBatchSize
 import org.wfanet.measurement.common.base64UrlDecode
 import org.wfanet.measurement.common.base64UrlEncode
@@ -251,6 +252,7 @@ private const val DEFAULT_PAGE_SIZE = 50
 private const val MAX_PAGE_SIZE = 1000
 private const val NANOS_PER_SECOND = 1_000_000_000
 private const val BATCH_KINGDOM_MEASUREMENTS_LIMIT = 50
+private const val KINGDOM_CREATE_BATCH_TARGET_BYTES = 3 * 1024 * 1024
 private const val BATCH_GET_REPORTING_SETS_LIMIT = 1000
 private const val BATCH_SET_CMMS_MEASUREMENT_IDS_LIMIT = 1000
 private val ACKNOWLEDGED_MEASUREMENT_LINK_TIMEOUT = Duration.ofSeconds(30)
@@ -538,9 +540,15 @@ class MetricsService(
         val linked =
           withContext(NonCancellable + GrpcContextElement(Context.current().fork())) {
             withTimeoutOrNull(ACKNOWLEDGED_MEASUREMENT_LINK_TIMEOUT.toMillis()) {
-              linkageSemaphore.withPermit {
-                for (batch in ids.chunked(BATCH_SET_CMMS_MEASUREMENT_IDS_LIMIT)) {
-                  callBatchSetCmmsMeasurementIdsRpc(batch)
+              ReportTracing.traceSuspending("reporting.measurement.linkage_batch") {
+                val started = System.nanoTime()
+                linkageSemaphore.withPermit {
+                  Span.current()
+                    .setAttribute("xmm.queue_wait_ms", (System.nanoTime() - started) / 1e6)
+                    .setAttribute("xmm.batch_count", ids.size.toLong())
+                  for (batch in ids.chunked(BATCH_SET_CMMS_MEASUREMENT_IDS_LIMIT)) {
+                    callBatchSetCmmsMeasurementIdsRpc(batch)
+                  }
                 }
               }
             }
@@ -700,14 +708,35 @@ class MetricsService(
           // Reuse the original requests: Kingdom may have committed before the response failed.
           val measurements =
             try {
+              val request = batchCreateMeasurementsRequest {
+                parent = measurementConsumerCreds.resourceKey.toName()
+                requests += items.map { it.request }
+              }
+              // An oversized request can close the connection and interrupt unrelated creates.
+              // Let the existing adaptive retry split the batch before any RPC uses that stream.
+              BatchSizeErrors.checkMessageSize(request)
+              if (items.size > 1 && request.serializedSize > KINGDOM_CREATE_BATCH_TARGET_BYTES) {
+                val error = BatchSizeErrors.asPublicException()
+                throw error.status.asException(error.trailers)
+              }
+              val queuedAt = System.nanoTime()
               kingdomRpcSemaphore.withPermit {
-                batchCreateMeasurements(
-                    batchCreateMeasurementsRequest {
-                      parent = measurementConsumerCreds.resourceKey.toName()
-                      requests += items.map { it.request }
-                    }
+                val started = System.nanoTime()
+                val response = batchCreateMeasurements(request)
+                // Keep the receipt-to-linkage path free of new cancellation checkpoints.
+                if (Span.current().isRecording) {
+                  ReportTracing.recordSuccess(
+                    "reporting.measurement.kingdom_create_batch",
+                    Attributes.builder()
+                      .put("xmm.queue_wait_ms", (started - queuedAt) / 1e6)
+                      .put("xmm.rpc_ms", (System.nanoTime() - started) / 1e6)
+                      .put("xmm.batch_count", items.size.toLong())
+                      .put("xmm.request_bytes", request.serializedSize.toLong())
+                      .put("xmm.response_bytes", response.serializedSize.toLong())
+                      .build(),
                   )
-                  .measurementsList
+                }
+                response.measurementsList
               }
             } catch (e: StatusException) {
               if (e.status.code == Status.Code.INVALID_ARGUMENT) {
