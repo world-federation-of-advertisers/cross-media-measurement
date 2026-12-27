@@ -232,7 +232,8 @@ jobs:
       id-token: write
     with:
       environment: ${{ inputs.environment }}
-      only-if-needed: true
+      # DO_NOT_SUBMIT: Temporarily force a fixture refresh to validate it on dev.
+      only-if-needed: false
 
   run-tests:
     needs: [record-start, prepare-fixture]
