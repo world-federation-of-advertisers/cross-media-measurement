@@ -719,19 +719,24 @@ class MetricsService(
                 val error = BatchSizeErrors.asPublicException()
                 throw error.status.asException(error.trailers)
               }
-              ReportTracing.traceSuspending("reporting.measurement.kingdom_create_batch") {
+              val queuedAt = System.nanoTime()
+              kingdomRpcSemaphore.withPermit {
                 val started = System.nanoTime()
-                kingdomRpcSemaphore.withPermit {
-                  val span = Span.current()
-                  span.setAttribute("xmm.queue_wait_ms", (System.nanoTime() - started) / 1e6)
-                  span.setAttribute("xmm.batch_count", items.size.toLong())
-                  span.setAttribute("xmm.request_bytes", request.serializedSize.toLong())
-                  val response = batchCreateMeasurements(request)
-                  if (span.isRecording) {
-                    span.setAttribute("xmm.response_bytes", response.serializedSize.toLong())
-                  }
-                  response.measurementsList
+                val response = batchCreateMeasurements(request)
+                // Keep the receipt-to-linkage path free of new cancellation checkpoints.
+                if (Span.current().isRecording) {
+                  ReportTracing.recordSuccess(
+                    "reporting.measurement.kingdom_create_batch",
+                    Attributes.builder()
+                      .put("xmm.queue_wait_ms", (started - queuedAt) / 1e6)
+                      .put("xmm.rpc_ms", (System.nanoTime() - started) / 1e6)
+                      .put("xmm.batch_count", items.size.toLong())
+                      .put("xmm.request_bytes", request.serializedSize.toLong())
+                      .put("xmm.response_bytes", response.serializedSize.toLong())
+                      .build(),
+                  )
                 }
+                response.measurementsList
               }
             } catch (e: StatusException) {
               if (e.status.code == Status.Code.INVALID_ARGUMENT) {
