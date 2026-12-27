@@ -6503,7 +6503,17 @@ class MetricsServiceTest {
   }
 
   @Test
-  fun `createMetric splits an oversized Kingdom request before sending it`(): Unit = runBlocking {
+  fun `createMetric splits a Kingdom batch above the target size`(): Unit = runBlocking {
+    verifyKingdomRequestSplit(850_000)
+  }
+
+  @Test
+  fun `createMetric sends a single request above the target and within the receive limit`(): Unit =
+    runBlocking {
+      verifyKingdomRequestSplit(1_600_000)
+    }
+
+  private suspend fun verifyKingdomRequestSplit(requestIdByteCount: Int) {
     service =
       createService(
         variancesMock,
@@ -6514,8 +6524,8 @@ class MetricsServiceTest {
     wheneverBlocking {
       permissionsServiceMock.checkPermissions(hasPrincipal(PRINCIPAL.name))
     } doReturn checkPermissionsResponse { permissions += PermissionName.CREATE }
-    // The prepared request includes this ID in two fields. Two such Measurements exceed 4 MiB.
-    val suffix = "x".repeat(1_100_000)
+    // Each prepared CreateMeasurementRequest includes this ID in two fields.
+    val suffix = "x".repeat(requestIdByteCount)
     val requestIds = listOf("1$suffix", "2$suffix")
     whenever(internalMetricsMock.createMetric(any()))
       .thenReturn(
