@@ -19,11 +19,13 @@ package org.wfanet.measurement.reporting.service.api.v2alpha
 import com.github.benmanes.caffeine.cache.Caffeine
 import com.google.protobuf.Any as ProtoAny
 import com.google.protobuf.ByteString
+import com.google.protobuf.CodedOutputStream
 import com.google.protobuf.Duration as ProtoDuration
 import com.google.protobuf.duration
 import com.google.protobuf.kotlin.unpack
 import com.google.protobuf.util.Durations
 import com.google.protobuf.util.Timestamps
+import com.google.type.Interval
 import io.grpc.Context
 import io.grpc.Status
 import io.grpc.StatusException
@@ -51,6 +53,7 @@ import kotlin.math.sqrt
 import kotlin.random.Random
 import kotlin.text.isNullOrBlank
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
@@ -69,15 +72,20 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.flow.transform
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.yield
 import org.jetbrains.annotations.BlockingExecutor
 import org.jetbrains.annotations.NonBlockingExecutor
 import org.wfanet.measurement.access.client.v1alpha.Authorization
 import org.wfanet.measurement.access.client.v1alpha.check
 import org.wfanet.measurement.api.ApiKeyCredentials
+import org.wfanet.measurement.api.v2alpha.BatchCreateMeasurementsRequest
 import org.wfanet.measurement.api.v2alpha.BatchGetMeasurementsResponse
 import org.wfanet.measurement.api.v2alpha.Certificate
 import org.wfanet.measurement.api.v2alpha.CertificatesGrpcKt.CertificatesCoroutineStub
@@ -364,6 +372,8 @@ class MetricsService(
 
     // Shared by every incoming Metrics RPC: outer Report parallelism must not multiply this limit.
     private val kingdomRpcSemaphore = Semaphore(kingdomMeasurementBatchConcurrency)
+    // Reserve a slot before building an encrypted request and keep it through acknowledged linkage.
+    private val preparingCreateBatches = Semaphore(kingdomMeasurementBatchConcurrency)
 
     private data class ResourceNameApiAuthenticationKey(
       val name: String,
@@ -455,32 +465,46 @@ class MetricsService(
             measurementCreationTraceAttributes(internalMeasurement, runningMetric)
         }
 
-      val pendingCmmsMeasurements: Flow<PendingCmmsMeasurement> = flow {
-        for ((internalMeasurement, runningMetric) in pendingMeasurements) {
-          emit(
-            PendingCmmsMeasurement(
-              request =
-                ReportTracing.traceSuspending(
-                  spanName = "reporting.measurement.prepare",
-                  attributes =
-                    measurementCreationTraceAttributes(internalMeasurement, runningMetric),
-                ) {
-                  buildCreateMeasurementRequest(
-                      internalMeasurement,
-                      runningMetric,
-                      internalPrimitiveReportingSetMap,
-                      preparation.measurementConsumer,
-                      measurementConsumerCreds,
-                      preparation.dataProviderInfoMap,
-                      preparation.measurementConsumerSigningKey,
-                    )
-                    .also { Span.current().setAttribute(ReportTraceAttributes.OUTCOME, "prepared") }
-                },
-              requestMetricFieldPath = runningMetric.requestMetricFieldPath,
-            )
-          )
+      val requisitionEvents =
+        Caffeine.newBuilder()
+          .maximumWeight(2000)
+          .weigher { _: RequisitionEventsKey, entries: Map<DataProviderKey, List<EventGroupEntry>>
+            ->
+            1 + entries.values.sumOf { it.size }
+          }
+          .build<RequisitionEventsKey, Map<DataProviderKey, List<EventGroupEntry>>>()
+      fun getRequisitionEvents(
+        measurement: InternalMeasurement
+      ): Map<DataProviderKey, List<EventGroupEntry>> {
+        val key =
+          RequisitionEventsKey(measurement.timeInterval, measurement.primitiveReportingSetBasesList)
+        return requisitionEvents.get(key) {
+          groupEventGroupEntriesByDataProvider(measurement, internalPrimitiveReportingSetMap)
         }
       }
+
+      val prepare: suspend (Pair<InternalMeasurement, RunningMetric>) -> PendingCmmsMeasurement =
+        { (internalMeasurement, runningMetric) ->
+          PendingCmmsMeasurement(
+            request =
+              ReportTracing.traceSuspending(
+                spanName = "reporting.measurement.prepare",
+                attributes = measurementCreationTraceAttributes(internalMeasurement, runningMetric),
+              ) {
+                buildCreateMeasurementRequest(
+                    internalMeasurement,
+                    runningMetric,
+                    ::getRequisitionEvents,
+                    preparation.measurementConsumer,
+                    measurementConsumerCreds,
+                    preparation.dataProviderInfoMap,
+                    preparation.measurementConsumerSigningKey,
+                  )
+                  .also { Span.current().setAttribute(ReportTraceAttributes.OUTCOME, "prepared") }
+              },
+            requestMetricFieldPath = runningMetric.requestMetricFieldPath,
+          )
+        }
 
       // Set CMMS measurement IDs.
       val linkageSemaphore = Semaphore(3)
@@ -522,6 +546,26 @@ class MetricsService(
         }
       }
 
+      val writeIds: suspend (List<MeasurementIds>) -> Unit = { ids ->
+        ReportTracing.traceSuspending("reporting.measurement.linkage_batch") {
+          val started = System.nanoTime()
+          linkageSemaphore.withPermit {
+            Span.current()
+              .setAttribute("xmm.queue_wait_ms", (System.nanoTime() - started) / 1e6)
+              .setAttribute("xmm.batch_count", ids.size.toLong())
+            for (batch in ids.chunked(BATCH_SET_CMMS_MEASUREMENT_IDS_LIMIT)) {
+              callBatchSetCmmsMeasurementIdsRpc(batch)
+            }
+          }
+        }
+      }
+      val linker =
+        if (pendingMeasurements.size > kingdomMeasurementCreateBatchSize) {
+          AcknowledgedIdBatcher(writeIds)
+        } else {
+          null
+        }
+
       val batchSize = AtomicInteger(kingdomMeasurementCreateBatchSize)
       val linkAcknowledgedMeasurements: suspend (List<Measurement>) -> Unit = { measurements ->
         // Save before Flow's emission cancellation check can discard an acknowledged response.
@@ -540,17 +584,7 @@ class MetricsService(
         val linked =
           withContext(NonCancellable + GrpcContextElement(Context.current().fork())) {
             withTimeoutOrNull(ACKNOWLEDGED_MEASUREMENT_LINK_TIMEOUT.toMillis()) {
-              ReportTracing.traceSuspending("reporting.measurement.linkage_batch") {
-                val started = System.nanoTime()
-                linkageSemaphore.withPermit {
-                  Span.current()
-                    .setAttribute("xmm.queue_wait_ms", (System.nanoTime() - started) / 1e6)
-                    .setAttribute("xmm.batch_count", ids.size.toLong())
-                  for (batch in ids.chunked(BATCH_SET_CMMS_MEASUREMENT_IDS_LIMIT)) {
-                    callBatchSetCmmsMeasurementIdsRpc(batch)
-                  }
-                }
-              }
+              if (linker == null) writeIds(ids) else linker.save(ids)
             }
           }
         // Restore caller/sibling cancellation before another create, retaining its failure.
@@ -560,10 +594,13 @@ class MetricsService(
             .asRuntimeException()
         }
       }
+      val createStub =
+        measurementsStub.withCallCredentials(measurementConsumerCreds.callCredentials)
       val callBatchCreateMeasurementsRpc: suspend (List<PendingCmmsMeasurement>) -> Unit =
         { items ->
           var linkageFailed = false
           batchCreateCmmsMeasurements(
+              createStub,
               measurementConsumerCreds,
               items,
               batchSize,
@@ -593,15 +630,134 @@ class MetricsService(
             .collect {}
         }
 
-      submitBatchRequests(
-          pendingCmmsMeasurements,
-          kingdomMeasurementCreateBatchSize,
-          callBatchCreateMeasurementsRpc,
-          concurrency = kingdomMeasurementBatchConcurrency,
-        ) { _: Unit ->
-          emptyList<Unit>()
+      dispatchMeasurementCreateBatches(
+        pendingMeasurements,
+        measurementConsumerCreds.resourceKey.toName(),
+        prepare,
+        callBatchCreateMeasurementsRpc,
+      )
+    }
+
+    private suspend fun dispatchMeasurementCreateBatches(
+      pendingMeasurements: List<Pair<InternalMeasurement, RunningMetric>>,
+      parent: String,
+      prepare: suspend (Pair<InternalMeasurement, RunningMetric>) -> PendingCmmsMeasurement,
+      createBatch: suspend (List<PendingCmmsMeasurement>) -> Unit,
+    ) = coroutineScope {
+      val parentBytes =
+        CodedOutputStream.computeStringSize(
+          BatchCreateMeasurementsRequest.PARENT_FIELD_NUMBER,
+          parent,
+        )
+      for (chunk in pendingMeasurements.chunked(kingdomMeasurementCreateBatchSize)) {
+        launch {
+          ReportTracing.traceSuspending("reporting.measurement.prepared_batch") {
+            val started = System.nanoTime()
+            preparingCreateBatches.withPermit {
+              Span.current().setAttribute("xmm.queue_wait_ms", (System.nanoTime() - started) / 1e6)
+              val batch = ArrayList<PendingCmmsMeasurement>(chunk.size)
+              var batchBytes = parentBytes
+              for (item in chunk) {
+                val prepared = prepare(item)
+                val bytes =
+                  CodedOutputStream.computeMessageSize(
+                    BatchCreateMeasurementsRequest.REQUESTS_FIELD_NUMBER,
+                    prepared.request,
+                  )
+                // The slot retains at most a packed request and the next Measurement being
+                // prepared.
+                if (batch.isNotEmpty() && bytes > KINGDOM_CREATE_BATCH_TARGET_BYTES - batchBytes) {
+                  createBatch(batch)
+                  batch.clear()
+                  batchBytes = parentBytes
+                }
+                batch.add(prepared)
+                batchBytes += bytes
+              }
+              if (batch.isNotEmpty()) {
+                createBatch(batch)
+              }
+            }
+          }
         }
-        .collect {}
+      }
+    }
+
+    private data class RequisitionEventsKey(
+      val timeInterval: Interval,
+      val bases: List<InternalReportingSet.PrimitiveReportingSetBasis>,
+    )
+
+    /** Groups IDs from independently acknowledged Kingdom calls within one Metrics RPC. */
+    private class AcknowledgedIdBatcher(private val write: suspend (List<MeasurementIds>) -> Unit) {
+      private class Save(val ids: List<MeasurementIds>) {
+        val done = CompletableDeferred<Unit>()
+      }
+
+      private class Batch(val saves: MutableList<Save>)
+
+      private val mutex = Mutex()
+      private var pending: Batch? = null
+
+      suspend fun save(ids: List<MeasurementIds>) {
+        val save = Save(ids)
+        val owner =
+          mutex.withLock {
+            val active = pending
+            if (active == null) {
+              Batch(mutableListOf(save)).also { pending = it }
+            } else {
+              active.saves.add(save)
+              null
+            }
+          }
+        if (owner != null) {
+          flush(owner)
+        }
+        save.done.await()
+      }
+
+      private suspend fun flush(batch: Batch) {
+        try {
+          // Let already-runnable acknowledgements join without imposing a timer on a lone write.
+          yield()
+          mutex.withLock { pending = null }
+          if (batch.saves.size > 1) {
+            try {
+              write(batch.saves.flatMap { it.ids }.distinct())
+              batch.saves.forEach { it.done.complete(Unit) }
+              return
+            } catch (e: CancellationException) {
+              throw e
+            } catch (_: Exception) {
+              // A failed combined write must not prevent each original acknowledgement from saving
+              // its IDs. Replaying the same IDs is idempotent.
+            }
+          }
+          for (save in batch.saves) {
+            try {
+              write(save.ids)
+              save.done.complete(Unit)
+            } catch (e: CancellationException) {
+              throw e
+            } catch (e: Exception) {
+              save.done.completeExceptionally(e)
+            }
+          }
+        } catch (e: CancellationException) {
+          // The caller's protected linkage timeout can expire before or after the batch detaches.
+          // Report the failure to its waiters and free the slot for later acknowledgements.
+          withContext(NonCancellable) {
+            mutex.withLock { if (pending === batch) pending = null }
+            val failure =
+              Status.DEADLINE_EXCEEDED.withDescription("Timed out linking created measurements.")
+                .withCause(e)
+                .asRuntimeException()
+            batch.saves.forEach { it.done.completeExceptionally(failure) }
+          }
+          throw e
+        }
+      }
     }
 
     private fun measurementCreationTraceAttributes(
@@ -687,13 +843,13 @@ class MetricsService(
      * safe even if Kingdom committed a create before its response was lost.
      */
     private fun batchCreateCmmsMeasurements(
+      createStub: MeasurementsCoroutineStub,
       measurementConsumerCreds: MeasurementConsumerCredentials,
       pendingCmmsMeasurements: List<PendingCmmsMeasurement>,
       batchSize: AtomicInteger,
       onBatchSucceeded: suspend (List<Measurement>) -> Unit,
     ): Flow<List<Measurement>> {
-      return measurementsStub
-        .withCallCredentials(measurementConsumerCreds.callCredentials)
+      return createStub
         .batchResourcesWithAdaptiveBatchSize(
           items = pendingCmmsMeasurements,
           startingBatchSize = minOf(pendingCmmsMeasurements.size, batchSize.get()),
@@ -809,7 +965,7 @@ class MetricsService(
     private suspend fun buildCreateMeasurementRequest(
       internalMeasurement: InternalMeasurement,
       runningMetric: RunningMetric,
-      internalPrimitiveReportingSetMap: Map<String, InternalReportingSet>,
+      getRequisitionEvents: (InternalMeasurement) -> Map<DataProviderKey, List<EventGroupEntry>>,
       measurementConsumer: MeasurementConsumer,
       measurementConsumerCreds: MeasurementConsumerCredentials,
       dataProviderInfoMap: Map<String, DataProviderInfo>,
@@ -833,15 +989,9 @@ class MetricsService(
                 internalMetric,
               )
           } else {
-            val eventGroupEntriesByDataProvider =
-              groupEventGroupEntriesByDataProvider(
-                internalMeasurement,
-                internalPrimitiveReportingSetMap,
-              )
-
             dataProviders +=
               buildDataProviderEntries(
-                eventGroupEntriesByDataProvider,
+                getRequisitionEvents(internalMeasurement),
                 packedMeasurementEncryptionPublicKey,
                 measurementConsumerSigningKey,
                 dataProviderInfoMap,
@@ -1141,25 +1291,24 @@ class MetricsService(
               primitiveReportingSetBasis.externalReportingSetId
             )
 
+          val filters = primitiveReportingSetBasis.filtersList.filter { !it.isNullOrBlank() }
+          val entryValue =
+            RequisitionSpecKt.EventGroupEntryKt.value {
+              collectionInterval = measurement.timeInterval
+              if (filters.isNotEmpty()) {
+                filter = RequisitionSpecKt.eventFilter { expression = buildConjunction(filters) }
+              }
+            }
           internalPrimitiveReportingSet.primitive.eventGroupKeysList.map { internalEventGroupKey ->
             val cmmsEventGroupKey =
               CmmsEventGroupKey(
                 internalEventGroupKey.cmmsDataProviderId,
                 internalEventGroupKey.cmmsEventGroupId,
               )
-            val filtersList = primitiveReportingSetBasis.filtersList.filter { !it.isNullOrBlank() }
-            val filter: String? = if (filtersList.isEmpty()) null else buildConjunction(filtersList)
-
             cmmsEventGroupKey to
               RequisitionSpecKt.eventGroupEntry {
                 key = cmmsEventGroupKey.toName()
-                value =
-                  RequisitionSpecKt.EventGroupEntryKt.value {
-                    collectionInterval = measurement.timeInterval
-                    if (filter != null) {
-                      this.filter = RequisitionSpecKt.eventFilter { expression = filter }
-                    }
-                  }
+                this.value = entryValue
               }
           }
         }
