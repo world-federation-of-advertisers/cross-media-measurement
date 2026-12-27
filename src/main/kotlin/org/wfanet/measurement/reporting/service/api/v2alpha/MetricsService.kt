@@ -399,6 +399,12 @@ class MetricsService(
         getDataProvider(name = key.name, apiAuthenticationKey = key.apiAuthenticationKey)
       }
 
+    private val measurementConsumerCache =
+      Caffeine.newBuilder()
+        .expireAfterWrite(Duration.ofMinutes(1))
+        .maximumSize(128)
+        .build<ResourceNameApiAuthenticationKey, MeasurementConsumer>()
+
     /** Creates CMM public [Measurement]s from a list of [InternalMetric]. */
     suspend fun createCmmsMeasurements(
       runningMetrics: Iterable<RunningMetric>,
@@ -1184,10 +1190,19 @@ class MetricsService(
       measurementConsumerCreds: MeasurementConsumerCredentials
     ): MeasurementConsumer {
       val measurementConsumerName = measurementConsumerCreds.resourceKey.toName()
+      val cacheKey =
+        ResourceNameApiAuthenticationKey(
+          measurementConsumerName,
+          measurementConsumerCreds.callCredentials.apiAuthenticationKey,
+        )
+      measurementConsumerCache.getIfPresent(cacheKey)?.let {
+        return it
+      }
       return try {
         measurementConsumersStub
           .withCallCredentials(measurementConsumerCreds.callCredentials)
           .getMeasurementConsumer(getMeasurementConsumerRequest { name = measurementConsumerName })
+          .also { measurementConsumerCache.put(cacheKey, it) }
       } catch (e: StatusException) {
         throw when (e.status.code) {
             Status.Code.NOT_FOUND ->
