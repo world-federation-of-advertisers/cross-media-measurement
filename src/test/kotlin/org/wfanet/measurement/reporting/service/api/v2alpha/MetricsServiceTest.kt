@@ -81,6 +81,7 @@ import org.junit.runners.JUnit4
 import org.mockito.kotlin.KArgumentCaptor
 import org.mockito.kotlin.any
 import org.mockito.kotlin.argumentCaptor
+import org.mockito.kotlin.atLeastOnce
 import org.mockito.kotlin.doAnswer
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
@@ -4710,10 +4711,14 @@ class MetricsServiceTest {
     // Verify proto argument of internal MeasurementsCoroutineImplBase::batchSetCmmsMeasurementIds
     val batchSetCmmsMeasurementIdsCaptor: KArgumentCaptor<BatchSetCmmsMeasurementIdsRequest> =
       argumentCaptor()
-    verifyBlocking(internalMeasurementsMock, times(21)) {
+    verifyBlocking(internalMeasurementsMock, atLeastOnce()) {
       batchSetCmmsMeasurementIds(batchSetCmmsMeasurementIdsCaptor.capture())
     }
-    assertThat(batchSetCmmsMeasurementIdsCaptor.allValues.flatMap { it.measurementIdsList })
+    val linkageRequests = batchSetCmmsMeasurementIdsCaptor.allValues
+    for (linkageRequest in linkageRequests) {
+      assertThat(linkageRequest.measurementIdsCount).isAtMost(BATCH_SET_CMMS_MEASUREMENT_IDS_LIMIT)
+    }
+    assertThat(linkageRequests.flatMap { it.measurementIdsList })
       .containsExactlyElementsIn(
         measurementsMap.map { (requestId, measurement) ->
           measurementIds {
@@ -6278,9 +6283,28 @@ class MetricsServiceTest {
       assertCreateBatchDispatch(batchCreate = true, batchSize = 7)
     }
 
+  @Test
+  fun `batchCreateMetrics saves individual acknowledgements after a combined linkage write fails`() =
+    runBlocking {
+      assertCreateBatchDispatch(batchCreate = true, batchSize = 7, failCombinedWrite = true)
+    }
+
   @OptIn(ExperimentalCoroutinesApi::class)
-  private suspend fun assertCreateBatchDispatch(batchCreate: Boolean, batchSize: Int) {
+  private suspend fun assertCreateBatchDispatch(
+    batchCreate: Boolean,
+    batchSize: Int,
+    failCombinedWrite: Boolean = false,
+  ) {
     val count = batchSize * 3 + 1
+    if (failCombinedWrite) {
+      whenever(internalMeasurementsMock.batchSetCmmsMeasurementIds(any())).thenAnswer {
+        val linkage = it.arguments[0] as BatchSetCmmsMeasurementIdsRequest
+        if (linkage.measurementIdsCount > batchSize) {
+          throw Status.UNAVAILABLE.asException()
+        }
+        Empty.getDefaultInstance()
+      }
+    }
     val request = pendingMetricWithMeasurements(count)
     whenever(internalMetricsMock.batchCreateMetrics(any()))
       .thenReturn(
@@ -6344,11 +6368,20 @@ class MetricsServiceTest {
     assertThat(batches.flatMap { it.requestsList }.map { it.requestId })
       .containsExactlyElementsIn((0 until count).map { "$it" })
     val links = argumentCaptor<BatchSetCmmsMeasurementIdsRequest>()
-    verifyBlocking(internalMeasurementsMock, times(4)) {
+    verifyBlocking(internalMeasurementsMock, times(if (failCombinedWrite) 5 else 2)) {
       batchSetCmmsMeasurementIds(links.capture())
     }
+    val completedWrites =
+      if (failCombinedWrite) {
+        val (combined, individual) =
+          links.allValues.partition { it.measurementIdsCount > batchSize }
+        assertThat(combined).hasSize(1)
+        individual
+      } else {
+        links.allValues
+      }
     assertThat(
-        links.allValues.flatMap { it.measurementIdsList }.map { it.cmmsCreateMeasurementRequestId }
+        completedWrites.flatMap { it.measurementIdsList }.map { it.cmmsCreateMeasurementRequestId }
       )
       .containsExactlyElementsIn((0 until count).map { "$it" })
   }
