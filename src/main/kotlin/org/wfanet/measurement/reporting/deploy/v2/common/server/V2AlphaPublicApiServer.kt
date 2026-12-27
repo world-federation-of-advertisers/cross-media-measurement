@@ -49,6 +49,7 @@ import org.wfanet.measurement.common.commandLineMain
 import org.wfanet.measurement.common.crypto.SigningCerts
 import org.wfanet.measurement.common.grpc.CommonServer
 import org.wfanet.measurement.common.grpc.InProcessServersMethods.startInProcessServerWithService
+import org.wfanet.measurement.common.grpc.JsonServiceConfig
 import org.wfanet.measurement.common.grpc.ServiceFlags
 import org.wfanet.measurement.common.grpc.buildMutualTlsChannel
 import org.wfanet.measurement.common.grpc.withInterceptor
@@ -129,6 +130,8 @@ private object V2AlphaPublicApiServer {
           reportingApiServerFlags.internalApiFlags.target,
           clientCerts,
           reportingApiServerFlags.internalApiFlags.certHost,
+          defaultServiceConfig =
+            JsonServiceConfig("""{"loadBalancingConfig":[{"round_robin":{}}]}"""),
         )
         .withVerboseLogging(reportingApiServerFlags.debugVerboseGrpcClientLogging)
 
