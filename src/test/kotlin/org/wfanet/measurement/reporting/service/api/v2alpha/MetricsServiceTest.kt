@@ -81,6 +81,7 @@ import org.junit.runners.JUnit4
 import org.mockito.kotlin.KArgumentCaptor
 import org.mockito.kotlin.any
 import org.mockito.kotlin.argumentCaptor
+import org.mockito.kotlin.atLeastOnce
 import org.mockito.kotlin.doAnswer
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
@@ -4710,10 +4711,14 @@ class MetricsServiceTest {
     // Verify proto argument of internal MeasurementsCoroutineImplBase::batchSetCmmsMeasurementIds
     val batchSetCmmsMeasurementIdsCaptor: KArgumentCaptor<BatchSetCmmsMeasurementIdsRequest> =
       argumentCaptor()
-    verifyBlocking(internalMeasurementsMock, times(21)) {
+    verifyBlocking(internalMeasurementsMock, atLeastOnce()) {
       batchSetCmmsMeasurementIds(batchSetCmmsMeasurementIdsCaptor.capture())
     }
-    assertThat(batchSetCmmsMeasurementIdsCaptor.allValues.flatMap { it.measurementIdsList })
+    val linkageRequests = batchSetCmmsMeasurementIdsCaptor.allValues
+    for (linkageRequest in linkageRequests) {
+      assertThat(linkageRequest.measurementIdsCount).isAtMost(BATCH_SET_CMMS_MEASUREMENT_IDS_LIMIT)
+    }
+    assertThat(linkageRequests.flatMap { it.measurementIdsList })
       .containsExactlyElementsIn(
         measurementsMap.map { (requestId, measurement) ->
           measurementIds {
