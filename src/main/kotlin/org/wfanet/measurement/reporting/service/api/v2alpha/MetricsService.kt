@@ -63,7 +63,6 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.asFlow
@@ -80,6 +79,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.yield
 import org.jetbrains.annotations.BlockingExecutor
 import org.jetbrains.annotations.NonBlockingExecutor
 import org.wfanet.measurement.access.client.v1alpha.Authorization
@@ -263,7 +263,6 @@ private const val BATCH_KINGDOM_MEASUREMENTS_LIMIT = 50
 private const val KINGDOM_CREATE_BATCH_TARGET_BYTES = 3 * 1024 * 1024
 private const val BATCH_GET_REPORTING_SETS_LIMIT = 1000
 private const val BATCH_SET_CMMS_MEASUREMENT_IDS_LIMIT = 1000
-private const val ACKNOWLEDGED_ID_BATCH_WINDOW_MILLIS = 5L
 private val ACKNOWLEDGED_MEASUREMENT_LINK_TIMEOUT = Duration.ofSeconds(30)
 private const val BATCH_SET_MEASUREMENT_RESULTS_LIMIT = 1000
 private const val BATCH_SET_MEASUREMENT_FAILURES_LIMIT = 1000
@@ -713,7 +712,8 @@ class MetricsService(
 
       private suspend fun flush(batch: Batch) {
         try {
-          delay(ACKNOWLEDGED_ID_BATCH_WINDOW_MILLIS)
+          // Let already-runnable acknowledgements join without imposing a timer on a lone write.
+          yield()
           mutex.withLock { pending = null }
           if (batch.saves.size > 1) {
             try {
