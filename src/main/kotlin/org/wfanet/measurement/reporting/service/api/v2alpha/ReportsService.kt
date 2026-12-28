@@ -478,10 +478,12 @@ class ReportsService(
     authorization.check(request.parent, Permission.CREATE)
 
     val externalIdToMetricCalculationSpecMap: Map<String, InternalMetricCalculationSpec> =
-      createExternalIdToMetricCalculationSpecMap(
-        parentKey.measurementConsumerId,
-        externalMetricCalculationSpecIds,
-      )
+      ReportTracing.traceSuspending("reporting.report.read_metric_specs") {
+        createExternalIdToMetricCalculationSpecMap(
+          parentKey.measurementConsumerId,
+          externalMetricCalculationSpecIds,
+        )
+      }
 
     // Build an internal CreateReportRequest.
     //  The internal report in CreateReportRequest has several
@@ -495,7 +497,9 @@ class ReportsService(
     //  request IDs, the external metric IDs will also be filled.
     val internalReport =
       try {
-        internalReportsStub.createReport(internalCreateReportRequest)
+        ReportTracing.traceSuspending("reporting.report.persist") {
+          internalReportsStub.createReport(internalCreateReportRequest)
+        }
       } catch (e: StatusException) {
         throw when (e.status.code) {
             Status.Code.DEADLINE_EXCEEDED ->

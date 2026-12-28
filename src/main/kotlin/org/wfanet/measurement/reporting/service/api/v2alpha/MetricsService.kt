@@ -2426,14 +2426,17 @@ class MetricsService(
 
     val internalMetrics =
       try {
-        internalMetricsStub
-          .batchCreateMetrics(
-            internalBatchCreateMetricsRequest {
-              cmmsMeasurementConsumerId = parentKey.measurementConsumerId
-              requests += internalCreateMetricRequests
-            }
-          )
-          .metricsList
+        ReportTracing.traceSuspending("reporting.metric.persist_batch") {
+          Span.current().setAttribute("xmm.batch_count", internalCreateMetricRequests.size.toLong())
+          internalMetricsStub
+            .batchCreateMetrics(
+              internalBatchCreateMetricsRequest {
+                cmmsMeasurementConsumerId = parentKey.measurementConsumerId
+                requests += internalCreateMetricRequests
+              }
+            )
+            .metricsList
+        }
       } catch (e: StatusException) {
         throw when (e.status.code) {
             Status.Code.NOT_FOUND ->
@@ -2681,24 +2684,21 @@ class MetricsService(
     measurementConsumerId: String,
     internalReportingSetsList: Collection<InternalReportingSet>,
   ): Map<String, InternalReportingSet> {
-    // Gets all external IDs of primitive reporting sets from the metric list.
-    val externalPrimitiveReportingSetIds: Flow<String> = flow {
-      buildSet {
-        for (internalReportingSet in internalReportingSetsList) {
-          for (weightedSubsetUnion in internalReportingSet.weightedSubsetUnionsList) {
-            for (primitiveReportingSetBasis in weightedSubsetUnion.primitiveReportingSetBasesList) {
-              // Checks if the set already contains the ID
-              if (!contains(primitiveReportingSetBasis.externalReportingSetId)) {
-                // If the set doesn't contain the ID, emit it and add it to the set so it won't
-                // get emitted again.
-                emit(primitiveReportingSetBasis.externalReportingSetId)
-                add(primitiveReportingSetBasis.externalReportingSetId)
-              }
-            }
+    val primitiveIds = buildSet {
+      for (reportingSet in internalReportingSetsList) {
+        for (union in reportingSet.weightedSubsetUnionsList) {
+          for (basis in union.primitiveReportingSetBasesList) {
+            add(basis.externalReportingSetId)
           }
         }
       }
     }
+    // A Metric may reference a primitive set directly. Its EventGroups came back with the
+    // initial lookup, so only read the primitive sets we have not resolved yet.
+    val resolved =
+      internalReportingSetsList
+        .filter { it.hasPrimitive() && it.externalReportingSetId in primitiveIds }
+        .associateBy { it.externalReportingSetId }
 
     val callBatchGetInternalReportingSetsRpc:
       suspend (List<String>) -> BatchGetReportingSetsResponse =
@@ -2707,11 +2707,9 @@ class MetricsService(
       }
 
     return buildMap {
-      // externalPrimitiveReportingSetIds is deduplicated above and bounded by distinct primitive
-      // (single-DataProvider) ReportingSet count, not Metric count, so this is small regardless
-      // of report size for the same reason as the BATCH_GET_REPORTING_SETS_LIMIT call above.
+      putAll(resolved)
       submitBatchRequests(
-          externalPrimitiveReportingSetIds,
+          primitiveIds.filterNot { it in resolved }.asFlow(),
           BATCH_GET_REPORTING_SETS_LIMIT,
           callBatchGetInternalReportingSetsRpc,
           concurrency = 3,
@@ -2762,12 +2760,16 @@ class MetricsService(
     externalReportingSetIds: List<String>,
   ): BatchGetReportingSetsResponse {
     return try {
-      internalReportingSetsStub.batchGetReportingSets(
-        batchGetReportingSetsRequest {
-          this.cmmsMeasurementConsumerId = cmmsMeasurementConsumerId
-          this.externalReportingSetIds += externalReportingSetIds
-        }
-      )
+      ReportTracing.traceSuspending("reporting.metric.read_reporting_sets") {
+        Span.current()
+          .setAttribute("xmm.reporting_set_count", externalReportingSetIds.size.toLong())
+        internalReportingSetsStub.batchGetReportingSets(
+          batchGetReportingSetsRequest {
+            this.cmmsMeasurementConsumerId = cmmsMeasurementConsumerId
+            this.externalReportingSetIds += externalReportingSetIds
+          }
+        )
+      }
     } catch (e: StatusException) {
       throw Exception("Unable to retrieve ReportingSets using the provided names.", e)
     }

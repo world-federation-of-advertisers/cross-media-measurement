@@ -4525,6 +4525,8 @@ class MetricsServiceTest {
 
     withPrincipalAndScopes(PRINCIPAL, SCOPES) { runBlocking { service.createMetric(request) } }
 
+    verifyBlocking(internalReportingSetsMock) { batchGetReportingSets(any()) }
+
     // Verify proto argument of MeasurementsCoroutineImplBase::batchCreateMeasurements
     val measurementsCaptor: KArgumentCaptor<BatchCreateMeasurementsRequest> = argumentCaptor()
     verifyBlocking(measurementsMock, times(1)) {
