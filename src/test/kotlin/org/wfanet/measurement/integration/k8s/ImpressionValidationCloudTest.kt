@@ -233,10 +233,11 @@ class ImpressionValidationCloudTest {
       val page = retryKingdom {
         measurements
           .withDeadlineAfter(RPC_DEADLINE_SECONDS, TimeUnit.SECONDS)
+          .withMaxInboundMessageSize(MAX_MEASUREMENTS_PAGE_BYTES)
           .listMeasurements(
             listMeasurementsRequest {
               parent = CONFIG.measurementConsumer
-              pageSize = 100
+              pageSize = MEASUREMENTS_PAGE_SIZE
               this.pageToken = pageToken
               filter = ListMeasurementsRequestKt.filter { updatedAfter = startTime.toProtoTime() }
             }
@@ -456,6 +457,12 @@ class ImpressionValidationCloudTest {
     /** A filter of only event template presence checks, as the AMI filter is. */
     private val MEDIA_PRESENCE_ONLY =
       Regex("""^[\s(]*\w+\s*!=\s*null[\s)]*(\|\|[\s(]*\w+\s*!=\s*null[\s)]*)*$""")
+    /**
+     * Measurements of the other suites running alongside this one share the measurement consumer
+     * and can be large, so pages stay small.
+     */
+    private const val MEASUREMENTS_PAGE_SIZE = 10
+    private const val MAX_MEASUREMENTS_PAGE_BYTES = 32 * 1024 * 1024
     private val KINGDOM_PAGE_INTERVAL = 1.seconds
     private val REPORT_POLL_INTERVAL = 30.seconds
     private val TEST_TIMEOUT = 150.minutes
