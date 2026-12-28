@@ -487,7 +487,7 @@ http_file(
     dev_dependency = True,
     downloaded_file_path = "meta-impression-query.jar",
     sha256 = "64f0de566aaea96197a33c0d84ddfe826004a9a22da4dcf3568cf62b233f8ece",
-    url = "https://maven.pkg.github.com/world-federation-of-advertisers/edp-components/org/wfanet/measurement/edpcomponents/meta/meta-impression-query/0.4.0/meta-impression-query-0.4.0.jar",
+    url = "https://maven.pkg.github.com/world-federation-of-advertisers/edp-components/org/wfanet/measurement/edpcomponents/meta/meta-impression-query/0.5.0/meta-impression-query-0.5.0.jar",
 )
 
 # Fake Meta Graph API for the same test, published by edp-components next to the function JAR.
@@ -495,10 +495,8 @@ http_file(
     name = "meta_impression_query_testing_jar",
     dev_dependency = True,
     downloaded_file_path = "meta-impression-query-testing.jar",
-    # DO_NOT_SUBMIT: Pin the edp-components release that first publishes this artifact, and move
-    # the function JAR above to the same release.
     sha256 = "cb7e680686c48aca0f00d761d76e673e489b8c446940f20983ee3c0f422507f7",
-    url = "https://maven.pkg.github.com/world-federation-of-advertisers/edp-components/org/wfanet/measurement/edpcomponents/meta/meta-impression-query-testing/0.0.0-1dba2eb999ac/meta-impression-query-testing-0.0.0-1dba2eb999ac.jar",
+    url = "https://maven.pkg.github.com/world-federation-of-advertisers/edp-components/org/wfanet/measurement/edpcomponents/meta/meta-impression-query-testing/0.5.0/meta-impression-query-testing-0.5.0.jar",
 )
 
 # Force use of newer version of boringssl.
