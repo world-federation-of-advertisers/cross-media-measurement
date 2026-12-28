@@ -647,7 +647,7 @@ class RequisitionFulfillmentServiceTest {
             publicRequisition,
             0L,
             frequencyVector,
-            FULFILLMENT_DETAILS,
+            FULFILLMENT_SPEC,
           )
           .toList()
       // The same Requisition as the Herald stores it: a TrusTEE v2 Requisition is keyed by ID
@@ -704,7 +704,7 @@ class RequisitionFulfillmentServiceTest {
                         dataFormat =
                           RequisitionDetails.RequisitionProtocol.TrusTee.DataFormat.FREQUENCY_VECTOR
                       }
-                    fulfillmentDetails = FULFILLMENT_DETAILS.toByteString()
+                    fulfillmentSpec = FULFILLMENT_SPEC.toByteString()
                     dataProviderResourceId = DATA_PROVIDER_API_ID
                   }
               }

@@ -43,13 +43,13 @@ import org.wfanet.measurement.api.v2alpha.MeasurementConsumerCertificateKey
 import org.wfanet.measurement.api.v2alpha.MeasurementKey
 import org.wfanet.measurement.api.v2alpha.MeasurementKt
 import org.wfanet.measurement.api.v2alpha.MeasurementKt.DataProviderEntryKt
-import org.wfanet.measurement.api.v2alpha.MeasurementKt.MultimeasurementKt
-import org.wfanet.measurement.api.v2alpha.MeasurementKt.ResultKt.MultimeasurementResultKt
-import org.wfanet.measurement.api.v2alpha.MeasurementKt.ResultKt.MultimeasurementResultKt.QueryResultKt
-import org.wfanet.measurement.api.v2alpha.MeasurementKt.ResultKt.multimeasurementResult
+import org.wfanet.measurement.api.v2alpha.MeasurementKt.MultiMeasurementKt
+import org.wfanet.measurement.api.v2alpha.MeasurementKt.ResultKt.MultiMeasurementResultKt
+import org.wfanet.measurement.api.v2alpha.MeasurementKt.ResultKt.MultiMeasurementResultKt.QueryResultKt
+import org.wfanet.measurement.api.v2alpha.MeasurementKt.ResultKt.multiMeasurementResult
 import org.wfanet.measurement.api.v2alpha.MeasurementKt.dataProviderEntry
 import org.wfanet.measurement.api.v2alpha.MeasurementKt.failure
-import org.wfanet.measurement.api.v2alpha.MeasurementKt.multimeasurement
+import org.wfanet.measurement.api.v2alpha.MeasurementKt.multiMeasurement
 import org.wfanet.measurement.api.v2alpha.MeasurementKt.resultOutput
 import org.wfanet.measurement.api.v2alpha.MeasurementSpec
 import org.wfanet.measurement.api.v2alpha.ModelLine
@@ -1046,7 +1046,7 @@ fun InternalMeasurement.toMeasurement(): Measurement {
         when (apiVersion) {
           Version.V2_ALPHA -> MeasurementSpec.parseFrom(source.details.measurementSpec)
         }
-      multimeasurement = source.toMultimeasurement()
+      multiMeasurement = source.toMultimeasurement()
       protocolConfig =
         source.details.protocolConfig.toProtocolConfig(
           unsignedMeasurementSpec.measurementTypeCase,
@@ -1083,7 +1083,7 @@ fun InternalMeasurement.toMeasurement(): Measurement {
           return@map resultOutput {
             result =
               MeasurementKt.result {
-                multimeasurementResult = it.multimeasurementResult.toMultimeasurementResult()
+                multiMeasurementResult = it.multimeasurementResult.toMultimeasurementResult()
               }
           }
         }
@@ -1125,21 +1125,21 @@ fun InternalMeasurement.toMeasurement(): Measurement {
 }
 
 /**
- * Builds a public [Measurement.Multimeasurement] from the vectors and queries of this internal
+ * Builds a public [Measurement.MultiMeasurement] from the vectors and queries of this internal
  * multimeasurement.
  */
-private fun InternalMeasurement.toMultimeasurement(): Measurement.Multimeasurement {
+private fun InternalMeasurement.toMultimeasurement(): Measurement.MultiMeasurement {
   val source = this
-  return multimeasurement {
+  return multiMeasurement {
     val vectorsByDataProvider: Map<Long, List<InternalMeasurement.MultimeasurementVector>> =
       source.multimeasurementVectorsList.groupBy { it.externalDataProviderId }
     for ((externalDataProviderId, internalVectors) in vectorsByDataProvider) {
       dataProviderVectors +=
-        MultimeasurementKt.dataProviderVectors {
+        MultiMeasurementKt.dataProviderVectors {
           dataProvider = DataProviderKey(externalIdToApiId(externalDataProviderId)).toName()
           for (internalVector in internalVectors) {
             vectors +=
-              MultimeasurementKt.vector {
+              MultiMeasurementKt.vector {
                 index = internalVector.index
                 requisitionSpec = RequisitionSpec.parseFrom(internalVector.requisitionSpec)
               }
@@ -1174,7 +1174,7 @@ fun Measurement.toInternalMultimeasurement(
       apiVersion = Version.V2_ALPHA.string
       measurementSpec = source.unsignedMeasurementSpec.toByteString()
       protocolConfig = internalProtocolConfig
-      queries += source.multimeasurement.queriesList.map { it.toInternal() }
+      queries += source.multiMeasurement.queriesList.map { it.toInternal() }
       modelLine = internalModelLineKey {
         externalModelProviderId = apiIdToExternalId(modelLineKey.modelProviderId)
         externalModelSuiteId = apiIdToExternalId(modelLineKey.modelSuiteId)
@@ -1609,12 +1609,12 @@ private fun InternalPopulationAttributeValue.toPopulationAttributeValue():
 
 /** Converts this [InternalMultimeasurementResult] to a public `MultimeasurementResult`. */
 fun InternalMultimeasurementResult.toMultimeasurementResult():
-  Measurement.Result.MultimeasurementResult {
+  Measurement.Result.MultiMeasurementResult {
   val source = this
-  return multimeasurementResult {
+  return multiMeasurementResult {
     queryResults +=
       source.queryResultsList.map { queryResult ->
-        MultimeasurementResultKt.queryResult {
+        MultiMeasurementResultKt.queryResult {
           queryId = queryResult.queryId
           groupingPaths += queryResult.groupingPathsList
           maxFrequency = queryResult.maxFrequency
@@ -1628,7 +1628,7 @@ fun InternalMultimeasurementResult.toMultimeasurementResult():
 }
 
 private fun InternalMultimeasurementResult.QueryResult.Cell.toCell():
-  Measurement.Result.MultimeasurementResult.QueryResult.Cell {
+  Measurement.Result.MultiMeasurementResult.QueryResult.Cell {
   val source = this
   return QueryResultKt.cell {
     attributeValues += source.attributeValuesList.map { it.toPopulationAttributeValue() }

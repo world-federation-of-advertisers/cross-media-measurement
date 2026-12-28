@@ -820,17 +820,17 @@ abstract class MeasurementConsumerSimulator(
       measurement = measurement {
         measurementConsumerCertificate = measurementConsumer.certificate
         unsignedMeasurementSpec = measurementSpec
-        multimeasurement =
-          MeasurementKt.multimeasurement {
+        multiMeasurement =
+          MeasurementKt.multiMeasurement {
             val indexedVectorsByDataProvider: Map<String, List<IndexedValue<RequisitionInfo>>> =
               vectorRequisitions.withIndex().groupBy { it.value.dataProviderEntry.key }
             for ((dataProviderName, indexedVectors) in indexedVectorsByDataProvider) {
               dataProviderVectors +=
-                MeasurementKt.MultimeasurementKt.dataProviderVectors {
+                MeasurementKt.MultiMeasurementKt.dataProviderVectors {
                   dataProvider = dataProviderName
                   for ((index, requisitionInfo) in indexedVectors) {
                     vectors +=
-                      MeasurementKt.MultimeasurementKt.vector {
+                      MeasurementKt.MultiMeasurementKt.vector {
                         this.index = index
                         requisitionSpec = requisitionInfo.requisitionSpec
                       }
@@ -878,8 +878,8 @@ abstract class MeasurementConsumerSimulator(
       }
     assertThat(succeeded.protocolConfig.protocolsList.map { it.protocolCase })
       .containsExactly(ProtocolConfig.Protocol.ProtocolCase.TRUS_TEE_V2)
-    val queryResultsById: Map<String, Measurement.Result.MultimeasurementResult.QueryResult> =
-      succeeded.resultsList.single().result.multimeasurementResult.queryResultsList.associateBy {
+    val queryResultsById: Map<String, Measurement.Result.MultiMeasurementResult.QueryResult> =
+      succeeded.resultsList.single().result.multiMeasurementResult.queryResultsList.associateBy {
         it.queryId
       }
 

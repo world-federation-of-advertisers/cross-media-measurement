@@ -452,7 +452,7 @@ class EntityKeyReportTest(
       assertThat(measurement.state).isEqualTo(Measurement.State.SUCCEEDED)
       assertThat(measurement.protocolConfig.protocolsList.map { it.protocolCase })
         .containsExactly(ProtocolCase.TRUS_TEE_V2)
-      assertThat(measurement.multimeasurement.dataProviderVectorsList.map { it.dataProvider })
+      assertThat(measurement.multiMeasurement.dataProviderVectorsList.map { it.dataProvider })
         .containsExactlyElementsIn(scenario.dataProviders.map { it.name })
     }
     val samplingWidths: Set<Float> =

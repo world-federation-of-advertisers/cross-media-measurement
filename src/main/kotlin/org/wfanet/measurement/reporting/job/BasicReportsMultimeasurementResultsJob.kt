@@ -162,9 +162,9 @@ class BasicReportsMultimeasurementResultsJob(
       mutableMapOf<Pair<ReportingSetResult.Dimension, Date>, Date>()
 
     for ((reportComputation, measurement) in computedMeasurements) {
-      val queryResultsById: Map<String, Measurement.Result.MultimeasurementResult.QueryResult> =
+      val queryResultsById: Map<String, Measurement.Result.MultiMeasurementResult.QueryResult> =
         measurement.resultsList
-          .flatMap { it.result.multimeasurementResult.queryResultsList }
+          .flatMap { it.result.multiMeasurementResult.queryResultsList }
           .associateBy { it.queryId }
 
       for (mapping in reportComputation.mappingsList) {
@@ -185,7 +185,7 @@ class BasicReportsMultimeasurementResultsJob(
             ResultGroupQueryMapping.SlotCase.SLOT_NOT_SET ->
               throw InvalidMultimeasurementResultException("Query ${mapping.queryId} has no slot")
           }
-        val queryResult: Measurement.Result.MultimeasurementResult.QueryResult =
+        val queryResult: Measurement.Result.MultiMeasurementResult.QueryResult =
           queryResultsById[mapping.queryId]
             ?: throw InvalidMultimeasurementResultException(
               "Measurement ${measurement.name} has no result for query ${mapping.queryId}"
@@ -314,8 +314,8 @@ class BasicReportsMultimeasurementResultsJob(
      * enum value the cell takes for it.
      */
     private fun buildGrouping(
-      queryResult: Measurement.Result.MultimeasurementResult.QueryResult,
-      cell: Measurement.Result.MultimeasurementResult.QueryResult.Cell,
+      queryResult: Measurement.Result.MultiMeasurementResult.QueryResult,
+      cell: Measurement.Result.MultiMeasurementResult.QueryResult.Cell,
     ): ReportingSetResult.Dimension.Grouping {
       if (cell.attributeValuesCount != queryResult.groupingPathsCount) {
         throw InvalidMultimeasurementResultException(
@@ -337,7 +337,7 @@ class BasicReportsMultimeasurementResultsJob(
       }
     }
 
-    private fun Measurement.Result.MultimeasurementResult.QueryResult.Cell.toNoisyMetricSet():
+    private fun Measurement.Result.MultiMeasurementResult.QueryResult.Cell.toNoisyMetricSet():
       NoisyMetricSet {
       val source = this
       return ReportingSetResultKt.ReportingWindowResultKt.NoisyReportResultValuesKt.noisyMetricSet {

@@ -357,8 +357,8 @@ class BasicReportsMeasurementsJob(
               reportInterval = basicReport.reportInterval()
             }
         }
-        multimeasurement =
-          Measurement.Multimeasurement.parseFrom(reportComputation.multimeasurement)
+        multiMeasurement =
+          Measurement.MultiMeasurement.parseFrom(reportComputation.multimeasurement)
             .withRequisitionSpecKeys(measurementPublicKey)
         measurementReferenceId = requestId
       }
@@ -371,9 +371,9 @@ class BasicReportsMeasurementsJob(
    *
    * A multimeasurement `RequisitionSpec` is plaintext, so it has no nonce.
    */
-  private fun Measurement.Multimeasurement.withRequisitionSpecKeys(
+  private fun Measurement.MultiMeasurement.withRequisitionSpecKeys(
     measurementPublicKey: ProtoAny
-  ): Measurement.Multimeasurement {
+  ): Measurement.MultiMeasurement {
     val source = this
     return source.copy {
       dataProviderVectors.clear()

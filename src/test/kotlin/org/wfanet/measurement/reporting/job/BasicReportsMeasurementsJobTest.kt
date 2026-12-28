@@ -653,13 +653,13 @@ class BasicReportsMeasurementsJobTest {
       endTime = Instant.parse("2026-01-08T13:00:00Z").toProtoTime()
     }
 
-    private val MULTIMEASUREMENT: Measurement.Multimeasurement =
-      MeasurementKt.multimeasurement {
+    private val MULTIMEASUREMENT: Measurement.MultiMeasurement =
+      MeasurementKt.multiMeasurement {
         dataProviderVectors +=
-          MeasurementKt.MultimeasurementKt.dataProviderVectors {
+          MeasurementKt.MultiMeasurementKt.dataProviderVectors {
             dataProvider = "dataProviders/dp1"
             vectors +=
-              MeasurementKt.MultimeasurementKt.vector {
+              MeasurementKt.MultiMeasurementKt.vector {
                 index = 0
                 requisitionSpec = requisitionSpec {}
               }

@@ -840,15 +840,15 @@ class MeasurementsService(
     measurementSpec.validate("$measurementFieldPath.unsigned_measurement_spec")
     measurementSpec.validateReportingMetadata(parentKey)
 
-    grpcRequire(measurement.hasMultimeasurement()) {
-      "$measurementFieldPath.multimeasurement is unspecified"
+    grpcRequire(measurement.hasMultiMeasurement()) {
+      "$measurementFieldPath.multi_measurement is unspecified"
     }
     val multimeasurementVectors: List<InternalMeasurement.MultimeasurementVector> =
-      measurement.multimeasurement.toValidatedInternalVectors(
-        "$measurementFieldPath.multimeasurement"
+      measurement.multiMeasurement.toValidatedInternalVectors(
+        "$measurementFieldPath.multi_measurement"
       )
-    grpcRequire(measurement.multimeasurement.queriesList.isNotEmpty()) {
-      "$measurementFieldPath.multimeasurement.queries is empty"
+    grpcRequire(measurement.multiMeasurement.queriesList.isNotEmpty()) {
+      "$measurementFieldPath.multi_measurement.queries is empty"
     }
     // TODO(world-federation-of-advertisers/cross-media-measurement#5244): Reject queries with VID
     // filter reach clauses, which the TrusTEE v2 Mill does not support, before creating
@@ -937,13 +937,13 @@ class MeasurementsService(
 
 /** Whether this [Measurement] is a multimeasurement. */
 private val Measurement.isMultimeasurement: Boolean
-  get() = hasUnsignedMeasurementSpec() || hasMultimeasurement()
+  get() = hasUnsignedMeasurementSpec() || hasMultiMeasurement()
 
 /** Resource names of the `DataProvider`s this [Measurement] names, possibly with duplicates. */
 private val Measurement.dataProviderNames: List<String>
   get() =
     if (isMultimeasurement) {
-      multimeasurement.dataProviderVectorsList.map { it.dataProvider }
+      multiMeasurement.dataProviderVectorsList.map { it.dataProvider }
     } else {
       dataProvidersList.map { it.key }
     }
@@ -955,10 +955,10 @@ private val Measurement.effectiveMeasurementSpec: MeasurementSpec
     else measurementSpec.unpack<MeasurementSpec>()
 
 /**
- * Validates this [Measurement.Multimeasurement]'s `data_provider_vectors` and converts them to
+ * Validates this [Measurement.MultiMeasurement]'s `data_provider_vectors` and converts them to
  * internal vectors.
  */
-private fun Measurement.Multimeasurement.toValidatedInternalVectors(
+private fun Measurement.MultiMeasurement.toValidatedInternalVectors(
   fieldPath: String
 ): List<InternalMeasurement.MultimeasurementVector> {
   grpcRequire(dataProviderVectorsList.isNotEmpty()) { "$fieldPath.data_provider_vectors is empty" }

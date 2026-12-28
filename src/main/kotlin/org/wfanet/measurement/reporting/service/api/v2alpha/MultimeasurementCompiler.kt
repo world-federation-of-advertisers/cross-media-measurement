@@ -203,7 +203,7 @@ class MultimeasurementCompiler(
         compile(reportingUnitSpecIndexes.associateWith { "" }, componentUnions.associateWith { "" })
       for (reportComputation in reportComputations) {
         val queries: List<Query> =
-          Measurement.Multimeasurement.parseFrom(reportComputation.multimeasurement).queriesList
+          Measurement.MultiMeasurement.parseFrom(reportComputation.multimeasurement).queriesList
         require(queries.size <= maxQueries) {
           "BasicReport compiles into a multimeasurement of ${queries.size} queries, over the " +
             "limit of $maxQueries. Use fewer windows, groupings or ResultGroupSpecs."
@@ -669,17 +669,17 @@ class MultimeasurementCompiler(
       }
     }
 
-    fun buildMultimeasurement(): Measurement.Multimeasurement {
+    fun buildMultimeasurement(): Measurement.MultiMeasurement {
       val vectorsByDataProvider: Map<String, List<Map.Entry<VectorKey, Int>>> =
         indexesByVector.entries.groupBy { it.key.dataProvider }
-      return MeasurementKt.multimeasurement {
+      return MeasurementKt.multiMeasurement {
         for ((dataProvider, entries) in vectorsByDataProvider) {
           dataProviderVectors +=
-            MeasurementKt.MultimeasurementKt.dataProviderVectors {
+            MeasurementKt.MultiMeasurementKt.dataProviderVectors {
               this.dataProvider = dataProvider
               for ((key, index) in entries) {
                 vectors +=
-                  MeasurementKt.MultimeasurementKt.vector {
+                  MeasurementKt.MultiMeasurementKt.vector {
                     this.index = index
                     requisitionSpec = buildRequisitionSpec(key)
                   }

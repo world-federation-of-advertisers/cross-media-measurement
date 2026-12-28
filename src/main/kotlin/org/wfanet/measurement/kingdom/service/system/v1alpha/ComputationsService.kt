@@ -210,8 +210,8 @@ class ComputationsService(
           .withDescription("result is not a serialized Result")
           .asRuntimeException()
       }
-    grpcRequire(parsedResult.hasMultimeasurementResult()) {
-      "result must have a multimeasurement_result for a TrusTEE v2 Computation"
+    grpcRequire(parsedResult.hasMultiMeasurementResult()) {
+      "result must have a multi_measurement_result for a TrusTEE v2 Computation"
     }
 
     return setMeasurementResultRequest {
@@ -219,7 +219,7 @@ class ComputationsService(
       externalAggregatorDuchyId = authenticatedDuchy.id
       multimeasurementResult =
         try {
-          parsedResult.multimeasurementResult.toInternal()
+          parsedResult.multiMeasurementResult.toInternal()
         } catch (e: IllegalArgumentException) {
           throw Status.INVALID_ARGUMENT.withCause(e).withDescription(e.message).asRuntimeException()
         }
