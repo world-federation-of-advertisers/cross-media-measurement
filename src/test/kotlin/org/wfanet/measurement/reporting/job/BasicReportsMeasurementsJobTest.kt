@@ -706,7 +706,7 @@ class BasicReportsMeasurementsJobTest {
               reportInterval = REPORT_INTERVAL
             }
         }
-        multimeasurement =
+        multiMeasurement =
           MULTIMEASUREMENT.copy {
             dataProviderVectors[0] =
               dataProviderVectors[0].copy {

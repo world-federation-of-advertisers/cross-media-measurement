@@ -1050,7 +1050,7 @@ fun InternalMeasurement.toMeasurement(): Measurement {
       protocolConfig =
         source.details.protocolConfig.toProtocolConfig(
           unsignedMeasurementSpec.measurementTypeCase,
-          multimeasurement.dataProviderVectorsCount,
+          multiMeasurement.dataProviderVectorsCount,
         )
     } else {
       measurementSpec = signedMessage {

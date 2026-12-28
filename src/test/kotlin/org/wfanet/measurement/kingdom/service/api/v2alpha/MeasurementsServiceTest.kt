@@ -1264,8 +1264,8 @@ class MeasurementsServiceTest {
       parent = MEASUREMENT_CONSUMER_NAME
       measurement =
         MULTIMEASUREMENT.copy {
-          multimeasurement =
-            multimeasurement.copy {
+          multiMeasurement =
+            multiMeasurement.copy {
               dataProviderVectors[1] =
                 dataProviderVectors[1].copy { vectors[0] = vectors[0].copy { index = 3 } }
             }
@@ -1291,8 +1291,8 @@ class MeasurementsServiceTest {
       parent = MEASUREMENT_CONSUMER_NAME
       measurement =
         MULTIMEASUREMENT.copy {
-          multimeasurement =
-            multimeasurement.copy {
+          multiMeasurement =
+            multiMeasurement.copy {
               dataProviderVectors[1] =
                 dataProviderVectors[1].copy { dataProvider = firstDataProvider }
             }
