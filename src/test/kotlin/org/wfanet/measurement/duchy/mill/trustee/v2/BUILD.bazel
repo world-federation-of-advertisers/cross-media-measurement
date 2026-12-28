@@ -47,6 +47,7 @@ kt_jvm_library(
     name = "hash_rank_subpopulation_index_test",
     srcs = ["HashRankSubpopulationIndexTest.kt"],
     deps = [
+        "//src/main/kotlin/org/wfanet/measurement/computation:vid_hashing",
         "//src/main/kotlin/org/wfanet/measurement/duchy/mill/trustee/v2:hash_rank_subpopulation_index",
         "//src/main/kotlin/org/wfanet/measurement/duchy/mill/trustee/v2:subpopulation_attributes",
         "//src/main/kotlin/org/wfanet/measurement/eventdataprovider/requisition/v2alpha/common",

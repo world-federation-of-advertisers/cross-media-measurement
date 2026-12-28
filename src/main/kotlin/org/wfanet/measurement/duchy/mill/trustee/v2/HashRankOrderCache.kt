@@ -24,11 +24,11 @@ import org.wfanet.measurement.internal.duchy.PopulationSpec
  * A least-recently-used cache of the [HashRankOrder] of each [PopulationSpec], bounded by the total
  * number of VIDs of the cached orders.
  *
- * Each order holds an `Int` per VID of its [PopulationSpec], so [maxVidCount] bounds the memory the
- * cache keeps between computations to about four bytes per VID. The least recently used orders are
- * evicted to make room for a new one, and an order of more than [maxVidCount] VIDs is built without
- * being cached. An order is built at most once while cached, outside the cache's lock, so that a
- * build does not block lookups of other orders.
+ * Each order holds one byte per VID of its [PopulationSpec] for at most 256 subpopulations, so
+ * [maxVidCount] bounds the memory the cache keeps between computations to about one byte per VID.
+ * The least recently used orders are evicted to make room for a new one, and an order of more than
+ * [maxVidCount] VIDs is built without being cached. An order is built at most once while cached,
+ * outside the cache's lock, so that a build does not block lookups of other orders.
  *
  * @param maxVidCount the most VIDs, summed over the cached orders, that the cache keeps
  */
