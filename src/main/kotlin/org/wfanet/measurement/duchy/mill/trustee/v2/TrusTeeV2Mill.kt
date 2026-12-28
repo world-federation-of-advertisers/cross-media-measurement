@@ -208,8 +208,8 @@ class TrusTeeV2Mill(
   }
 
   /**
-   * Returns the impression count the `DataProvider` reported in the fulfillment spec of
-   * [protocol], or `null` if it reported none.
+   * Returns the impression count the `DataProvider` reported in the fulfillment spec of [protocol],
+   * or `null` if it reported none.
    *
    * @throws IllegalArgumentException if the count's variance cannot be derived
    */
