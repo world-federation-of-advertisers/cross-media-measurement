@@ -53,6 +53,13 @@ class MultiEdpEntityKeyReportChecksTest {
       .toSet()
   private val checks =
     MultiEdpEntityKeyReportChecks(scenario, cells, includeFrequencyBreakdowns = true)
+  private val uncorrectedChecks =
+    MultiEdpEntityKeyReportChecks(
+      scenario,
+      cells,
+      includeFrequencyBreakdowns = true,
+      uncorrected = true,
+    )
 
   @Test
   fun `frequency breakdown requests cover all publishers and supported weekly aggregation`() {
@@ -105,6 +112,102 @@ class MultiEdpEntityKeyReportChecksTest {
     assertThat(report.resultGroupsList.sumOf { it.resultsCount }).isEqualTo(350)
     checks.verify(report)
   }
+
+  @Test
+  fun `1+ reach differing from reach fails for uncorrected reports`() {
+    assertFailsWith<AssertionError> { uncorrectedChecks.verify(offsetOnePlusReach(-2L)) }
+  }
+
+  @Test
+  fun `1+ reach differing from reach fails for corrected reports`() {
+    assertFailsWith<AssertionError> { checks.verify(offsetOnePlusReach(-2L)) }
+  }
+
+  @Test
+  fun `2+ reach above 1+ reach by noise passes only for uncorrected reports`() {
+    val noisy = raiseTwoPlusReach(1L)
+    uncorrectedChecks.verify(noisy)
+    assertFailsWith<AssertionError> { checks.verify(noisy) }
+  }
+
+  @Test
+  fun `2+ reach above 1+ reach by the most noise passes for uncorrected reports`() {
+    uncorrectedChecks.verify(raiseTwoPlusReach(35L))
+  }
+
+  @Test
+  fun `2+ reach above 1+ reach by more than noise fails for uncorrected reports`() {
+    assertFailsWith<AssertionError> { uncorrectedChecks.verify(raiseTwoPlusReach(36L)) }
+  }
+
+  @Test
+  fun `2+ reach above 1+ reach by the most scaled noise passes at a tenth of the population`() {
+    // The noise of 35 scaled by 1 / 0.1, plus 1 for rounding each scaled count down.
+    uncorrectedChecks.verify(raiseTwoPlusReach(351L), samplingWidth = 0.1)
+    assertFailsWith<AssertionError> { uncorrectedChecks.verify(raiseTwoPlusReach(351L)) }
+  }
+
+  @Test
+  fun `2+ reach above 1+ reach by more than scaled noise fails at a tenth of the population`() {
+    assertFailsWith<AssertionError> {
+      uncorrectedChecks.verify(raiseTwoPlusReach(352L), samplingWidth = 0.1)
+    }
+  }
+
+  @Test
+  fun `verify throws for a sampling width outside the unit interval`() {
+    val report = report(checks.resultGroupSpecs)
+    assertFailsWith<IllegalArgumentException> { checks.verify(report, samplingWidth = 0.0) }
+    assertFailsWith<IllegalArgumentException> { checks.verify(report, samplingWidth = 1.5) }
+  }
+
+  @Test
+  fun `every mismatched row is reported`() {
+    val error =
+      assertFailsWith<AssertionError> { uncorrectedChecks.verify(offsetOnePlusReach(-2L)) }
+    // The ungrouped total has one reporting unit row per qualification filter.
+    assertThat(error).hasMessageThat().contains("2 mismatches")
+    assertThat(error).hasMessageThat().contains("impressionQualificationFilters/ami")
+    assertThat(error).hasMessageThat().contains("impressionQualificationFilters/mrc")
+  }
+
+  /** Returns a report whose ungrouped totals have a 2+ reach [excess] above their 1+ reach. */
+  private fun raiseTwoPlusReach(excess: Long): BasicReport = changeUngroupedTotals { cumulative ->
+    cumulative.copy {
+      val original = kPlusReach.toList()
+      kPlusReach[1] = original.first() + excess
+      impressions = maxOf(impressions, kPlusReach.sum())
+      averageFrequency = (impressions.toDouble() / reach).toFloat()
+    }
+  }
+
+  /** Returns a report whose ungrouped totals have [offset] added to their 1+ reach. */
+  private fun offsetOnePlusReach(offset: Long): BasicReport = changeUngroupedTotals { cumulative ->
+    cumulative.copy {
+      val original = kPlusReach.toList()
+      kPlusReach.clear()
+      kPlusReach += original.first() + offset
+      kPlusReach += original.drop(1).map { minOf(it, original.first() + offset) }
+    }
+  }
+
+  /** Returns a report whose ungrouped total reporting unit metrics are changed by [change]. */
+  private fun changeUngroupedTotals(
+    change: (ResultGroup.MetricSet.BasicMetricSet) -> ResultGroup.MetricSet.BasicMetricSet
+  ): BasicReport =
+    changeRows(report(checks.resultGroupSpecs), "Total reach, frequency and impressions") { row ->
+      if (row.metadata.dimensionSpecSummary.groupingsCount > 0) row
+      else
+        row.copy {
+          metricSet =
+            row.metricSet.copy {
+              reportingUnit =
+                row.metricSet.reportingUnit.copy {
+                  cumulative = change(row.metricSet.reportingUnit.cumulative)
+                }
+            }
+        }
+    }
 
   @Test
   fun `missing weekly frequency distribution fails`() {

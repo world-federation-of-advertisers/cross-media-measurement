@@ -1,0 +1,65 @@
+// Copyright 2026 The Cross-Media Measurement Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+syntax = "proto3";
+
+package wfa.measurement.internal.kingdom;
+
+import "wfa/measurement/internal/kingdom/protocol_config.proto";
+import "wfa/measurement/internal/kingdom/query.proto";
+
+option java_package = "org.wfanet.measurement.internal.kingdom";
+option java_multiple_files = true;
+
+// Result of a multimeasurement, neither signed nor encrypted.
+message MultimeasurementResult {
+  // Result of a single `Query`.
+  message QueryResult {
+    reserved 7;
+
+    // ID of the `Query`.
+    string query_id = 1;
+
+    repeated string grouping_paths = 2;
+
+    int32 max_frequency = 3;
+
+    // Result for a single combination of grouping values.
+    message Cell {
+      // Value of each of `grouping_paths`, in the same order.
+      repeated PopulationAttributeValue attribute_values = 1;
+
+      int64 reach = 2;
+      optional double reach_variance = 3;
+
+      int64 impressions = 4;
+      optional double impression_variance = 5;
+
+      repeated int64 frequency_bins = 6;
+      repeated double frequency_bin_variance = 7;
+
+      // Whether the cell is suppressed.
+      bool suppressed = 8;
+
+      // Number of VIDs in the population that match `attribute_values` and the
+      // query's VID filter attributes.
+      int64 population_size = 9;
+    }
+    repeated Cell cells = 4;
+
+    ProtocolConfig.NoiseMechanism reach_noise_mechanism = 5;
+    ProtocolConfig.NoiseMechanism frequency_noise_mechanism = 6;
+  }
+  repeated QueryResult query_results = 1;
+}

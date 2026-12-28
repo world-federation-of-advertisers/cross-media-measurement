@@ -112,6 +112,7 @@ jobs:
           - panel-exchange/gcloud-example-daemon
           - prober/measurement-system-prober
           - reporting/grpc-gateway
+          - reporting/v2/basic-reports-multimeasurement
           - reporting/v2/basic-reports-reports
           - reporting/v2/gcloud-internal-server
           - reporting/v2/gcloud-postgres-update-schema

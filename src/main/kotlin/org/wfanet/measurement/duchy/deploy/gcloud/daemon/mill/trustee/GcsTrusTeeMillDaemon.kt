@@ -21,7 +21,9 @@ import com.google.protobuf.ByteString
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.StandardOpenOption
+import kotlinx.coroutines.runBlocking
 import org.wfanet.measurement.common.commandLineMain
+import org.wfanet.measurement.common.flatten
 import org.wfanet.measurement.common.telemetry.OpenTelemetrySdkManager
 import org.wfanet.measurement.duchy.deploy.common.daemon.mill.trustee.TrusTeeMillDaemon
 import org.wfanet.measurement.gcloud.gcs.GcsFromFlags
@@ -29,6 +31,7 @@ import org.wfanet.measurement.gcloud.gcs.GcsStorageClient
 import org.wfanet.measurement.gcloud.kms.ConfidentialSpaceToAwsKmsClientFactory
 import org.wfanet.measurement.gcloud.kms.GCloudKmsClientFactory
 import org.wfanet.measurement.gcloud.kms.GCloudToAwsKmsClientFactory
+import org.wfanet.measurement.storage.StorageClient
 import picocli.CommandLine
 
 private const val SECRET_VERSION = "latest"
@@ -83,13 +86,25 @@ class GcsTrusTeeMillDaemon : TrusTeeMillDaemon() {
   )
   private lateinit var csPrivateKeySecretId: String
 
+  @CommandLine.Option(
+    names = ["--trus-tee-v2-event-descriptor-set-blob-key"],
+    description =
+      [
+        "Key of the blob in the Google Cloud Storage bucket that holds the " +
+          "--trus-tee-v2-event-descriptor-set file, which is written from it on startup."
+      ],
+  )
+  private var trusTeeV2EventDescriptorSetBlobKey: String? = null
+
   override fun run() {
     OpenTelemetrySdkManager.ensureInitialized()
     saveCerts()
 
     val gcs = GcsFromFlags(gcsFlags)
+    val storageClient = GcsStorageClient.fromFlags(gcs)
+    saveTrusTeeV2EventDescriptorSet(storageClient)
     run(
-      GcsStorageClient.fromFlags(gcs),
+      storageClient,
       GCloudKmsClientFactory(),
       GCloudToAwsKmsClientFactory(),
       ConfidentialSpaceToAwsKmsClientFactory(),
@@ -115,6 +130,19 @@ class GcsTrusTeeMillDaemon : TrusTeeMillDaemon() {
 
     val csPrivateKey = accessSecret(gcpProjectId, csPrivateKeySecretId, SECRET_VERSION)
     saveByteStringToFile(csPrivateKey, flags.csPrivateKeyDerFile.path)
+  }
+
+  private fun saveTrusTeeV2EventDescriptorSet(storageClient: StorageClient) {
+    val blobKey: String = trusTeeV2EventDescriptorSetBlobKey ?: return
+    val descriptorSetFile: File =
+      requireNotNull(flags.trusTeeV2.eventDescriptor) {
+          "--trus-tee-v2-event-descriptor-set-blob-key requires --trus-tee-v2-event-descriptor-set"
+        }
+        .descriptorSetFile
+    val descriptorSet: ByteString = runBlocking {
+      checkNotNull(storageClient.getBlob(blobKey)) { "Blob $blobKey not found" }.read().flatten()
+    }
+    saveByteStringToFile(descriptorSet, descriptorSetFile.path)
   }
 
   private fun saveByteStringToFile(bytes: ByteString, path: String) {

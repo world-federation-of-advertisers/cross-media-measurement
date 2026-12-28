@@ -1,0 +1,40 @@
+diff --git a/src/main/kotlin/org/wfanet/measurement/common/grpc/Channel.kt b/src/main/kotlin/org/wfanet/measurement/common/grpc/Channel.kt
+--- a/src/main/kotlin/org/wfanet/measurement/common/grpc/Channel.kt
++++ b/src/main/kotlin/org/wfanet/measurement/common/grpc/Channel.kt
+@@ -20,6 +20,9 @@
+ import java.time.Duration
+ import org.wfanet.measurement.common.crypto.SigningCerts
+ 
++/** Maximum size of a gRPC message that a server or client accepts. */
++internal const val MAX_INBOUND_MESSAGE_BYTES = 16 * 1024 * 1024
++
+ /**
+  * Builds a [ManagedChannel] for the specified target with mTLS connection.
+  *
+@@ -39,6 +42,7 @@
+   return NettyChannelBuilder.forTarget(target)
+     .apply {
+       directExecutor() // See https://github.com/grpc/grpc-kotlin/issues/263
++      maxInboundMessageSize(MAX_INBOUND_MESSAGE_BYTES)
+       sslContext(clientCerts.toClientTlsContext())
+       if (hostName != null) {
+         overrideAuthority(hostName)
+@@ -66,6 +70,7 @@
+   return NettyChannelBuilder.forTarget(target)
+     .apply {
+       directExecutor() // See https://github.com/grpc/grpc-kotlin/issues/263
++      maxInboundMessageSize(MAX_INBOUND_MESSAGE_BYTES)
+       sslContext(trustedServerCerts.toClientTlsContext())
+       if (hostName != null) {
+         overrideAuthority(hostName)
+diff --git a/src/main/kotlin/org/wfanet/measurement/common/grpc/CommonServer.kt b/src/main/kotlin/org/wfanet/measurement/common/grpc/CommonServer.kt
+--- a/src/main/kotlin/org/wfanet/measurement/common/grpc/CommonServer.kt
++++ b/src/main/kotlin/org/wfanet/measurement/common/grpc/CommonServer.kt
+@@ -60,6 +60,7 @@
+     NettyServerBuilder.forPort(port)
+       .apply {
+         directExecutor()
++        maxInboundMessageSize(MAX_INBOUND_MESSAGE_BYTES)
+         if (sslContext != null) {
+           sslContext(sslContext)
+         }

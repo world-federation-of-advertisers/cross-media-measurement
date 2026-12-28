@@ -80,13 +80,20 @@ jobs:
             && contains(github.workflow_ref, '/.github/workflows/update-cmms.yml@')
             && (inputs.test-suite == 'all' || inputs.test-suite == 'high-overlap'
                 || inputs.test-suite == 'impression-validation') }}
+          ENVIRONMENT: ${{ inputs.environment }}
         run: |
           set -euo pipefail
           apply=true
           if [[ "$UPDATE_CMMS_DISPATCH" == "true" ]]; then
             apply=$(jq -r '.inputs.apply // "false"' "$GITHUB_EVENT_PATH")
           fi
-          if [[ "$apply" != "true" ]]; then
+          # DO_NOT_SUBMIT: trustee-v2-e2e only. Dev computes the test MeasurementConsumer's
+          # BasicReports through TrusTEE v2 multimeasurements, which impression validation doesn't
+          # cover yet (#5362).
+          if [[ "$ENVIRONMENT" == "dev" ]]; then
+            echo "validation=false" >> "$GITHUB_OUTPUT"
+            echo "Impression validation checks skipped: dev runs TrusTEE v2 BasicReports." >> "$GITHUB_STEP_SUMMARY"
+          elif [[ "$apply" != "true" ]]; then
             echo "validation=false" >> "$GITHUB_OUTPUT"
             echo "Impression validation checks skipped: Update CMMS ran without applying the deployment." >> "$GITHUB_STEP_SUMMARY"
           else

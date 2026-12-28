@@ -1,0 +1,68 @@
+// Copyright 2026 The Cross-Media Measurement Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+syntax = "proto3";
+
+package wfa.measurement.internal.kingdom;
+
+option java_package = "org.wfanet.measurement.internal.kingdom";
+option java_multiple_files = true;
+option java_outer_classname = "QueryProto";
+
+// Value of a population attribute field.
+message PopulationAttributeValue {
+  oneof selector {
+    // Symbol of an enum value.
+    string enum_value = 1;
+  }
+}
+
+// Set of base vectors of a multimeasurement.
+message VectorSet {
+  // Vector indexes of `Requisition`s, distinct.
+  repeated int32 base_vectors = 1;
+}
+
+// Filter over the VIDs of a multimeasurement.
+message VidFilter {
+  // Venn region, as the sets that reached the VID and the set that did not.
+  message ReachClause {
+    repeated VectorSet reached_sets = 1;
+    VectorSet unreached_set = 2;
+  }
+  // A VID passes when it satisfies any clause.
+  repeated ReachClause reach_clauses = 1;
+
+  // Population attribute values the VID's subpopulation matches, by field
+  // path.
+  map<string, PopulationAttributeValue> attributes = 2;
+}
+
+// Query of a multimeasurement.
+message Query {
+  // Identifier of the query, unique within the multimeasurement.
+  string id = 1;
+
+  // Base vectors whose counts are summed for each VID.
+  VectorSet summands = 2;
+
+  // Filter over VIDs. Covers the whole population when not set.
+  VidFilter vid_filter = 3;
+
+  // Paths of the population attribute fields to group by, distinct.
+  repeated string grouping_paths = 4;
+
+  // Frequency of the top bin of the frequency histogram.
+  int32 max_frequency = 5;
+}

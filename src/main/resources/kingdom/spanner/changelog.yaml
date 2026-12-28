@@ -137,3 +137,9 @@ databaseChangeLog:
 - include:
     file: add-event-group-update-time-index.sql
     relativeToChangeLogFile: true
+- include:
+    file: add-multimeasurement-columns.sql
+    relativeToChangeLogFile: true
+- include:
+    file: update-proto-bundle-for-multimeasurements.sql
+    relativeToChangeLogFile: true

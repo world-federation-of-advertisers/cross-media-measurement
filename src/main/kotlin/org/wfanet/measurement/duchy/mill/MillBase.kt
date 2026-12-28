@@ -45,6 +45,7 @@ import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.time.delay
 import kotlinx.coroutines.yield
 import org.wfanet.measurement.api.Version
+import org.wfanet.measurement.api.v2alpha.Measurement
 import org.wfanet.measurement.api.v2alpha.MeasurementSpec
 import org.wfanet.measurement.common.ExponentialBackoff
 import org.wfanet.measurement.common.Instrumentation
@@ -78,13 +79,16 @@ import org.wfanet.measurement.internal.duchy.ComputationTypeEnum.ComputationType
 import org.wfanet.measurement.internal.duchy.CreateComputationStatRequest
 import org.wfanet.measurement.internal.duchy.FinishComputationResponse
 import org.wfanet.measurement.internal.duchy.GetComputationTokenResponse
+import org.wfanet.measurement.internal.duchy.RequisitionMetadata
 import org.wfanet.measurement.internal.duchy.UpdateComputationDetailsRequest
 import org.wfanet.measurement.internal.duchy.UpdateComputationDetailsResponse
 import org.wfanet.measurement.internal.duchy.claimWorkRequest
 import org.wfanet.measurement.internal.duchy.enqueueComputationRequest
 import org.wfanet.measurement.internal.duchy.finishComputationRequest
 import org.wfanet.measurement.internal.duchy.getComputationTokenRequest
+import org.wfanet.measurement.storage.Store.Blob
 import org.wfanet.measurement.system.v1alpha.AdvanceComputationRequest
+import org.wfanet.measurement.system.v1alpha.Computation
 import org.wfanet.measurement.system.v1alpha.ComputationControlGrpcKt.ComputationControlCoroutineStub
 import org.wfanet.measurement.system.v1alpha.ComputationKey
 import org.wfanet.measurement.system.v1alpha.ComputationLogEntriesGrpcKt.ComputationLogEntriesCoroutineStub
@@ -96,11 +100,13 @@ import org.wfanet.measurement.system.v1alpha.ComputationParticipantKt
 import org.wfanet.measurement.system.v1alpha.ComputationParticipantsGrpcKt
 import org.wfanet.measurement.system.v1alpha.ComputationParticipantsGrpcKt.ComputationParticipantsCoroutineStub
 import org.wfanet.measurement.system.v1alpha.ComputationsGrpcKt
+import org.wfanet.measurement.system.v1alpha.SetComputationResultRequest
 import org.wfanet.measurement.system.v1alpha.StageKey
 import org.wfanet.measurement.system.v1alpha.computationLogEntry
 import org.wfanet.measurement.system.v1alpha.createComputationLogEntryRequest
 import org.wfanet.measurement.system.v1alpha.failComputationParticipantRequest
 import org.wfanet.measurement.system.v1alpha.getComputationParticipantRequest
+import org.wfanet.measurement.system.v1alpha.getComputationRequest
 import org.wfanet.measurement.system.v1alpha.getComputationStageRequest
 import org.wfanet.measurement.system.v1alpha.setComputationResultRequest
 import org.wfanet.measurement.system.v1alpha.setParticipantRequisitionParamsRequest
@@ -577,6 +583,42 @@ abstract class MillBase(
   }
 
   /**
+   * Sends this Duchy's TrusTEE requisition params to the Kingdom. They carry only its consent
+   * signal certificate, for TrusTEE and TrusTEE v2 alike.
+   */
+  protected suspend fun sendTrusTeeRequisitionParamsToKingdom(token: ComputationToken) {
+    sendRequisitionParamsToKingdom(
+      token,
+      ComputationParticipantKt.requisitionParams {
+        duchyCertificate = consentSignalCert.name
+        trusTee = ComputationParticipant.RequisitionParams.TrusTee.getDefaultInstance()
+      },
+    )
+  }
+
+  /**
+   * Returns the blob [requisition] was fulfilled with, to read without holding it whole.
+   *
+   * @throws ComputationDataClients.PermanentErrorException if no data is stored for it
+   */
+  protected suspend fun getRequisitionBlob(requisition: RequisitionMetadata): Blob =
+    dataClients.getRequisitionBlob(requisition)
+      ?: throw ComputationDataClients.PermanentErrorException(
+        "Requisition data not found for ${requisition.externalKey}"
+      )
+
+  /**
+   * Returns the data [requisition] was fulfilled with.
+   *
+   * @throws ComputationDataClients.PermanentErrorException if no data is stored for it
+   */
+  protected suspend fun readRequisitionData(requisition: RequisitionMetadata): ByteString =
+    dataClients.readSingleRequisitionBlob(requisition)
+      ?: throw ComputationDataClients.PermanentErrorException(
+        "Requisition data not found for ${requisition.externalKey}"
+      )
+
+  /**
    * Sends request to the kingdom's system ComputationParticipantsService to fail the computation.
    */
   private suspend fun failComputationAtKingdom(token: ComputationToken, errorMessage: String) {
@@ -688,6 +730,69 @@ abstract class MillBase(
     )
   }
 
+  /**
+   * Sends the result of a multimeasurement Computation to the Kingdom, neither signed nor
+   * encrypted.
+   *
+   * The Kingdom rejects the result with `FAILED_PRECONDITION` once the Computation is no longer
+   * pending, as when an earlier attempt set it but its response was lost. The Computation is then
+   * read to find how it ended.
+   *
+   * @param measurementResult a public API `Result` holding a `MultiMeasurementResult`
+   * @return the reason to complete the local computation with: [CompletedReason.SUCCEEDED] once the
+   *   Kingdom has a result, or [CompletedReason.FAILED] or [CompletedReason.CANCELED] when the
+   *   Kingdom's Computation already ended that way
+   */
+  protected suspend fun sendUnencryptedResultToKingdom(
+    token: ComputationToken,
+    measurementResult: Measurement.Result,
+  ): CompletedReason {
+    val publicApiVersion =
+      Version.fromString(token.computationDetails.kingdomComputation.publicApiVersion)
+    val request = setComputationResultRequest {
+      name = ComputationKey(token.globalComputationId).toName()
+      result = measurementResult.toByteString()
+      this.publicApiVersion = publicApiVersion.string
+    }
+    try {
+      systemComputationsClient.setComputationResult(request)
+    } catch (e: StatusException) {
+      if (e.status.code == Status.Code.FAILED_PRECONDITION) {
+        return getEndedComputationReason(request.name, e)
+      }
+      throw setComputationResultError(e)
+    }
+    return CompletedReason.SUCCEEDED
+  }
+
+  /**
+   * Returns the reason to complete the local computation with, from the state of the Kingdom's
+   * Computation [computationName] after it rejected a result with [rejection].
+   */
+  private suspend fun getEndedComputationReason(
+    computationName: String,
+    rejection: StatusException,
+  ): CompletedReason {
+    val computation: Computation =
+      try {
+        systemComputationsClient.getComputation(getComputationRequest { name = computationName })
+      } catch (e: StatusException) {
+        val message = "Error reading $computationName after the Kingdom rejected its result"
+        throw when (e.status.code) {
+          Status.Code.UNAVAILABLE,
+          Status.Code.DEADLINE_EXCEEDED,
+          Status.Code.ABORTED -> ComputationDataClients.TransientErrorException(message, e)
+          else -> ComputationDataClients.PermanentErrorException(message, e)
+        }
+      }
+    return when (computation.state) {
+      Computation.State.SUCCEEDED -> CompletedReason.SUCCEEDED
+      Computation.State.FAILED -> CompletedReason.FAILED
+      Computation.State.CANCELLED -> CompletedReason.CANCELED
+      else -> throw setComputationResultError(rejection)
+    }
+  }
+
   /** Sends measurement result to the kingdom's system computationsService. */
   private suspend fun sendResultToKingdom(
     globalId: String,
@@ -703,16 +808,26 @@ abstract class MillBase(
       this.encryptedResult = encryptedResult
       this.publicApiVersion = publicApiVersion.string
     }
+    setComputationResult(request)
+  }
+
+  /** Calls the Kingdom's SetComputationResult, classifying a failure as transient or permanent. */
+  private suspend fun setComputationResult(request: SetComputationResultRequest) {
     try {
       systemComputationsClient.setComputationResult(request)
     } catch (e: StatusException) {
-      val message = "Error sending result to Kingdom"
-      throw when (e.status.code) {
-        Status.Code.UNAVAILABLE,
-        Status.Code.DEADLINE_EXCEEDED,
-        Status.Code.ABORTED -> ComputationDataClients.TransientErrorException(message, e)
-        else -> ComputationDataClients.PermanentErrorException(message, e)
-      }
+      throw setComputationResultError(e)
+    }
+  }
+
+  /** Returns the transient or permanent error for a failed SetComputationResult call. */
+  private fun setComputationResultError(e: StatusException): Exception {
+    val message = "Error sending result to Kingdom"
+    return when (e.status.code) {
+      Status.Code.UNAVAILABLE,
+      Status.Code.DEADLINE_EXCEEDED,
+      Status.Code.ABORTED -> ComputationDataClients.TransientErrorException(message, e)
+      else -> ComputationDataClients.PermanentErrorException(message, e)
     }
   }
 

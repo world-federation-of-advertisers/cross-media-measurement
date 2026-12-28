@@ -7,6 +7,7 @@ package(default_visibility = [
     test_target(":__pkg__"),
     "//src/main/kotlin/org/wfanet/measurement/edpaggregator/resultsfulfiller:__subpackages__",
     "//src/main/kotlin/org/wfanet/measurement/eventdataprovider/requisition/v2alpha:__pkg__",
+    "//src/test/kotlin/org/wfanet/measurement/duchy/service/api/v2alpha:__pkg__",
 ])
 
 MAVEN_COORDINATES = "org.wfanet.measurement.eventdataprovider:requisition-trustee-v2alpha:" + artifact_version()

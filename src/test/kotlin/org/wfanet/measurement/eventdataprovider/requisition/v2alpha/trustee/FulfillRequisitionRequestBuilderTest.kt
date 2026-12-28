@@ -36,12 +36,13 @@ import org.mockito.kotlin.whenever
 import org.wfanet.frequencycount.FrequencyVector
 import org.wfanet.frequencycount.frequencyVector
 import org.wfanet.measurement.api.v2alpha.FulfillRequisitionRequest
-import org.wfanet.measurement.api.v2alpha.FulfillRequisitionRequestKt
 import org.wfanet.measurement.api.v2alpha.MeasurementKt
 import org.wfanet.measurement.api.v2alpha.ProtocolConfigKt
+import org.wfanet.measurement.api.v2alpha.TrusTeeV2FulfillmentSpec
 import org.wfanet.measurement.api.v2alpha.copy
 import org.wfanet.measurement.api.v2alpha.protocolConfig
 import org.wfanet.measurement.api.v2alpha.requisition
+import org.wfanet.measurement.api.v2alpha.trusTeeV2FulfillmentSpec
 import org.wfanet.measurement.common.crypto.tink.testing.FakeKmsClient
 import org.wfanet.measurement.consent.client.dataprovider.computeRequisitionFingerprint
 
@@ -296,7 +297,7 @@ class FulfillRequisitionRequestBuilderTest {
     assertThat(header.hasTrusTee()).isFalse()
     assertThat(header.trusTeeV2.trusTee.dataFormat)
       .isEqualTo(FulfillRequisitionRequest.Header.TrusTee.DataFormat.FREQUENCY_VECTOR)
-    assertThat(header.trusTeeV2.hasFulfillmentDetails()).isFalse()
+    assertThat(header.trusTeeV2.hasFulfillmentSpec()).isFalse()
   }
 
   @Test
@@ -346,40 +347,40 @@ class FulfillRequisitionRequestBuilderTest {
   }
 
   @Test
-  fun `buildUnencrypted sets plaintext FulfillmentDetails`() {
+  fun `buildUnencrypted sets plaintext FulfillmentSpec`() {
     val requests =
       FulfillRequisitionRequestBuilder.buildUnencrypted(
           V2_REQUISITION,
           NONCE,
           FREQUENCY_VECTOR,
-          FULFILLMENT_DETAILS,
+          FULFILLMENT_SPEC,
         )
         .toList()
 
     val header = requests.first { it.hasHeader() }.header
-    assertThat(header.trusTeeV2.fulfillmentDetails).isEqualTo(FULFILLMENT_DETAILS)
-    assertThat(header.trusTeeV2.hasEncryptedFulfillmentDetails()).isFalse()
+    assertThat(header.trusTeeV2.fulfillmentSpec).isEqualTo(FULFILLMENT_SPEC)
+    assertThat(header.trusTeeV2.hasEncryptedFulfillmentSpec()).isFalse()
   }
 
   // TODO(world-federation-of-advertisers/cross-media-measurement#4475): Pin a fixed TrusTEE v2
   // sample payload. These cases encrypt and decrypt with the same implementation, so the Phase 2.2
   // reader still needs a fixture written against the same bytes.
   @Test
-  fun `buildEncrypted encrypts FulfillmentDetails with the payload DEK`() {
+  fun `buildEncrypted encrypts FulfillmentSpec with the payload DEK`() {
     val requests =
       FulfillRequisitionRequestBuilder.buildEncrypted(
           V2_REQUISITION,
           NONCE,
           FREQUENCY_VECTOR,
           ENCRYPTED_PARAMS,
-          FULFILLMENT_DETAILS,
+          FULFILLMENT_SPEC,
         )
         .toList()
 
     val header = requests.first { it.hasHeader() }.header
-    assertThat(header.trusTeeV2.hasFulfillmentDetails()).isFalse()
-    val encryptedDetails = header.trusTeeV2.encryptedFulfillmentDetails
-    assertThat(encryptedDetails.typeUrl).endsWith("FulfillmentDetails")
+    assertThat(header.trusTeeV2.hasFulfillmentSpec()).isFalse()
+    val encryptedDetails = header.trusTeeV2.encryptedFulfillmentSpec
+    assertThat(encryptedDetails.typeUrl).endsWith("TrusTeeV2FulfillmentSpec")
 
     val kekAead = KMS_CLIENT.getAead(KEK_URI)
     val encryptedDek: ByteString = header.trusTeeV2.trusTee.envelopeEncryption.encryptedDek.data
@@ -394,12 +395,11 @@ class FulfillRequisitionRequestBuilderTest {
         )
         .use { it.readAllBytes() }
 
-    assertThat(FulfillRequisitionRequest.Header.TrusTeeV2.FulfillmentDetails.parseFrom(plaintext))
-      .isEqualTo(FULFILLMENT_DETAILS)
+    assertThat(TrusTeeV2FulfillmentSpec.parseFrom(plaintext)).isEqualTo(FULFILLMENT_SPEC)
   }
 
   @Test
-  fun `buildEncrypted leaves FulfillmentDetails unset when none are supplied`() {
+  fun `buildEncrypted leaves FulfillmentSpec unset when none are supplied`() {
     val requests =
       FulfillRequisitionRequestBuilder.buildEncrypted(
           V2_REQUISITION,
@@ -411,22 +411,22 @@ class FulfillRequisitionRequestBuilderTest {
 
     val header = requests.first { it.hasHeader() }.header
     assertThat(header.hasTrusTeeV2()).isTrue()
-    assertThat(header.trusTeeV2.hasFulfillmentDetails()).isFalse()
-    assertThat(header.trusTeeV2.hasEncryptedFulfillmentDetails()).isFalse()
+    assertThat(header.trusTeeV2.hasFulfillmentSpec()).isFalse()
+    assertThat(header.trusTeeV2.hasEncryptedFulfillmentSpec()).isFalse()
     assertThat(header.trusTeeV2.trusTee.dataFormat)
       .isEqualTo(FulfillRequisitionRequest.Header.TrusTee.DataFormat.ENCRYPTED_FREQUENCY_VECTOR)
     assertThat(header.trusTeeV2.trusTee.envelopeEncryption.hasEncryptedDek()).isTrue()
   }
 
   @Test
-  fun `encrypted FulfillmentDetails cannot be decrypted as the payload`() {
+  fun `encrypted FulfillmentSpec cannot be decrypted as the payload`() {
     val requests =
       FulfillRequisitionRequestBuilder.buildEncrypted(
           V2_REQUISITION,
           NONCE,
           FREQUENCY_VECTOR,
           ENCRYPTED_PARAMS,
-          FULFILLMENT_DETAILS,
+          FULFILLMENT_SPEC,
         )
         .toList()
 
@@ -442,7 +442,7 @@ class FulfillRequisitionRequestBuilderTest {
     assertFailsWith<IOException> {
       dekStreamingAead
         .newDecryptingStream(
-          header.trusTeeV2.encryptedFulfillmentDetails.ciphertext.newInput(),
+          header.trusTeeV2.encryptedFulfillmentSpec.ciphertext.newInput(),
           byteArrayOf(),
         )
         .use { it.readAllBytes() }
@@ -450,18 +450,18 @@ class FulfillRequisitionRequestBuilderTest {
   }
 
   @Test
-  fun `build fails when FulfillmentDetails set for a TrusTee Requisition`() {
+  fun `build fails when FulfillmentSpec set for a TrusTee Requisition`() {
     val exception =
       assertFailsWith<IllegalArgumentException> {
         FulfillRequisitionRequestBuilder.buildUnencrypted(
           REQUISITION,
           NONCE,
           FREQUENCY_VECTOR,
-          FULFILLMENT_DETAILS,
+          FULFILLMENT_SPEC,
         )
       }
 
-    assertThat(exception.message).contains("fulfillmentDetails")
+    assertThat(exception.message).contains("fulfillmentSpec")
   }
 
   @Test
@@ -594,10 +594,9 @@ class FulfillRequisitionRequestBuilderTest {
         protocols += ProtocolConfigKt.protocol { trusTeeV2 = ProtocolConfigKt.trusTeeV2 {} }
       }
     }
-    private val FULFILLMENT_DETAILS =
-      FulfillRequisitionRequestKt.HeaderKt.TrusTeeV2Kt.fulfillmentDetails {
-        impression = MeasurementKt.ResultKt.impression { value = 1234L }
-      }
+    private val FULFILLMENT_SPEC = trusTeeV2FulfillmentSpec {
+      impression = MeasurementKt.ResultKt.impression { value = 1234L }
+    }
     private val ENCRYPTED_PARAMS =
       FulfillRequisitionRequestBuilder.EncryptionParams(
         kmsClient = KMS_CLIENT,

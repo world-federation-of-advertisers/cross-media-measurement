@@ -217,7 +217,7 @@ class TrusTeeMeasurementFulfillerTest {
       val header = fulfilledRequisitions[0].header
       assertThat(header.hasTrusTeeV2()).isTrue()
       assertThat(header.hasTrusTee()).isFalse()
-      assertThat(header.trusTeeV2.hasFulfillmentDetails()).isFalse()
+      assertThat(header.trusTeeV2.hasFulfillmentSpec()).isFalse()
       assertThat(fulfilledRequisitions[1].bodyChunk.data).isNotEmpty()
     }
 

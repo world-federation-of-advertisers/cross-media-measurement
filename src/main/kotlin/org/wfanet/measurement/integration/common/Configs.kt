@@ -325,6 +325,12 @@ fun getResultsFulfillerParams(
       this.eventGroupReferenceIdEntityKeyMapping = eventGroupReferenceIdEntityKeyMapping
     }
     this.wholeBlobEntityTypes += wholeBlobEntityTypes
+    // Exact reported impressions, which the TrusTEE v2 Mill reconciles cells to, keep unnoised
+    // multimeasurement results exact.
+    this.trusTeeV2Config =
+      ResultsFulfillerParamsKt.trusTeeV2Config {
+        impressionCountMode = ResultsFulfillerParams.TrusTeeV2Config.ImpressionCountMode.UNNOISED
+      }
   }
 }
 

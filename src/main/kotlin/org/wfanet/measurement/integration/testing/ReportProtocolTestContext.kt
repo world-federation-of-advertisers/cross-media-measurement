@@ -48,7 +48,9 @@ class ReportProtocolTestContext(private val clients: Map<String, DataProvidersCo
    */
   suspend fun <T> run(protocol: ProtocolCase, test: suspend () -> T): T {
     require(
-      protocol == ProtocolCase.TRUS_TEE || protocol == ProtocolCase.HONEST_MAJORITY_SHARE_SHUFFLE
+      protocol == ProtocolCase.TRUS_TEE ||
+        protocol == ProtocolCase.TRUS_TEE_V2 ||
+        protocol == ProtocolCase.HONEST_MAJORITY_SHARE_SHUFFLE
     )
     val originals =
       clients.mapValues { (name, client) ->
@@ -56,13 +58,16 @@ class ReportProtocolTestContext(private val clients: Map<String, DataProvidersCo
       }
     for ((name, capabilities) in originals) {
       check(
-        if (protocol == ProtocolCase.TRUS_TEE) capabilities.trusTeeSupported
-        else capabilities.honestMajorityShareShuffleSupported
+        when (protocol) {
+          ProtocolCase.TRUS_TEE -> capabilities.trusTeeSupported
+          ProtocolCase.TRUS_TEE_V2 -> capabilities.trusTeeV2Supported
+          else -> capabilities.honestMajorityShareShuffleSupported
+        }
       ) {
         "$name does not support $protocol"
       }
     }
-    if (protocol == ProtocolCase.TRUS_TEE) return test()
+    if (protocol != ProtocolCase.HONEST_MAJORITY_SHARE_SHUFFLE) return test()
 
     val requested =
       originals.mapValues { (_, capabilities) ->

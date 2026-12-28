@@ -33,7 +33,7 @@ class MultiEdpEntityKeyReportCloudTest {
   fun `report over 500 ads from each of three DataProviders succeeds`(): Unit = runBlocking {
     EntityKeyReportTest(
         loadMultiEdpEntityKeyReportScenario(),
-        expectedProtocol = ProtocolCase.TRUS_TEE,
+        expectedProtocol = ProtocolCase.TRUS_TEE_V2,
       )
       .run()
   }
