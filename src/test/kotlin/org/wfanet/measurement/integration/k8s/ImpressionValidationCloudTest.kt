@@ -53,7 +53,7 @@ import org.wfanet.measurement.common.toProtoTime
 import org.wfanet.measurement.config.access.OpenIdProvidersConfig
 import org.wfanet.measurement.integration.k8s.ImpressionValidationEnvironment.Companion.CONFIG
 import org.wfanet.measurement.integration.k8s.ImpressionValidationEnvironment.Companion.FIXTURE_NAME
-import org.wfanet.measurement.integration.k8s.ImpressionValidationEnvironment.Companion.RPC_DEADLINE_SECONDS
+import org.wfanet.measurement.integration.k8s.ImpressionValidationEnvironment.Companion.LIST_DEADLINE_SECONDS
 import org.wfanet.measurement.integration.k8s.ImpressionValidationEnvironment.Companion.environment
 import org.wfanet.measurement.integration.k8s.ImpressionValidationEnvironment.Companion.impressionValidationParams
 import org.wfanet.measurement.integration.k8s.ImpressionValidationEnvironment.Companion.retryKingdom
@@ -230,19 +230,20 @@ class ImpressionValidationCloudTest {
     val impressionMeasurements = mutableListOf<Measurement>()
     var pageToken = ""
     do {
-      val page = retryKingdom {
-        measurements
-          .withDeadlineAfter(RPC_DEADLINE_SECONDS, TimeUnit.SECONDS)
-          .withMaxInboundMessageSize(MAX_MEASUREMENTS_PAGE_BYTES)
-          .listMeasurements(
-            listMeasurementsRequest {
-              parent = CONFIG.measurementConsumer
-              pageSize = MEASUREMENTS_PAGE_SIZE
-              this.pageToken = pageToken
-              filter = ListMeasurementsRequestKt.filter { updatedAfter = startTime.toProtoTime() }
-            }
-          )
-      }
+      val page =
+        retryKingdom(readOnly = true) {
+          measurements
+            .withDeadlineAfter(LIST_DEADLINE_SECONDS, TimeUnit.SECONDS)
+            .withMaxInboundMessageSize(MAX_MEASUREMENTS_PAGE_BYTES)
+            .listMeasurements(
+              listMeasurementsRequest {
+                parent = CONFIG.measurementConsumer
+                pageSize = MEASUREMENTS_PAGE_SIZE
+                this.pageToken = pageToken
+                filter = ListMeasurementsRequestKt.filter { updatedAfter = startTime.toProtoTime() }
+              }
+            )
+        }
       impressionMeasurements +=
         page.measurementsList.filter {
           val spec = it.measurementSpec.unpack<MeasurementSpec>()
@@ -270,17 +271,18 @@ class ImpressionValidationCloudTest {
     val matches = mutableListOf<String>()
     var pageToken = ""
     do {
-      val page = retryKingdom {
-        requisitions
-          .withDeadlineAfter(RPC_DEADLINE_SECONDS, TimeUnit.SECONDS)
-          .listRequisitions(
-            listRequisitionsRequest {
-              parent = measurement.name
-              pageSize = 50
-              this.pageToken = pageToken
-            }
-          )
-      }
+      val page =
+        retryKingdom(readOnly = true) {
+          requisitions
+            .withDeadlineAfter(LIST_DEADLINE_SECONDS, TimeUnit.SECONDS)
+            .listRequisitions(
+              listRequisitionsRequest {
+                parent = measurement.name
+                pageSize = 50
+                this.pageToken = pageToken
+              }
+            )
+        }
       matches +=
         page.requisitionsList
           .filter {

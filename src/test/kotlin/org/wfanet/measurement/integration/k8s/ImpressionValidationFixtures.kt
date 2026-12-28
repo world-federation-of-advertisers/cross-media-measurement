@@ -411,6 +411,13 @@ class ImpressionValidationEnvironment : AutoCloseable {
     private const val OUTPUT_KEY = "campaign"
     private const val METADATA_BATCH_SIZE = 100
     const val RPC_DEADLINE_SECONDS = 20L
+    /**
+     * Deadline for listing a measurement consumer's Measurements and Requisitions, which dev's
+     * Kingdom can serve slowly.
+     */
+    const val LIST_DEADLINE_SECONDS = 60L
+    private val READ_RETRYABLE_CODES =
+      setOf(Status.Code.UNAVAILABLE, Status.Code.RESOURCE_EXHAUSTED, Status.Code.DEADLINE_EXCEEDED)
     private val KINGDOM_PAGE_INTERVAL = 1.seconds
 
     /** Population VID ranges, cycled through so every impression has a valid VID. */
@@ -486,15 +493,19 @@ class ImpressionValidationEnvironment : AutoCloseable {
         "Runfile missing: $path"
       }
 
-    suspend fun <T> retryKingdom(call: suspend () -> T): T {
+    /**
+     * Retries [call] on transient Kingdom errors. A [readOnly] call is also retried after its
+     * deadline expires, which would risk a duplicate write for other calls.
+     */
+    suspend fun <T> retryKingdom(readOnly: Boolean = false, call: suspend () -> T): T {
+      val retryable =
+        if (readOnly) READ_RETRYABLE_CODES
+        else setOf(Status.Code.UNAVAILABLE, Status.Code.RESOURCE_EXHAUSTED)
       for (attempt in 0 until 5) {
         try {
           return call()
         } catch (e: StatusException) {
-          if (
-            attempt == 4 ||
-              e.status.code !in setOf(Status.Code.UNAVAILABLE, Status.Code.RESOURCE_EXHAUSTED)
-          ) {
+          if (attempt == 4 || e.status.code !in retryable) {
             throw e
           }
           delay((attempt + 1).seconds)
