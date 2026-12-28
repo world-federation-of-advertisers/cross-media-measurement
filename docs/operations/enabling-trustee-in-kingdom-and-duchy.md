@@ -47,6 +47,15 @@ available in the specified repository. It is signed by the
 build process. The signature is stored along with the images in the GitHub image
 repository.
 
+When `--trus-tee-v2-enabled` is set, each mill instance also processes TrusTEE
+v2 computations. An instance processes one computation at a time, alternating
+between the two protocols, so a long TrusTEE v2 computation delays the TrusTEE
+computations waiting on that instance. A TrusTEE v2 computation over a few
+hundred million VIDs can take more than 15 minutes. In an environment that runs
+both protocols, size the MIG so that TrusTEE computations still find a free
+instance. `--trus-tee-v2-work-lock-duration` sets how long an instance holds a
+TrusTEE v2 computation, and must exceed its longest computation.
+
 #### MIG Configuration
 
 The MIG is configured via the `trustee_config` variable in the Terraform module.
