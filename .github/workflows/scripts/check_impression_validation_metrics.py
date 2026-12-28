@@ -20,7 +20,8 @@ Results Fulfiller fulfills a requisition whose query the publisher skipped or wh
 request failed. When the test supplies its requisitions, their outcome logs establish
 the verdicts and whether PASS was an exact match. Cloud Monitoring confirms the
 expected exports. The skip-only test also rejects unexpected telemetry in its
-DataProvider's test window.
+DataProvider's test window, apart from the requisitions of a test running alongside it,
+whose outcome logs it ignores and whose Monitoring points it cannot tell apart.
 """
 
 import argparse
@@ -445,13 +446,22 @@ def expected_outcomes(path, data_provider, verdicts, skip_reasons):
     return outcomes
 
 
-def event_outcomes(events, expected):
-    """Checks requisition verdicts and tracks when each metric should be visible."""
+def excluded_requisitions(path):
+    """Loads the requisitions of another test's expected outcomes file, which may be partial."""
+    document = json.loads(path.read_text())
+    return frozenset(row["requisition"] for row in document["outcomes"])
+
+
+def event_outcomes(events, expected, excluded=frozenset()):
+    """Checks requisition verdicts and tracks when each metric should be visible.
+
+    Events of `excluded` requisitions, which another test checks, are ignored.
+    """
     by_requisition = {}
     unexpected = []
     for event, instance, at in events:
         requisition = event["requisition"]
-        if expected is not None and requisition not in expected:
+        if requisition in excluded or (expected is not None and requisition not in expected):
             continue
         verdict = event["verdict"]
         reason = event.get("skip_reason")
@@ -711,6 +721,7 @@ def wait_for_outcomes(
     settle,
     require_outcome_events=False,
     expected_requisitions=None,
+    excluded_requisitions=frozenset(),
     clock=time.time,
     sleep=time.sleep,
 ):
@@ -719,6 +730,9 @@ def wait_for_outcomes(
     Points are exported every minute and become queryable a few minutes later. Fails as soon
     as an unexpected outcome appears in the test's scope. Once every expected outcome is
     visible, waits a little longer to catch late logs or, in skip-only mode, unexpected metrics.
+
+    With `excluded_requisitions`, another test's validations share the Monitoring series, so
+    only outcome logs can establish an unexpected outcome, as with `expected_requisitions`.
     """
     # Allow at least one export period after the test started.
     if (wait := start + MIN_WINDOW_SECONDS - clock()) > 0:
@@ -726,18 +740,22 @@ def wait_for_outcomes(
     deadline = clock() + timeout
     settled = False
     export_only = expected_requisitions is not None
-    require_outcome_events = require_outcome_events or export_only
+    # Monitoring points can then corroborate exports, but not attribute outcomes to this test.
+    shared_monitoring = export_only or bool(excluded_requisitions)
+    require_outcome_events = require_outcome_events or shared_monitoring
     while True:
         end = int(clock())
         exports = {} if require_outcome_events else None
         observed = collect(
-            monitoring, data_provider, start, end, exports=exports, export_only=export_only
+            monitoring, data_provider, start, end, exports=exports, export_only=shared_monitoring
         )
         corroborated_exports = None
         event_missing, event_unexpected = [], []
         if require_outcome_events:
             event_proof, sources, event_missing, event_unexpected = event_outcomes(
-                monitoring.outcome_events(data_provider, start, end), expected_requisitions
+                monitoring.outcome_events(data_provider, start, end),
+                expected_requisitions,
+                excluded_requisitions,
             )
             missing_outcomes, unexpected_outcomes = problems(
                 event_proof,
@@ -761,10 +779,10 @@ def wait_for_outcomes(
                     "deviation_fraction": expected_verdicts,
                     "skipped_queries": expected_skip_reasons,
                 },
-                () if export_only else zero_deviation_verdicts,
+                () if shared_monitoring else zero_deviation_verdicts,
             )
             event_missing.extend(export_missing)
-            if not export_only:
+            if not shared_monitoring:
                 deviation_missing, deviation_unexpected = deviation_export_problems(
                     exports, zero_deviation_verdicts
                 )
@@ -779,7 +797,7 @@ def wait_for_outcomes(
                         allowed_skip_reasons,
                     )
                 )
-        if export_only:
+        if shared_monitoring:
             # Only these requisitions' events can establish an unexpected outcome.
             # Shared Monitoring points can corroborate exports, not individual verdicts.
             missing, unexpected = [], []
@@ -844,6 +862,12 @@ def main(argv=None):
     parser.add_argument("--capture-baseline", action="store_true")
     parser.add_argument("--baseline", type=Path)
     parser.add_argument("--expected-outcomes", type=Path)
+    parser.add_argument(
+        "--exclude-requisitions",
+        type=Path,
+        help="Expected outcomes file of a test running alongside this one, whose requisitions "
+        "this check ignores",
+    )
     parser.add_argument("--timeout", type=int, default=900, help="Seconds to wait")
     parser.add_argument("--poll-interval", type=int, default=30, help="Seconds between reads")
     parser.add_argument(
@@ -871,6 +895,8 @@ def main(argv=None):
         parser.error("--expected-outcomes is required when expecting verdicts")
     if not args.expect_result:
         parser.error("at least one --expect-result is required")
+    if args.expected_outcomes and args.exclude_requisitions:
+        parser.error("--exclude-requisitions applies only without --expected-outcomes")
 
     snapshot = json.loads(args.baseline.read_text())
     if (
@@ -888,6 +914,11 @@ def main(argv=None):
         if args.expected_outcomes
         else None
     )
+    excluded = (
+        excluded_requisitions(args.exclude_requisitions)
+        if args.exclude_requisitions
+        else frozenset()
+    )
     monitoring = Monitoring(args.project)
     monitoring.baseline = snapshot["metrics"]
     observed, found = wait_for_outcomes(
@@ -903,6 +934,7 @@ def main(argv=None):
         settle=args.settle,
         require_outcome_events=True,
         expected_requisitions=expectations,
+        excluded_requisitions=excluded,
     )
     print(f"Impression validation outcomes for {args.data_provider}: {json.dumps(observed)}")
     for problem in found:

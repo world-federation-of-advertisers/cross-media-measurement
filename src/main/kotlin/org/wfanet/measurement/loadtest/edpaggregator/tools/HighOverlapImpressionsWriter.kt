@@ -28,6 +28,7 @@ import org.wfanet.measurement.loadtest.dataprovider.EntityKeyedLabeledEventDateS
 import org.wfanet.measurement.loadtest.dataprovider.EntityKeysWithLabeledEvents
 import org.wfanet.measurement.loadtest.dataprovider.SyntheticDataGeneration
 import org.wfanet.measurement.loadtest.edpaggregator.testing.ImpressionsWriter
+import org.wfanet.measurement.loadtest.edpaggregator.testing.OutputLogMode
 
 /**
  * Writes the high overlap synthetic dataset as pre-labeled impressions stamped with a ModelLine.
@@ -86,6 +87,7 @@ class HighOverlapImpressionsWriter(
         schema = GCS_SCHEME,
         outputKey = eventGroup.outputKey,
         includeEventGroupReferenceIdInImpressions = false,
+        outputLogMode = OutputLogMode.DETAILED,
       )
     impressionWriter.writeLabeledImpressionData(
       generateShards(eventGroup),

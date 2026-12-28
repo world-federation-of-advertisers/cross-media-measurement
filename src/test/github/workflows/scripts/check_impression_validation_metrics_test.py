@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 import io
 import json
 from pathlib import Path
@@ -666,6 +666,8 @@ class CheckerCliTest(unittest.TestCase):
         missing_metric=None,
         unrelated_cf_error=False,
         allow_entity_not_found=False,
+        other_test_metrics=False,
+        exclude_requisitions=None,
     ):
         clock = Clock()
         queries = []
@@ -715,6 +717,17 @@ class CheckerCliTest(unittest.TestCase):
                 samples = [metric_values[metric]] if metric in metric_values else []
                 if allow_entity_not_found and metric == "skipped_queries":
                     samples.append(("ENTITY_NOT_FOUND", 3, 2))
+                if other_test_metrics:
+                    # Validations of the impression-validation test, running alongside.
+                    samples += {
+                        "report_results": [("PASSED", 4, 2), ("FAILED", 3, 2)],
+                        "queries_total": [("PASS", 3, 2), ("WARNING", 3, 2), ("FAIL", 3, 2)],
+                        "deviation_fraction": [
+                            ("PASS", (3, 0, 0), (2, 0, 0)),
+                            ("WARNING", (3, 0.01, 1), (2, 0, 0)),
+                            ("FAIL", (3, 0.10, 1), (2, 0, 0)),
+                        ],
+                    }.get(metric, [])
                 if all_cases:
                     samples += {
                         "report_results": [("FAILED", 3, 2), ("SKIPPED", 5, 2)],
@@ -801,6 +814,19 @@ class CheckerCliTest(unittest.TestCase):
                     f"--expect-skip-reason={skip}",
                     "--allow-skip-reason=ENTITY_NOT_FOUND",
                 ]
+                if exclude_requisitions is not None:
+                    excluded = Path(tmp) / "excluded.json"
+                    excluded.write_text(
+                        json.dumps(
+                            {
+                                "outcomes": [
+                                    {"requisition": requisition, "verdict": "PASS"}
+                                    for requisition in exclude_requisitions
+                                ]
+                            }
+                        )
+                    )
+                    argv.append(f"--exclude-requisitions={excluded}")
             else:
                 manifest = Path(tmp) / "expected.json"
                 manifest.write_text(json.dumps({"outcomes": manifest_outcomes}))
@@ -1127,6 +1153,61 @@ class CheckerCliTest(unittest.TestCase):
         status, output, _ = self.run_check(lambda _: [skip, allowed, error], **options)
         self.assertEqual(status, 1)
         self.assertIn("cf_error", output)
+
+    def test_skip_only_ignores_the_excluded_requisitions_of_a_test_running_alongside(self):
+        skip = self.event(self.REQUISITION, verdict="SKIPPED", reason="FILTER_NOT_SUPPORTED")
+        other = [
+            self.event(f"{DATA_PROVIDER}/requisitions/other-{verdict}", verdict=verdict, worker=3)
+            for verdict in ("PASS", "WARNING", "FAIL")
+        ]
+        options = {"skip_only": True, "known_baseline": True, "other_test_metrics": True}
+
+        status, output, _ = self.run_check(lambda _: [skip, *other], **options)
+        self.assertEqual(status, 1, output)
+        self.assertIn("unexpected", output)
+
+        status, output, _ = self.run_check(
+            lambda _: [skip, *other],
+            exclude_requisitions=[event_requisition(event) for event in other],
+            **options,
+        )
+        self.assertEqual(status, 0, output)
+
+    def test_excluding_requisitions_does_not_hide_an_unexpected_verdict_of_another(self):
+        skip = self.event(self.REQUISITION, verdict="SKIPPED", reason="FILTER_NOT_SUPPORTED")
+        excluded = self.event(f"{DATA_PROVIDER}/requisitions/other-PASS", worker=3)
+        stray = self.event(f"{DATA_PROVIDER}/requisitions/stray", verdict="WARNING", worker=3)
+        status, output, _ = self.run_check(
+            lambda _: [skip, excluded, stray],
+            skip_only=True,
+            known_baseline=True,
+            other_test_metrics=True,
+            exclude_requisitions=[event_requisition(excluded)],
+        )
+        self.assertEqual(status, 1, output)
+        self.assertIn("queries_total has unexpected WARNING", output)
+
+    def test_exclude_requisitions_is_rejected_with_expected_outcomes(self):
+        with tempfile.TemporaryDirectory() as tmp, redirect_stderr(io.StringIO()):
+            outcomes = Path(tmp) / "outcomes.json"
+            outcomes.write_text(json.dumps({"outcomes": []}))
+            with self.assertRaises(SystemExit):
+                check.main(
+                    [
+                        "--project=halo-cmm-dev",
+                        f"--data-provider={DATA_PROVIDER}",
+                        f"--start={START}",
+                        f"--baseline={outcomes}",
+                        f"--expected-outcomes={outcomes}",
+                        f"--exclude-requisitions={outcomes}",
+                        "--expect-result=SKIPPED",
+                    ]
+                )
+
+
+def event_requisition(entry):
+    """Returns the requisition of an outcome log entry."""
+    return json.loads(entry["textPayload"].partition(check.OUTCOME_MARKER)[2])["requisition"]
 
 
 if __name__ == "__main__":

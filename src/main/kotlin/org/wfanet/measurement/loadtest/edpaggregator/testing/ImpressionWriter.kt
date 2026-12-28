@@ -48,6 +48,17 @@ import org.wfanet.measurement.loadtest.dataprovider.EntityKeysWithLabeledEvents
 import org.wfanet.measurement.storage.MesosRecordIoStorageClient
 import org.wfanet.measurement.storage.SelectedStorageClient
 
+/** How much output detail [ImpressionsWriter] logs. */
+enum class OutputLogMode {
+  /** Logs each date written and the URIs of its impressions and metadata blobs. */
+  DETAILED,
+  /**
+   * Logs progress without dates, URIs or blob keys, for data whose interval or location must stay
+   * out of public logs.
+   */
+  REDACTED,
+}
+
 /**
  * A class responsible for writing labeled impression data to storage with encryption.
  *
@@ -79,6 +90,7 @@ import org.wfanet.measurement.storage.SelectedStorageClient
  * @property includeEventGroupReferenceIdInImpressions whether to stamp the legacy reference ID on
  *   each impression. This is only needed when generating data in the legacy format used by
  *   out-of-band uploaders.
+ * @property outputLogMode how much output detail to log.
  */
 class ImpressionsWriter(
   private val eventGroupReferenceId: String,
@@ -91,6 +103,7 @@ class ImpressionsWriter(
   private val schema: String = "file:///",
   private val outputKey: String = "",
   private val includeEventGroupReferenceIdInImpressions: Boolean,
+  private val outputLogMode: OutputLogMode,
 ) {
 
   init {
@@ -132,6 +145,7 @@ class ImpressionsWriter(
         .setProtobufFormat(EncryptedDek.ProtobufFormat.BINARY)
         .setTypeUrl("type.googleapis.com/google.crypto.tink.Keyset")
         .build()
+    var daysWritten = 0
     events.forEach { (localDate: LocalDate, groups: Sequence<EntityKeysWithLabeledEvents<T>>) ->
       // Materialize groups so we can both derive the per-blob entity-key aggregate (written to
       // BlobDetails below) and stamp each impression with its group's entity keys without
@@ -164,7 +178,9 @@ class ImpressionsWriter(
           }
         }
       val ds = localDate.toString()
-      logger.info("Writing Date: $ds")
+      if (outputLogMode == OutputLogMode.DETAILED) {
+        logger.info("Writing Date: $ds")
+      }
 
       val outputKeySuffix = if (outputKey.isEmpty()) "" else "-$outputKey"
       val impressionsBlobKey =
@@ -188,7 +204,9 @@ class ImpressionsWriter(
 
         MesosRecordIoStorageClient(aeadStorageClient)
       }
-      logger.info("Writing impressions to $impressionsFileUri")
+      if (outputLogMode == OutputLogMode.DETAILED) {
+        logger.info("Writing impressions to $impressionsFileUri")
+      }
       // Write impressions to storage
       encryptedStorage.writeBlob(
         impressionsBlobKey,
@@ -208,7 +226,9 @@ class ImpressionsWriter(
       val impressionsMetadataFileUri =
         "$schema$impressionsMetadataBucket/$impressionsMetaDataBlobKey"
 
-      logger.info("Writing metadata to $impressionsMetadataFileUri")
+      if (outputLogMode == OutputLogMode.DETAILED) {
+        logger.info("Writing metadata to $impressionsMetadataFileUri")
+      }
 
       // Create the impressions metadata store
       val impressionsMetadataStorageClient =
@@ -233,6 +253,10 @@ class ImpressionsWriter(
         impressionsMetaDataBlobKey,
         blobDetails.toByteString(),
       )
+      daysWritten++
+      if (outputLogMode == OutputLogMode.REDACTED) {
+        logger.info("Wrote impressions and metadata for $daysWritten day(s)")
+      }
     }
   }
 
