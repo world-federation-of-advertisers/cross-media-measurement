@@ -16,8 +16,8 @@
 
 package org.wfanet.measurement.duchy.mill.trustee.v2
 
-import org.wfanet.measurement.api.v2alpha.Measurement.Result.MultimeasurementResult.QueryResult
-import org.wfanet.measurement.api.v2alpha.MeasurementKt.ResultKt.MultimeasurementResultKt.QueryResultKt
+import org.wfanet.measurement.api.v2alpha.Measurement.Result.MultiMeasurementResult.QueryResult
+import org.wfanet.measurement.api.v2alpha.MeasurementKt.ResultKt.MultiMeasurementResultKt.QueryResultKt
 import org.wfanet.measurement.api.v2alpha.PopulationAttributeValue
 import org.wfanet.measurement.api.v2alpha.populationAttributeValue
 import org.wfanet.measurement.computation.ReachAndFrequencyComputations

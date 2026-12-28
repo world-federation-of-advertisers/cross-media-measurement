@@ -738,7 +738,7 @@ abstract class MillBase(
    * pending, as when an earlier attempt set it but its response was lost. The Computation is then
    * read to find how it ended.
    *
-   * @param measurementResult a public API `Result` holding a `MultimeasurementResult`
+   * @param measurementResult a public API `Result` holding a `MultiMeasurementResult`
    * @return the reason to complete the local computation with: [CompletedReason.SUCCEEDED] once the
    *   Kingdom has a result, or [CompletedReason.FAILED] or [CompletedReason.CANCELED] when the
    *   Kingdom's Computation already ended that way

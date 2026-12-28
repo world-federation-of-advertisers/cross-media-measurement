@@ -27,6 +27,7 @@ import org.wfanet.measurement.api.v2alpha.PopulationSpec
 import org.wfanet.measurement.api.v2alpha.Requisition
 import org.wfanet.measurement.api.v2alpha.RequisitionFulfillmentGrpcKt.RequisitionFulfillmentCoroutineStub
 import org.wfanet.measurement.api.v2alpha.RequisitionsGrpcKt.RequisitionsCoroutineStub
+import org.wfanet.measurement.api.v2alpha.TrusTeeV2FulfillmentSpec
 import org.wfanet.measurement.api.v2alpha.getRequisitionRequest
 import org.wfanet.measurement.common.throttler.Throttler
 import org.wfanet.measurement.computation.ResultMinimumThresholds
@@ -51,7 +52,7 @@ private constructor(
     requisitionsStub: RequisitionsCoroutineStub,
     requisitionsThrottler: Throttler,
     encryptionParams: FulfillRequisitionRequestBuilder.EncryptionParams?,
-    fulfillmentDetails: FulfillRequisitionRequest.Header.TrusTeeV2.FulfillmentDetails? = null,
+    fulfillmentSpec: TrusTeeV2FulfillmentSpec? = null,
   ) : this(
     requisition = requisition,
     buildRequests = {
@@ -61,14 +62,14 @@ private constructor(
           requisitionNonce,
           sampledFrequencyVector,
           encryptionParams,
-          fulfillmentDetails,
+          fulfillmentSpec,
         )
       } else {
         FulfillRequisitionRequestBuilder.buildUnencrypted(
           requisition,
           requisitionNonce,
           sampledFrequencyVector,
-          fulfillmentDetails,
+          fulfillmentSpec,
         )
       }
     },
@@ -87,7 +88,7 @@ private constructor(
     requisitionsStub: RequisitionsCoroutineStub,
     requisitionsThrottler: Throttler,
     encryptionParams: FulfillRequisitionRequestBuilder.EncryptionParams?,
-    fulfillmentDetails: FulfillRequisitionRequest.Header.TrusTeeV2.FulfillmentDetails? = null,
+    fulfillmentSpec: TrusTeeV2FulfillmentSpec? = null,
     onFulfilled: (() -> Unit)?,
   ) : this(
     requisition = requisition,
@@ -98,14 +99,14 @@ private constructor(
           requisitionNonce,
           sampledFrequencyVector,
           encryptionParams,
-          fulfillmentDetails,
+          fulfillmentSpec,
         )
       } else {
         FulfillRequisitionRequestBuilder.buildUnencrypted(
           requisition,
           requisitionNonce,
           sampledFrequencyVector,
-          fulfillmentDetails,
+          fulfillmentSpec,
         )
       }
     },

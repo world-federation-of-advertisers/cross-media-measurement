@@ -123,23 +123,20 @@ message RequisitionDetails {
       // with, which v2 does not change.
       TrusTee trus_tee = 1;
 
-      // Values the `DataProvider` supplied alongside the frequency vector,
-      // recorded for the mill to read inside the TEE.
-      //
-      // TODO(world-federation-of-advertisers/cross-media-measurement-api#325):
-      // Read both the plaintext and the encrypted form as
-      // `TrusTeeV2FulfillmentSpec` once that message is released.
-      oneof details {
+      // The public API `TrusTeeV2FulfillmentSpec` the `DataProvider` supplied
+      // alongside the frequency vector, recorded for the mill to read inside
+      // the TEE.
+      oneof spec {
         // Serialized public API `TrusTeeV2FulfillmentSpec`, in the version
         // given by [RequisitionDetails.public_api_version][], when
         // [TrusTee.data_format][] is `FREQUENCY_VECTOR`.
-        bytes fulfillment_details = 2;
+        bytes fulfillment_spec = 2;
 
         // A `TrusTeeV2FulfillmentSpec` encrypted with the same Data
         // Encryption Key as the frequency vector, when [TrusTee.data_format][]
         // is `ENCRYPTED_FREQUENCY_VECTOR`. Its
         // [type_url][EncryptedMessage.type_url] is the associated data.
-        EncryptedMessage encrypted_fulfillment_details = 3;
+        EncryptedMessage encrypted_fulfillment_spec = 3;
       }
 
       // Resource ID of the `DataProvider` that fulfilled this `Requisition`,
