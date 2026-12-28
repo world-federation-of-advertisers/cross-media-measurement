@@ -32,8 +32,6 @@ on:
 
 permissions:
   contents: read
-  # Fetches Meta's impression-query function JAR from edp-components' GitHub Packages.
-  packages: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -47,6 +45,10 @@ jobs:
   build:
     name: Build and plan tests
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      # Fetches Meta's impression-query JARs from edp-components' GitHub Packages.
+      packages: read
     steps:
       - name: Check out revision
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
@@ -107,6 +109,10 @@ jobs:
     # TODO(world-federation-of-advertisers/cross-media-measurement#3329): Re-enable coverage.
     needs: build
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      # Fetches Meta's impression-query JARs from edp-components' GitHub Packages.
+      packages: read
     strategy:
       fail-fast: false
       matrix:
@@ -152,6 +158,10 @@ jobs:
     name: Kubernetes correctness tests
     needs: build
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      # Fetches Meta's impression-query JARs from edp-components' GitHub Packages.
+      packages: read
     steps:
       - name: Check out revision
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
